@@ -40,10 +40,14 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import os
 import random
 import sqlite3
+import tempfile
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -196,24 +200,29 @@ class PositionEvaluator:
                     policies.append(policy.cpu().numpy().flatten())
                     values.append(float(value.cpu().numpy().flatten()[0]))
 
-                # Compute uncertainty from disagreement
-                if len(policies) > 1:
-                    stacked = np.stack(policies)
-                    # Policy entropy as uncertainty
-                    mean_policy = np.mean(stacked, axis=0)
-                    entropy = -np.sum(mean_policy * np.log(mean_policy + 1e-10))
-                    max_entropy = np.log(len(mean_policy))
-                    uncertainty = entropy / max_entropy
-
-                    # Value disagreement
-                    value_std = np.std(values)
-                    uncertainty = 0.7 * uncertainty + 0.3 * min(value_std * 2, 1.0)
+                # Compute uncertainty from policy entropy (+ value disagreement for ensembles)
+                stacked = np.stack(policies)
+                mean_policy = np.clip(np.mean(stacked, axis=0), 0.0, 1.0)
+                if len(mean_policy) > 1:
+                    entropy = float(-np.sum(mean_policy * np.log(mean_policy + 1e-10)))
+                    max_entropy = float(np.log(len(mean_policy)))
+                    policy_uncertainty = entropy / max_entropy if max_entropy > 0.0 else 0.0
                 else:
+                    policy_uncertainty = 0.0
+
+                if len(policies) > 1:
+                    value_std = float(np.std(values))
+                    uncertainty = 0.7 * policy_uncertainty + 0.3 * min(value_std * 2.0, 1.0)
+                else:
+                    uncertainty = policy_uncertainty
+
+                if not math.isfinite(uncertainty):
                     uncertainty = 0.0
+                uncertainty = max(0.0, min(1.0, float(uncertainty)))
 
                 return uncertainty, policies[0], values[0]
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error evaluating uncertainty: {e}")
             return random.random(), np.ones(64) / 64, 0.5
 
@@ -255,7 +264,7 @@ class PositionEvaluator:
 
                 return 1.0 - agreement
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error evaluating disagreement: {e}")
             return 0.0
 
@@ -306,7 +315,10 @@ class AdversarialGenerator:
         Returns:
             List of adversarial positions
         """
-        num_positions = num_positions or self.config.num_positions
+        if num_positions is None:
+            num_positions = self.config.num_positions
+        if num_positions <= 0:
+            return []
         positions = []
 
         # Calculate positions per strategy based on weights
@@ -476,21 +488,23 @@ class AdversarialGenerator:
 
         try:
             conn = sqlite3.connect(str(self.game_db_path))
-            cursor = conn.cursor()
+            try:
+                cursor = conn.cursor()
 
-            # Find games where AI lost or played suboptimally
-            cursor.execute("""
-                SELECT game_id, move_history, winner
-                FROM games
-                WHERE status = 'completed'
-                AND board_type = ?
-                AND num_players = ?
-                ORDER BY created_at DESC
-                LIMIT ?
-            """, (board_type, num_players, count * 5))
+                # Find games where AI lost or played suboptimally
+                cursor.execute("""
+                    SELECT game_id, move_history, winner
+                    FROM games
+                    WHERE status = 'completed'
+                    AND board_type = ?
+                    AND num_players = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                """, (board_type, num_players, count * 5))
 
-            games = cursor.fetchall()
-            conn.close()
+                games = cursor.fetchall()
+            finally:
+                conn.close()
 
             for game_id, move_history_json, _winner in games:
                 if len(positions) >= count:
@@ -501,18 +515,20 @@ class AdversarialGenerator:
                 except json.JSONDecodeError:
                     continue
 
-                # Sample positions from losing games
-                if len(move_history) < self.config.min_game_length:
+                # Sample positions from games meeting min_game_length
+                min_len = max(1, self.config.min_game_length)
+                if len(move_history) < min_len or len(move_history) < 2:
                     continue
 
-                # Pick random positions from the game
-                num_samples = min(3, len(move_history) - 5)
+                start_idx = min(min_len, len(move_history) - 1)
+                available = len(move_history) - start_idx
+                num_samples = min(3, max(1, available))
                 for _ in range(num_samples):
                     if len(positions) >= count:
                         break
 
-                    # Random position index
-                    idx = random.randint(5, len(move_history) - 1)
+                    # Random position index within valid game prefix
+                    idx = random.randint(start_idx, len(move_history) - 1)
                     partial_history = move_history[:idx]
 
                     # Reconstruct board state
@@ -541,7 +557,7 @@ class AdversarialGenerator:
                     )
                     positions.append(position)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error in replay-based generation: {e}")
             return self._generate_uncertainty_based(count, board_type, num_players)
 
@@ -555,10 +571,12 @@ class AdversarialGenerator:
     ) -> list[AdversarialPosition]:
         """Generate positions by perturbing known difficult ones."""
         positions = []
+        if count <= 0:
+            return positions
 
-        # First get some base positions
+        # First get at least 1 base position even when count == 1
         base_positions = self._generate_uncertainty_based(
-            count // 2, board_type, num_players
+            max(1, count // 2), board_type, num_players
         )
 
         for base in base_positions:
@@ -698,30 +716,35 @@ class AdversarialGenerator:
 
         return positions
 
+    @staticmethod
+    def _board_grid_size(board_type: str) -> int:
+        """Return canonical 2D grid dimension for board_type."""
+        normalized = board_type.strip().lower()
+        if normalized in ("square8", "sq8"):
+            return 8
+        if normalized in ("square19", "sq19"):
+            return 19
+        if normalized == "hex8":
+            return 9
+        if normalized in ("hexagonal", "hex", "full_hex", "hex24"):
+            return 25
+        return 8
+
     def _generate_random_position(
         self,
         board_type: str,
         num_players: int,
     ) -> tuple[np.ndarray | None, list[Any]]:
         """Generate a random valid board position."""
-        # Board size based on type
-        if board_type == "square8":
-            size = 8
-        elif board_type == "square19":
-            size = 19
-        elif board_type == "hexagonal":
-            size = 11
-        else:
-            size = 8
+        size = self._board_grid_size(board_type)
 
         # Create empty board
         board_state = np.zeros((size, size), dtype=np.int8)
 
-        # Randomly place some pieces
-        num_moves = random.randint(
-            self.config.min_game_length,
-            min(self.config.max_game_length, size * size // 2)
-        )
+        # Randomly place some pieces with safe min/max bounds
+        max_moves = max(0, min(self.config.max_game_length, size * size // 2))
+        min_moves = max(0, min(self.config.min_game_length, max_moves))
+        num_moves = random.randint(min_moves, max_moves)
 
         move_history = []
         player = 0
@@ -732,11 +755,12 @@ class AdversarialGenerator:
             if not empty:
                 break
 
-            # Random move
-            pos = random.choice(empty)
+            # Random move (convert np.int64 coordinates to native Python int for JSON safety)
+            r_raw, c_raw = random.choice(empty)
+            pos = (int(r_raw), int(c_raw))
             board_state[pos] = player + 1
-            move_history.append({"position": pos, "player": player})
-            player = (player + 1) % num_players
+            move_history.append({"position": [pos[0], pos[1]], "player": player})
+            player = (player + 1) % max(1, num_players)
 
         return board_state, move_history
 
@@ -748,14 +772,7 @@ class AdversarialGenerator:
     ) -> np.ndarray | None:
         """Reconstruct board state from move history."""
         try:
-            if board_type == "square8":
-                size = 8
-            elif board_type == "square19":
-                size = 19
-            elif board_type == "hexagonal":
-                size = 11
-            else:
-                size = 8
+            size = self._board_grid_size(board_type)
 
             board_state = np.zeros((size, size), dtype=np.int8)
 
@@ -776,7 +793,7 @@ class AdversarialGenerator:
 
             return board_state
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error reconstructing board: {e}")
             return None
 
@@ -788,12 +805,10 @@ class AdversarialGenerator:
         """Convert board state to model input features."""
         # Simple feature representation
         # Channel 0: Empty
-        # Channel 1: Player 1
-        # Channel 2: Player 2
-        # etc.
+        # Channels 1..4: Players 1..4
 
         size = board_state.shape[0]
-        num_channels = 4  # Empty + 3 players max
+        num_channels = 5  # Empty + 4 players max
 
         features = np.zeros((num_channels, size, size), dtype=np.float32)
 
@@ -812,7 +827,8 @@ class AdversarialGenerator:
         board_type: str,
     ) -> np.ndarray | None:
         """Create slight perturbation of a position."""
-        board_state.shape[0]
+        if self.config.max_perturbations < 1:
+            return board_state
 
         # Random perturbations
         for _ in range(random.randint(1, self.config.max_perturbations)):
@@ -858,13 +874,14 @@ class AdversarialGenerator:
 
         # Sample random moves
         for _ in range(min(num_candidates, len(empty))):
-            pos = random.choice(empty)
-            empty.remove(pos)
+            r_raw, c_raw = random.choice(empty)
+            empty.remove((r_raw, c_raw))
+            pos = (int(r_raw), int(c_raw))
 
             new_state = board_state.copy()
             new_state[pos] = 1  # Assume player 1's turn
 
-            candidates.append((new_state, [{"position": pos, "player": 0}]))
+            candidates.append((new_state, [{"position": [pos[0], pos[1]], "player": 0}]))
 
         return candidates
 
@@ -883,31 +900,55 @@ class AdversarialGenerator:
         if not positions:
             return {"robustness": 1.0, "avg_uncertainty": 0.0}
 
-        uncertainties = []
-        disagreements = []
+        uncertainties: list[float] = []
+        disagreements: list[float] = []
 
         for pos in positions:
             features = self._state_to_features(pos.board_state, pos.board_type)
             uncertainty, _, _ = self.evaluator.evaluate_uncertainty(features)
             disagreement = self.evaluator.evaluate_disagreement(features)
 
-            uncertainties.append(uncertainty)
-            disagreements.append(disagreement)
+            if math.isfinite(uncertainty):
+                uncertainties.append(float(uncertainty))
+            if math.isfinite(disagreement):
+                disagreements.append(float(disagreement))
+
+        avg_unc = float(np.mean(uncertainties)) if uncertainties else 0.0
+        max_unc = float(np.max(uncertainties)) if uncertainties else 0.0
+        avg_dis = float(np.mean(disagreements)) if disagreements else 0.0
 
         return {
-            "robustness": 1.0 - np.mean(uncertainties),
-            "avg_uncertainty": np.mean(uncertainties),
-            "max_uncertainty": np.max(uncertainties),
-            "avg_disagreement": np.mean(disagreements),
+            "robustness": 1.0 - avg_unc,
+            "avg_uncertainty": avg_unc,
+            "max_uncertainty": max_unc,
+            "avg_disagreement": avg_dis,
             "num_positions": len(positions),
         }
+
+    @staticmethod
+    def _to_json_safe(obj: Any) -> Any:
+        """Recursively convert numpy scalars/arrays to native JSON-serializable Python types."""
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            val = float(obj)
+            return val if math.isfinite(val) else None
+        if isinstance(obj, np.bool_):
+            return bool(obj)
+        if isinstance(obj, dict):
+            return {str(k): AdversarialGenerator._to_json_safe(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [AdversarialGenerator._to_json_safe(v) for v in obj]
+        return obj
 
     def save_positions(
         self,
         positions: list[AdversarialPosition],
         output_path: Path,
     ):
-        """Save positions to file.
+        """Save positions to file atomically.
 
         Args:
             positions: Positions to save
@@ -920,19 +961,43 @@ class AdversarialGenerator:
             data.append({
                 "position_id": pos.position_id,
                 "board_type": pos.board_type,
-                "num_players": pos.num_players,
+                "num_players": int(pos.num_players),
                 "board_state": pos.board_state.tolist(),
-                "move_history": pos.move_history,
+                "move_history": self._to_json_safe(pos.move_history),
                 "strategy": pos.strategy.value,
-                "difficulty_score": pos.difficulty_score,
-                "uncertainty_score": pos.uncertainty_score,
-                "disagreement_score": pos.disagreement_score,
-                "metadata": pos.metadata,
+                "difficulty_score": float(pos.difficulty_score),
+                "uncertainty_score": float(pos.uncertainty_score),
+                "disagreement_score": float(pos.disagreement_score),
+                "ground_truth_value": (
+                    float(pos.ground_truth_value)
+                    if pos.ground_truth_value is not None
+                    else None
+                ),
+                "ground_truth_policy": (
+                    pos.ground_truth_policy.tolist()
+                    if pos.ground_truth_policy is not None
+                    else None
+                ),
+                "metadata": self._to_json_safe(pos.metadata),
                 "created_at": pos.created_at,
             })
 
-        with open(output_path, "w") as f:
-            json.dump(data, f, indent=2)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=output_path.parent,
+                prefix=".adversarial_positions_",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                json.dump(data, f, indent=2)
+            os.replace(tmp_path, output_path)
+        finally:
+            if tmp_path is not None and os.path.exists(tmp_path):
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
 
         logger.info(f"Saved {len(positions)} positions to {output_path}")
 
@@ -951,6 +1016,12 @@ class AdversarialGenerator:
 
         positions = []
         for item in data:
+            raw_gt_policy = item.get("ground_truth_policy")
+            gt_policy = (
+                np.array(raw_gt_policy, dtype=np.float32)
+                if raw_gt_policy is not None
+                else None
+            )
             positions.append(AdversarialPosition(
                 position_id=item["position_id"],
                 board_type=item["board_type"],
@@ -961,6 +1032,8 @@ class AdversarialGenerator:
                 difficulty_score=item["difficulty_score"],
                 uncertainty_score=item["uncertainty_score"],
                 disagreement_score=item["disagreement_score"],
+                ground_truth_value=item.get("ground_truth_value"),
+                ground_truth_policy=gt_policy,
                 metadata=item.get("metadata", {}),
                 created_at=item.get("created_at", ""),
             ))
@@ -1009,10 +1082,14 @@ def generate_adversarial_training_data(
     # Save positions
     generator.save_positions(positions, output_path)
 
+    avg_difficulty = (
+        float(np.mean([p.difficulty_score for p in positions])) if positions else 0.0
+    )
+
     return {
         "num_generated": len(positions),
         "strategies_used": list({p.strategy.value for p in positions}),
-        "avg_difficulty": np.mean([p.difficulty_score for p in positions]),
+        "avg_difficulty": avg_difficulty,
         "robustness_metrics": metrics,
         "output_path": str(output_path),
     }
