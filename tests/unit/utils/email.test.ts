@@ -24,7 +24,12 @@ jest.mock('../../../src/server/config', () => ({
 const email = 'reader@example.test';
 const token = 'secret-token+?&';
 const apiKey = 're_test_key';
-const plain = { to: email, subject: 'Private subject', text: 'Private text' };
+const plain = {
+  to: email,
+  subject: 'Private subject',
+  text: 'Private text',
+  kind: 'verification' as const,
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -120,7 +125,7 @@ describe('Resend', () => {
     Object.assign(config.email, {
       provider: 'resend',
       resend: { apiKey },
-      limits: { daily: 3, monthly: 100, perRecipientDaily: 2 },
+      limits: { daily: 6, monthly: 100, perRecipientDaily: 2 },
     });
   });
   afterEach(() => {
@@ -188,8 +193,11 @@ describe('Resend', () => {
     const results = [];
     for (let i = 0; i < 5; i++) results.push(await sendEmail(plain));
     expect(results).toEqual([true, true, false, false, false]);
-    expect(await sendEmail({ ...plain, to: 'other@example.test' })).toBe(true);
-    expect(await sendEmail({ ...plain, to: 'third@example.test' })).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // Confirmation emails may use 4 of the 6
+    expect(await sendEmail({ ...plain, to: 'b@example.test' })).toBe(true);
+    expect(await sendEmail({ ...plain, to: 'c@example.test' })).toBe(true);
+    expect(await sendEmail({ ...plain, to: 'd@example.test' })).toBe(false);
+    expect(await sendPasswordResetEmail('d@example.test', token)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 });

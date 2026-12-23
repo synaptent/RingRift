@@ -331,7 +331,8 @@ describe('Auth HTTP routes safety regressions', () => {
       await flush();
       expect(mockSendPasswordResetEmail).toHaveBeenCalledWith(
         'known@example.com',
-        stored()?.passwordResetToken
+        stored()?.passwordResetToken,
+        { earlierLinkWorks: false }
       );
       expect(stored()?.passwordResetToken).toMatch(/^[0-9a-f]{64}$/);
     });
@@ -351,6 +352,44 @@ describe('Auth HTTP routes safety regressions', () => {
       await flush();
       expect(stored()?.passwordResetToken).toBe('earlier');
       expect(stored()?.passwordResetExpires).toBe(expires);
+    });
+
+    it('does not bring back a link when the token changed while sending failed', async () => {
+      addUser({
+        passwordResetToken: 'earlier',
+        passwordResetExpires: new Date(Date.now() + 60_000),
+      });
+      mockSendPasswordResetEmail.mockImplementationOnce(async () => {
+        // A reset completes meanwhile and clears the token
+        Object.assign(stored()!, { passwordResetToken: null, passwordResetExpires: null });
+        return false;
+      });
+      await forgot('known@example.com');
+      await flush();
+      expect(mockSendPasswordResetEmail).toHaveBeenLastCalledWith(
+        'known@example.com',
+        expect.any(String),
+        { earlierLinkWorks: true }
+      );
+      expect(stored()?.passwordResetToken).toBeNull();
+    });
+
+    it('refuses a reset whose token was cleared after it was looked up', async () => {
+      addUser({
+        passwordResetToken: 'old-address-token',
+        passwordResetExpires: new Date(Date.now() + 60_000),
+      });
+      prismaStub.user.findFirst.mockImplementationOnce(async () => {
+        const found = { ...stored()! };
+        Object.assign(stored()!, { email: 'changed@example.com', passwordResetToken: null });
+        return found;
+      });
+      await request(createTestApp())
+        .post('/api/auth/reset-password')
+        .send({ token: 'old-address-token', newPassword: 'NewPassword123' })
+        .expect(400);
+      expect(stored()?.emailVerified).toBe(false);
+      expect(stored()?.passwordHash).toBe('hashed:Secret123');
     });
 
     it('lets an unverified account log in, and verifies it by password reset', async () => {

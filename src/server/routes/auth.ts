@@ -64,6 +64,9 @@ const PASSWORD_RESET_TOKEN_EXPIRY_MS = 60 * 60 * 1000;
 /**
  * Send the confirmation email and record that it was sent. Only recorded
  * accounts are removed for staying unverified. Never rejects.
+ *
+ * Here and below, updates also match on the token (and address) they belong to,
+ * so that a request running at the same time cannot be overwritten.
  */
 async function deliverVerificationEmail(
   req: Request,
@@ -75,8 +78,8 @@ async function deliverVerificationEmail(
     if (!(await sendVerificationEmail(user.email, token))) {
       throw new Error('Email was not sent');
     }
-    await prisma.user.update({
-      where: { id: user.id },
+    await prisma.user.updateMany({
+      where: { id: user.id, verificationToken: token },
       data: { verificationEmailSentAt: new Date() },
     });
   } catch (error) {
@@ -108,20 +111,34 @@ async function deliverPasswordResetEmail(
   };
   try {
     const resetToken = crypto.randomBytes(32).toString('hex');
-    await prisma.user.update({
-      where: { id: user.id },
+    const issued = await prisma.user.updateMany({
+      where: {
+        id: user.id,
+        email: user.email,
+        passwordResetToken: previous.passwordResetToken,
+      },
       data: {
         passwordResetToken: resetToken,
         passwordResetExpires: new Date(Date.now() + PASSWORD_RESET_TOKEN_EXPIRY_MS),
       },
     });
-    if (await sendPasswordResetEmail(user.email, resetToken)) return;
+    // Another request changed the token or the address in the meantime.
+    if (issued.count === 0) return;
+
+    const earlierLinkWorks =
+      previous.passwordResetToken !== null &&
+      previous.passwordResetExpires !== null &&
+      previous.passwordResetExpires > new Date();
+    if (await sendPasswordResetEmail(user.email, resetToken, { earlierLinkWorks })) return;
 
     httpLogger.error(req, 'Failed to send password reset email', {
       userId: user.id,
       email: redactEmail(user.email),
     });
-    await prisma.user.update({ where: { id: user.id }, data: previous });
+    await prisma.user.updateMany({
+      where: { id: user.id, passwordResetToken: resetToken },
+      data: previous,
+    });
   } catch (error) {
     httpLogger.error(req, 'Password reset email failed', {
       userId: user.id,
@@ -1419,15 +1436,19 @@ router.post(
       throw createError('Invalid or expired verification token', 400, 'INVALID_TOKEN');
     }
 
-    // Update user
-    await prisma.user.update({
-      where: { id: user.id },
+    // Matching the token again ties the confirmation to the address it was sent
+    // to: changing the address clears the token.
+    const verified = await prisma.user.updateMany({
+      where: { id: user.id, verificationToken: token },
       data: {
         emailVerified: true,
         verificationToken: null,
         verificationTokenExpires: null,
       },
     });
+    if (verified.count === 0) {
+      throw createError('Invalid or expired verification token', 400, 'INVALID_TOKEN');
+    }
 
     httpLogger.info(req, 'Email verified successfully', {
       userId: user.id,
@@ -1636,8 +1657,10 @@ router.post(
     // Update user password and increment tokenVersion to invalidate all existing
     // tokens. This is a critical security measure: when a user resets their
     // password, all previous sessions should be invalidated.
-    await prisma.user.update({
-      where: { id: user.id },
+    // Matching the token again makes it single-use, and ties it to the address it
+    // was sent to: changing the address clears the token.
+    const reset = await prisma.user.updateMany({
+      where: { id: user.id, passwordResetToken: token },
       data: {
         passwordHash: hashedPassword,
         passwordResetToken: null,
@@ -1650,6 +1673,9 @@ router.post(
         tokenVersion: { increment: 1 },
       },
     });
+    if (reset.count === 0) {
+      throw createError('Invalid or expired password reset token', 400, 'INVALID_TOKEN');
+    }
 
     // Also revoke all refresh tokens for this user
     try {

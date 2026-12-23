@@ -1,13 +1,16 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 import { logger } from './logger';
 import { config } from '../config';
-import { reserveEmailSend } from './emailLimits';
+import { reserveEmailSend, type EmailKind } from './emailLimits';
 
 interface EmailOptions {
   to: string;
   subject: string;
   text: string;
   html?: string;
+  kind: EmailKind;
+  /** The recipient already has an email with a link that still works. */
+  earlierLinkWorks?: boolean;
 }
 
 // Lazily initialized SES client
@@ -114,7 +117,7 @@ async function sendViaResend(options: EmailOptions): Promise<boolean> {
   }
 
   try {
-    const limitReached = await reserveEmailSend(options.to, config.email.limits);
+    const limitReached = await reserveEmailSend(options, config.email.limits);
     if (limitReached) {
       logger.error('Email not sent: sending limit reached', { limit: limitReached });
       return false;
@@ -209,6 +212,7 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
 
   return sendEmail({
     to: email,
+    kind: 'verification',
     subject: 'Verify your RingRift account',
     text: `Please confirm your email within 7 days by opening this link: ${verificationLink}\n\nAccounts that stay unconfirmed are removed. If you didn't create an account, you can safely ignore this email.`,
     html: `
@@ -223,11 +227,17 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
 /**
  * Send password reset email
  */
-export const sendPasswordResetEmail = async (email: string, token: string): Promise<boolean> => {
+export const sendPasswordResetEmail = async (
+  email: string,
+  token: string,
+  options: { earlierLinkWorks?: boolean } = {}
+): Promise<boolean> => {
   const resetLink = `${config.server.publicClientUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to: email,
+    kind: 'passwordReset',
+    earlierLinkWorks: options.earlierLinkWorks ?? false,
     subject: 'Reset your RingRift password',
     text: `You requested a password reset. Click the following link to reset your password: ${resetLink}\n\nThis link will expire in 1 hour. If you didn't request this, you can safely ignore this email.`,
     html: `

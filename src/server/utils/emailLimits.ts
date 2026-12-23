@@ -11,7 +11,13 @@ export interface EmailLimits {
   perRecipientDaily: number;
 }
 
-export type EmailLimitName = keyof EmailLimits;
+export type EmailKind = 'verification' | 'passwordReset';
+
+/**
+ * Share of the daily and monthly limits open to confirmation emails. The rest is
+ * kept for password resets, so that a flood of sign-ups cannot block them.
+ */
+const VERIFICATION_SHARE = 2 / 3;
 
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -53,29 +59,54 @@ async function countSend(key: string, ttlSeconds: number, now: number): Promise<
  * The recipient is checked first so that repeated requests for one address
  * cannot use up the shared allowance.
  *
+ * Anyone can request a password reset for any address, so the per-address limit
+ * must not lock its owner out: past the limit, a reset is refused only while an
+ * earlier link still works, which slows it to one email per link lifetime.
+ *
  * @returns the limit that was reached, or null if the email may be sent
  */
 export async function reserveEmailSend(
-  recipient: string,
+  email: { to: string; kind: EmailKind; earlierLinkWorks?: boolean },
   limits: EmailLimits,
   now: Date = new Date()
-): Promise<EmailLimitName | null> {
+): Promise<string | null> {
   const day = now.toISOString().slice(0, 10);
   const month = day.slice(0, 7);
   // Addresses are hashed so that they are not stored outside the database.
   const recipientHash = crypto
     .createHash('sha256')
-    .update(recipient.trim().toLowerCase())
+    .update(email.to.trim().toLowerCase())
     .digest('hex');
 
-  const checks: Array<[EmailLimitName, string, number]> = [
-    ['perRecipientDaily', `email_sent:to:${recipientHash}:${day}`, 2 * DAY_SECONDS],
-    ['daily', `email_sent:day:${day}`, 2 * DAY_SECONDS],
-    ['monthly', `email_sent:month:${month}`, 32 * DAY_SECONDS],
-  ];
+  const recipientLimit =
+    email.kind === 'passwordReset' && !email.earlierLinkWorks ? Infinity : limits.perRecipientDaily;
 
-  for (const [name, key, ttlSeconds] of checks) {
-    if ((await countSend(key, ttlSeconds, now.getTime())) > limits[name]) return name;
+  const checks: Array<[name: string, key: string, ttlSeconds: number, limit: number]> = [
+    ['perRecipientDaily', `email_sent:to:${recipientHash}:${day}`, 2 * DAY_SECONDS, recipientLimit],
+  ];
+  if (email.kind === 'verification') {
+    checks.push(
+      [
+        'verificationDaily',
+        `email_sent:verification:day:${day}`,
+        2 * DAY_SECONDS,
+        Math.ceil(limits.daily * VERIFICATION_SHARE),
+      ],
+      [
+        'verificationMonthly',
+        `email_sent:verification:month:${month}`,
+        32 * DAY_SECONDS,
+        Math.ceil(limits.monthly * VERIFICATION_SHARE),
+      ]
+    );
+  }
+  checks.push(
+    ['daily', `email_sent:day:${day}`, 2 * DAY_SECONDS, limits.daily],
+    ['monthly', `email_sent:month:${month}`, 32 * DAY_SECONDS, limits.monthly]
+  );
+
+  for (const [name, key, ttlSeconds, limit] of checks) {
+    if ((await countSend(key, ttlSeconds, now.getTime())) > limit) return name;
   }
   return null;
 }
