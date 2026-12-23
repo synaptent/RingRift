@@ -12,17 +12,26 @@ const LOBBY_READ_TIMEOUT_MS = 15_000;
 // Abort the transport and also settle the caller if the transport ignores cancellation.
 function lobbyDeadline(controller: AbortController) {
   const timer = setTimeout(() => controller.abort(), LOBBY_READ_TIMEOUT_MS);
-  const clear = () => clearTimeout(timer);
+  let onAbort: (() => void) | undefined;
+  const clear = () => {
+    clearTimeout(timer);
+    if (onAbort) {
+      controller.signal.removeEventListener('abort', onAbort);
+      onAbort = undefined;
+    }
+  };
   const stopped = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener(
-      'abort',
-      () => {
-        clear();
-        reject(new Error('Lobby read stopped'));
-      },
-      { once: true }
-    );
+    onAbort = () => {
+      clear();
+      reject(new Error('Lobby read stopped'));
+    };
+    if (controller.signal.aborted) {
+      onAbort();
+      return;
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true });
   });
+  void stopped.catch(() => undefined);
   return {
     bounded: <T>(request: Promise<T>) => Promise.race([request, stopped]),
     clear,
@@ -63,9 +72,10 @@ function readRoomCard(game: Game): Game | undefined {
     return;
   if (
     createdAt != null &&
-    !(createdAt instanceof Date) &&
-    typeof createdAt !== 'string' &&
-    typeof createdAt !== 'number'
+    ((!(createdAt instanceof Date) &&
+      typeof createdAt !== 'string' &&
+      typeof createdAt !== 'number') ||
+      !Number.isFinite(new Date(createdAt).getTime()))
   )
     return;
   let card = game;
