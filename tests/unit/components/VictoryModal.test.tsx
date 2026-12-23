@@ -263,9 +263,9 @@ describe('VictoryModal – basic rendering', () => {
     );
     const time = (seat: number) =>
       screen.getByText(`Computer ${seat}, average think`).parentElement;
-    expect(time(1)).toHaveTextContent('under a second');
+    expect(time(1)).toHaveTextContent('0.8 s');
     expect(time(2)).toHaveTextContent('1.2 s');
-    expect(time(3)).toHaveTextContent('under a second');
+    expect(time(3)).toHaveTextContent('0.5 s');
   });
 });
 
@@ -1117,10 +1117,10 @@ it('reviews recorded positions from the result and returns without closing the g
   );
   expect(load).not.toHaveBeenCalled();
   await user.click(screen.getByRole('button', { name: 'Review game' }));
-  expect(await screen.findByText(/Starting position/i)).toBeInTheDocument();
-  expect(screen.queryByText('Return to Live')).not.toBeInTheDocument();
+  expect(await screen.findByText(/board before the first move/i)).toBeInTheDocument();
+  expect(screen.queryByText('Back to the game')).not.toBeInTheDocument();
   await user.click(screen.getByLabelText('Step forward'));
-  expect(screen.getByTestId('review-step')).toHaveTextContent(/Player 1.*d5/i);
+  expect(screen.getByTestId('review-step')).toHaveTextContent('Alice placed 2 rings on d5.');
   expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
   await user.keyboard('{Escape}');
   expect(await screen.findByText('Alice won')).toBeInTheDocument();
@@ -1154,7 +1154,7 @@ it('explains a failed review and allows retry without reseating the player', asy
   expect(await screen.findByRole('alert')).toHaveTextContent(/Cannot replay move 2/);
   expect(screen.queryByLabelText('Move scrubber')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  expect(await screen.findByText(/Starting position/i)).toBeInTheDocument();
+  expect(await screen.findByText(/board before the first move/i)).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Back to result' }));
   expect(await screen.findByText('Alice won')).toBeInTheDocument();
 });

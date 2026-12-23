@@ -1102,7 +1102,7 @@ describe('GameHistoryPanel', () => {
 
     // Backend replay panel and playback controls should be visible
     expect(await screen.findByTestId('backend-replay-panel')).toBeInTheDocument();
-    expect(screen.getByText('History Playback')).toBeInTheDocument();
+    expect(screen.getByText('Look back')).toBeInTheDocument();
 
     // Wait until replay snapshots have been reconstructed so the board + move
     // list are rendered. This implies hasSnapshots === true and the scrubber
@@ -1110,7 +1110,7 @@ describe('GameHistoryPanel', () => {
     await screen.findByTestId('move-history');
 
     // Initial label should show that we are at the end of the game (move 2 / 2)
-    expect(screen.getByText('Move 2 / 2')).toBeInTheDocument();
+    expect(screen.getByText('Move 2 of 2')).toBeInTheDocument();
   }
 
   it('clears the opening highlight and follows steps back to the final action', async () => {
@@ -1125,7 +1125,7 @@ describe('GameHistoryPanel', () => {
     expect(active()).toEqual([]);
     fireEvent.click(screen.getByLabelText('Step forward'));
     expect(active()).toEqual([rows[0]]);
-    fireEvent.click(screen.getByText('Return to Live'));
+    fireEvent.click(screen.getByText('Back to the game'));
     expect(active()).toEqual([rows[1]]);
   });
 
@@ -1136,7 +1136,7 @@ describe('GameHistoryPanel', () => {
     fireEvent.change(scrubber, { target: { value: '1' } });
 
     await waitFor(() => {
-      expect(screen.getByText('Move 1 / 2')).toBeInTheDocument();
+      expect(screen.getByText('Move 1 of 2')).toBeInTheDocument();
     });
   });
 

@@ -485,7 +485,7 @@ describe('sandboxAI', () => {
             lastFailureAt: null,
             lastSuccessAt: null,
           });
-          expect(result.current.state.message).toMatch(/Player 1: .*local AI/i);
+          expect(result.current.state.message).toMatch(/Player 1: .*simpler computer player/);
         } finally {
           confirm.mockRestore();
         }

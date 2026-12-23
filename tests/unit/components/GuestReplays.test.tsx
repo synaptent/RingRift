@@ -43,14 +43,14 @@ describe('guest replay listing', () => {
     const damaged = { ...saved, id: 'damaged', ...partial } as GuestGameSummary;
     list.mockResolvedValue([damaged, saved]);
     open();
-    const row = await screen.findByRole('button', { name: /details unavailable/i });
+    const row = await screen.findByRole('button', { name: /^Saved game/ });
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
     fireEvent.click(row);
-    expect(await screen.findByRole('alert')).toHaveTextContent('original is unchanged');
+    expect(await screen.findByRole('alert')).toHaveTextContent('save itself has not changed');
     expect(review).toHaveBeenCalledWith('damaged');
     fireEvent.click(screen.getByText('Back to saves'));
-    fireEvent.click(screen.getByRole('button', { name: /Review hex8.*2 players.*1 action$/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('original is unchanged');
+    fireEvent.click(screen.getByRole('button', { name: /^Small hex, 2 players.*1 move$/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('save itself has not changed');
     expect(review).toHaveBeenLastCalledWith('good');
     expect(list).toHaveBeenCalledTimes(1);
   });
@@ -67,16 +67,16 @@ describe('guest replay listing', () => {
     open();
     const items = await screen.findAllByRole('listitem');
     expect(items).toHaveLength(8);
-    expect(items[0]).toHaveTextContent(/save unavailable/i);
+    expect(items[0]).toHaveTextContent('This save cannot be opened.');
     expect(items[0].querySelector('button')).toBeNull();
-    expect(items[1]).toHaveTextContent(/date unavailable/i);
+    expect(items[1]).toHaveTextContent(/date not known/i);
     expect(screen.queryByText(/Invalid Date|undefined/)).toBeNull();
     fireEvent.click(screen.getByText('Older'));
     await screen.findByRole('listitem');
     expect(list).toHaveBeenNthCalledWith(1, 0, 9);
     expect(list).toHaveBeenNthCalledWith(2, 8, 9);
-    fireEvent.click(screen.getByRole('button', { name: /Review hex8/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('original is unchanged');
+    fireEvent.click(screen.getByRole('button', { name: /^Small hex/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('save itself has not changed');
     expect(review).toHaveBeenCalledWith('item8');
   });
 
@@ -86,6 +86,6 @@ describe('guest replay listing', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('could not open');
     fireEvent.click(screen.getByText('Close'));
     fireEvent.click(screen.getByText('Saved on this device'));
-    expect(await screen.findByText(/No guest games saved/)).toBeVisible();
+    expect(await screen.findByText(/No saved games yet/)).toBeVisible();
   });
 });

@@ -241,10 +241,7 @@ function formatSummaryDuration(durationMs: number): string {
 }
 
 function formatThinkTime(durationMs: number): string {
-  if (durationMs >= 1000) {
-    return `${(durationMs / 1000).toFixed(1)} s`;
-  }
-  return 'under a second';
+  return durationMs < 100 ? 'under 0.1 s' : `${(durationMs / 1000).toFixed(1)} s`;
 }
 
 /** Everything that is nice to know but decided nothing. */
@@ -650,7 +647,17 @@ export function VictoryModal({
     return null;
   }
 
-  if (review && onReview) return <GameReviewDialog load={review} onBack={backToResult} />;
+  if (review && onReview)
+    return (
+      <GameReviewDialog
+        load={review}
+        onBack={backToResult}
+        nameOf={(seat) =>
+          effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
+            .username || `Player ${seat}`
+        }
+      />
+    );
 
   const effectiveExplanation = gameEndExplanation ?? null;
 

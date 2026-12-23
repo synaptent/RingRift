@@ -1,7 +1,10 @@
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { HistoryPlaybackPanel, type HistoryPlaybackPanelProps } from '../../src/client/components/HistoryPlaybackPanel';
+import {
+  HistoryPlaybackPanel,
+  type HistoryPlaybackPanelProps,
+} from '../../src/client/components/HistoryPlaybackPanel';
 
 describe('HistoryPlaybackPanel', () => {
   const mockOnMoveIndexChange = jest.fn();
@@ -32,21 +35,17 @@ describe('HistoryPlaybackPanel', () => {
     it('renders without crashing', () => {
       render(<HistoryPlaybackPanel {...defaultProps} />);
 
-      expect(screen.getByText('History Playback')).toBeInTheDocument();
+      expect(screen.getByText('Look back')).toBeInTheDocument();
     });
 
     it('does not render when visible is false', () => {
-      const { container } = render(
-        <HistoryPlaybackPanel {...defaultProps} visible={false} />
-      );
+      const { container } = render(<HistoryPlaybackPanel {...defaultProps} visible={false} />);
 
       expect(container.firstChild).toBeNull();
     });
 
     it('does not render when totalMoves is 0', () => {
-      const { container } = render(
-        <HistoryPlaybackPanel {...defaultProps} totalMoves={0} />
-      );
+      const { container } = render(<HistoryPlaybackPanel {...defaultProps} totalMoves={0} />);
 
       expect(container.firstChild).toBeNull();
     });
@@ -54,27 +53,19 @@ describe('HistoryPlaybackPanel', () => {
     it('displays current move information', () => {
       render(<HistoryPlaybackPanel {...defaultProps} />);
 
-      expect(screen.getByText('Move 5 / 10')).toBeInTheDocument();
+      expect(screen.getByText('Move 5 of 10')).toBeInTheDocument();
     });
 
-    it('displays keyboard hints', () => {
-      render(<HistoryPlaybackPanel {...defaultProps} />);
-
-      expect(screen.getByText('Step')).toBeInTheDocument();
-      expect(screen.getByText('Play/Pause')).toBeInTheDocument();
-      expect(screen.getByText('Exit')).toBeInTheDocument();
-    });
-
-    it('shows "Return to Live" button when viewing history', () => {
+    it('shows "Back to the game" button when viewing history', () => {
       render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={true} />);
 
-      expect(screen.getByText('Return to Live')).toBeInTheDocument();
+      expect(screen.getByText('Back to the game')).toBeInTheDocument();
     });
 
-    it('does not show "Return to Live" button when not viewing history', () => {
+    it('does not show "Back to the game" button when not viewing history', () => {
       render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />);
 
-      expect(screen.queryByText('Return to Live')).not.toBeInTheDocument();
+      expect(screen.queryByText('Back to the game')).not.toBeInTheDocument();
     });
   });
 
@@ -117,11 +108,7 @@ describe('HistoryPlaybackPanel', () => {
 
     it('disables step back when at move 0 and viewing history', () => {
       render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          currentMoveIndex={0}
-          isViewingHistory={true}
-        />
+        <HistoryPlaybackPanel {...defaultProps} currentMoveIndex={0} isViewingHistory={true} />
       );
 
       const stepBack = screen.getByRole('button', { name: /step back/i });
@@ -129,13 +116,7 @@ describe('HistoryPlaybackPanel', () => {
     });
 
     it('disables step forward when at the end', () => {
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          currentMoveIndex={10}
-          totalMoves={10}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={10} totalMoves={10} />);
 
       const stepForward = screen.getByRole('button', { name: /step forward/i });
       expect(stepForward).toBeDisabled();
@@ -189,13 +170,7 @@ describe('HistoryPlaybackPanel', () => {
     });
 
     it('stops playback when reaching the end', () => {
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          currentMoveIndex={9}
-          totalMoves={10}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={9} totalMoves={10} />);
 
       const playButton = screen.getByRole('button', { name: /play/i });
       fireEvent.click(playButton);
@@ -206,13 +181,7 @@ describe('HistoryPlaybackPanel', () => {
       });
 
       // Rerender with updated index
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          currentMoveIndex={10}
-          totalMoves={10}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={10} totalMoves={10} />);
 
       // Should auto-stop at end
       expect(mockOnMoveIndexChange).toHaveBeenCalledWith(10);
@@ -229,11 +198,7 @@ describe('HistoryPlaybackPanel', () => {
 
     it('scrubber value reflects current move index when viewing history', () => {
       render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          currentMoveIndex={3}
-          isViewingHistory={true}
-        />
+        <HistoryPlaybackPanel {...defaultProps} currentMoveIndex={3} isViewingHistory={true} />
       );
 
       const scrubber = screen.getByRole('slider', { name: /move scrubber/i }) as HTMLInputElement;
@@ -241,13 +206,7 @@ describe('HistoryPlaybackPanel', () => {
     });
 
     it('scrubber value reflects totalMoves when not viewing history', () => {
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          isViewingHistory={false}
-          totalMoves={10}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} totalMoves={10} />);
 
       const scrubber = screen.getByRole('slider', { name: /move scrubber/i }) as HTMLInputElement;
       expect(scrubber.value).toBe('10');
@@ -263,12 +222,7 @@ describe('HistoryPlaybackPanel', () => {
     });
 
     it('enters history view when scrubber is changed while not viewing history', () => {
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          isViewingHistory={false}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />);
 
       const scrubber = screen.getByRole('slider', { name: /move scrubber/i });
       fireEvent.change(scrubber, { target: { value: '5' } });
@@ -308,22 +262,17 @@ describe('HistoryPlaybackPanel', () => {
   });
 
   describe('History View Navigation', () => {
-    it('calls onExitHistoryView when Return to Live is clicked', () => {
+    it('calls onExitHistoryView when Back to the game is clicked', () => {
       render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={true} />);
 
-      const returnButton = screen.getByText('Return to Live');
+      const returnButton = screen.getByText('Back to the game');
       fireEvent.click(returnButton);
 
       expect(mockOnExitHistoryView).toHaveBeenCalled();
     });
 
     it('enters history view when stepping while not in history view', () => {
-      render(
-        <HistoryPlaybackPanel
-          {...defaultProps}
-          isViewingHistory={false}
-        />
-      );
+      render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />);
 
       const stepBack = screen.getByRole('button', { name: /step back/i });
       fireEvent.click(stepBack);
@@ -403,9 +352,7 @@ describe('HistoryPlaybackPanel', () => {
     it('shows disabled state message when hasSnapshots is false', () => {
       render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
 
-      expect(
-        screen.getByText(/History scrubbing is unavailable for this scenario/)
-      ).toBeInTheDocument();
+      expect(screen.getByText(/saved without its earlier moves/)).toBeInTheDocument();
     });
 
     it('disables controls when hasSnapshots is false', () => {
