@@ -326,6 +326,18 @@ function computeSInvariant(state: GameState): number {
 }
 
 /**
+ * View of `state` with the moves processTurn has applied but the host has not
+ * yet appended to moveHistory. Use it only to judge a position (ANM, victory):
+ * rules that read the last move, such as captures from its landing (R093,
+ * R200) and the R173 tie-break, are wrong without it.
+ */
+function withUnrecordedMoves(state: GameState, unrecorded: Move[]): GameState {
+  return unrecorded.length
+    ? { ...state, moveHistory: [...state.moveHistory, ...unrecorded] }
+    : state;
+}
+
+/**
  * Resolve an ANM(state, currentPlayer) situation by applying forced elimination
  * and/or re-running victory evaluation until either:
  *
@@ -344,7 +356,7 @@ function resolveANMForCurrentPlayer(
   victoryResult?: VictoryState;
 } {
   let workingState = state;
-  // Actions not yet in moveHistory, counted when judging victory.
+  // Actions not yet in moveHistory, counted when judging ANM and victory.
   const unrecorded: Move[] = [move];
 
   // Conservative safety bound: one step per ring currently recorded in play
@@ -364,7 +376,7 @@ function resolveANMForCurrentPlayer(
       return { nextState: workingState };
     }
 
-    if (!isANMState(workingState)) {
+    if (!isANMState(withUnrecordedMoves(workingState, unrecorded))) {
       return { nextState: workingState };
     }
 
@@ -426,10 +438,7 @@ function resolveANMForCurrentPlayer(
  * tie-break must count it. Only the evaluation sees it.
  */
 export function toVictoryState(state: GameState, ...unrecorded: Move[]): VictoryState {
-  const judged = unrecorded.length
-    ? { ...state, moveHistory: [...state.moveHistory, ...unrecorded] }
-    : state;
-  return describeVictory(state, evaluateVictory(judged));
+  return describeVictory(state, evaluateVictory(withUnrecordedMoves(state, unrecorded)));
 }
 
 function describeVictory(state: GameState, result: AggregateVictoryResult): VictoryState {
@@ -1908,8 +1917,10 @@ export function processTurn(
   // boundary: no externally visible ACTIVE state may satisfy ANM(state) for the
   // current player. When such a state is detected and there is no pending
   // decision, resolve it immediately via forced elimination and/or victory
-  // evaluation (RR-CANON R200–R205).
-  if (finalStatus === 'complete' && finalState.gameStatus === 'active' && isANMState(finalState)) {
+  // evaluation (RR-CANON R200–R205). The resolver counts `move` as played: without
+  // it an optional capture from the landing looks like no action at all, and a
+  // player already at the ring threshold won before finishing the turn (R170).
+  if (finalStatus === 'complete' && finalState.gameStatus === 'active') {
     const resolved = resolveANMForCurrentPlayer(finalState, move);
     finalState = resolved.nextState;
     if (resolved.victoryResult) {
