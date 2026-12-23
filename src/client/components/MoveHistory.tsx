@@ -223,13 +223,9 @@ function MoveItem({
     <button
       type="button"
       className={`
-        flex items-center gap-1.5 px-2 py-1 rounded text-xs font-mono transition-colors
-        ${
-          isCurrentMove
-            ? 'bg-blue-900/50 border border-blue-500/60 text-blue-100'
-            : 'hover:bg-slate-800/50 text-slate-300 border border-transparent'
-        }
-        ${onClick ? 'cursor-pointer' : 'cursor-default'}
+        flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left tabular-nums
+        ${isCurrentMove ? 'bg-raised font-bold' : ''}
+        ${onClick ? 'min-h-11 cursor-pointer hover:bg-raised' : 'cursor-default'}
       `}
       onClick={() => onClick?.(index)}
       disabled={!onClick}
@@ -237,19 +233,16 @@ function MoveItem({
       title={`Move ${index + 1}: ${description}`}
     >
       {/* Move number */}
-      <span className="text-slate-500 w-5 text-right">{index + 1}.</span>
+      <span className="w-7 text-right text-soft">{index + 1}.</span>
 
       {/* Player indicator */}
       <span
-        className={`w-2 h-2 rounded-full ${playerColorClass} shrink-0`}
+        className={`h-3 w-3 shrink-0 rounded-full ${playerColorClass}`}
         aria-label={`Player ${move.player}`}
       />
 
       {/* Move notation */}
       <span className="truncate">{notation}</span>
-
-      {/* Current move indicator */}
-      {isCurrentMove && <span className="ml-auto text-blue-400 text-[10px]">◀</span>}
     </button>
   );
 }
@@ -316,29 +309,20 @@ export function MoveHistory({
 
   if (!moves || moves.length === 0) {
     return (
-      <div
-        className={`p-3 border border-slate-700 rounded-xl bg-slate-900/70 ${className}`}
-        data-testid="move-history"
-      >
-        <h2 className="font-semibold mb-2 text-sm text-slate-200">Moves</h2>
-        <div className="text-slate-400 text-xs">No moves yet.</div>
+      <div className={`grid gap-2 ${className}`} data-testid="move-history">
+        <h3 className="text-lg">Moves</h3>
+        <p className="text-soft">No moves yet.</p>
       </div>
     );
   }
 
   return (
-    <div
-      className={`p-3 border border-slate-700 rounded-xl bg-slate-900/70 ${className}`}
-      data-testid="move-history"
-    >
-      <div className="flex items-center justify-between mb-2">
-        <h2 className="font-semibold text-sm text-slate-200">Moves</h2>
-        <span className="text-[10px] text-slate-500">{moves.length} total</span>
-      </div>
+    <div className={`grid gap-2 ${className}`} data-testid="move-history">
+      <h3 className="text-lg">Moves</h3>
 
       <div
         ref={scrollRef}
-        className={`${maxHeight} overflow-y-auto pr-1 space-y-0.5`}
+        className={`${maxHeight} overflow-y-auto rounded-xl bg-deep p-1.5`}
         role="list"
         aria-label="Move history"
       >

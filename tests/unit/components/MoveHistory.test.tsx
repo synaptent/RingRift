@@ -56,7 +56,7 @@ describe('MoveHistory', () => {
 
       render(<MoveHistory moves={moves} boardType={boardType} />);
 
-      expect(screen.getByText('3 total')).toBeInTheDocument();
+      expect(screen.getAllByRole('listitem')).toHaveLength(3);
     });
 
     it('should display move numbers', () => {
@@ -507,7 +507,7 @@ describe('MoveHistoryFromEntries', () => {
 
     render(<MoveHistoryFromEntries entries={entries} boardType={boardType} />);
 
-    expect(screen.getByText('2 total')).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
     expect(screen.getByText('1.')).toBeInTheDocument();
     expect(screen.getByText('2.')).toBeInTheDocument();
   });

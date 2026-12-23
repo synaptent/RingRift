@@ -455,7 +455,7 @@ describe('sandboxAI', () => {
         await jest.advanceTimersByTimeAsync(500);
       });
       expect(result.current.state.status).toBe('degraded');
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       expect(getSandboxAiDiagnostics()[1]).toBe(prior);
     });
 
