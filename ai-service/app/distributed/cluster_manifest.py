@@ -2253,7 +2253,7 @@ class ClusterManifest:
                 num_players=checkpoint.get("num_players"),
                 epoch=checkpoint.get("epoch", 0),
                 step=checkpoint.get("step", 0),
-                loss=checkpoint.get("loss", 0.0),
+                loss=checkpoint.get("loss") or 0.0,
                 file_size=checkpoint.get("file_size", 0),
                 is_best=checkpoint.get("is_best", False),
             )
