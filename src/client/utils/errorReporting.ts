@@ -30,7 +30,34 @@ const env = getClientEnv();
 const ERROR_REPORTING_ENABLED: boolean = env.VITE_ERROR_REPORTING_ENABLED === 'true';
 const ERROR_REPORTING_ENDPOINT: string =
   (env.VITE_ERROR_REPORTING_ENDPOINT as string | undefined) || '/api/client-errors';
-const MAX_REPORTS_PER_SESSION: number = Number(env.VITE_ERROR_REPORTING_MAX_EVENTS ?? 50);
+
+function parseMaxReportsPerSession(raw: unknown): number {
+  if (raw === undefined || raw === null) return 50;
+  if (typeof raw === 'string' && raw.trim() === '') return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return 50;
+  return Math.floor(parsed);
+}
+
+const MAX_REPORTS_PER_SESSION: number = parseMaxReportsPerSession(
+  env.VITE_ERROR_REPORTING_MAX_EVENTS
+);
+
+function safeSerializePayload(payload: ClientErrorPayload): string {
+  const seen = new WeakSet<object>();
+  return JSON.stringify(payload, (_key, value: unknown) => {
+    if (typeof value === 'bigint') {
+      return value.toString();
+    }
+    if (typeof value === 'object' && value !== null) {
+      if (seen.has(value)) {
+        return '[Circular]';
+      }
+      seen.add(value);
+    }
+    return value;
+  });
+}
 
 let reportsSent = 0;
 let globalHandlersInstalled = false;
@@ -142,7 +169,7 @@ export async function reportClientError(
       },
       // A same-origin request would otherwise send the page URL again.
       referrerPolicy: 'no-referrer',
-      body: JSON.stringify(payload),
+      body: safeSerializePayload(payload),
       keepalive: true,
     }).catch((e: unknown) => {
       // A failed report must not raise unhandledrejection, which would be reported again.
@@ -178,7 +205,7 @@ export function extractErrorMessage(error: unknown, defaultMessage: string): str
       if (data) {
         // Nested error object: { error: { message: "..." } }
         const errorObj = data.error as Record<string, unknown> | undefined;
-        if (typeof errorObj?.message === 'string') {
+        if (typeof errorObj?.message === 'string' && errorObj.message.trim().length > 0) {
           return errorObj.message;
         }
         // Check for error.code for special handling
@@ -186,20 +213,20 @@ export function extractErrorMessage(error: unknown, defaultMessage: string): str
           // Return both code and message for caller to handle
         }
         // Direct message on data: { message: "..." }
-        if (typeof data.message === 'string') {
+        if (typeof data.message === 'string' && data.message.trim().length > 0) {
           return data.message;
         }
       }
     }
 
     // Standard Error.message
-    if (typeof e.message === 'string') {
+    if (typeof e.message === 'string' && e.message.trim().length > 0) {
       return e.message;
     }
   }
 
   // String errors
-  if (typeof error === 'string') {
+  if (typeof error === 'string' && error.trim().length > 0) {
     return error;
   }
 

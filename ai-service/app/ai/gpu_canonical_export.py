@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .gpu_game_types import GamePhase, MoveType
+from .gpu_game_types import GamePhase, GameStatus, MoveType
 
 if TYPE_CHECKING:
     from .gpu_batch_state import BatchGameState
@@ -245,7 +245,8 @@ def convert_gpu_history_to_canonical(
     # Pre-extract move history for this game as numpy to avoid repeated .item() calls
     history_np = state.move_history[game_idx].cpu().numpy()
 
-    for i in range(state.max_history_moves):
+    max_rows = min(state.max_history_moves, history_np.shape[0])
+    for i in range(max_rows):
         move_type = int(history_np[i, 0])
         if move_type < 0:
             break
@@ -332,7 +333,12 @@ def validate_canonical_move_sequence(
         player = move.get("player", 0)
 
         # Check player number is valid
-        if player < 1 or player > num_players:
+        if (
+            isinstance(player, bool)
+            or not isinstance(player, int)
+            or player < 1
+            or player > num_players
+        ):
             errors.append(f"Move {i}: Invalid player {player}")
 
         if not phase:
@@ -375,12 +381,22 @@ def export_game_to_canonical_dict(
     # Get canonical moves
     moves = convert_gpu_history_to_canonical(state, game_idx, board_type)
 
-    # Determine winner (use .cpu().numpy() instead of .item() for consistency)
+    # Determine winner and completion status (use .cpu().numpy() instead of .item() for consistency)
     winner = int(state.winner[game_idx].cpu().numpy())
     winner = winner if winner > 0 else None
 
+    raw_status = (
+        int(state.game_status[game_idx].cpu().numpy())
+        if hasattr(state, "game_status")
+        else (GameStatus.COMPLETED if winner is not None else GameStatus.ACTIVE)
+    )
+    is_completed = winner is not None or raw_status != GameStatus.ACTIVE
+    status_str = "completed" if is_completed else "active"
+
     # Determine victory type
     victory_type, tiebreaker = state.derive_victory_type(game_idx, state.max_history_moves)
+
+    now_iso = datetime.now().isoformat()
 
     # Build game dictionary
     game_dict = {
@@ -390,17 +406,17 @@ def export_game_to_canonical_dict(
         "winner": winner,
         "move_count": len(moves),
         "total_moves": len(moves),
-        "status": "completed" if winner else "active",
-        "game_status": "completed" if winner else "active",
+        "status": status_str,
+        "game_status": status_str,
         "victory_type": victory_type,
         "stalemate_tiebreaker": tiebreaker,
-        "completed": winner is not None,
+        "completed": is_completed,
         "engine_mode": "gpu-batch",
         "opponent_type": "selfplay",
         "player_types": ["gpu-mcts"] * num_players,
         "moves": moves,
-        "timestamp": datetime.now().isoformat(),
-        "created_at": datetime.now().isoformat(),
+        "timestamp": now_iso,
+        "created_at": now_iso,
         "source": "gpu_canonical_export.py",
     }
 

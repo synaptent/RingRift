@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
 from dataclasses import asdict, dataclass, field
@@ -232,17 +233,28 @@ class UnifiedCheckpointManager:
             try:
                 with open(self.metadata_file) as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("checkpoint metadata root must be a JSON object")
                 self.checkpoints = [
                     CheckpointMetadata.from_dict(c) for c in data.get('checkpoints', [])
                 ]
                 # Restore adaptive state
                 adaptive_state = data.get('adaptive_state', {})
+                if not isinstance(adaptive_state, dict):
+                    adaptive_state = {}
                 self._last_save_epoch = adaptive_state.get('last_save_epoch', -1)
                 self._last_save_step = adaptive_state.get('last_save_step', -1)
-                self._last_loss = adaptive_state.get('last_loss', float('inf'))
-                self._adaptive_interval = adaptive_state.get('adaptive_interval',
-                                                             self.config.min_interval_epochs)
-            except (json.JSONDecodeError, KeyError) as e:
+                last_loss = adaptive_state.get('last_loss', float('inf'))
+                self._last_loss = (
+                    float(last_loss)
+                    if isinstance(last_loss, (int, float)) and not math.isnan(last_loss)
+                    else float('inf')
+                )
+                self._adaptive_interval = adaptive_state.get(
+                    'adaptive_interval',
+                    self.config.min_interval_epochs,
+                )
+            except (json.JSONDecodeError, KeyError, ValueError, TypeError, OSError) as e:
                 logger.warning(f"Failed to load checkpoint metadata: {e}")
                 self.checkpoints = []
 
@@ -275,9 +287,16 @@ class UnifiedCheckpointManager:
         step: int,
         checkpoint_type: CheckpointType
     ) -> str:
-        """Generate unique checkpoint ID."""
+        """Generate unique checkpoint ID (collision-safe within the same second)."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return f"ckpt_e{epoch:04d}_s{step:08d}_{checkpoint_type.value}_{timestamp}"
+        base_id = f"ckpt_e{epoch:04d}_s{step:08d}_{checkpoint_type.value}_{timestamp}"
+        existing_ids = {c.checkpoint_id for c in self.checkpoints}
+        candidate = base_id
+        suffix = 1
+        while candidate in existing_ids or (self.checkpoint_dir / f"{candidate}.pt").exists():
+            candidate = f"{base_id}_{suffix}"
+            suffix += 1
+        return candidate
 
     def should_save(
         self,
@@ -304,6 +323,9 @@ class UnifiedCheckpointManager:
         """
         if force:
             return True
+
+        if not isinstance(loss, (int, float)) or not math.isfinite(loss):
+            return False
 
         if not self.config.adaptive_enabled:
             # Fall back to simple interval
@@ -408,19 +430,28 @@ class UnifiedCheckpointManager:
                         'created_at': datetime.now().isoformat(),
                     }
 
-                # Save checkpoint
-                torch.save(checkpoint_data, file_path)
-
-                # Ensure checkpoint is flushed to disk before continuing (December 2025)
-                # This prevents emitting CHECKPOINT_SAVED before data is durable
+                # Save checkpoint atomically via temp file + fsync + os.replace
+                tmp_path = self.checkpoint_dir / (
+                    f".{checkpoint_id}.{os.getpid()}.{threading.get_ident()}.tmp"
+                )
                 try:
-                    with open(file_path, 'rb') as f:
-                        os.fsync(f.fileno())
-                except OSError as e:
-                    # fsync may fail on some filesystems (e.g., NFS without sync option)
-                    # Fall back to global sync as a last resort
-                    logger.debug(f"fsync failed ({e}), using os.sync() fallback")
-                    os.sync()
+                    torch.save(checkpoint_data, tmp_path)
+
+                    # Ensure checkpoint is flushed to disk before replacing target
+                    # This prevents emitting CHECKPOINT_SAVED before data is durable
+                    try:
+                        with open(tmp_path, 'rb') as f:
+                            os.fsync(f.fileno())
+                    except OSError as e:
+                        # fsync may fail on some filesystems (e.g., NFS without sync option)
+                        # Fall back to global sync as a last resort
+                        logger.debug(f"fsync failed ({e}), using os.sync() fallback")
+                        os.sync()
+
+                    os.replace(tmp_path, file_path)
+                except BaseException:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
 
                 # Compute hash if enabled
                 file_hash = self._compute_hash(file_path) if self.config.verify_hash else ""
@@ -447,11 +478,12 @@ class UnifiedCheckpointManager:
 
                 self.checkpoints.append(metadata)
 
-                # Update adaptive state
+                # Update adaptive state (never poison _last_loss with NaN/Inf)
                 self._last_save_epoch = progress.epoch
                 self._last_save_step = progress.global_step
-                if 'loss' in metrics:
-                    self._last_loss = metrics['loss']
+                loss_val = metrics.get('loss')
+                if isinstance(loss_val, (int, float)) and math.isfinite(loss_val):
+                    self._last_loss = float(loss_val)
 
                 self._save_metadata()
 
@@ -466,7 +498,7 @@ class UnifiedCheckpointManager:
                         import asyncio
                         loop = asyncio.get_running_loop()
                         task = loop.create_task(emit_checkpoint_saved(
-                            config=self.config.board_type if hasattr(self.config, 'board_type') else "",
+                            config=(getattr(self.config, 'board_type', None) or ""),
                             checkpoint_path=str(file_path),
                             epoch=progress.epoch,
                             step=progress.global_step,
@@ -476,7 +508,7 @@ class UnifiedCheckpointManager:
                         # Log errors but don't block on completion
                         task.add_done_callback(
                             lambda t: logger.debug(f"Checkpoint saved event error: {t.exception()}")
-                            if t.exception() else None
+                            if not t.cancelled() and t.exception() else None
                         )
                     except RuntimeError:
                         pass  # No running event loop - skip event emission
@@ -504,7 +536,12 @@ class UnifiedCheckpointManager:
 
     def _calculate_improvement_rate(self, current_loss: float | None) -> float | None:
         """Calculate improvement rate from last checkpoint."""
-        if current_loss is None or self._last_loss == float('inf'):
+        if (
+            current_loss is None
+            or not isinstance(current_loss, (int, float))
+            or not math.isfinite(current_loss)
+            or not math.isfinite(self._last_loss)
+        ):
             return None
         return (self._last_loss - current_loss) / (abs(self._last_loss) + 1e-8)
 
@@ -516,19 +553,25 @@ class UnifiedCheckpointManager:
         # Identify checkpoints to keep
         keep_ids = set()
 
-        # Keep best checkpoints by loss
-        if current_metrics or any(c.metrics.get('loss') is not None for c in self.checkpoints):
+        # Keep best checkpoints by finite loss
+        finite_loss_ckpts = [
+            c for c in self.checkpoints
+            if isinstance(c.metrics.get('loss'), (int, float))
+            and math.isfinite(c.metrics['loss'])
+        ]
+        if finite_loss_ckpts:
             sorted_by_loss = sorted(
-                [c for c in self.checkpoints if c.metrics.get('loss') is not None],
-                key=lambda c: c.metrics.get('loss', float('inf'))
+                finite_loss_ckpts,
+                key=lambda c: c.metrics['loss']
             )
             for c in sorted_by_loss[:self.config.keep_best]:
                 keep_ids.add(c.checkpoint_id)
 
         # Keep epoch checkpoints (for long-term recovery)
-        for c in self.checkpoints:
-            if c.epoch % self.config.keep_every_n_epochs == 0:
-                keep_ids.add(c.checkpoint_id)
+        if self.config.keep_every_n_epochs > 0:
+            for c in self.checkpoints:
+                if c.epoch % self.config.keep_every_n_epochs == 0:
+                    keep_ids.add(c.checkpoint_id)
 
         # Keep most recent checkpoints
         for c in self.checkpoints[-self.config.max_checkpoints:]:
@@ -622,7 +665,11 @@ class UnifiedCheckpointManager:
                     metadata = c
                     break
         elif best_by_metric:
-            valid = [c for c in self.checkpoints if best_by_metric in c.metrics]
+            valid = [
+                c for c in self.checkpoints
+                if isinstance(c.metrics.get(best_by_metric), (int, float))
+                and math.isfinite(c.metrics[best_by_metric])
+            ]
             if valid:
                 metadata = min(valid, key=lambda c: c.metrics[best_by_metric])
         elif checkpoint_type:
@@ -680,7 +727,7 @@ class UnifiedCheckpointManager:
                 loop = asyncio.get_running_loop()
                 progress = checkpoint_data.get('progress', {})
                 task = loop.create_task(emit_checkpoint_loaded(
-                    config=self.config.board_type if hasattr(self.config, 'board_type') else "",
+                    config=(getattr(self.config, 'board_type', None) or ""),
                     checkpoint_path=str(file_path),
                     epoch=progress.get('epoch', 0),
                     step=progress.get('global_step', 0),
@@ -689,7 +736,7 @@ class UnifiedCheckpointManager:
                 # Log errors but don't block on completion
                 task.add_done_callback(
                     lambda t: logger.debug(f"Checkpoint loaded event error: {t.exception()}")
-                    if t.exception() else None
+                    if not t.cancelled() and t.exception() else None
                 )
             except RuntimeError:
                 pass  # No running event loop - skip event emission
@@ -701,8 +748,12 @@ class UnifiedCheckpointManager:
         metric_name: str = 'loss',
         lower_is_better: bool = True
     ) -> CheckpointMetadata | None:
-        """Get the best checkpoint by a metric."""
-        valid = [c for c in self.checkpoints if metric_name in c.metrics]
+        """Get the best checkpoint by a finite metric."""
+        valid = [
+            c for c in self.checkpoints
+            if isinstance(c.metrics.get(metric_name), (int, float))
+            and math.isfinite(c.metrics[metric_name])
+        ]
         if not valid:
             return None
 
@@ -723,9 +774,14 @@ class UnifiedCheckpointManager:
 
     def get_stats(self) -> dict[str, Any]:
         """Get checkpoint manager statistics."""
+        finite_losses = [
+            c.metrics['loss'] for c in self.checkpoints
+            if isinstance(c.metrics.get('loss'), (int, float))
+            and math.isfinite(c.metrics['loss'])
+        ]
         return {
             'num_checkpoints': len(self.checkpoints),
-            'best_loss': min((c.metrics.get('loss', float('inf')) for c in self.checkpoints), default=None),
+            'best_loss': min(finite_losses, default=None),
             'adaptive_interval': self._adaptive_interval,
             'last_save_epoch': self._last_save_epoch,
             'last_save_step': self._last_save_step,
@@ -756,6 +812,9 @@ class UnifiedCheckpointManager:
         Returns:
             CheckpointMetadata if saved, None otherwise
         """
+        if not isinstance(metric_value, (int, float)) or not math.isfinite(metric_value):
+            return None
+
         # Check if this is the best
         current_best = self.get_best_checkpoint(metric_name)
 

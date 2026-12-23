@@ -46,12 +46,12 @@ function verifyHostedResult(
   if (
     winner !== savedResult.winner ||
     ('winner' in final && final.winner !== winner) ||
-    (winner === undefined && !['draw', 'abandonment', 'game_completed'].includes(result.reason))
+    (winner == null && !['draw', 'abandonment', 'game_completed'].includes(result.reason))
   ) {
     throw new HostedHistoryConflict('Saved winner disagrees with result');
   }
   const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
-  const owner = winner === undefined ? null : seats[(swapped ? 3 - winner : winner) - 1];
+  const owner = winner == null ? null : seats[(swapped ? 3 - winner : winner) - 1];
   if (game.winnerId !== undefined && game.winnerId !== owner)
     throw new HostedHistoryConflict('Saved winner disagrees with account');
   // A timeout is external to the board. Unlike a resignation it must
@@ -99,17 +99,40 @@ async function checkHostedRows(
   for (const [index, row] of rows.entries()) {
     const n = index + 1;
     const fail = () => new HostedHistoryConflict('Inconsistent hosted checkpoint at move ' + n);
-    const data = typeof row.moveData === 'string' ? JSON.parse(row.moveData) : row.moveData;
-    const position = typeof row.position === 'string' ? JSON.parse(row.position) : row.position;
+    let data: Record<string, unknown> | null;
+    let position: Record<string, unknown> | null;
+    let rowIso: string;
+    try {
+      const parsedData = typeof row.moveData === 'string' ? JSON.parse(row.moveData) : row.moveData;
+      const parsedPos = typeof row.position === 'string' ? JSON.parse(row.position) : row.position;
+      data =
+        parsedData && typeof parsedData === 'object' && !Array.isArray(parsedData)
+          ? (parsedData as Record<string, unknown>)
+          : null;
+      position =
+        parsedPos && typeof parsedPos === 'object' && !Array.isArray(parsedPos)
+          ? (parsedPos as Record<string, unknown>)
+          : null;
+      rowIso =
+        row.timestamp instanceof Date
+          ? row.timestamp.toISOString()
+          : typeof row.timestamp === 'string'
+            ? row.timestamp
+            : '';
+    } catch {
+      throw fail();
+    }
     if (
       !data ||
       data.type !== row.moveType ||
       data.moveNumber !== n ||
       row.moveNumber !== n ||
+      typeof data.player !== 'number' ||
       !Number.isInteger(data.player) ||
       data.player < 1 ||
       data.player > game.maxPlayers ||
-      data.timestamp !== row.timestamp.toISOString() ||
+      !rowIso ||
+      data.timestamp !== rowIso ||
       !isDeepStrictEqual(
         { from: data.from, to: data.to },
         { from: position?.from, to: position?.to }
@@ -123,11 +146,12 @@ async function checkHostedRows(
     }
     if (Array.isArray(mirror)) {
       // Prior releases replaced empty action IDs with the row key on reload.
-      const expected = mirror[index];
+      const expected = mirror[index] as Record<string, unknown> | undefined;
       const normalized = data.id === '' && expected?.id === row.id ? { ...data, id: row.id } : data;
       if (!isDeepStrictEqual(expected, normalized)) throw fail();
     }
-    const seat = swapped ? 3 - data.player : data.player;
+    const movePlayer = data.player as number;
+    const seat = swapped ? 3 - movePlayer : movePlayer;
     const owner = seats[seat - 1];
     if (seat > game.maxPlayers - bots) {
       if (owner) throw fail();
@@ -135,7 +159,7 @@ async function checkHostedRows(
       if (!system || row.playerId !== system) throw fail();
     } else if (!owner || owner !== row.playerId) throw fail();
     if (data.type === 'swap_sides') {
-      if (swapped || game.maxPlayers !== 2 || data.player !== 2) throw fail();
+      if (swapped || game.maxPlayers !== 2 || movePlayer !== 2) throw fail();
       swapped = true;
     }
   }

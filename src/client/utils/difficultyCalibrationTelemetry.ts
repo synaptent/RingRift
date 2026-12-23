@@ -24,7 +24,8 @@ function isTelemetryEnabled(): boolean {
   // Default to enabled; allow explicit opt-out via
   // VITE_DIFFICULTY_CALIBRATION_TELEMETRY_ENABLED=false.
   const raw = env.VITE_DIFFICULTY_CALIBRATION_TELEMETRY_ENABLED;
-  if (raw === 'false' || raw === '0') return false;
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : raw;
+  if (normalized === 'false' || normalized === '0') return false;
   return true;
 }
 
@@ -79,10 +80,20 @@ export function storeDifficultyCalibrationSession(
   gameId: string,
   session: DifficultyCalibrationSession
 ): void {
+  const trimmedGameId = typeof gameId === 'string' ? gameId.trim() : '';
+  if (!trimmedGameId) return;
+  if (
+    !session ||
+    !isCalibrationBoard(session.boardType) ||
+    !isCalibrationPlayerCount(session.numPlayers) ||
+    !isCalibrationLevel(session.difficulty)
+  ) {
+    return;
+  }
   const storage = getSessionStorage();
   if (!storage) return;
 
-  const key = `${SESSION_STORAGE_KEY_PREFIX}${gameId}`;
+  const key = `${SESSION_STORAGE_KEY_PREFIX}${trimmedGameId}`;
   try {
     storage.setItem(
       key,
@@ -105,10 +116,12 @@ export function storeDifficultyCalibrationSession(
 export function getDifficultyCalibrationSession(
   gameId: string
 ): DifficultyCalibrationSession | null {
+  const trimmedGameId = typeof gameId === 'string' ? gameId.trim() : '';
+  if (!trimmedGameId) return null;
   const storage = getSessionStorage();
   if (!storage) return null;
 
-  const key = `${SESSION_STORAGE_KEY_PREFIX}${gameId}`;
+  const key = `${SESSION_STORAGE_KEY_PREFIX}${trimmedGameId}`;
   try {
     const raw = storage.getItem(key);
     if (!raw) return null;
@@ -136,9 +149,11 @@ export function getDifficultyCalibrationSession(
  * Clear any stored calibration session metadata for the given gameId.
  */
 export function clearDifficultyCalibrationSession(gameId: string): void {
+  const trimmedGameId = typeof gameId === 'string' ? gameId.trim() : '';
+  if (!trimmedGameId) return;
   const storage = getSessionStorage();
   if (!storage) return;
-  const key = `${SESSION_STORAGE_KEY_PREFIX}${gameId}`;
+  const key = `${SESSION_STORAGE_KEY_PREFIX}${trimmedGameId}`;
   try {
     storage.removeItem(key);
   } catch {
@@ -158,7 +173,16 @@ export function clearDifficultyCalibrationSession(gameId: string): void {
 export async function sendDifficultyCalibrationEvent(
   event: DifficultyCalibrationEventPayload
 ): Promise<void> {
-  if (event.isCalibrationOptIn !== true || !isTelemetryEnabled()) return;
+  if (
+    !event ||
+    event.isCalibrationOptIn !== true ||
+    !isTelemetryEnabled() ||
+    !isCalibrationBoard(event.boardType) ||
+    !isCalibrationPlayerCount(event.numPlayers) ||
+    !isCalibrationLevel(event.difficulty)
+  ) {
+    return;
+  }
 
   try {
     // Fire-and-forget; callers do not depend on telemetry success.

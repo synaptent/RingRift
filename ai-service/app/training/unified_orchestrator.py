@@ -43,7 +43,9 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -289,6 +291,10 @@ class OrchestratorConfig:
 
     # Vector value head for multi-player
     use_vector_value_head: bool = False  # Enable for 3p/4p games
+
+    def __post_init__(self) -> None:
+        if hasattr(self.board_type, "value"):
+            self.board_type = str(self.board_type.value)
 
 
 # =============================================================================
@@ -647,10 +653,26 @@ class OnlineLearningWrapper:
         if not self._metrics_history:
             return {}
         recent = self._metrics_history[-10:]  # Last 10 updates
+        td_losses = [
+            float(m.td_loss)
+            for m in recent
+            if isinstance(m.td_loss, (int, float))
+            and not isinstance(m.td_loss, bool)
+            and math.isfinite(m.td_loss)
+        ]
+        outcome_losses = [
+            float(m.outcome_loss)
+            for m in recent
+            if isinstance(m.outcome_loss, (int, float))
+            and not isinstance(m.outcome_loss, bool)
+            and math.isfinite(m.outcome_loss)
+        ]
         return {
             "total_updates": len(self._metrics_history),
-            "avg_td_loss": sum(m.td_loss for m in recent) / len(recent),
-            "avg_outcome_loss": sum(m.outcome_loss for m in recent) / len(recent),
+            "avg_td_loss": sum(td_losses) / len(td_losses) if td_losses else 0.0,
+            "avg_outcome_loss": (
+                sum(outcome_losses) / len(outcome_losses) if outcome_losses else 0.0
+            ),
         }
 
     @property
@@ -760,7 +782,11 @@ class CheckpointWrapper:
         if hasattr(self._manager, 'should_save'):
             return self._manager.should_save(epoch=epoch, loss=loss, step=step)
         # Fallback for non-unified manager
-        return step is not None and step % self.config.checkpoint_interval == 0
+        return (
+            step is not None
+            and self.config.checkpoint_interval > 0
+            and step % self.config.checkpoint_interval == 0
+        )
 
     def save(self, model_state: dict, progress: Any, metrics: dict | None = None):
         """Save checkpoint."""
@@ -1064,11 +1090,26 @@ class UnifiedTrainingOrchestrator:
         total_elapsed = (_time.perf_counter() - total_start) * 1000
 
         # Build component status summary
+        wrapper_attr_map = {
+            "Distributed": "_distributed",
+            "HotBuffer": "_hot_buffer",
+            "QualityBridge": "_quality_bridge",
+            "Enhancements": "_enhancements",
+            "BackgroundEval": "_background_eval",
+            "Checkpoint": "_checkpoint",
+            "OnlineLearning": "_online_learning",
+        }
         active = []
         failed = []
         for name, health in component_health.items():
-            wrapper = getattr(self, f"_{name.lower()}", None)
-            if wrapper and getattr(wrapper, 'available', False):
+            attr = wrapper_attr_map.get(name, f"_{name.lower()}")
+            wrapper = getattr(self, attr, None)
+            if wrapper is not None and hasattr(wrapper, "available"):
+                if getattr(wrapper, "available", False):
+                    active.append(name)
+                elif health["status"] == "failed":
+                    failed.append(name)
+            elif health["status"] == "ok":
                 active.append(name)
             elif health["status"] == "failed":
                 failed.append(name)
@@ -1123,14 +1164,20 @@ class UnifiedTrainingOrchestrator:
             return
 
         checkpoint = self._checkpoint.load_latest()
-        if checkpoint is not None:
+        if isinstance(checkpoint, dict):
             get_torch()
-            self._model.load_state_dict(checkpoint.get("model_state_dict", {}))
-            if self._optimizer and "optimizer_state_dict" in checkpoint:
+            state_dict = checkpoint.get("model_state_dict") or checkpoint.get("state_dict")
+            if not isinstance(state_dict, dict) or not state_dict:
+                raise ValueError(
+                    "Checkpoint has no model weights (model_state_dict/state_dict); refusing to resume"
+                )
+            self._model.load_state_dict(state_dict)
+            if self._optimizer and isinstance(checkpoint.get("optimizer_state_dict"), dict):
                 self._optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-            progress = checkpoint.get("progress", {})
-            self._step = progress.get("global_step", 0)
-            self._epoch = progress.get("epoch", 0)
+            raw_progress = checkpoint.get("progress")
+            progress = raw_progress if isinstance(raw_progress, dict) else {}
+            self._step = progress.get("global_step", checkpoint.get("step", 0))
+            self._epoch = progress.get("epoch", checkpoint.get("epoch", 0))
             logger.info(f"[Orchestrator] Resumed from step {self._step}, epoch {self._epoch}")
 
     def _auto_tune_batch_size(self, _torch_module) -> None:
@@ -1148,17 +1195,23 @@ class UnifiedTrainingOrchestrator:
 
             # Determine feature shape based on board type
             # Board sizes are bounding boxes: hex8=9 (radius 4), hexagonal=25 (radius 12)
+            board_key = (
+                self.config.board_type.value
+                if hasattr(self.config.board_type, "value")
+                else str(self.config.board_type)
+            )
             board_size_map = {
                 "square8": 8,
                 "square19": 19,
                 "hex8": 9,  # Hex8 bounding box = 2*radius + 1 = 9 for radius=4
                 "hexagonal": 25,
             }
-            board_size = board_size_map.get(self.config.board_type, 8)
+            board_size = board_size_map.get(board_key, 8)
             history_length = 3  # Default history length
+            base_channels = 16 if board_key in ("hex8", "hexagonal") else 14
 
-            # Feature channels: 14 base * (history_length + 1) frames (current + history)
-            feature_shape = (14 * (history_length + 1), board_size, board_size)
+            # Feature channels: base_channels * (history_length + 1) frames (current + history)
+            feature_shape = (base_channels * (history_length + 1), board_size, board_size)
             globals_shape = (20,)  # 20 global features
             policy_size = board_size * board_size * 15  # Approximate policy size
 
@@ -1206,35 +1259,58 @@ class UnifiedTrainingOrchestrator:
             pass
 
         # Apply data augmentation
+        effective_batch = batch
         if self._enhancements.available and self.config.enable_augmentation:
             features = batch[0]
             if len(batch) > 2:
                 # Sparse policy format
-                policy_indices = batch[1] if isinstance(batch[1], list) else [batch[1]]
-                policy_values = batch[2] if isinstance(batch[2], list) else [batch[2]]
-                features, policy_indices, policy_values = self._enhancements.augment_batch(
+                orig_idx_is_list = isinstance(batch[1], list)
+                orig_val_is_list = isinstance(batch[2], list)
+                policy_indices = batch[1] if orig_idx_is_list else [batch[1]]
+                policy_values = batch[2] if orig_val_is_list else [batch[2]]
+                aug_features, aug_indices, aug_values = self._enhancements.augment_batch(
                     features, policy_indices, policy_values
                 )
+                unwrapped_idx = (
+                    aug_indices
+                    if orig_idx_is_list or not (isinstance(aug_indices, list) and len(aug_indices) == 1)
+                    else aug_indices[0]
+                )
+                unwrapped_val = (
+                    aug_values
+                    if orig_val_is_list or not (isinstance(aug_values, list) and len(aug_values) == 1)
+                    else aug_values[0]
+                )
+                effective_batch = (aug_features, unwrapped_idx, unwrapped_val, *batch[3:])
 
         # Forward pass
         self._model.train()
 
         if self._distributed.available:
-            loss = self._distributed.train_step(batch, self._loss_fn)
+            loss = self._distributed.train_step(effective_batch, self._loss_fn)
             metrics = {"loss": loss}
         else:
             # Standard training step
-            inputs = batch[0]
-            if torch.cuda.is_available():
+            inputs = effective_batch[0]
+            first_param = next(self._model.parameters(), None)
+            model_device = getattr(first_param, "device", None)
+            if isinstance(model_device, torch.device):
+                if hasattr(inputs, "to"):
+                    inputs = inputs.to(model_device)
+            elif torch.cuda.is_available() and hasattr(inputs, "cuda"):
                 inputs = inputs.cuda()
 
             self._optimizer.zero_grad()
             outputs = self._model(inputs)
 
             if self._loss_fn is not None:
-                targets = batch[1] if len(batch) > 1 else None
-                if targets is not None and torch.cuda.is_available():
-                    targets = targets.cuda()
+                targets = effective_batch[1] if len(effective_batch) > 1 else None
+                if targets is not None:
+                    if isinstance(model_device, torch.device):
+                        if hasattr(targets, "to"):
+                            targets = targets.to(model_device)
+                    elif torch.cuda.is_available() and hasattr(targets, "cuda"):
+                        targets = targets.cuda()
                 loss = self._loss_fn(outputs, targets)
             else:
                 loss = outputs if isinstance(outputs, torch.Tensor) else outputs[0]
@@ -1261,7 +1337,11 @@ class UnifiedTrainingOrchestrator:
             )
 
         # Publish step completed event (every N steps to avoid event flood)
-        if _HAS_TRAINING_EVENTS and self._step % self.config.log_interval == 0:
+        if (
+            _HAS_TRAINING_EVENTS
+            and self.config.log_interval > 0
+            and self._step % self.config.log_interval == 0
+        ):
             try:
                 publish_step_completed_sync(
                     config_key=config_key,
@@ -1272,26 +1352,46 @@ class UnifiedTrainingOrchestrator:
                 logger.debug(f"[Orchestrator] Event publish failed: {e}")
 
         # Periodic checkpointing
-        if self._step % self.config.checkpoint_interval == 0:
+        if (
+            self.config.checkpoint_interval > 0
+            and self._step % self.config.checkpoint_interval == 0
+        ):
             self._save_checkpoint(metrics)
 
         # Log progress
-        if self.config.verbose and self._step % self.config.log_interval == 0:
+        if (
+            self.config.verbose
+            and self.config.log_interval > 0
+            and self._step % self.config.log_interval == 0
+        ):
             self._log_progress(metrics)
 
-        # Track loss history for training quality feedback
+        # Track loss history for training quality feedback (finite values only)
         if "loss" in metrics:
-            self._loss_history.append(metrics["loss"])
-            if len(self._loss_history) > self._loss_history_maxlen:
-                self._loss_history.pop(0)
+            loss_val = metrics["loss"]
+            if (
+                isinstance(loss_val, (int, float))
+                and not isinstance(loss_val, bool)
+                and math.isfinite(loss_val)
+            ):
+                self._loss_history.append(float(loss_val))
+                if len(self._loss_history) > self._loss_history_maxlen:
+                    self._loss_history.pop(0)
         if "val_loss" in metrics:
-            self._val_loss_history.append(metrics["val_loss"])
-            if len(self._val_loss_history) > self._loss_history_maxlen:
-                self._val_loss_history.pop(0)
+            val_loss = metrics["val_loss"]
+            if (
+                isinstance(val_loss, (int, float))
+                and not isinstance(val_loss, bool)
+                and math.isfinite(val_loss)
+            ):
+                self._val_loss_history.append(float(val_loss))
+                if len(self._val_loss_history) > self._loss_history_maxlen:
+                    self._val_loss_history.pop(0)
 
         # Improvement optimizer feedback (periodic to avoid overhead)
         if (
             self._improvement_optimizer is not None
+            and self.config.improvement_feedback_interval > 0
             and self._step % self.config.improvement_feedback_interval == 0
         ):
             self._emit_improvement_feedback(metrics)
@@ -1618,21 +1718,31 @@ class UnifiedTrainingOrchestrator:
 
     def cleanup(self):
         """Cleanup all resources."""
-        self.stop_background_services()
-        self._distributed.cleanup()
+        try:
+            self.stop_background_services()
+        except (AttributeError, RuntimeError, OSError, ValueError, TypeError) as e:
+            logger.debug(f"[Orchestrator] stop_background_services failed during cleanup: {e}")
 
-        # Unsubscribe curriculum watchers
-        if self._elo_watcher is not None:
-            try:
-                self._elo_watcher.unsubscribe()
-            except (AttributeError, RuntimeError, OSError):
-                pass
-        if self._plateau_watcher is not None:
-            try:
-                self._plateau_watcher.unsubscribe()
-            except (AttributeError, RuntimeError, OSError):
-                pass
+        try:
+            self._distributed.cleanup()
+        except (AttributeError, RuntimeError, OSError, ValueError, TypeError) as e:
+            logger.debug(f"[Orchestrator] distributed cleanup failed: {e}")
 
+        # Unsubscribe all event watchers / handlers
+        for attr in (
+            "_elo_watcher",
+            "_plateau_watcher",
+            "_tournament_watcher",
+            "_rollback_handler",
+        ):
+            watcher = getattr(self, attr, None)
+            if watcher is not None:
+                if hasattr(watcher, "unsubscribe"):
+                    with contextlib.suppress(AttributeError, RuntimeError, OSError):
+                        watcher.unsubscribe()
+                setattr(self, attr, None)
+
+        self._initialized = False
         logger.info("[Orchestrator] Cleanup complete")
 
     @property
@@ -1683,12 +1793,19 @@ class UnifiedTrainingOrchestrator:
             "train_val_gap": 0.0,
         }
 
-        # Need at least 10 samples for meaningful analysis
-        if len(self._loss_history) < 10:
+        # Need at least 10 finite samples for meaningful analysis
+        finite_losses = [
+            float(v)
+            for v in self._loss_history
+            if isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+        ]
+        if len(finite_losses) < 10:
             return result
 
-        # Get recent loss values
-        recent = self._loss_history[-20:]  # Last 20 steps
+        # Get recent finite loss values
+        recent = finite_losses[-20:]  # Last 20 steps
         result["last_loss"] = recent[-1]
 
         # Detect plateau: loss not decreasing significantly
@@ -1702,8 +1819,15 @@ class UnifiedTrainingOrchestrator:
         result["loss_trend"] = -improvement  # Negative = improving
 
         # Detect overfitting: train loss decreasing but val loss increasing
-        if len(self._val_loss_history) >= 10:
-            val_recent = self._val_loss_history[-20:]
+        finite_val_losses = [
+            float(v)
+            for v in self._val_loss_history
+            if isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(v)
+        ]
+        if len(finite_val_losses) >= 10:
+            val_recent = finite_val_losses[-20:]
             val_first_half = sum(val_recent[:len(val_recent)//2]) / max(1, len(val_recent)//2)
             val_second_half = sum(val_recent[len(val_recent)//2:]) / max(1, len(val_recent) - len(val_recent)//2)
             val_improvement = (val_first_half - val_second_half) / max(val_first_half, 1e-6)
@@ -2037,7 +2161,9 @@ class UnifiedTrainingOrchestrator:
                 return {
                     "success": True,
                     "teachers_used": stats.get("available_teachers", 0),
-                    "epochs_trained": stats.get("interval_epochs", 0),
+                    "epochs_trained": stats.get(
+                        "epochs_trained", stats.get("distillation_epochs", 1)
+                    ),
                 }
             else:
                 return {

@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 import torch
@@ -72,6 +73,23 @@ class MultiTaskConfig:
     # Learning settings
     task_weighting: str = "fixed"  # "fixed", "uncertainty", "gradnorm"
     uncertainty_temp: float = 1.0
+
+    def __post_init__(self) -> None:
+        valid_strategies = {"fixed", "uncertainty", "gradnorm"}
+        if self.task_weighting not in valid_strategies:
+            raise ValueError(
+                f"task_weighting must be one of {sorted(valid_strategies)}, "
+                f"got {self.task_weighting!r}"
+            )
+        if (
+            isinstance(self.uncertainty_temp, bool)
+            or not isinstance(self.uncertainty_temp, (int, float))
+            or not math.isfinite(self.uncertainty_temp)
+            or self.uncertainty_temp <= 0.0
+        ):
+            raise ValueError(
+                f"uncertainty_temp must be finite and > 0, got {self.uncertainty_temp!r}"
+            )
 
 
 class OutcomePredictionHead(nn.Module):
@@ -150,6 +168,13 @@ class StateReconstructionHead(nn.Module):
         hidden_dim: int = 512,
     ):
         super().__init__()
+        if not state_shape or any(
+            isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
+            for dim in state_shape
+        ):
+            raise ValueError(
+                f"state_shape must be a non-empty tuple of positive ints, got {state_shape!r}"
+            )
         self.state_shape = state_shape
         output_size = 1
         for dim in state_shape:
@@ -270,11 +295,28 @@ class GradNormWeighter(nn.Module):
             initial_weights: Initial task weights (default: equal weights)
         """
         super().__init__()
+        if isinstance(num_tasks, bool) or not isinstance(num_tasks, int) or num_tasks <= 0:
+            raise ValueError(f"num_tasks must be a positive int, got {num_tasks!r}")
         self.num_tasks = num_tasks
         self.alpha = alpha
 
         # Learnable task weights (stored as log for positivity)
         if initial_weights is not None:
+            if len(initial_weights) != num_tasks:
+                raise ValueError(
+                    f"initial_weights length ({len(initial_weights)}) must match "
+                    f"num_tasks ({num_tasks})"
+                )
+            for w in initial_weights:
+                if (
+                    isinstance(w, bool)
+                    or not isinstance(w, (int, float))
+                    or not math.isfinite(w)
+                    or w <= 0.0
+                ):
+                    raise ValueError(
+                        f"initial_weights entries must be finite and > 0, got {initial_weights!r}"
+                    )
             init_log_weights = torch.log(torch.tensor(initial_weights, dtype=torch.float32))
         else:
             init_log_weights = torch.zeros(num_tasks)
@@ -288,8 +330,7 @@ class GradNormWeighter(nn.Module):
     @property
     def weights(self) -> torch.Tensor:
         """Get current task weights (normalized to sum to num_tasks)."""
-        raw_weights = torch.exp(self.log_weights)
-        return raw_weights / raw_weights.sum() * self.num_tasks
+        return F.softmax(self.log_weights, dim=0) * self.num_tasks
 
     def initialize_losses(self, losses: torch.Tensor):
         """Record initial losses for training rate computation."""
@@ -323,6 +364,11 @@ class GradNormWeighter(nn.Module):
         Returns:
             GradNorm loss to minimize for weight optimization
         """
+        if len(task_losses) != self.num_tasks:
+            raise ValueError(
+                f"task_losses length ({len(task_losses)}) must match "
+                f"num_tasks ({self.num_tasks})"
+            )
         losses = torch.stack(task_losses)
 
         # Initialize on first call
@@ -335,10 +381,8 @@ class GradNormWeighter(nn.Module):
         # Compute gradient norms for each weighted task loss
         grad_norms = []
         for _i, wl in enumerate(weighted_losses):
-            if shared_params.grad is not None:
-                shared_params.grad.zero_()
-
-            # Compute gradient of weighted loss w.r.t. shared params
+            # Compute gradient of weighted loss w.r.t. shared params without
+            # mutating shared_params.grad (autograd.grad does not touch .grad).
             grad = torch.autograd.grad(
                 wl, shared_params,
                 retain_graph=True,
@@ -355,7 +399,7 @@ class GradNormWeighter(nn.Module):
 
         # Target gradient norm based on relative training rates
         mean_grad_norm = grad_norms.mean().detach()
-        inverse_train_rate = self.compute_loss_ratios(losses)
+        inverse_train_rate = torch.clamp(self.compute_loss_ratios(losses), min=0.0)
         target_grad_norms = mean_grad_norm * (inverse_train_rate ** self.alpha)
 
         # GradNorm loss: minimize difference between actual and target grad norms
@@ -504,9 +548,15 @@ class MultiTaskLoss(nn.Module):
 
         elif self.config.task_weighting == "uncertainty" and log_vars is not None:
             # Uncertainty weighting: learn precision for each task
+            if log_vars.numel() < len(task_losses):
+                raise ValueError(
+                    f"log_vars length ({log_vars.numel()}) must be >= number of "
+                    f"active tasks ({len(task_losses)})"
+                )
             for i, (loss, _name) in enumerate(zip(task_losses, task_names, strict=False)):
-                precision = torch.exp(-log_vars[i])
-                weighted_loss = precision * loss + log_vars[i]
+                log_var = torch.clamp(log_vars[i], min=-20.0, max=20.0)
+                precision = torch.exp(-log_var)
+                weighted_loss = precision * loss + log_var
                 total_loss = total_loss + weighted_loss
 
         else:
@@ -566,10 +616,18 @@ def create_auxiliary_targets(
 
     # Outcome target from value (convert to class index)
     if 'values' in batch:
+        if isinstance(num_classes, bool) or not isinstance(num_classes, int) or num_classes < 2:
+            raise ValueError(f"num_classes must be an int >= 2, got {num_classes!r}")
         values = batch['values']
-        # Map [-1, 1] to [0, 1, 2] (loss, draw, win)
+        if values.ndim == 2 and values.shape[1] == 1:
+            values = values.squeeze(1)
+        clean_values = torch.nan_to_num(
+            values.float(), nan=0.0, posinf=1.0, neginf=-1.0
+        ).clamp(-1.0, 1.0)
+        # Symmetrically map [-1, 1] to [0, ..., num_classes - 1] via rounding
+        scaled = (clean_values + 1.0) * 0.5 * (num_classes - 1)
         outcome_classes = torch.clamp(
-            (values + 1).long(),
+            torch.round(scaled).long(),
             min=0,
             max=num_classes - 1,
         )
@@ -704,12 +762,19 @@ def integrate_multi_task_loss(
     }
 
     if config.task_weighting == "uncertainty" and log_vars is not None:
-        # Uncertainty weighting for main tasks
-        policy_precision = torch.exp(-log_vars[-2])
-        value_precision = torch.exp(-log_vars[-1])
+        if log_vars.numel() < 2:
+            raise ValueError(
+                f"log_vars must contain at least 2 entries for policy and value, "
+                f"got {log_vars.numel()}"
+            )
+        # Uncertainty weighting for main tasks (clamped to prevent exp overflow)
+        policy_log_var = torch.clamp(log_vars[-2], min=-20.0, max=20.0)
+        value_log_var = torch.clamp(log_vars[-1], min=-20.0, max=20.0)
+        policy_precision = torch.exp(-policy_log_var)
+        value_precision = torch.exp(-value_log_var)
 
-        weighted_policy = policy_precision * policy_loss + log_vars[-2]
-        weighted_value = value_precision * value_loss + log_vars[-1]
+        weighted_policy = policy_precision * policy_loss + policy_log_var
+        weighted_value = value_precision * value_loss + value_log_var
 
         total_loss = weighted_policy + weighted_value + auxiliary_loss
     else:

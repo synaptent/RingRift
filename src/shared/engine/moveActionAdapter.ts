@@ -1,5 +1,5 @@
 import { Move, positionToString } from '../types/game';
-import type { Position, Territory, LineInfo } from '../types/game';
+import type { BoardType, Position, Territory, LineInfo } from '../types/game';
 import { flagEnabled, debugLog } from '../utils/envFlags';
 import { getRingsToEliminate, type EliminationContext } from './aggregates/EliminationAggregate';
 import { isLegacyMoveType } from './legacy/legacyMoveTypes';
@@ -116,6 +116,9 @@ export function gameActionToMove(action: GameAction, before: EngineGameState): B
 }
 
 function mapPlaceRingMove(move: Move): PlaceRingAction {
+  if (!move.to) {
+    throw new MoveMappingError('place_ring Move is missing to position', move);
+  }
   return {
     type: 'PLACE_RING',
     playerId: move.player,
@@ -135,6 +138,9 @@ function mapMoveStackMove(move: Move): MoveStackAction {
   if (!move.from) {
     throw new MoveMappingError('move_stack Move is missing from position', move);
   }
+  if (!move.to) {
+    throw new MoveMappingError('move_stack Move is missing to position', move);
+  }
   return {
     type: 'MOVE_STACK',
     playerId: move.player,
@@ -146,6 +152,9 @@ function mapMoveStackMove(move: Move): MoveStackAction {
 function mapOvertakingCaptureMove(move: Move): OvertakingCaptureAction {
   if (!move.from || !move.captureTarget) {
     throw new MoveMappingError('overtaking_capture Move is missing from or captureTarget', move);
+  }
+  if (!move.to) {
+    throw new MoveMappingError('overtaking_capture Move is missing to position', move);
   }
   return {
     type: 'OVERTAKING_CAPTURE',
@@ -162,6 +171,9 @@ function mapContinueCaptureMove(move: Move): ContinueChainAction {
       'continue_capture_segment Move is missing from or captureTarget',
       move
     );
+  }
+  if (!move.to) {
+    throw new MoveMappingError('continue_capture_segment Move is missing to position', move);
   }
   return {
     type: 'CONTINUE_CHAIN',
@@ -195,9 +207,14 @@ function mapChooseLineRewardMove(move: Move, state: EngineGameState): ChooseLine
   let selection: ChooseLineRewardAction['selection'] = 'COLLAPSE_ALL';
 
   if (collapsedPositions) {
-    // If collapsed positions match the full line length, it's COLLAPSE_ALL (explicitly provided).
+    // If collapsed positions cover every unique position of the full line, it's COLLAPSE_ALL.
     // Otherwise, it's MINIMUM_COLLAPSE.
-    if (line && collapsedPositions.length === line.positions.length) {
+    const boardType = state.board.type;
+    const isFullLineCollapse =
+      !!line &&
+      canonicalPositionsKey(collapsedPositions, boardType) ===
+        canonicalPositionsKey(line.positions, boardType);
+    if (isFullLineCollapse) {
       selection = 'COLLAPSE_ALL';
     } else {
       debugLog(
@@ -253,12 +270,13 @@ function resolveLineIndexFromMove(move: Move, state: EngineGameState): number {
     throw new MoveMappingError('No formedLines available on state for line-processing Move', move);
   }
 
+  const boardType = state.board.type;
   const candidate = move.formedLines && move.formedLines[0];
   if (candidate) {
-    const targetKey = canonicalPositionsKey(candidate.positions);
+    const targetKey = canonicalPositionsKey(candidate.positions, boardType);
     const index = lines.findIndex((line) => {
       if (line.player !== candidate.player) return false;
-      return canonicalPositionsKey(line.positions) === targetKey;
+      return canonicalPositionsKey(line.positions, boardType) === targetKey;
     });
     if (index >= 0) {
       return index;
@@ -287,13 +305,14 @@ function resolveRegionIdFromMove(move: Move, state: EngineGameState): string {
     );
   }
 
+  const boardType = state.board.type;
   const candidate = move.disconnectedRegions && move.disconnectedRegions[0];
   if (candidate) {
-    const targetKeys = new Set(candidate.spaces.map((p) => positionToString(p)));
+    const targetKeys = new Set(candidate.spaces.map((p) => normalizeBoardPosKey(p, boardType)));
     for (const [id, region] of territories.entries()) {
       if (!region.isDisconnected) continue;
       if (region.controllingPlayer !== candidate.controllingPlayer) continue;
-      const regionKeys = new Set(region.spaces.map((p) => positionToString(p)));
+      const regionKeys = new Set(region.spaces.map((p) => normalizeBoardPosKey(p, boardType)));
       if (regionKeys.size !== targetKeys.size) continue;
       let mismatch = false;
       for (const key of targetKeys) {
@@ -330,13 +349,28 @@ function resolveRegionIdFromMove(move: Move, state: EngineGameState): string {
   throw new MoveMappingError('No disconnected territory region found for moving player', move);
 }
 
-function canonicalPositionsKey(positions: Position[]): string {
-  return positions.map((p) => positionToString(p)).join('|');
+function normalizeBoardPosKey(pos: Position, boardType?: BoardType): string {
+  if ((boardType === 'hex8' || boardType === 'hexagonal') && pos.z === undefined) {
+    return `${pos.x},${pos.y},${-pos.x - pos.y}`;
+  }
+  return positionToString(pos);
+}
+
+function getStackAtPosition(before: EngineGameState, pos: Position) {
+  const rawKey = positionToString(pos);
+  const direct = before.board.stacks.get(rawKey);
+  if (direct) return direct;
+  const normKey = normalizeBoardPosKey(pos, before.board.type);
+  return normKey !== rawKey ? before.board.stacks.get(normKey) : undefined;
+}
+
+function canonicalPositionsKey(positions: Position[], boardType?: BoardType): string {
+  const uniqueKeys = new Set(positions.map((p) => normalizeBoardPosKey(p, boardType)));
+  return Array.from(uniqueKeys).sort().join('|');
 }
 
 function actionToPlaceRingMove(action: PlaceRingAction, before: EngineGameState): BareMove {
-  const key = positionToString(action.position);
-  const existingStack = before.board.stacks.get(key);
+  const existingStack = getStackAtPosition(before, action.position);
   const placedOnStack = !!(existingStack && existingStack.rings.length > 0);
   return {
     type: 'place_ring',
@@ -475,8 +509,7 @@ function actionToEliminateStackMove(
   action: EliminateStackAction,
   before: EngineGameState
 ): BareMove {
-  const key = positionToString(action.stackPosition);
-  const stack = before.board.stacks.get(key);
+  const stack = getStackAtPosition(before, action.stackPosition);
   const capHeight = stack ? stack.capHeight : 0;
   const totalHeight = stack ? (stack.stackHeight ?? capHeight) : capHeight;
   const eliminationContext: EliminationContext = (action.eliminationContext ??

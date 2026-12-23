@@ -251,9 +251,12 @@ export function buildGameEndExplanation(source: GameEndExplanationSource): GameE
     ...(source.telemetryTags ?? []),
   ]);
 
-  const weirdStateReasonCodes = uniq<GameEndRulesWeirdStateReasonCode>(
-    source.weirdStateContext?.reasonCodes
-  );
+  const weirdStateReasonCodes = uniq<GameEndRulesWeirdStateReasonCode>([
+    ...(source.weirdStateContext?.reasonCodes ?? []),
+    ...(source.weirdStateContext?.primaryReasonCode
+      ? [source.weirdStateContext.primaryReasonCode]
+      : []),
+  ]);
 
   const telemetry: GameEndExplanation['telemetry'] =
     combinedRulesContextTags || weirdStateReasonCodes

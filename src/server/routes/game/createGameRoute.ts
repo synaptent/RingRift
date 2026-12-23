@@ -105,6 +105,30 @@ import type { GameRouteContext } from './routeContext';
  *       503:
  *         $ref: '#/components/responses/ServiceUnavailable'
  */
+function isInviteCodeUniqueCollision(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  if (code !== 'P2002') {
+    return false;
+  }
+  const target = (error as { meta?: { target?: unknown } }).meta?.target;
+  if (Array.isArray(target)) {
+    return target.some((entry) => String(entry).includes('inviteCode'));
+  }
+  if (typeof target === 'string') {
+    return target.includes('inviteCode');
+  }
+  return false;
+}
+
+function setRetryAfterHeader(res: Response, retryAfter: unknown): void {
+  if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfter))));
+  }
+}
+
 export function registerCreateGameRoute(router: Router, context: GameRouteContext): void {
   router.post(
     '/',
@@ -123,6 +147,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
           limiter: 'gameCreateUser',
           retryAfter: userQuota.retryAfter,
         });
+        setRetryAfterHeader(res, userQuota.retryAfter);
 
         throw createError(
           'Too many games created in a short period. Please try again later.',
@@ -139,6 +164,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
           limiter: 'gameCreateIp',
           retryAfter: ipQuota.retryAfter,
         });
+        setRetryAfterHeader(res, ipQuota.retryAfter);
 
         throw createError(
           'Too many games created from this IP address. Please try again later.',
@@ -169,7 +195,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         }
 
         for (const diff of gameData.aiOpponents.difficulty) {
-          if (diff < 1 || diff > 10) {
+          if (!Number.isInteger(diff) || diff < 1 || diff > 10) {
             throw createError('AI difficulty must be between 1 and 10', 400, 'INVALID_DIFFICULTY');
           }
         }
@@ -249,43 +275,66 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
 
       const rngSeed = typeof gameData.seed === 'number' ? gameData.seed : generateGameSeed();
 
-      let inviteCode: string;
-      for (let attempt = 0; ; attempt++) {
-        inviteCode = crypto.randomBytes(6).toString('base64url').slice(0, 8);
+      let game: Awaited<ReturnType<typeof prisma.game.create>> | undefined;
+      for (let attempt = 0; attempt <= 5; attempt++) {
+        const inviteCode = crypto.randomBytes(6).toString('base64url').slice(0, 8);
         const existing = await prisma.game.findUnique({
           where: { inviteCode },
           select: { id: true },
         });
-        if (!existing) break;
-        if (attempt >= 5) {
-          throw createError(
-            'Failed to generate unique invite code',
-            500,
-            'INVITE_CODE_GENERATION_FAILED'
-          );
+        if (existing) {
+          if (attempt >= 5) {
+            throw createError(
+              'Failed to generate unique invite code',
+              500,
+              'INVITE_CODE_GENERATION_FAILED'
+            );
+          }
+          continue;
+        }
+        try {
+          game = await prisma.game.create({
+            data: {
+              boardType: gameData.boardType as PrismaBoardType,
+              maxPlayers: gameData.maxPlayers,
+              timeControl: gameData.timeControl,
+              isRated: gameData.isRated,
+              allowSpectators: !gameData.isPrivate,
+              player1Id: userId,
+              status: initialStatus,
+              gameState: initialGameState as Prisma.InputJsonValue,
+              inviteCode,
+              rngSeed,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              ...(startedAt && { startedAt }),
+            },
+            include: {
+              player1: { select: { id: true, username: true, rating: true } },
+            },
+          });
+          break;
+        } catch (error: unknown) {
+          if (isInviteCodeUniqueCollision(error)) {
+            if (attempt >= 5) {
+              throw createError(
+                'Failed to generate unique invite code',
+                500,
+                'INVITE_CODE_GENERATION_FAILED'
+              );
+            }
+            continue;
+          }
+          throw error;
         }
       }
-
-      const game = await prisma.game.create({
-        data: {
-          boardType: gameData.boardType as PrismaBoardType,
-          maxPlayers: gameData.maxPlayers,
-          timeControl: gameData.timeControl,
-          isRated: gameData.isRated,
-          allowSpectators: !gameData.isPrivate,
-          player1Id: userId,
-          status: initialStatus,
-          gameState: initialGameState as Prisma.InputJsonValue,
-          inviteCode,
-          rngSeed,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          ...(startedAt && { startedAt }),
-        },
-        include: {
-          player1: { select: { id: true, username: true, rating: true } },
-        },
-      });
+      if (!game) {
+        throw createError(
+          'Failed to generate unique invite code',
+          500,
+          'INVITE_CODE_GENERATION_FAILED'
+        );
+      }
 
       httpLogger.info(req, 'Game created', {
         gameId: game.id,
@@ -296,15 +345,26 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       });
 
       const wsServer = context.getWebSocketServer();
-      if (wsServer && (!game.allowSpectators || initialStatus === 'active'))
-        wsServer.notifyLobbyPlayers([userId]);
-      if (initialStatus === 'waiting' && game.allowSpectators && wsServer) {
-        wsServer.broadcastLobbyEvent(
-          'lobby:game_created',
-          game as unknown as Parameters<
-            typeof wsServer.broadcastLobbyEvent<'lobby:game_created'>
-          >[1]
-        );
+      if (wsServer) {
+        try {
+          if (!game.allowSpectators || initialStatus === 'active') {
+            wsServer.notifyLobbyPlayers([userId]);
+          }
+          if (initialStatus === 'waiting' && game.allowSpectators) {
+            wsServer.broadcastLobbyEvent(
+              'lobby:game_created',
+              game as unknown as Parameters<
+                typeof wsServer.broadcastLobbyEvent<'lobby:game_created'>
+              >[1]
+            );
+          }
+        } catch (wsError: unknown) {
+          logger.warn('Failed to publish lobby notification after game creation', {
+            gameId: game.id,
+            creatorId: userId,
+            error: wsError instanceof Error ? wsError.message : String(wsError),
+          });
+        }
       }
 
       res.status(201).json({

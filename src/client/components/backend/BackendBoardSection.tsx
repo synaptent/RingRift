@@ -150,6 +150,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
               </span>
               <button
                 type="button"
+                aria-label="Show board controls"
                 onClick={onShowBoardControls}
                 className="h-8 w-8 rounded-full border border-slate-600 text-[11px] leading-none text-slate-200 hover:bg-slate-800/80 transition"
                 title="Keyboard shortcuts"
@@ -172,7 +173,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
             board={board}
             viewModel={viewModel}
             selectedPosition={selectedPosition}
-            validTargets={validTargets}
+            validTargets={Array.isArray(validTargets) ? validTargets : []}
             onCellClick={onCellClick}
             onCellDoubleClick={onCellDoubleClick}
             onCellContextMenu={onCellContextMenu}
@@ -195,7 +196,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
           />
         </div>
 
-        {pendingRingPlacement && (
+        {!isSpectator && pendingRingPlacement && (
           <div
             className="space-y-2 rounded-xl border border-emerald-700 bg-slate-900 p-3 text-sm text-slate-100"
             data-testid="placement-preview"
@@ -234,16 +235,16 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
               let primarySubtitleClass =
                 'px-2 py-1 rounded-full bg-slate-800/80 border border-slate-600';
 
-              if (isRingEliminationChoice) {
+              if (!isSpectator && isRingEliminationChoice) {
                 primarySubtitleText =
                   '⚠️ SELF-ELIMINATION REQUIRED – Select stack cap to eliminate';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
-              } else if (isRegionOrderChoice) {
+              } else if (!isSpectator && isRegionOrderChoice) {
                 primarySubtitleText = 'Territory claimed – choose region to process';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
-              } else if (isChainCaptureContinuationStep) {
+              } else if (!isSpectator && isChainCaptureContinuationStep) {
                 primarySubtitleText = 'Continue Chain Capture';
                 primarySubtitleClass =
                   'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
@@ -268,8 +269,11 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
           <div className="flex flex-wrap gap-2">
             {players.map((player) => {
               const isCurrent = player.playerNumber === currentPlayerNumber;
-              const typeStyle = PLAYER_TYPE_STYLES[player.type];
-              const nameLabel = player.username || `Player ${player.playerNumber}`;
+              const typeStyle =
+                player.type === 'ai' ? PLAYER_TYPE_STYLES.ai : PLAYER_TYPE_STYLES.human;
+              const trimmedUsername =
+                typeof player.username === 'string' ? player.username.trim() : '';
+              const nameLabel = trimmedUsername || `Player ${player.playerNumber}`;
               const typeLabel = player.type === 'ai' ? 'AI' : 'Human';
 
               return (

@@ -36,10 +36,24 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import threading
+from typing import Any
 
 from prometheus_client import Counter, Gauge, Histogram
 
 logger = logging.getLogger(__name__)
+
+
+def _validated_finite_float(value: Any) -> float | None:
+    """Return finite float or None for bool/None/non-numeric/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
 
 # Parity mismatch counter - tracks mismatches by type and suite
 PARITY_MISMATCHES_TOTAL = Counter(
@@ -97,14 +111,20 @@ def update_parity_pass_rate(suite: str, pass_rate: float) -> None:
         suite: Suite name (contract_vectors, plateau_snapshots)
         pass_rate: Pass rate between 0 and 1
     """
+    numeric = _validated_finite_float(pass_rate)
+    if numeric is None:
+        logger.warning(f"Ignoring non-finite parity pass rate for suite={suite}: {pass_rate}")
+        return
+    clamped = max(0.0, min(1.0, numeric))
     try:
-        PARITY_HEALTHCHECK_PASS_RATE.labels(suite=suite).set(pass_rate)
+        PARITY_HEALTHCHECK_PASS_RATE.labels(suite=suite).set(clamped)
     except (ValueError, TypeError, KeyError) as e:
         logger.warning(f"Failed to update parity pass rate metric: {e}")
 
 
 # Track previous rates for change detection (December 29, 2025)
 _previous_rates: dict[str, float] = {}
+_previous_rates_lock = threading.Lock()
 _SIGNIFICANT_RATE_CHANGE = 0.05  # 5% change triggers event
 
 
@@ -128,20 +148,30 @@ def update_parity_pass_rate_with_event(
         num_players: Number of players (optional)
         total_checked: Total games checked in this batch (optional)
     """
+    numeric = _validated_finite_float(pass_rate)
+    if numeric is None:
+        logger.warning(f"Ignoring non-finite parity pass rate for suite={suite}: {pass_rate}")
+        return
+    clamped_rate = max(0.0, min(1.0, numeric))
+
     # Update the gauge
-    update_parity_pass_rate(suite, pass_rate)
+    update_parity_pass_rate(suite, clamped_rate)
 
     # Check for significant rate change and emit event
     key = f"{suite}:{board_type}:{num_players}"
-    old_rate = _previous_rates.get(key, pass_rate)
-    failure_rate = 1.0 - pass_rate
+    with _previous_rates_lock:
+        old_rate = _previous_rates.get(key, clamped_rate)
+        _previous_rates[key] = clamped_rate
+
+    failure_rate = 1.0 - clamped_rate
     old_failure_rate = 1.0 - old_rate
 
     if abs(failure_rate - old_failure_rate) >= _SIGNIFICANT_RATE_CHANGE:
         try:
             import asyncio
-            from app.distributed.data_events import emit_parity_failure_rate_changed
+
             from app.core.async_context import fire_and_forget
+            from app.distributed.data_events import emit_parity_failure_rate_changed
 
             try:
                 asyncio.get_running_loop()
@@ -166,8 +196,6 @@ def update_parity_pass_rate_with_event(
             )
         except ImportError:
             pass
-
-    _previous_rates[key] = pass_rate
 
 
 # =============================================================================
@@ -241,12 +269,16 @@ def record_semantic_divergence(
             dimension=dimension,
         ).inc()
 
-        # Also track move index if provided
+        # Also track move index if provided and valid (finite, non-negative)
         if move_index is not None:
-            PARITY_DIVERGENCE_MOVE_INDEX.labels(
-                board_type=board_type,
-                num_players=np_str,
-            ).observe(float(move_index))
+            numeric_move = _validated_finite_float(move_index)
+            if numeric_move is not None and numeric_move >= 0.0:
+                PARITY_DIVERGENCE_MOVE_INDEX.labels(
+                    board_type=board_type,
+                    num_players=np_str,
+                ).observe(numeric_move)
+            else:
+                logger.warning(f"Ignoring invalid divergence move_index: {move_index}")
 
     except (ValueError, TypeError, KeyError) as e:
         logger.warning(f"Failed to record semantic divergence metric: {e}")
@@ -315,11 +347,15 @@ def record_parity_check_duration(
         num_players: Number of players (2, 3, 4)
         duration_seconds: Time taken to check parity in seconds
     """
+    numeric_duration = _validated_finite_float(duration_seconds)
+    if numeric_duration is None or numeric_duration < 0.0:
+        logger.warning(f"Ignoring invalid parity check duration: {duration_seconds}")
+        return
     try:
         PARITY_CHECK_DURATION_SECONDS.labels(
             board_type=board_type,
             num_players=str(num_players),
-        ).observe(duration_seconds)
+        ).observe(numeric_duration)
     except (ValueError, TypeError, KeyError) as e:
         logger.warning(f"Failed to record parity check duration metric: {e}")
 
@@ -361,57 +397,69 @@ def emit_parity_summary_metrics(summary: dict) -> None:
             - mismatches_by_suite: dict[str, int]
             - pass_rate_by_suite: dict[str, float] (optional)
     """
+    if not isinstance(summary, dict):
+        logger.warning(f"Ignoring non-dict parity summary: {type(summary).__name__}")
+        return
     try:
         # Emit mismatch counts by type (use suite="all" for aggregate)
-        for mismatch_type, count in summary.get("mismatches_by_type", {}).items():
-            if count > 0:
-                PARITY_MISMATCHES_TOTAL.labels(
-                    mismatch_type=mismatch_type, suite="all"
-                ).inc(count)
+        mismatches_by_type = summary.get("mismatches_by_type")
+        if isinstance(mismatches_by_type, dict):
+            for mismatch_type, count in mismatches_by_type.items():
+                numeric_count = _validated_finite_float(count)
+                if numeric_count is not None and numeric_count > 0:
+                    PARITY_MISMATCHES_TOTAL.labels(
+                        mismatch_type=mismatch_type, suite="all"
+                    ).inc(numeric_count)
 
         # Emit mismatch counts by suite (use mismatch_type="all" for aggregate)
-        for suite, count in summary.get("mismatches_by_suite", {}).items():
-            if count > 0:
-                PARITY_MISMATCHES_TOTAL.labels(
-                    mismatch_type="all", suite=suite
-                ).inc(count)
+        mismatches_by_suite = summary.get("mismatches_by_suite")
+        if isinstance(mismatches_by_suite, dict):
+            for suite, count in mismatches_by_suite.items():
+                numeric_count = _validated_finite_float(count)
+                if numeric_count is not None and numeric_count > 0:
+                    PARITY_MISMATCHES_TOTAL.labels(
+                        mismatch_type="all", suite=suite
+                    ).inc(numeric_count)
 
         # Update pass rates per suite
-        total_cases = summary.get("total_cases", 0)
-        total_mismatches = summary.get("total_mismatches", 0)
+        total_cases = _validated_finite_float(summary.get("total_cases", 0)) or 0.0
+        total_mismatches = _validated_finite_float(summary.get("total_mismatches", 0)) or 0.0
 
         if total_cases > 0:
-            # Overall pass rate
-            overall_pass_rate = 1.0 - (total_mismatches / total_cases)
+            # Overall pass rate clamped into [0.0, 1.0]
+            overall_pass_rate = max(0.0, min(1.0, 1.0 - (total_mismatches / total_cases)))
             update_parity_pass_rate("all", overall_pass_rate)
 
         # Per-suite pass rates if available - use event-emitting version
-        for suite, pass_rate in summary.get("pass_rate_by_suite", {}).items():
-            update_parity_pass_rate_with_event(
-                suite=suite,
-                pass_rate=pass_rate,
-                board_type=summary.get("board_type", ""),
-                num_players=summary.get("num_players", 0),
-                total_checked=summary.get("total_games_checked", total_cases),
+        pass_rate_by_suite = summary.get("pass_rate_by_suite")
+        if isinstance(pass_rate_by_suite, dict):
+            total_checked_val = _validated_finite_float(
+                summary.get("total_games_checked", total_cases)
             )
+            total_checked = max(0, int(total_checked_val)) if total_checked_val is not None else 0
+            for suite, pass_rate in pass_rate_by_suite.items():
+                update_parity_pass_rate_with_event(
+                    suite=suite,
+                    pass_rate=pass_rate,
+                    board_type=summary.get("board_type", ""),
+                    num_players=summary.get("num_players", 0),
+                    total_checked=total_checked,
+                )
 
     except (ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"Failed to emit parity summary metrics: {e}")
 
 
 __all__ = [
-    # Legacy metrics
-    "PARITY_HEALTHCHECK_CASES_TOTAL",
-    "PARITY_HEALTHCHECK_PASS_RATE",
-    "PARITY_MISMATCHES_TOTAL",
-    # Semantic divergence metrics (December 2025)
     "PARITY_ANM_DIVERGENCES_TOTAL",
     "PARITY_CHECK_DURATION_SECONDS",
     "PARITY_DIVERGENCE_MOVE_INDEX",
     "PARITY_GAMES_CHECKED_TOTAL",
+    "PARITY_HEALTHCHECK_CASES_TOTAL",
+    "PARITY_HEALTHCHECK_PASS_RATE",
+    "PARITY_MISMATCHES_TOTAL",
     "PARITY_SEMANTIC_DIVERGENCES_TOTAL",
     "PARITY_STRUCTURAL_ISSUES_TOTAL",
-    # Recording functions
     "emit_parity_summary_metrics",
     "record_anm_divergence",
     "record_game_checked",

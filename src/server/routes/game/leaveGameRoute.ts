@@ -172,12 +172,31 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
           });
         if (!accepted)
           throw createError('Game changed. Refresh to see the result.', 409, 'GAME_NOT_ACTIVE');
-        const updated = await prisma.game.findUnique({
-          where: { id: gameId },
-          select: { winnerId: true },
-        });
-        const winnerId = updated?.winnerId ?? null;
-        if (game.allowSpectators) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+        let winnerId: string | null = null;
+        try {
+          const updated = await prisma.game.findUnique({
+            where: { id: gameId },
+            select: { winnerId: true },
+          });
+          winnerId = updated?.winnerId ?? null;
+        } catch (lookupErr: unknown) {
+          logger.warn('Failed to fetch winnerId after committed resignation', {
+            gameId,
+            userId,
+            error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr),
+          });
+        }
+        if (game.allowSpectators) {
+          try {
+            wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+          } catch (wsErr: unknown) {
+            logger.warn('Failed to broadcast lobby cancellation after committed resignation', {
+              gameId,
+              userId,
+              error: wsErr instanceof Error ? wsErr.message : String(wsErr),
+            });
+          }
+        }
         httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId });
         res.json({ success: true, message: 'Resigned from game', data: { winnerId } });
         return;
@@ -200,8 +219,12 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         (id): id is string => !!id && id !== userId
       );
       const empty = remaining.length === 0;
-      const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
-      const reserved = ai?.count ?? 0;
+      const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined;
+      const rawReserved = ai?.count;
+      const reserved =
+        typeof rawReserved === 'number' && Number.isInteger(rawReserved) && rawReserved > 0
+          ? rawReserved
+          : 0;
       // Close gaps only before play begins. A leaving host must not strand
       // the lobby with an empty first seat or move a bot into a human seat.
       await prisma.game
@@ -240,14 +263,31 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         gameId,
         userId
       );
-      if (wsServer && !game.allowSpectators) wsServer.notifyLobbyPlayers([...remaining, userId]);
-      if (wsServer && game.allowSpectators) {
-        if (empty) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-        else
-          wsServer.broadcastLobbyEvent('lobby:game_joined', {
+      if (wsServer) {
+        try {
+          if (!game.allowSpectators) {
+            wsServer.notifyLobbyPlayers([...remaining, userId]);
+          } else if (empty) {
+            wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+          } else {
+            const maxPlayers =
+              typeof game.maxPlayers === 'number' &&
+              Number.isInteger(game.maxPlayers) &&
+              game.maxPlayers > 0
+                ? game.maxPlayers
+                : remaining.length + reserved;
+            wsServer.broadcastLobbyEvent('lobby:game_joined', {
+              gameId,
+              playerCount: Math.min(maxPlayers, remaining.length + reserved),
+            });
+          }
+        } catch (wsErr: unknown) {
+          logger.warn('Failed to publish lobby update after committed leave', {
             gameId,
-            playerCount: remaining.length + reserved,
+            userId,
+            error: wsErr instanceof Error ? wsErr.message : String(wsErr),
           });
+        }
       }
 
       httpLogger.info(req, 'Player left game', { gameId, userId });

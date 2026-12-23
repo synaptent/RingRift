@@ -109,41 +109,56 @@ class RingRiftGameStateAdapter(MCTSGameState):
         return self._game_state.game_status != GameStatus.ACTIVE
 
     def get_outcome(self, player: int) -> float:
-        """Get outcome for player (-1, 0, or 1)."""
+        """Get outcome for the requested 0-indexed player (-1, 0, or 1)."""
         if not self.is_terminal():
             return 0.0
 
-        # Check winner
+        # Check winner (1-indexed in RingRift GameState; `player` is 0-indexed)
         winner = getattr(self._game_state, "winner", None)
         if winner is None:
             return 0.0  # Draw
 
-        if winner == self._player_number:
-            return 1.0
-        else:
-            return -1.0
+        target_player = player + 1
+        return 1.0 if winner == target_player else -1.0
 
     def current_player(self) -> int:
         """Get current player (0-indexed for MCTS)."""
         return self._game_state.current_player - 1
 
     def hash(self) -> str:
-        """Get unique hash for state."""
+        """Get unique hash for state (including markers, collapsed spaces, and player rings)."""
         if self._cached_hash is not None:
             return self._cached_hash
 
-        # Use board hash plus player turn
+        # Use full strategic board/player state plus turn & phase
         board = self._game_state.board
         key_parts = [
             f"t{self._game_state.current_player}",
             f"p{self._game_state.current_phase.value}",
         ]
+        must_move = getattr(self._game_state, "must_move_from_stack_key", None)
+        if must_move:
+            key_parts.append(f"mm:{must_move}")
 
         # Add stack positions
         for pos_key, stack in sorted(board.stacks.items()):
             if stack.rings:
                 rings_str = ",".join(str(r) for r in stack.rings)
-                key_parts.append(f"{pos_key}:{rings_str}")
+                key_parts.append(f"S{pos_key}:{rings_str}")
+
+        # Add markers
+        for pos_key, marker in sorted(board.markers.items()):
+            key_parts.append(f"M{pos_key}:{marker.player}:{marker.type}")
+
+        # Add collapsed spaces
+        for pos_key, owner in sorted(board.collapsed_spaces.items()):
+            key_parts.append(f"C{pos_key}:{owner}")
+
+        # Add per-player ring/territory counters
+        for p in sorted(self._game_state.players, key=lambda pl: pl.player_number):
+            key_parts.append(
+                f"R{p.player_number}:{p.rings_in_hand}:{p.eliminated_rings}:{p.territory_spaces}"
+            )
 
         # Actions are position-local indices, so a shared tree node must have
         # the same ordered legal-move list.
@@ -223,7 +238,7 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
         # Try neural network evaluation
         if self._model is not None:
             try:
-                policy, value = self._nn_evaluate(game_state, legal_moves)
+                policy, value = self._nn_evaluate(game_state, legal_moves, state)
                 return policy, value
             except Exception as e:
                 logger.debug(f"NN evaluation failed, using fallback: {e}")
@@ -231,49 +246,167 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
         # Fallback to heuristic
         return self._heuristic_evaluate(game_state, legal_moves, state)
 
+    @staticmethod
+    def _board_grid_size(board_type: Any) -> int:
+        from app.models import BoardType
+
+        if board_type == BoardType.SQUARE8:
+            return 8
+        if board_type == BoardType.SQUARE19:
+            return 19
+        if board_type == BoardType.HEX8:
+            return 9
+        if board_type == BoardType.HEXAGONAL:
+            return 25
+        return 8
+
+    @staticmethod
+    def _extract_value_scalar(value: Any, current_player: int) -> float:
+        if value.ndim >= 2 and value.shape[-1] > 1:
+            seat = min(max(current_player - 1, 0), value.shape[-1] - 1)
+            return float(value[0, seat].item())
+        return float(value.reshape(-1)[0].item())
+
     def _nn_evaluate(
-        self, game_state: GameState, legal_moves: list[int]
+        self,
+        game_state: GameState,
+        legal_moves: list[int],
+        state: RingRiftGameStateAdapter,
     ) -> tuple[list[float], float]:
-        """Evaluate using neural network."""
+        """Evaluate using neural network (supports NNUEWithPolicy and CNN models)."""
+        import math
+
         import torch
 
-        # Lazy-load encoder based on model metadata (January 2026 fix)
+        board_type = self._board_type or game_state.board_type
+        max_idx = max(legal_moves) + 1 if legal_moves else 0
+        policy = [0.0] * max_idx
+
+        # NNUE-with-policy models expose from_head / to_head and return (value, from_logits, to_logits)
+        if hasattr(self._model, "from_head") and hasattr(self._model, "to_head"):
+            from app.ai.nnue import extract_features_from_gamestate
+            from app.ai.nnue_policy import pos_to_flat_index
+
+            features = extract_features_from_gamestate(game_state, game_state.current_player)
+            board_size = self._board_grid_size(board_type)
+            with torch.no_grad():
+                x = torch.as_tensor(features, dtype=torch.float32).unsqueeze(0)
+                value_t, from_logits_t, to_logits_t = self._model(x, return_policy=True)
+                from_logits = from_logits_t.detach().cpu().numpy()[0]
+                to_logits = to_logits_t.detach().cpu().numpy()[0]
+                value_scalar = self._extract_value_scalar(value_t, game_state.current_player)
+
+            raw_scores: list[float] = []
+            for idx in legal_moves:
+                move = state.legal_move(idx)
+                from_pos = getattr(move, "from_pos", None)
+                to_pos = getattr(move, "to", None)
+                from_i = pos_to_flat_index(from_pos, board_size, board_type) if from_pos is not None else -1
+                to_i = pos_to_flat_index(to_pos, board_size, board_type) if to_pos is not None else -1
+                score = 0.0
+                if 0 <= from_i < len(from_logits) and 0 <= to_i < len(to_logits):
+                    score = float(from_logits[from_i] + to_logits[to_i])
+                elif 0 <= to_i < len(to_logits):
+                    score = float(to_logits[to_i])
+                elif 0 <= from_i < len(from_logits):
+                    score = float(from_logits[from_i])
+                raw_scores.append(score)
+
+            max_score = max(raw_scores) if raw_scores else 0.0
+            exps = [math.exp(s - max_score) for s in raw_scores]
+            total = sum(exps)
+            if total > 0.0:
+                for idx, e in zip(legal_moves, exps, strict=True):
+                    policy[idx] = e / total
+            else:
+                uniform = 1.0 / len(legal_moves)
+                for idx in legal_moves:
+                    policy[idx] = uniform
+            return policy, value_scalar
+
+        # Lazy-load encoder for CNN/Hex models
         if self._encoder is None:
             if self._model_path:
                 from app.training.encoder_registry import get_encoder_for_model
+
                 self._encoder = get_encoder_for_model(
                     self._model_path,
-                    board_type=self._board_type,
+                    board_type=board_type,
                 )
             else:
-                # Fallback to board-type-based encoder if no model path
                 from app.training.encoding import get_encoder_for_board_type
+
                 self._encoder = get_encoder_for_board_type(
-                    self._board_type or "hex8",
+                    board_type or "hex8",
                     version="v2",
                     feature_version=1,
                 )
 
-        features = self._encoder.encode_state(game_state)
+        encoded = self._encoder.encode_state(game_state)
+        if isinstance(encoded, tuple) and len(encoded) >= 2:
+            features, globals_vec = encoded[0], encoded[1]
+        else:
+            features, globals_vec = encoded, None
 
         # Run inference
         with torch.no_grad():
-            x = torch.tensor(features, dtype=torch.float32).unsqueeze(0)
-            policy_logits, value = self._model(x)
+            x = torch.as_tensor(features, dtype=torch.float32).unsqueeze(0)
+            if globals_vec is not None:
+                import inspect
 
-            # Convert to numpy
-            policy_probs = torch.softmax(policy_logits, dim=-1).squeeze().numpy()
-            value_scalar = float(value.squeeze())
+                params = list(inspect.signature(self._model.forward).parameters.keys())
+                if len(params) >= 2:
+                    g = torch.as_tensor(globals_vec, dtype=torch.float32).unsqueeze(0)
+                    out = self._model(x, g)
+                else:
+                    out = self._model(x)
+            else:
+                out = self._model(x)
 
-        # Map to action indices
-        max_idx = max(legal_moves) + 1 if legal_moves else 0
-        policy = [0.0] * max_idx
+            # Standard RingRift CNN models return (value, policy); support both orders
+            if isinstance(out, tuple) and len(out) >= 2:
+                first, second = out[0], out[1]
+                if first.shape[-1] <= 4 and second.shape[-1] > 4:
+                    value_t, policy_logits = first, second
+                else:
+                    policy_logits, value_t = first, second
+            else:
+                raise ValueError("Model forward did not return (value, policy) tuple")
 
-        # Distribute probability to legal moves
+            policy_probs = torch.softmax(policy_logits, dim=-1).squeeze(0).detach().cpu().numpy()
+            value_scalar = self._extract_value_scalar(value_t, game_state.current_player)
+
+        # Map each legal move to its canonical action-space index
+        from app.models import BoardType
+
+        action_encoder = None
+        if board_type == BoardType.SQUARE8:
+            from app.ai.neural_net.square_encoding import ActionEncoderSquare8
+
+            action_encoder = ActionEncoderSquare8()
+        elif board_type == BoardType.SQUARE19:
+            from app.ai.neural_net.square_encoding import ActionEncoderSquare19
+
+            action_encoder = ActionEncoderSquare19()
+        elif board_type == BoardType.HEX8:
+            from app.ai.neural_net.hex_encoding import ActionEncoderHex
+
+            action_encoder = ActionEncoderHex(board_size=9)
+        elif board_type == BoardType.HEXAGONAL:
+            from app.ai.neural_net.hex_encoding import ActionEncoderHex
+
+            action_encoder = ActionEncoderHex(board_size=25)
+
         total = 0.0
         for idx in legal_moves:
-            if idx < len(policy_probs):
-                policy[idx] = float(policy_probs[idx])
+            move = state.legal_move(idx)
+            action_idx = (
+                action_encoder.encode_move(move, game_state.board)
+                if action_encoder is not None
+                else idx
+            )
+            if 0 <= action_idx < len(policy_probs):
+                policy[idx] = float(policy_probs[action_idx])
                 total += policy[idx]
 
         # Normalize
@@ -294,7 +427,7 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
         legal_moves: list[int],
         state: RingRiftGameStateAdapter,
     ) -> tuple[list[float], float]:
-        """Evaluate using heuristic fallback."""
+        """Evaluate using heuristic fallback from state.current_player's perspective."""
         # Uniform policy over legal moves
         max_idx = max(legal_moves) + 1 if legal_moves else 0
         policy = [0.0] * max_idx
@@ -303,15 +436,21 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
         for idx in legal_moves:
             policy[idx] = uniform
 
-        # Get value from fallback evaluator
+        # Get value from fallback evaluator from the current player's perspective
         value = 0.0
         if self._fallback is not None:
+            saved_player = getattr(self._fallback, "player_number", None)
             try:
+                if saved_player is not None:
+                    self._fallback.player_number = game_state.current_player
                 raw_value = self._fallback.evaluate_position(game_state)
                 # Normalize to [-1, 1] range
                 value = max(-1.0, min(1.0, raw_value / 1000.0))
             except (ValueError, TypeError):
                 pass
+            finally:
+                if saved_player is not None:
+                    self._fallback.player_number = saved_player
 
         return policy, value
 

@@ -65,6 +65,9 @@ export function reconstructStateAtMoveWithOptions(
   }
 
   const { boardType, numPlayers, rngSeed, isRated, players, moves } = record;
+  if (!Array.isArray(players) || !Array.isArray(moves)) {
+    throw new Error('GameRecord must include players and moves arrays.');
+  }
   const clampedIndex = Math.min(moveIndex, moves.length);
 
   if (!Number.isInteger(numPlayers) || numPlayers < 2 || numPlayers > 4) {
@@ -149,6 +152,10 @@ export function replaySandboxActions(
   onBeforeMove: (state: GameState) => void
 ): GameState {
   if (
+    !Number.isInteger(record.numPlayers) ||
+    record.numPlayers < 2 ||
+    record.numPlayers > 4 ||
+    !Array.isArray(record.moves) ||
     opening.moveHistory.length !== 0 ||
     opening.gameStatus !== 'active' ||
     opening.id !== record.id ||

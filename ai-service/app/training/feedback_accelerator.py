@@ -33,12 +33,14 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -53,16 +55,16 @@ except ImportError:
 # Import unified signals for cross-system consistency
 from app.utils.paths import AI_SERVICE_ROOT
 
+from .improvement_optimizer import (
+    get_dynamic_threshold,
+    get_improvement_optimizer,
+    get_selfplay_priority_boost,
+    should_fast_track_training as optimizer_should_fast_track,
+)
 from .unified_signals import (
     TrainingSignals,
     TrainingUrgency,
     get_signal_computer,
-)
-from .improvement_optimizer import (
-    get_improvement_optimizer,
-    get_dynamic_threshold,
-    get_selfplay_priority_boost,
-    should_fast_track_training as optimizer_should_fast_track,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,8 +137,10 @@ class ConfigMomentum:
 
     def add_snapshot(self, elo: float, games: int, model_id: str | None = None) -> None:
         """Add an Elo snapshot and update momentum."""
+        if not isinstance(elo, (int, float)) or isinstance(elo, bool) or not math.isfinite(elo):
+            return
         snapshot = EloSnapshot(
-            elo=elo,
+            elo=float(elo),
             games_played=games,
             timestamp=time.time(),
             model_id=model_id,
@@ -147,7 +151,7 @@ class ConfigMomentum:
         if len(self.elo_history) > 100:
             self.elo_history = self.elo_history[-100:]
 
-        self.current_elo = elo
+        self.current_elo = float(elo)
         self._update_momentum()
 
     def _update_momentum(self) -> None:
@@ -217,7 +221,7 @@ class ConfigMomentum:
 
     def get_elo_trend(self, lookback: int = 5) -> float:
         """Get recent Elo trend (change per update)."""
-        if len(self.elo_history) < 2:
+        if lookback < 2 or len(self.elo_history) < 2:
             return 0.0
 
         recent = self.elo_history[-lookback:]
@@ -291,28 +295,29 @@ class FeedbackAccelerator:
         return cls._instance
 
     def __init__(self):
-        if self._initialized:
-            return
+        with self._lock:
+            if self._initialized:
+                return
 
-        self._initialized = True
-        self._db_path = FEEDBACK_DB_PATH
-        self._db_lock = threading.RLock()
+            self._db_path = FEEDBACK_DB_PATH
+            self._db_lock = threading.RLock()
 
-        # Per-config momentum tracking
-        self._configs: dict[str, ConfigMomentum] = {}
+            # Per-config momentum tracking
+            self._configs: dict[str, ConfigMomentum] = {}
 
-        # Track last selfplay rate recommendations for change detection (Phase 19.3)
-        self._last_rates: dict[str, float] = {}
+            # Track last selfplay rate recommendations for change detection (Phase 19.3)
+            self._last_rates: dict[str, float] = {}
 
-        # Callbacks for training triggers
-        self._training_callbacks: list[Callable[[str, TrainingDecision], None]] = []
+            # Callbacks for training triggers
+            self._training_callbacks: list[Callable[[str, TrainingDecision], None]] = []
 
-        # Unified signal computer for cross-system consistency
-        self._signal_computer = get_signal_computer()
+            # Unified signal computer for cross-system consistency
+            self._signal_computer = get_signal_computer()
 
-        # Initialize database
-        self._init_db()
-        self._load_state()
+            # Initialize database
+            self._init_db()
+            self._load_state()
+            self._initialized = True
 
         # Auto-wire evaluation events for feedback loop (December 2025)
         self._auto_wire_events()
@@ -327,14 +332,14 @@ class FeedbackAccelerator:
         """
         try:
             wire_evaluation_to_feedback()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Non-fatal - events may not be available in all contexts
             logger.debug(f"[FeedbackAccelerator] Event auto-wiring deferred: {e}")
 
         # Phase 5: Subscribe to HYPERPARAMETER_UPDATED for closed-loop feedback
         try:
             wire_hyperparameter_feedback()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[FeedbackAccelerator] Hyperparameter event wiring deferred: {e}")
 
     def _init_db(self) -> None:
@@ -386,11 +391,34 @@ class FeedbackAccelerator:
                     ON training_decisions(config_key, timestamp);
             """)
 
-    def _get_connection(self) -> sqlite3.Connection:
-        """Get a database connection."""
+    @contextlib.contextmanager
+    def _get_connection(self) -> Iterator[sqlite3.Connection]:
+        """Yield a managed SQLite connection that commits/rolls back and always closes."""
         conn = sqlite3.connect(str(self._db_path), timeout=SQLITE_TIMEOUT)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _parse_momentum_state(raw: Any) -> MomentumState:
+        """Safely parse persisted MomentumState with STABLE fallback."""
+        try:
+            return MomentumState(raw)
+        except (ValueError, TypeError):
+            logger.warning(f"[FeedbackAccelerator] Unknown persisted momentum_state={raw!r}, defaulting to STABLE")
+            return MomentumState.STABLE
+
+    @staticmethod
+    def _parse_training_intensity(raw: Any) -> TrainingIntensity:
+        """Safely parse persisted TrainingIntensity with NORMAL fallback."""
+        try:
+            return TrainingIntensity(raw)
+        except (ValueError, TypeError):
+            logger.warning(f"[FeedbackAccelerator] Unknown persisted intensity={raw!r}, defaulting to NORMAL")
+            return TrainingIntensity.NORMAL
 
     def _load_state(self) -> None:
         """Load state from database."""
@@ -399,17 +427,29 @@ class FeedbackAccelerator:
             rows = conn.execute("SELECT * FROM config_momentum").fetchall()
             for row in rows:
                 config_key = row["config_key"]
+                raw_elo = row["current_elo"]
+                current_elo = (
+                    float(raw_elo)
+                    if isinstance(raw_elo, (int, float)) and math.isfinite(raw_elo)
+                    else INITIAL_ELO_RATING
+                )
+                raw_promo_elo = row["last_promotion_elo"]
+                last_promo_elo = (
+                    float(raw_promo_elo)
+                    if isinstance(raw_promo_elo, (int, float)) and math.isfinite(raw_promo_elo)
+                    else INITIAL_ELO_RATING
+                )
                 momentum = ConfigMomentum(
                     config_key=config_key,
-                    current_elo=row["current_elo"],
-                    momentum_state=MomentumState(row["momentum_state"]),
-                    intensity=TrainingIntensity(row["intensity"]),
-                    games_since_training=row["games_since_training"],
-                    last_training_time=row["last_training_time"],
-                    consecutive_improvements=row["consecutive_improvements"],
-                    consecutive_plateaus=row["consecutive_plateaus"],
-                    last_promotion_elo=row["last_promotion_elo"],
-                    total_promotions=row["total_promotions"],
+                    current_elo=current_elo,
+                    momentum_state=self._parse_momentum_state(row["momentum_state"]),
+                    intensity=self._parse_training_intensity(row["intensity"]),
+                    games_since_training=max(0, int(row["games_since_training"] or 0)),
+                    last_training_time=float(row["last_training_time"] or 0.0),
+                    consecutive_improvements=int(row["consecutive_improvements"] or 0),
+                    consecutive_plateaus=int(row["consecutive_plateaus"] or 0),
+                    last_promotion_elo=last_promo_elo,
+                    total_promotions=int(row["total_promotions"] or 0),
                 )
 
                 # Load recent Elo history
@@ -422,8 +462,11 @@ class FeedbackAccelerator:
                     """, (config_key,)).fetchall()
 
                 for h in reversed(history_rows):
+                    h_elo = h["elo"]
+                    if not isinstance(h_elo, (int, float)) or not math.isfinite(h_elo):
+                        continue
                     momentum.elo_history.append(EloSnapshot(
-                        elo=h["elo"],
+                        elo=float(h_elo),
                         games_played=h["games_played"],
                         model_id=h["model_id"],
                         timestamp=h["timestamp"],
@@ -480,6 +523,17 @@ class FeedbackAccelerator:
             self._configs[config_key] = ConfigMomentum(config_key=config_key)
 
         momentum = self._configs[config_key]
+        if (
+            not isinstance(new_elo, (int, float))
+            or isinstance(new_elo, bool)
+            or not math.isfinite(new_elo)
+        ):
+            logger.warning(
+                f"[FeedbackAccelerator] Ignoring non-finite Elo update for {config_key}: {new_elo!r}"
+            )
+            return momentum
+
+        new_elo = float(new_elo)
         old_elo = momentum.current_elo
 
         # Add snapshot and update momentum
@@ -517,6 +571,8 @@ class FeedbackAccelerator:
 
     def record_games_generated(self, config_key: str, games: int) -> None:
         """Record games generated for a config."""
+        if games <= 0:
+            return
         if config_key not in self._configs:
             self._configs[config_key] = ConfigMomentum(config_key=config_key)
 
@@ -675,6 +731,19 @@ class FeedbackAccelerator:
         momentum = self._configs[config_key]
         games = momentum.games_since_training
 
+        # Respect PAUSED intensity unconditionally (before fast_track / HOT_PATH)
+        if momentum.intensity == TrainingIntensity.PAUSED:
+            return TrainingDecision(
+                should_train=False,
+                intensity=momentum.intensity,
+                epochs_multiplier=0.0,
+                learning_rate_multiplier=0.0,
+                min_games_threshold=999999,
+                reason="Training paused due to issues",
+                config_key=config_key,
+                momentum=momentum.momentum_state,
+            )
+
         # Get dynamic threshold from improvement optimizer (+5-15 Elo potential)
         optimizer_threshold = get_dynamic_threshold(config_key)
         fast_track = optimizer_should_fast_track(config_key)
@@ -693,17 +762,6 @@ class FeedbackAccelerator:
             threshold = max(int(MIN_GAMES_FOR_TRAINING * 1.5), optimizer_threshold)  # 450 games
             epochs_mult = 0.8
             lr_mult = 0.9
-        elif momentum.intensity == TrainingIntensity.PAUSED:
-            return TrainingDecision(
-                should_train=False,
-                intensity=momentum.intensity,
-                epochs_multiplier=0.0,
-                learning_rate_multiplier=0.0,
-                min_games_threshold=999999,
-                reason="Training paused due to issues",
-                config_key=config_key,
-                momentum=momentum.momentum_state,
-            )
         else:
             threshold = optimizer_threshold  # Use optimizer's dynamic threshold
             epochs_mult = 1.0
@@ -879,7 +937,7 @@ class FeedbackAccelerator:
         )
 
         try:
-            from app.coordination.event_router import get_router, DataEventType
+            from app.coordination.event_router import DataEventType, get_router
 
             router = get_router()
             # Phase 22.2 fix: Use publish_sync instead of emit (which doesn't exist)
@@ -898,7 +956,7 @@ class FeedbackAccelerator:
                 },
                 source="feedback_accelerator",
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Non-fatal - event system may not be available
             logger.debug(f"[FeedbackAccelerator] Could not publish rate change event: {e}")
 
@@ -1200,7 +1258,7 @@ class FeedbackAccelerator:
 
         except ImportError:
             pass  # adaptive_controller not available
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[FeedbackAccelerator] Plateau detection failed for {config_key}: {e}")
 
     # =========================================================================
@@ -1228,7 +1286,7 @@ class FeedbackAccelerator:
                 for callback in self._training_callbacks:
                     try:
                         callback(config_key, decision)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.error(f"Training callback failed for {config_key}: {e}")
 
         return triggered
@@ -1292,7 +1350,7 @@ def record_games_generated(config_key: str, games: int) -> None:
 def record_training_complete(
     config_key: str,
     success: bool = True,
-    loss_improved: bool = False,
+    loss_improved: bool | None = None,
     games_used: int = 0,
     new_elo: float | None = None,
 ) -> None:
@@ -1301,11 +1359,10 @@ def record_training_complete(
     Args:
         config_key: Configuration identifier (e.g., 'square8_2p')
         success: Whether training completed successfully
-        loss_improved: Whether the loss improved during training
+        loss_improved: Optional indicator of whether loss improved during training
         games_used: Number of games used for training
         new_elo: Optional new Elo rating after evaluation
     """
-    # Map loss_improved to success if success wasn't explicitly set
     effective_success = success and (loss_improved if loss_improved is not None else True)
     get_feedback_accelerator().record_training_complete(
         config_key,
@@ -1353,8 +1410,10 @@ def _on_evaluation_completed(event) -> None:
     """
     payload = event.payload if hasattr(event, 'payload') else {}
 
-    config = payload.get("config", "")
-    new_elo = payload.get("new_elo") or payload.get("elo")
+    config = payload.get("config") or payload.get("config_key", "")
+    new_elo = payload.get("new_elo")
+    if new_elo is None:
+        new_elo = payload.get("elo")
     games_played = payload.get("games_played", 0)
     model_id = payload.get("model_id")
 
@@ -1364,7 +1423,7 @@ def _on_evaluation_completed(event) -> None:
     try:
         record_elo_update(config, float(new_elo), games_played, model_id)
         logger.debug(f"[FeedbackAccelerator] Updated momentum for {config}: elo={new_elo}")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[FeedbackAccelerator] Failed to update momentum from evaluation: {e}")
 
 
@@ -1383,15 +1442,14 @@ def wire_evaluation_to_feedback() -> bool:
         return True
 
     try:
-        from app.coordination.event_router import get_router
-        from app.coordination.event_router import DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         router.subscribe(DataEventType.EVALUATION_COMPLETED.value, _on_evaluation_completed)
         _evaluation_watcher_active = True
         logger.info("[FeedbackAccelerator] Subscribed to EVALUATION_COMPLETED events")
         return True
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[FeedbackAccelerator] Failed to subscribe to evaluation events: {e}")
         return False
 
@@ -1404,8 +1462,7 @@ def unwire_evaluation_from_feedback() -> None:
         return
 
     try:
-        from app.coordination.event_router import get_router
-        from app.coordination.event_router import DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         router.unsubscribe(DataEventType.EVALUATION_COMPLETED.value, _on_evaluation_completed)
@@ -1440,8 +1497,12 @@ def _on_hyperparameter_updated(event) -> None:
 
         # Extract adjustment parameters
         lr_multiplier = float(payload.get("learning_rate_multiplier", 1.0))
-        batch_multiplier = float(payload.get("batch_size_multiplier", 1.0))
         epochs_multiplier = float(payload.get("epochs_multiplier", 1.0))
+        if not (math.isfinite(lr_multiplier) and math.isfinite(epochs_multiplier)):
+            logger.warning(
+                f"[FeedbackAccelerator] Ignoring non-finite hyperparameter update for {config_key}"
+            )
+            return
         reason = payload.get("reason", "gauntlet_feedback")
 
         # Get the feedback accelerator singleton
@@ -1449,7 +1510,6 @@ def _on_hyperparameter_updated(event) -> None:
 
         # Apply adjustments by recording them in the training decisions table
         with accelerator._db_lock, accelerator._get_connection() as conn:
-            import time
             conn.execute(
                 """
                 INSERT INTO training_decisions
@@ -1471,7 +1531,7 @@ def _on_hyperparameter_updated(event) -> None:
             f"LR×{lr_multiplier:.2f}, epochs×{epochs_multiplier:.2f}"
         )
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[FeedbackAccelerator] Failed to apply hyperparameter update: {e}")
 
 
@@ -1490,14 +1550,14 @@ def wire_hyperparameter_feedback() -> bool:
         return True
 
     try:
-        from app.coordination.event_router import get_router, DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         router.subscribe(DataEventType.HYPERPARAMETER_UPDATED.value, _on_hyperparameter_updated)
         _hyperparameter_watcher_active = True
         logger.info("[FeedbackAccelerator] Subscribed to HYPERPARAMETER_UPDATED events (Phase 5)")
         return True
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[FeedbackAccelerator] Failed to subscribe to hyperparameter events: {e}")
         return False
 
@@ -1510,7 +1570,7 @@ def unwire_hyperparameter_feedback() -> None:
         return
 
     try:
-        from app.coordination.event_router import get_router, DataEventType
+        from app.coordination.event_router import DataEventType, get_router
 
         router = get_router()
         router.unsubscribe(DataEventType.HYPERPARAMETER_UPDATED.value, _on_hyperparameter_updated)

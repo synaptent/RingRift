@@ -15,7 +15,10 @@ function isTelemetryEnabled(): boolean {
   const env = getClientEnv();
   // Default to enabled; allow explicit opt-out via VITE_RULES_UX_TELEMETRY_ENABLED=false.
   const raw = env.VITE_RULES_UX_TELEMETRY_ENABLED;
-  if (raw === 'false' || raw === '0') return false;
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'false' || normalized === '0') return false;
+  }
   return true;
 }
 
@@ -26,8 +29,9 @@ function isTelemetryEnabled(): boolean {
 function getHelpOpenSampleRate(): number {
   const env = getClientEnv();
   const raw = env.VITE_RULES_UX_HELP_OPEN_SAMPLE_RATE;
-  if (!raw) return 1;
-  const parsed = Number(raw);
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return 1;
+  const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) return 1;
   if (parsed <= 0) return 0;
   if (parsed >= 1) return 1;

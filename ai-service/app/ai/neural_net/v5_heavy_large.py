@@ -115,12 +115,30 @@ V5_HEAVY_EFFICIENT_CONFIG = {
 }
 
 
+_V5_HEAVY_LARGE_VARIANTS = {
+    "large": V5_HEAVY_LARGE_CONFIG,
+    "xl": V5_HEAVY_XL_CONFIG,
+    "efficient": V5_HEAVY_EFFICIENT_CONFIG,
+    "v5.1": V5_1_CONFIG,
+    "v5_1": V5_1_CONFIG,
+}
+
+
+def _get_v5_heavy_large_config(variant: str) -> dict:
+    """Resolve a V5 Heavy Large preset name, raising ValueError on unknown variants."""
+    key = variant.strip().lower() if isinstance(variant, str) else ""
+    if key not in _V5_HEAVY_LARGE_VARIANTS:
+        valid = ", ".join(sorted(_V5_HEAVY_LARGE_VARIANTS))
+        raise ValueError(f"Unknown V5 Heavy variant {variant!r}; expected one of: {valid}")
+    return _V5_HEAVY_LARGE_VARIANTS[key].copy()
+
+
 def create_v5_heavy_large(
     board_type: str = "square8",
     num_players: int = 2,
     variant: str = "large",
     **kwargs,
-) -> "RingRiftCNN_v5_Heavy | HexNeuralNet_v5_Heavy":
+) -> RingRiftCNN_v5_Heavy | HexNeuralNet_v5_Heavy:
     """Factory function for V5 Heavy Large models.
 
     Creates a V5 Heavy model with larger scaling parameters applied.
@@ -143,14 +161,7 @@ def create_v5_heavy_large(
     from .v5_heavy import create_v5_heavy_model
 
     # Select base configuration
-    if variant == "xl":
-        config = V5_HEAVY_XL_CONFIG.copy()
-    elif variant == "efficient":
-        config = V5_HEAVY_EFFICIENT_CONFIG.copy()
-    elif variant == "v5.1" or variant == "v5_1":
-        config = V5_1_CONFIG.copy()
-    else:
-        config = V5_HEAVY_LARGE_CONFIG.copy()
+    config = _get_v5_heavy_large_config(variant)
 
     # Apply any overrides
     config.update(kwargs)
@@ -184,12 +195,7 @@ def estimate_parameters(
         Dictionary with parameter estimates and memory usage
     """
     # Approximate formulas based on architecture
-    if variant == "xl":
-        config = V5_HEAVY_XL_CONFIG
-    elif variant == "efficient":
-        config = V5_HEAVY_EFFICIENT_CONFIG
-    else:
-        config = V5_HEAVY_LARGE_CONFIG
+    config = _get_v5_heavy_large_config(variant)
 
     filters = config["num_filters"]
     se_blocks = config["num_se_blocks"]
@@ -240,7 +246,7 @@ def create_v6_model(
     num_players: int = 2,
     variant: str = "large",
     **kwargs,
-) -> "RingRiftCNN_v5_Heavy | HexNeuralNet_v5_Heavy":
+) -> RingRiftCNN_v5_Heavy | HexNeuralNet_v5_Heavy:
     """Deprecated: Use create_v5_heavy_large() instead."""
     import warnings
     warnings.warn(
@@ -252,18 +258,16 @@ def create_v6_model(
 
 
 __all__ = [
-    # New canonical names
-    "V5_HEAVY_LARGE_CONFIG",
-    "V5_HEAVY_XL_CONFIG",
-    "V5_HEAVY_EFFICIENT_CONFIG",
     "V5_1_CONFIG",
-    "create_v5_heavy_large",
-    "estimate_parameters",
+    "V5_HEAVY_EFFICIENT_CONFIG",
+    "V5_HEAVY_LARGE_CONFIG",
     "V5_HEAVY_LARGE_VERSION",
-    # Deprecated aliases (for backward compatibility)
+    "V5_HEAVY_XL_CONFIG",
+    "V6_ARCHITECTURE_VERSION",
+    "V6_EFFICIENT_CONFIG",
     "V6_LARGE_CONFIG",
     "V6_XL_CONFIG",
-    "V6_EFFICIENT_CONFIG",
-    "V6_ARCHITECTURE_VERSION",
+    "create_v5_heavy_large",
     "create_v6_model",
+    "estimate_parameters",
 ]

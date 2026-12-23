@@ -148,7 +148,7 @@ export interface SecretValidationResult {
  * Check if a value is a known placeholder secret.
  */
 export function isPlaceholderSecret(value: string | undefined | null): boolean {
-  if (!value) return false;
+  if (typeof value !== 'string' || !value) return false;
   const normalized = value.trim().toLowerCase();
   if (!normalized) return false;
 
@@ -251,6 +251,27 @@ export function validateAllSecrets(
     if (result.warning) {
       warnings.push(result.warning);
     }
+  }
+
+  // Settings that look wrong but start today: warn, never refuse. Never print the value.
+  for (const name of ['DATABASE_URL', 'REDIS_URL', 'AI_SERVICE_URL']) {
+    const value = env[name]?.trim();
+    if (!value) continue;
+    try {
+      const parsed = new URL(value);
+      if (!parsed.hostname) {
+        warnings.push(`${name}: URL has no hostname`);
+      } else if (name === 'AI_SERVICE_URL' && !['http:', 'https:'].includes(parsed.protocol)) {
+        warnings.push(`${name}: should use http:// or https://`);
+      }
+    } catch {
+      warnings.push(`${name}: is not a standard URL`);
+    }
+  }
+
+  const jwtSecret = env.JWT_SECRET?.trim();
+  if (isProduction && jwtSecret && jwtSecret === env.JWT_REFRESH_SECRET?.trim()) {
+    warnings.push('JWT_REFRESH_SECRET should be distinct from JWT_SECRET in production');
   }
 
   return {

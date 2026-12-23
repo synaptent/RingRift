@@ -2588,6 +2588,8 @@ export class GameEngine {
             ...this.gameState,
             currentPlayer: playerNumber,
             currentPhase: 'movement',
+            // The previous player's placement does not limit this player.
+            mustMoveFromStackKey: undefined,
           };
 
           const movementMoves = this.ruleEngine.getValidMoves(tempMovementState);

@@ -16,7 +16,6 @@ import type {
   PlayerChoiceResponse,
   Position,
 } from '../types/game';
-import { positionToString } from '../types/game';
 
 export interface LineDecisionGroup {
   /** Sorted cell keys of the line. */
@@ -28,9 +27,11 @@ export interface LineDecisionGroup {
 
 type LineRewardOption = LineRewardChoice['options'][number];
 
+// On every RingRift board (square and hex, where z = -x - y), (x, y) uniquely
+// identifies a cell, ensuring 2D and 3D hex representations group identically.
 const lineKeyOf = (positions: Position[]) =>
   positions
-    .map((p) => positionToString(p))
+    .map((p) => `${p.x},${p.y}`)
     .sort()
     .join('|');
 
@@ -57,7 +58,7 @@ export function collapsesWholeLine(move: Move): boolean {
   if (move.type === 'process_line') return true;
   const lineLength = move.formedLines?.[0]?.positions?.length;
   const collapsed = move.collapsedMarkers?.length;
-  return collapsed === undefined || collapsed === lineLength;
+  return collapsed === undefined || (lineLength !== undefined && collapsed >= lineLength);
 }
 
 const rewardOptionOf = (move: Move): LineRewardOption =>
@@ -126,7 +127,7 @@ export function resolveLineOrderResponse(
   const idx = response.selectedLineIndex;
   if (idx !== undefined && groups[idx]) return groups[idx];
   const sel = response.selectedOption as
-    | { moveId?: string; markerPositions?: Position[] }
+    | { lineId?: string; moveId?: string; markerPositions?: Position[] }
     | undefined;
   if (sel?.moveId) {
     const byId = groups.find((g) => g.moves.some((m) => m.id === sel.moveId));
@@ -136,6 +137,13 @@ export function resolveLineOrderResponse(
     const key = lineKeyOf(sel.markerPositions);
     const byKey = groups.find((g) => g.key === key);
     if (byKey) return byKey;
+  }
+  if (sel?.lineId) {
+    const match = /^line-(\d+)$/.exec(sel.lineId);
+    if (match) {
+      const lineIdx = Number(match[1]);
+      if (groups[lineIdx]) return groups[lineIdx];
+    }
   }
   throw new Error('Unknown line choice');
 }

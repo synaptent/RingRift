@@ -65,7 +65,9 @@ export interface SpectatorHUDProps {
  * Get phase display info
  */
 function getPhaseDisplay(phase: GamePhase): { label: string; colorClass: string; icon: string } {
-  const info = PHASE_INFO[phase];
+  const info = Object.prototype.hasOwnProperty.call(PHASE_INFO, phase)
+    ? PHASE_INFO[phase]
+    : undefined;
   if (info) {
     return {
       label: info.label,
@@ -154,7 +156,9 @@ function getChoiceDisplay(choiceType: string): { label: string; description: str
       description: 'Selecting rings to eliminate',
     },
   };
-  return choiceLabels[choiceType] ?? { label: choiceType, description: 'Making a decision' };
+  return Object.prototype.hasOwnProperty.call(choiceLabels, choiceType)
+    ? choiceLabels[choiceType]
+    : { label: choiceType, description: 'Making a decision' };
 }
 
 /**
@@ -201,7 +205,9 @@ export function SpectatorHUD({
   const currentPlayerColors = getPlayerColors(currentPlayerNumber, colorVisionMode);
 
   const phaseDisplay = getPhaseDisplay(phase);
-  const phaseInfo = PHASE_INFO[phase];
+  const phaseInfo = Object.prototype.hasOwnProperty.call(PHASE_INFO, phase)
+    ? PHASE_INFO[phase]
+    : undefined;
 
   // Get recent moves for annotation display
   const recentMoves = moveHistory.slice(-5);
@@ -237,7 +243,14 @@ export function SpectatorHUD({
     reconnecting: { color: 'text-amber-400', bg: 'bg-amber-500', label: 'Reconnecting...' },
     disconnected: { color: 'text-red-400', bg: 'bg-red-500', label: 'Disconnected' },
   };
-  const connConfig = connectionStatusConfig[connectionStatus];
+  const connConfig = Object.prototype.hasOwnProperty.call(connectionStatusConfig, connectionStatus)
+    ? connectionStatusConfig[connectionStatus]
+    : connectionStatusConfig.disconnected;
+
+  const choiceTimeRemaining =
+    typeof activeChoice?.timeRemaining === 'number' && Number.isFinite(activeChoice.timeRemaining)
+      ? Math.max(0, activeChoice.timeRemaining)
+      : undefined;
 
   // Active choice player info
   const choicePlayer = activeChoice
@@ -307,13 +320,13 @@ export function SpectatorHUD({
               <span className="text-xs text-amber-200/70">is deciding:</span>
               <span className="text-sm font-medium text-amber-200">{choiceDisplay.label}</span>
             </div>
-            {activeChoice.timeRemaining !== undefined && (
+            {choiceTimeRemaining !== undefined && (
               <span
                 className={`text-sm font-mono ${
-                  activeChoice.timeRemaining <= 10 ? 'text-red-400' : 'text-amber-300'
+                  choiceTimeRemaining <= 10 ? 'text-red-400' : 'text-amber-300'
                 }`}
               >
-                {activeChoice.timeRemaining}s
+                {choiceTimeRemaining}s
               </span>
             )}
           </div>
@@ -473,7 +486,8 @@ export function SpectatorHUD({
       {/* Analysis Toggle */}
       <button
         type="button"
-        onClick={() => setShowAnalysis(!showAnalysis)}
+        aria-expanded={showAnalysis}
+        onClick={() => setShowAnalysis((prev) => !prev)}
         className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-slate-700 bg-slate-800/60 text-xs text-slate-300 hover:bg-slate-800 transition-colors"
       >
         <span className="font-medium">Analysis & Insights</span>

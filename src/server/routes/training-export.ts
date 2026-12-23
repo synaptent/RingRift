@@ -87,16 +87,40 @@ router.get('/human-games', async (req, res) => {
   };
   try {
     const count = await repo.countHumanVsAiGames(filter);
+    const iterator = repo.exportHumanVsAiGamesAsJsonl(filter)[Symbol.asyncIterator]();
+    // Advance once before committing streaming headers so immediate exporter
+    // errors still return a clean HTTP 500 JSON response instead of resetting
+    // the socket via pipeline().
+    const first = await iterator.next();
     res.setHeader('Content-Type', 'application/x-ndjson');
     res.setHeader('X-Total-Count', String(count));
-    const rows = repo.exportHumanVsAiGamesAsJsonl(filter);
+    if (first.done) {
+      res.status(200).end();
+      return;
+    }
+    const firstRow = first.value;
+    const formatLine = (row: string): string => (row.endsWith('\n') ? row : row + '\n');
     async function* lines() {
-      for await (const row of rows) yield row + '\n';
+      try {
+        yield formatLine(firstRow);
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) break;
+          yield formatLine(next.value);
+        }
+      } finally {
+        if (typeof iterator.return === 'function') {
+          await iterator.return();
+        }
+      }
     }
     await pipeline(lines(), res);
   } catch {
     httpLogger.error(req, 'Human game review failed');
-    if (!res.headersSent && !res.destroyed) res.status(500).json({ error: 'Review failed' });
+    if (!res.headersSent && !res.destroyed) {
+      res.removeHeader('X-Total-Count');
+      res.status(500).json({ error: 'Review failed' });
+    }
   }
 });
 

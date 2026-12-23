@@ -130,7 +130,11 @@ const redactSensitiveString = (value: string): string => {
  * @param obj - The object to mask
  * @param maxDepth - Maximum recursion depth to prevent infinite loops (default: 5)
  */
-export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown => {
+export const maskSensitiveData = (
+  obj: unknown,
+  maxDepth: number = 5,
+  seen: WeakSet<object> = new WeakSet()
+): unknown => {
   if (maxDepth <= 0) {
     return '[MAX_DEPTH_EXCEEDED]';
   }
@@ -143,35 +147,56 @@ export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown =
     return redactInvitePath(obj);
   }
 
-  if (Array.isArray(obj)) {
-    return obj.map((item) => maskSensitiveData(item, maxDepth - 1));
+  if (obj instanceof Date) {
+    return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
+  }
+
+  if (obj instanceof Error) {
+    return {
+      name: obj.name,
+      message: redactInvitePath(obj.message),
+      ...(obj.stack ? { stack: redactInvitePath(obj.stack) } : {}),
+    };
   }
 
   if (typeof obj !== 'object') {
     return obj;
   }
 
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (isSensitiveKey(key)) {
-      // Preserve null/undefined for sensitive keys
-      if (value === null || value === undefined) {
-        result[key] = value;
-      } else if (typeof value === 'string') {
-        result[key] = redactSensitiveString(value);
-      } else if (typeof value === 'object') {
-        // For objects/arrays with sensitive keys, recurse to mask nested content
-        result[key] = maskSensitiveData(value, maxDepth - 1);
-      } else {
-        result[key] = '[REDACTED]';
-      }
-    } else if (key.toLowerCase() === 'email' && typeof value === 'string') {
-      result[key] = redactEmail(value);
-    } else {
-      result[key] = maskSensitiveData(value, maxDepth - 1);
-    }
+  if (seen.has(obj)) {
+    return '[Circular]';
   }
-  return result;
+  seen.add(obj);
+
+  try {
+    if (Array.isArray(obj)) {
+      return obj.map((item) => maskSensitiveData(item, maxDepth - 1, seen));
+    }
+
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      if (isSensitiveKey(key)) {
+        // Preserve null/undefined for sensitive keys
+        if (value === null || value === undefined) {
+          result[key] = value;
+        } else if (typeof value === 'string') {
+          result[key] = redactSensitiveString(value);
+        } else if (typeof value === 'object') {
+          // For objects/arrays with sensitive keys, recurse to mask nested content
+          result[key] = maskSensitiveData(value, maxDepth - 1, seen);
+        } else {
+          result[key] = '[REDACTED]';
+        }
+      } else if (key.toLowerCase() === 'email' && typeof value === 'string') {
+        result[key] = redactEmail(value);
+      } else {
+        result[key] = maskSensitiveData(value, maxDepth - 1, seen);
+      }
+    }
+    return result;
+  } finally {
+    seen.delete(obj);
+  }
 };
 
 /**
@@ -179,12 +204,19 @@ export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown =
  * Returns a new headers object with sensitive headers redacted.
  */
 export const maskHeaders = (
-  headers: Record<string, string | string[] | undefined>
+  headers: Record<string, string | string[] | undefined> | null | undefined
 ): Record<string, string | string[] | undefined> => {
+  if (!headers || typeof headers !== 'object') {
+    return {};
+  }
   const result: Record<string, string | string[] | undefined> = {};
   for (const [key, value] of Object.entries(headers)) {
     if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
       result[key] = '[REDACTED]';
+    } else if (typeof value === 'string') {
+      result[key] = redactInvitePath(value);
+    } else if (Array.isArray(value)) {
+      result[key] = value.map((v) => (typeof v === 'string' ? redactInvitePath(v) : v));
     } else {
       result[key] = value;
     }
@@ -294,7 +326,14 @@ const consoleFormat = winston.format.combine(
   winston.format.colorize(),
   winston.format.printf(({ timestamp, level, message, requestId, ...meta }) => {
     const reqIdStr = requestId ? ` [${requestId}]` : '';
-    const metaStr = Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+    let metaStr = '';
+    if (Object.keys(meta).length > 0) {
+      try {
+        metaStr = ` ${JSON.stringify(meta, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))}`;
+      } catch {
+        metaStr = ' [UNSERIALIZABLE_META]';
+      }
+    }
     return `${timestamp} ${level}${reqIdStr}: ${message}${metaStr}`;
   })
 );

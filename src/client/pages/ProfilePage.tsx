@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
@@ -78,8 +78,18 @@ function AccountProfile({ userId }: { userId: string }) {
   const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -169,10 +179,14 @@ function AccountProfile({ userId }: { userId: string }) {
     };
   }, [userId, attempt]);
 
-  const handleUpdateProfile = async (e: React.FormEvent) => {
+  const handleUpdateProfile = async (e: FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
     try {
       const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      if (!isMountedRef.current) return;
       if (updatedUser.id !== userId) {
         setError('Failed to update profile');
         return;
@@ -181,7 +195,13 @@ function AccountProfile({ userId }: { userId: string }) {
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {
+      if (!isMountedRef.current) return;
       setError(extractErrorMessage(error, 'Failed to update profile'));
+    } finally {
+      savingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -228,7 +248,7 @@ function AccountProfile({ userId }: { userId: string }) {
                 {isEditing ? 'Edit Profile' : profile.username}
               </h1>
               <p className="text-slate-400">
-                Member since {new Date(profile.createdAt).toLocaleDateString()}
+                Member since {historyDate(profile.createdAt)?.toLocaleDateString() ?? 'Unknown'}
               </p>
             </div>
             {!isEditing && userId === profile.id && (
@@ -259,7 +279,9 @@ function AccountProfile({ userId }: { userId: string }) {
               </div>
               {error && <InlineAlert variant="error">{error}</InlineAlert>}
               <div className="flex gap-3">
-                <Button type="submit">Save Changes</Button>
+                <Button type="submit" disabled={isSaving}>
+                  {isSaving ? 'Saving...' : 'Save Changes'}
+                </Button>
                 <Button
                   type="button"
                   variant="secondary"
@@ -297,8 +319,12 @@ function AccountProfile({ userId }: { userId: string }) {
                     Win Rate
                   </div>
                   <div className="text-2xl font-bold text-white">
-                    {profile.gamesPlayed > 0
-                      ? `${Math.round((profile.gamesWon / profile.gamesPlayed) * 100)}%`
+                    {typeof profile.gamesPlayed === 'number' &&
+                    Number.isFinite(profile.gamesPlayed) &&
+                    profile.gamesPlayed > 0 &&
+                    typeof profile.gamesWon === 'number' &&
+                    Number.isFinite(profile.gamesWon)
+                      ? `${Math.min(100, Math.max(0, Math.round((profile.gamesWon / profile.gamesPlayed) * 100)))}%`
                       : '0%'}
                   </div>
                 </div>

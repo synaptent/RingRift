@@ -51,7 +51,10 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+
+_MISSING = object()
 
 
 @dataclass
@@ -117,7 +120,7 @@ def get_tree_reuse_config(mode: str = "tournament") -> TreeReuseConfig:
     """
     if mode not in _PRESETS:
         raise ValueError(f"Unknown tree reuse mode: {mode}. Choose from {list(_PRESETS.keys())}")
-    return _PRESETS[mode]
+    return replace(_PRESETS[mode])
 
 
 def apply_value_decay(
@@ -135,7 +138,7 @@ def apply_value_decay(
     Returns:
         Decayed value
     """
-    if not config.enable or config.value_decay >= 1.0:
+    if not config.enable or config.value_decay >= 1.0 or age <= 0:
         return value
     return value * (config.value_decay ** age)
 
@@ -174,9 +177,8 @@ class TranspositionCache:
     """
 
     def __init__(self, max_size: int = 100000):
-        self.cache: dict[int, tuple[float, list[float]]] = {}
+        self.cache: OrderedDict[int, tuple[float, list[float]]] = OrderedDict()
         self.max_size = max_size
-        self._access_order: list[int] = []  # For LRU eviction
 
     def get(self, zobrist_hash: int) -> tuple[float, list[float]] | None:
         """Look up cached evaluation.
@@ -187,12 +189,11 @@ class TranspositionCache:
         Returns:
             (value, policy) tuple or None if not cached
         """
-        if zobrist_hash in self.cache:
-            # Move to end for LRU
-            if zobrist_hash in self._access_order:
-                self._access_order.remove(zobrist_hash)
-            self._access_order.append(zobrist_hash)
-            return self.cache[zobrist_hash]
+        cache = self.cache
+        entry = cache.get(zobrist_hash, _MISSING)
+        if entry is not _MISSING:
+            cache.move_to_end(zobrist_hash)
+            return entry  # type: ignore[return-value]
         return None
 
     def put(self, zobrist_hash: int, value: float, policy: list[float]) -> None:
@@ -203,18 +204,20 @@ class TranspositionCache:
             value: Position value
             policy: Policy distribution
         """
-        if len(self.cache) >= self.max_size:
-            # Evict oldest
-            oldest = self._access_order.pop(0)
-            self.cache.pop(oldest, None)
-
-        self.cache[zobrist_hash] = (value, policy)
-        self._access_order.append(zobrist_hash)
+        if self.max_size <= 0:
+            return
+        cache = self.cache
+        if zobrist_hash in cache:
+            cache[zobrist_hash] = (value, policy)
+            cache.move_to_end(zobrist_hash)
+            return
+        while len(cache) >= self.max_size:
+            cache.popitem(last=False)
+        cache[zobrist_hash] = (value, policy)
 
     def clear(self) -> None:
         """Clear all cached entries."""
         self.cache.clear()
-        self._access_order.clear()
 
     def __len__(self) -> int:
         return len(self.cache)
@@ -248,8 +251,8 @@ def reset_transposition_cache() -> None:
 
 
 __all__ = [
-    "TreeReuseConfig",
     "TranspositionCache",
+    "TreeReuseConfig",
     "apply_value_decay",
     "get_transposition_cache",
     "get_tree_reuse_config",

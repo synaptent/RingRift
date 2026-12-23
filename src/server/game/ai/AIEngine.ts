@@ -267,8 +267,8 @@ export class AIEngine {
   createAIFromProfile(playerNumber: number, profile: AIProfile, gameId?: string): void {
     const difficulty = profile.difficulty;
 
-    // Validate difficulty
-    if (difficulty < 1 || difficulty > 10) {
+    // Validate difficulty (reject NaN, Infinity, non-integers, and out-of-range values)
+    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 10) {
       throw new Error('AI difficulty must be between 1 and 10');
     }
 
@@ -327,17 +327,21 @@ export class AIEngine {
   }
 
   /**
-   * Get an AI config by player number
+   * Get an AI config by player number (defensive shallow clone so callers
+   * cannot mutate the singleton's stored configuration).
    */
   getAIConfig(playerNumber: number, gameId?: string): AIConfig | undefined {
-    return this.lookupConfig(playerNumber, gameId);
+    const config = this.lookupConfig(playerNumber, gameId);
+    return config ? { ...config } : undefined;
   }
 
   /**
-   * Remove an AI player
+   * Remove an AI player and any associated per-seat diagnostics.
    */
   removeAI(playerNumber: number, gameId?: string): boolean {
-    return this.aiConfigs.delete(this.seatKey(playerNumber, gameId));
+    const key = this.seatKey(playerNumber, gameId);
+    this.diagnostics.delete(key);
+    return this.aiConfigs.delete(key);
   }
 
   /**
@@ -380,6 +384,7 @@ export class AIEngine {
     options?: AIServiceRequestOptions
   ): Promise<AIMoveResult> {
     throwIfAborted(options?.signal);
+    options?.token?.throwIfCanceled?.();
     const config = this.lookupConfig(playerNumber, gameState.id);
 
     if (!config) {
@@ -475,6 +480,7 @@ export class AIEngine {
         );
 
         throwIfAborted(options?.signal);
+        options?.token?.throwIfCanceled?.();
         const normalizedMove = this.normalizeServiceMove(response.move, gameState, playerNumber);
 
         // Validate that the AI service returned a move that's in the valid moves list
@@ -524,6 +530,7 @@ export class AIEngine {
       } catch (error) {
         // A superseded turn must not run a local fallback or count as an outage.
         throwIfAborted(options?.signal);
+        options?.token?.throwIfCanceled?.();
         lastError = error as Error;
 
         // Classify the failure reason using the structured aiErrorType set by
@@ -628,7 +635,14 @@ export class AIEngine {
     metrics.recordAIRequest('fallback');
     metrics.recordAIRequestLatencyMs(totalDuration, 'fallback');
 
-    const randomIndex = Math.floor(effectiveRng() * validMoves.length);
+    const rawRng = effectiveRng();
+    const clampedRng = Number.isFinite(rawRng)
+      ? Math.min(Math.max(rawRng, 0), 1 - Number.EPSILON)
+      : 0;
+    const randomIndex = Math.min(
+      validMoves.length - 1,
+      Math.max(0, Math.floor(clampedRng * validMoves.length))
+    );
     const randomMove = validMoves[randomIndex];
     const telemetry = this.buildFallbackTelemetry(
       config,
@@ -802,6 +816,27 @@ export class AIEngine {
    * optional rng parameter allows test harnesses and parity tools to share
    * a deterministic RNG stream with other AI callers (e.g. sandbox AI).
    */
+  private normalizePositionKeyForBoard(
+    pos: { x: number; y: number; z?: number },
+    boardType: GameState['boardType']
+  ): string {
+    if (boardType === 'hex8' || boardType === 'hexagonal') {
+      const z = typeof pos.z === 'number' ? pos.z : -pos.x - pos.y;
+      return `${pos.x},${pos.y},${z}`;
+    }
+    return positionToString(pos);
+  }
+
+  private normalizeStackKeyStringForBoard(key: string, boardType: GameState['boardType']): string {
+    if (boardType === 'hex8' || boardType === 'hexagonal') {
+      const parts = key.split(',').map((part) => Number(part.trim()));
+      if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+        return `${parts[0]},${parts[1]},${-parts[0] - parts[1]}`;
+      }
+    }
+    return key;
+  }
+
   private getLocalAIMove(playerNumber: number, gameState: GameState, rng: LocalAIRng): Move | null {
     try {
       const boardManager = new BoardManager(gameState.boardType);
@@ -821,6 +856,10 @@ export class AIEngine {
         const mustMoveFromStackKey = gameState.mustMoveFromStackKey;
 
         if (mustMoveFromStackKey) {
+          const normalizedMustMoveKey = this.normalizeStackKeyStringForBoard(
+            mustMoveFromStackKey,
+            gameState.boardType
+          );
           validMoves = validMoves.filter((m) => {
             const isMovementOrCaptureMove =
               m.type === 'move_stack' ||
@@ -835,7 +874,10 @@ export class AIEngine {
               return false;
             }
 
-            return positionToString(m.from) === mustMoveFromStackKey;
+            return (
+              this.normalizePositionKeyForBoard(m.from, gameState.boardType) ===
+              normalizedMustMoveKey
+            );
           });
         } else {
           // Backwards-compatible fallback for older fixtures/states that do
@@ -849,7 +891,7 @@ export class AIEngine {
             lastMove.player === gameState.currentPlayer &&
             lastMove.to
           ) {
-            const placedKey = positionToString(lastMove.to);
+            const placedKey = this.normalizePositionKeyForBoard(lastMove.to, gameState.boardType);
             validMoves = validMoves.filter((m) => {
               const isMovementOrCaptureMove =
                 m.type === 'move_stack' ||
@@ -860,7 +902,11 @@ export class AIEngine {
                 return true;
               }
 
-              return m.from && positionToString(m.from) === placedKey;
+              if (!m.from) {
+                return false;
+              }
+
+              return this.normalizePositionKeyForBoard(m.from, gameState.boardType) === placedKey;
             });
           }
         }
@@ -983,8 +1029,12 @@ export class AIEngine {
     const ringsInHand = playerState?.ringsInHand ?? 0;
 
     if (!normalized.to) return null;
+    const stackKey = this.normalizePositionKeyForBoard(normalized.to, gameState.boardType);
     const occupied = Boolean(
-      gameState.board.stacks.get(positionToString(normalized.to))?.rings.length
+      (
+        gameState.board.stacks.get(stackKey) ??
+        gameState.board.stacks.get(positionToString(normalized.to))
+      )?.rings.length
     );
     const count = normalized.placementCount ?? 1;
     if (!Number.isInteger(count) || count < 1 || count > Math.min(occupied ? 1 : 3, ringsInHand))
@@ -1032,6 +1082,9 @@ export class AIEngine {
     options: LineRewardChoice['options'],
     gameId?: string
   ): Promise<LineRewardChoice['options'][number]> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error('line_reward_option choice options cannot be empty');
+    }
     const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
@@ -1080,6 +1133,9 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<RingEliminationChoice['options'][number]> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error('ring_elimination choice options cannot be empty');
+    }
     const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
@@ -1129,6 +1185,9 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<RegionOrderChoice['options'][number]> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error('region_order choice options cannot be empty');
+    }
     const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
@@ -1177,6 +1236,9 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<LineOrderChoice['options'][number]> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error('line_order choice options cannot be empty');
+    }
     const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
@@ -1225,6 +1287,9 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<CaptureDirectionChoice['options'][number]> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error('capture_direction choice options cannot be empty');
+    }
     const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
 
     if (!config) {
@@ -1361,8 +1426,9 @@ export class AIEngine {
   }
 
   private selectAITypeForDifficulty(difficulty: number): AIType {
-    const clamped = difficulty < 1 ? 1 : difficulty > 10 ? 10 : difficulty;
-    const preset = AI_DIFFICULTY_PRESETS[clamped];
+    const safe = Number.isFinite(difficulty) ? Math.round(difficulty) : 5;
+    const clamped = safe < 1 ? 1 : safe > 10 ? 10 : safe;
+    const preset = AI_DIFFICULTY_PRESETS[clamped] ?? AI_DIFFICULTY_PRESETS[5];
     return preset.aiType ?? AIType.HEURISTIC;
   }
 

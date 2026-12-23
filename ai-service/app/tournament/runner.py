@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -39,7 +40,8 @@ def _exponential_backoff_delay(
     Returns:
         Delay in seconds with jitter applied
     """
-    delay = min(base_delay * (2 ** attempt), max_delay)
+    safe_attempt = min(max(0, int(attempt)), 30)
+    delay = min(base_delay * (2 ** safe_attempt), max_delay)
     jitter = delay * 0.2 * random.random()
     return delay + jitter
 
@@ -113,7 +115,7 @@ def extract_model_metadata(model_path: str) -> dict[str, Any]:
                 elif "conv1.weight" in keys or any("res_blocks" in k for k in keys) or "hex_mask" in keys:
                     result["model_type"] = "cnn"
 
-        # Infer board_type from filename if not in metadata
+        # Infer board_type from filename if not in metadata (check hex8 before hex)
         if result["board_type"] is None:
             path_lower = model_path.lower()
             if "sq8" in path_lower or "square8" in path_lower:
@@ -140,7 +142,7 @@ def extract_model_metadata(model_path: str) -> dict[str, Any]:
 
         return result
 
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError) as e:
         logger.warning(f"Could not extract metadata from {model_path}: {e}")
         return result
 
@@ -288,6 +290,14 @@ class TournamentRunner:
             recording_options: Optional recording configuration for canonical replay data.
             match_retries: Number of retry attempts for failed matches (default: 2).
         """
+        for name, val in (
+            ("max_workers", max_workers),
+            ("max_moves", max_moves),
+            ("match_retries", match_retries),
+        ):
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"{name} must be a positive integer, got {val!r}")
+
         self.agent_registry = agent_registry
         self.scheduler = scheduler
         self.elo_calculator = elo_calculator or EloCalculator()
@@ -393,7 +403,7 @@ class TournamentRunner:
                     try:
                         result = self._match_executor(match, agents)
                         break  # Success
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         last_error = e
                         if attempt < self.match_retries - 1:
                             delay = _exponential_backoff_delay(attempt)
@@ -420,7 +430,7 @@ class TournamentRunner:
                     try:
                         result = self._execute_match_local(match, agents)
                         return (match, result, None)
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         last_error = e
                         if attempt < self.match_retries - 1:
                             delay = _exponential_backoff_delay(attempt)
@@ -449,7 +459,7 @@ class TournamentRunner:
                         else:
                             logger.error(f"Match {returned_match.match_id} failed after {self.match_retries} attempts: {error}")
                             self.scheduler.mark_match_failed(returned_match.match_id, str(error))
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.error(f"Match {match.match_id} execution error: {e}")
                         self.scheduler.mark_match_failed(match.match_id, str(e))
 
@@ -522,7 +532,7 @@ class TournamentRunner:
                         duration_sec=result.duration_seconds,
                         harness_type=harness_type,
                     )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to persist match to Elo service: {e}")
         elif self._unified_elo_db is not None:
             try:
@@ -539,11 +549,12 @@ class TournamentRunner:
                     game_length=result.game_length,
                     duration_sec=result.duration_seconds,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to persist match to unified Elo DB: {e}")
 
         # Store result
-        self.results.add_result(result)
+        if self.results is not None:
+            self.results.add_result(result)
 
     def _record_multiplayer_elo(
         self,
@@ -612,13 +623,11 @@ class TournamentRunner:
                         board_type=board_type_str,
                         num_players=num_players,
                     )
-                except Exception as e:
+                except (ImportError, RuntimeError, ValueError, TypeError, OSError) as e:
                     logger.warning(f"Failed to load NNUE agent: {e}")
 
             elif model_type == "cnn":
                 try:
-                    from pathlib import Path
-
                     from app.ai.neural_net import NeuralNetAI
                     from app.models import AIConfig
 
@@ -633,8 +642,7 @@ class TournamentRunner:
                     )
 
                     # Create CNN agent and wrap to adapt interface
-                    # player_number=0 since we're using policy network, not turn-based eval
-                    neural_ai = NeuralNetAI(player_number=0, config=config, board_type=board_type)
+                    neural_ai = NeuralNetAI(player_number=1, config=config, board_type=board_type)
 
                     # Wrapper to adapt select_move to get_best_move interface
                     class CNNAgentWrapper:
@@ -642,11 +650,13 @@ class TournamentRunner:
                             self._ai = neural_ai
 
                         def get_best_move(self, state, legal_moves):
-                            # NeuralNetAI.select_move handles legal moves internally
+                            current = getattr(state, "current_player", None)
+                            if isinstance(current, int) and current > 0:
+                                self._ai.player_number = current
                             return self._ai.select_move(state)
 
                     return CNNAgentWrapper(neural_ai)
-                except Exception as e:
+                except (ImportError, RuntimeError, ValueError, TypeError, OSError) as e:
                     logger.warning(f"Failed to load CNN agent: {e}")
                     import traceback
                     traceback.print_exc()
@@ -680,13 +690,16 @@ class TournamentRunner:
                     difficulty=difficulty,
                     max_depth=max_depth,
                 )
-                minimax_ai = MinimaxAI(player_number=0, config=config)
+                minimax_ai = MinimaxAI(player_number=1, config=config)
 
                 class MinimaxAgentWrapper:
                     def __init__(self, ai):
                         self._ai = ai
 
                     def get_best_move(self, state, legal_moves):
+                        current = getattr(state, "current_player", None)
+                        if isinstance(current, int) and current > 0:
+                            self._ai.player_number = current
                         return self._ai.select_move(state)
 
                 return MinimaxAgentWrapper(minimax_ai)
@@ -705,7 +718,7 @@ class TournamentRunner:
                     difficulty=difficulty,
                     mcts_iterations=agent.mcts_simulations,
                 )
-                mcts_ai = MCTSAI(player_number=0, config=config)
+                mcts_ai = MCTSAI(player_number=1, config=config)
 
                 # Wrapper to adapt select_move to get_best_move interface
                 class MCTSAgentWrapper:
@@ -713,6 +726,9 @@ class TournamentRunner:
                         self._ai = ai
 
                     def get_best_move(self, state, legal_moves):
+                        current = getattr(state, "current_player", None)
+                        if isinstance(current, int) and current > 0:
+                            self._ai.player_number = current
                         return self._ai.select_move(state)
 
                 return MCTSAgentWrapper(mcts_ai)
@@ -730,13 +746,16 @@ class TournamentRunner:
                     ai_type=AIType.DESCENT,
                     difficulty=difficulty,
                 )
-                descent_ai = DescentAI(player_number=0, config=config)
+                descent_ai = DescentAI(player_number=1, config=config)
 
                 class DescentAgentWrapper:
                     def __init__(self, ai):
                         self._ai = ai
 
                     def get_best_move(self, state, legal_moves):
+                        current = getattr(state, "current_player", None)
+                        if isinstance(current, int) and current > 0:
+                            self._ai.player_number = current
                         return self._ai.select_move(state)
 
                 return DescentAgentWrapper(descent_ai)
@@ -758,7 +777,7 @@ class TournamentRunner:
 
         difficulty = self._resolve_difficulty(agent, default_offset=2)
         config = AIConfig(difficulty=difficulty)
-        heuristic_ai = HeuristicAI(player_number=0, config=config)
+        heuristic_ai = HeuristicAI(player_number=1, config=config)
 
         # Wrapper to adapt select_move to get_best_move interface
         class HeuristicAgentWrapper:
@@ -766,6 +785,9 @@ class TournamentRunner:
                 self._ai = ai
 
             def get_best_move(self, state, legal_moves):
+                current = getattr(state, "current_player", None)
+                if isinstance(current, int) and current > 0:
+                    self._ai.player_number = current
                 return self._ai.select_move(state)
 
         return HeuristicAgentWrapper(heuristic_ai)
@@ -781,6 +803,7 @@ class TournamentRunner:
         return int(agent.search_depth + default_offset)
 
     _fallback_ai_counter: int = 0  # Class-level counter for unique seeds
+    _fallback_ai_lock: threading.Lock = threading.Lock()
 
     def _create_fallback_random_ai(self) -> Any:
         """Create a random AI instance for filling missing player slots.
@@ -791,26 +814,29 @@ class TournamentRunner:
         Each fallback AI gets a unique seed to ensure varied behavior across
         multiple games (Jan 2026 bug fix).
         """
-        import time
-
         from app.ai.random_ai import RandomAI
         from app.models import AIConfig
 
-        # Unique seed per instance: counter + time-based entropy
-        TournamentRunner._fallback_ai_counter += 1
+        # Unique seed per instance: thread-safe counter + time-based entropy
+        with TournamentRunner._fallback_ai_lock:
+            TournamentRunner._fallback_ai_counter += 1
+            counter_val = TournamentRunner._fallback_ai_counter
         rng_seed = (
-            TournamentRunner._fallback_ai_counter * 104729 +
+            counter_val * 104729 +
             int(time.time() * 1000) % 1_000_000
         ) & 0xFFFFFFFF
 
         config = AIConfig(difficulty=1, rng_seed=rng_seed)
-        random_ai = RandomAI(player_number=0, config=config)
+        random_ai = RandomAI(player_number=1, config=config)
 
         class RandomAgentWrapper:
             def __init__(self, ai):
                 self._ai = ai
 
             def get_best_move(self, state, legal_moves):
+                current = getattr(state, "current_player", None)
+                if isinstance(current, int) and current > 0:
+                    self._ai.player_number = current
                 return self._ai.select_move(state)
 
         return RandomAgentWrapper(random_ai)
@@ -1098,14 +1124,17 @@ class TournamentRunner:
                 return rankings
 
         # For multiplayer without clear winner, rank by territory and rings
+        players_by_num = {
+            getattr(p, "player_number", None): p for p in getattr(state, "players", [])
+        }
         player_scores = []
         for player_idx in range(num_players):
-            # Score based on territory and rings (higher is better)
-            # state.players is indexed 0, 1, ... but player.player_number is 1, 2, ...
-            player = state.players[player_idx] if player_idx < len(state.players) else None
+            # Look up by 1-based player_number first, falling back to positional index
+            player = players_by_num.get(player_idx + 1)
+            if player is None and player_idx < len(state.players):
+                player = state.players[player_idx]
             if player:
-                # More territory = better, fewer eliminated rings = better
-                score = player.territory_spaces * 10 - player.eliminated_rings
+                score = player.territory_spaces * 10 + player.eliminated_rings
             else:
                 score = 0
             player_scores.append((player_idx, score))
@@ -1232,7 +1261,7 @@ class TournamentRunner:
         return leaderboard
 
     def save_results(self, path: Path) -> None:
-        """Save tournament results to JSON file."""
+        """Save tournament results to JSON file atomically (strict JSON, no NaN/Inf)."""
         if not self.results:
             raise ValueError("No results to save")
 

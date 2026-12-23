@@ -31,17 +31,19 @@ queue_populator_daemon.py. Saves ~500 LOC through deduplication.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import math
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any
 
 # Canonical types (December 2025 consolidation)
-from app.coordination.types import BackpressureLevel, BoardType
+from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.event_utils import make_config_key, parse_config_key
-from app.coordination.event_handler_utils import (
-    extract_config_key,
-)
+from app.coordination.types import BackpressureLevel, BoardType
 
 if TYPE_CHECKING:
     from app.coordination.protocols import HealthCheckResult
@@ -244,11 +246,15 @@ class ConfigTarget:
 
     @property
     def target_met(self) -> bool:
+        if not (math.isfinite(self.current_best_elo) and math.isfinite(self.target_elo)):
+            return False
         return self.current_best_elo >= self.target_elo
 
     @property
     def elo_gap(self) -> float:
-        return max(0, self.target_elo - self.current_best_elo)
+        if not (math.isfinite(self.current_best_elo) and math.isfinite(self.target_elo)):
+            return 0.0
+        return max(0.0, self.target_elo - self.current_best_elo)
 
     @property
     def config_key(self) -> str:
@@ -256,34 +262,40 @@ class ConfigTarget:
 
     @property
     def elo_velocity(self) -> float:
-        """Calculate Elo velocity in points per day using linear regression."""
+        """Calculate Elo velocity in points per day using numerically stable linear regression."""
         if len(self.elo_history) < 2:
             return 0.0
 
-        # Filter to last 7 days
+        # Filter to last 7 days and finite values
         now = time.time()
         week_ago = now - (7 * 24 * 3600)
-        recent = [(t, e) for t, e in self.elo_history if t >= week_ago]
+        recent = [
+            (float(t), float(e))
+            for t, e in self.elo_history
+            if isinstance(t, (int, float))
+            and isinstance(e, (int, float))
+            and not isinstance(t, bool)
+            and not isinstance(e, bool)
+            and math.isfinite(t)
+            and math.isfinite(e)
+            and t >= week_ago
+        ]
 
         if len(recent) < 2:
             return 0.0
 
-        # Simple linear regression for velocity
-        times = [t for t, _ in recent]
-        elos = [e for _, e in recent]
+        # Mean-centered linear regression to avoid catastrophic cancellation on ~1.8e9 Unix timestamps
+        n = len(recent)
+        mean_t = sum(t for t, _ in recent) / n
+        mean_e = sum(e for _, e in recent) / n
+        num = sum((t - mean_t) * (e - mean_e) for t, e in recent)
+        denom = sum((t - mean_t) ** 2 for t, _ in recent)
 
-        n = len(times)
-        sum_t = sum(times)
-        sum_e = sum(elos)
-        sum_te = sum(t * e for t, e in recent)
-        sum_t2 = sum(t * t for t in times)
-
-        denom = n * sum_t2 - sum_t * sum_t
         if abs(denom) < 1e-10:
             return 0.0
 
         # Slope is Elo per second, convert to per day
-        slope = (n * sum_te - sum_t * sum_e) / denom
+        slope = num / denom
         return slope * 86400
 
     @property
@@ -293,7 +305,7 @@ class ConfigTarget:
             return 0.0
 
         velocity = self.elo_velocity
-        if velocity <= 0:
+        if not math.isfinite(velocity) or velocity <= 0:
             return None
 
         return self.elo_gap / velocity
@@ -303,8 +315,27 @@ class ConfigTarget:
 
         Emits ELO_VELOCITY_CHANGED event if velocity changes significantly.
         """
-        ts = timestamp or time.time()
-        self.elo_history.append((ts, elo))
+        if (
+            isinstance(elo, bool)
+            or not isinstance(elo, (int, float))
+            or not math.isfinite(elo)
+        ):
+            logger.warning(f"[ConfigTarget] Ignoring non-finite Elo {elo!r} for {self.config_key}")
+            return
+
+        if timestamp is None:
+            ts = time.time()
+        else:
+            if (
+                isinstance(timestamp, bool)
+                or not isinstance(timestamp, (int, float))
+                or not math.isfinite(timestamp)
+            ):
+                logger.warning(f"[ConfigTarget] Ignoring non-finite timestamp {timestamp!r}")
+                return
+            ts = float(timestamp)
+
+        self.elo_history.append((ts, float(elo)))
 
         # Keep only last 30 days of history
         cutoff = ts - (30 * 24 * 3600)
@@ -312,26 +343,32 @@ class ConfigTarget:
 
         # Check for significant velocity change (>10 Elo/day)
         new_velocity = self.elo_velocity
-        velocity_change = abs(new_velocity - self._previous_velocity)
+        prev_velocity = self._previous_velocity
+        velocity_change = abs(new_velocity - prev_velocity)
 
         if velocity_change > 10.0:
-            if new_velocity > self._previous_velocity + 5:
+            if new_velocity > prev_velocity + 5:
                 trend = "accelerating"
-            elif new_velocity < self._previous_velocity - 5:
+            elif new_velocity < prev_velocity - 5:
                 trend = "decelerating"
             else:
                 trend = "stable"
 
-            # Emit event asynchronously
+            # Emit event asynchronously (capturing prev_velocity by value before mutating self!)
             try:
                 from app.coordination.event_router import emit_elo_velocity_changed
 
-                async def _emit():
+                async def _emit(
+                    config_key: str = self.config_key,
+                    velocity: float = new_velocity,
+                    previous_velocity: float = prev_velocity,
+                    trend_val: str = trend,
+                ) -> None:
                     await emit_elo_velocity_changed(
-                        config_key=self.config_key,
-                        velocity=new_velocity,
-                        previous_velocity=self._previous_velocity,
-                        trend=trend,
+                        config_key=config_key,
+                        velocity=velocity,
+                        previous_velocity=previous_velocity,
+                        trend=trend_val,
                     )
 
                 try:
@@ -342,7 +379,7 @@ class ConfigTarget:
 
                 logger.debug(
                     f"[ConfigTarget] Velocity changed for {self.config_key}: "
-                    f"{self._previous_velocity:.1f} → {new_velocity:.1f} Elo/day ({trend})"
+                    f"{prev_velocity:.1f} → {new_velocity:.1f} Elo/day ({trend})"
                 )
             except ImportError:
                 pass
@@ -368,9 +405,9 @@ class UnifiedQueuePopulator(
     def __init__(
         self,
         config: QueuePopulatorConfig | None = None,
-        work_queue: Optional["WorkQueue"] = None,
+        work_queue: WorkQueue | None = None,
         elo_db_path: str | None = None,
-        selfplay_scheduler: Optional["SelfplayScheduler"] = None,
+        selfplay_scheduler: SelfplayScheduler | None = None,
     ):
         self.config = config or QueuePopulatorConfig()
         self._work_queue = work_queue
@@ -469,14 +506,21 @@ class UnifiedQueuePopulator(
             for work_id, tracked_at in self._queued_work_tracked_at.items()
             if now - tracked_at > stale_after_seconds
         ]
-        for work_id in stale_ids:
+        # Also prune orphan work IDs missing from _queued_work_tracked_at
+        orphan_ids = [
+            work_id
+            for work_id in self._queued_work_ids
+            if work_id not in self._queued_work_tracked_at
+        ]
+        to_prune = list(dict.fromkeys(stale_ids + orphan_ids))
+        for work_id in to_prune:
             self._discard_queued_work_id(work_id)
-        if stale_ids:
+        if to_prune:
             logger.warning(
-                f"[QueuePopulator] Pruned {len(stale_ids)} stale tracked work IDs "
+                f"[QueuePopulator] Pruned {len(to_prune)} stale tracked work IDs "
                 f"(remaining={len(self._queued_work_ids)})"
             )
-        return len(stale_ids)
+        return len(to_prune)
 
 
 
@@ -485,11 +529,11 @@ class UnifiedQueuePopulator(
 
 
 
-    def set_work_queue(self, work_queue: "WorkQueue") -> None:
+    def set_work_queue(self, work_queue: WorkQueue) -> None:
         """Set the work queue reference."""
         self._work_queue = work_queue
 
-    def set_selfplay_scheduler(self, scheduler: "SelfplayScheduler") -> None:
+    def set_selfplay_scheduler(self, scheduler: SelfplayScheduler) -> None:
         """Set the selfplay scheduler reference."""
         self._selfplay_scheduler = scheduler
         logger.info("[QueuePopulator] SelfplayScheduler integration enabled")
@@ -506,14 +550,21 @@ class UnifiedQueuePopulator(
         model_id: str | None = None,
     ) -> None:
         """Update the current best Elo for a configuration."""
+        if (
+            isinstance(elo, bool)
+            or not isinstance(elo, (int, float))
+            or not math.isfinite(elo)
+        ):
+            logger.warning(f"[QueuePopulator] Ignoring non-finite Elo {elo!r} for {board_type}_{num_players}p")
+            return
         key = make_config_key(board_type, num_players)
         if key in self._targets:
             target = self._targets[key]
             if elo > target.current_best_elo:
-                target.current_best_elo = elo
+                target.current_best_elo = float(elo)
                 target.best_model_id = model_id
                 target.last_updated = time.time()
-                target.record_elo(elo)
+                target.record_elo(float(elo))
 
                 velocity = target.elo_velocity
                 eta = target.days_to_target
@@ -528,6 +579,8 @@ class UnifiedQueuePopulator(
         self, board_type: str, num_players: int, count: int = 1
     ) -> None:
         """Increment games played for a configuration."""
+        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+            return
         key = make_config_key(board_type, num_players)
         if key in self._targets:
             target = self._targets[key]
@@ -548,12 +601,12 @@ class UnifiedQueuePopulator(
             target = self._targets[key]
             target.games_since_last_export = 0
             target.last_export_time = time.time()
-            target.total_samples = samples
+            target.total_samples = max(0, int(samples))
             target.pending_export = False
 
     def all_targets_met(self) -> bool:
         """Check if all configurations have reached target Elo."""
-        return all(t.target_met for t in self._targets.values())
+        return bool(self._targets) and all(t.target_met for t in self._targets.values())
 
     def get_unmet_targets(self) -> list[ConfigTarget]:
         """Get configurations that haven't reached target Elo."""
@@ -581,6 +634,9 @@ class UnifiedQueuePopulator(
         Returns:
             List of ConfigTarget objects, sorted by last_game_time (oldest first)
         """
+        if count <= 0:
+            return []
+
         now = time.time()
         stale_threshold = now - (EXPLORATION_STALE_THRESHOLD_HOURS * 3600)
 
@@ -721,9 +777,9 @@ class UnifiedQueuePopulatorDaemon:
     def __init__(
         self,
         config: QueuePopulatorConfig | None = None,
-        work_queue: Optional["WorkQueue"] = None,
+        work_queue: WorkQueue | None = None,
         elo_db_path: str | None = None,
-        selfplay_scheduler: Optional["SelfplayScheduler"] = None,
+        selfplay_scheduler: SelfplayScheduler | None = None,
     ):
         # Jan 4, 2026: Auto-get work queue singleton if not passed
         # Fixes "No work queue set, cannot populate" issue
@@ -732,7 +788,7 @@ class UnifiedQueuePopulatorDaemon:
                 from app.coordination.work_queue import get_work_queue
                 work_queue = get_work_queue()
                 logger.debug("[QueuePopulatorDaemon] Using singleton work queue")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"[QueuePopulatorDaemon] Failed to get work queue: {e}")
 
         self._populator = UnifiedQueuePopulator(
@@ -743,6 +799,7 @@ class UnifiedQueuePopulatorDaemon:
         )
         self._running = False
         self._task: asyncio.Task | None = None
+        self._wired_data_events = False
 
     @property
     def populator(self) -> UnifiedQueuePopulator:
@@ -758,31 +815,40 @@ class UnifiedQueuePopulatorDaemon:
         self._running = True
         logger.info("[QueuePopulatorDaemon] Starting")
 
-        # Subscribe to events
-        await self._subscribe_to_events()
+        try:
+            # Subscribe to events
+            await self._subscribe_to_events()
 
-        # Start background loop
-        self._task = asyncio.create_task(self._monitor_loop())
-        self._task.add_done_callback(self._on_task_done)
+            # Start background loop
+            self._task = asyncio.create_task(self._monitor_loop())
+            self._task.add_done_callback(self._on_task_done)
+        except BaseException:
+            self._running = False
+            raise
 
     async def stop(self) -> None:
         """Stop the daemon."""
+        global _events_wired
         self._running = False
 
-        if self._task:
+        if self._task and not self._task.done():
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
 
-        # Unsubscribe from events
-        for unsub in self._populator._event_subscriptions:
+        # Unsubscribe from events and clear subscription registry
+        subscriptions = list(self._populator._event_subscriptions)
+        self._populator._event_subscriptions.clear()
+        for unsub in subscriptions:
             try:
                 if callable(unsub):
                     unsub()
-            except (TypeError, RuntimeError) as e:
+            except (TypeError, RuntimeError, AttributeError, ValueError) as e:
                 logger.debug(f"[QueuePopulatorDaemon] Unsubscribe failed: {e}")
+
+        if self._wired_data_events:
+            self._wired_data_events = False
+            _events_wired = False
 
         logger.info("[QueuePopulatorDaemon] Stopped")
 
@@ -821,7 +887,7 @@ class UnifiedQueuePopulatorDaemon:
                 try:
                     from app.core.node import check_p2p_leader_status
                     is_leader, leader_id = await check_p2p_leader_status(timeout=5.0)
-                except Exception as e:
+                except (ImportError, RuntimeError, TimeoutError, OSError, ValueError) as e:
                     # If we can't determine leadership, default to populating (fail-open)
                     logger.debug(f"[QueuePopulatorDaemon] Leader check failed, assuming leader: {e}")
                     is_leader = True
@@ -846,16 +912,16 @@ class UnifiedQueuePopulatorDaemon:
                     try:
                         if self._populator._work_queue:
                             queue_depth = self._populator._work_queue.size()
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         pass
 
                     if queue_depth == 0:
-                        # Queue is empty - track duration
+                        # Queue is empty - track duration monotonically
                         if queue_empty_since is None:
-                            queue_empty_since = time.time()
+                            queue_empty_since = time.monotonic()
                             logger.debug("[QueuePopulatorDaemon] Queue empty detected (follower)")
 
-                        empty_duration = time.time() - queue_empty_since
+                        empty_duration = time.monotonic() - queue_empty_since
                         if empty_duration >= FOLLOWER_TAKEOVER_THRESHOLD:
                             # Follower takeover: queue has been empty too long
                             logger.warning(
@@ -897,9 +963,17 @@ class UnifiedQueuePopulatorDaemon:
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"[QueuePopulatorDaemon] Monitor loop error: {e}")
                 await asyncio.sleep(30)
+
+    def _register_subscription(self, router: Any, event_type: str, handler: Callable) -> None:
+        """Subscribe handler to router and record an unsubscribe callback."""
+        router.subscribe(event_type, handler)
+        if hasattr(router, "unsubscribe"):
+            self._populator._event_subscriptions.append(
+                lambda r=router, et=event_type, fn=handler: r.unsubscribe(et, fn)
+            )
 
     async def _subscribe_to_events(self) -> None:
         """Subscribe to relevant events."""
@@ -923,15 +997,18 @@ class UnifiedQueuePopulatorDaemon:
             def _extract_payload(event: Any) -> dict[str, Any]:
                 if isinstance(event, dict):
                     return event
-                return getattr(event, "payload", {})
+                payload = getattr(event, "payload", None)
+                return payload if isinstance(payload, dict) else {}
 
             def _on_elo_updated(event: Any) -> None:
                 payload = _extract_payload(event)
                 board_type = payload.get("board_type")
                 num_players = payload.get("num_players")
-                elo = payload.get("elo") or payload.get("rating")
+                elo = payload.get("elo")
+                if elo is None:
+                    elo = payload.get("rating")
                 model_id = payload.get("model_id") or payload.get("participant_id")
-                if board_type and num_players and elo:
+                if board_type and num_players and elo is not None:
                     self._populator.update_target_elo(board_type, num_players, elo, model_id)
 
             def _on_training_completed(event: Any) -> None:
@@ -947,7 +1024,9 @@ class UnifiedQueuePopulatorDaemon:
                 payload = _extract_payload(event)
                 board_type = payload.get("board_type")
                 num_players = payload.get("num_players")
-                count = payload.get("count", 1)
+                count = payload.get("count")
+                if count is None:
+                    count = 1
                 if board_type and num_players:
                     self._populator.increment_games(board_type, num_players, count)
                     # December 29, 2025: Trigger population when new games available
@@ -958,7 +1037,7 @@ class UnifiedQueuePopulatorDaemon:
                 payload = _extract_payload(event)
                 board_type = payload.get("board_type")
                 num_players = payload.get("num_players")
-                games = payload.get("games_generated", 0)
+                games = payload.get("games_generated") or 0
                 config_key = make_config_key(board_type, num_players) if board_type and num_players else ""
                 if config_key in self._populator._targets:
                     target = self._populator._targets[config_key]
@@ -1103,8 +1182,8 @@ class UnifiedQueuePopulatorDaemon:
                 """
                 payload = _extract_payload(event)
                 _discard_tracked_work(payload, "TASK_ABANDONED")
-                task_type = payload.get("task_type", "")
-                if "selfplay" not in task_type.lower():
+                task_type = payload.get("task_type") or ""
+                if not isinstance(task_type, str) or "selfplay" not in task_type.lower():
                     return
 
                 board_type = payload.get("board_type")
@@ -1132,33 +1211,34 @@ class UnifiedQueuePopulatorDaemon:
                 # December 29, 2025: Repopulate queue when targets change
                 self._populator.populate()
 
-            router.subscribe(DataEventType.ELO_UPDATED.value, _on_elo_updated)
-            router.subscribe(DataEventType.TRAINING_COMPLETED.value, _on_training_completed)
-            router.subscribe(DataEventType.NEW_GAMES_AVAILABLE.value, _on_new_games)
-            router.subscribe(DataEventType.TRAINING_BLOCKED_BY_QUALITY.value, _on_training_blocked)
+            self._register_subscription(router, DataEventType.ELO_UPDATED.value, _on_elo_updated)
+            self._register_subscription(router, DataEventType.TRAINING_COMPLETED.value, _on_training_completed)
+            self._register_subscription(router, DataEventType.NEW_GAMES_AVAILABLE.value, _on_new_games)
+            self._register_subscription(router, DataEventType.TRAINING_BLOCKED_BY_QUALITY.value, _on_training_blocked)
 
-            if hasattr(DataEventType, 'SELFPLAY_COMPLETE'):
-                router.subscribe(DataEventType.SELFPLAY_COMPLETE.value, _on_selfplay_complete)
+            if hasattr(DataEventType, "SELFPLAY_COMPLETE"):
+                self._register_subscription(router, DataEventType.SELFPLAY_COMPLETE.value, _on_selfplay_complete)
 
             # December 29, 2025: Wire SELFPLAY_TARGET_UPDATED to adjust queue when targets change
-            if hasattr(DataEventType, 'SELFPLAY_TARGET_UPDATED'):
-                router.subscribe(DataEventType.SELFPLAY_TARGET_UPDATED.value, _on_selfplay_target_updated)
+            if hasattr(DataEventType, "SELFPLAY_TARGET_UPDATED"):
+                self._register_subscription(router, DataEventType.SELFPLAY_TARGET_UPDATED.value, _on_selfplay_target_updated)
 
             # Wire WORK_FAILED, WORK_TIMEOUT, WORK_COMPLETED, TASK_ABANDONED for accurate pending count tracking
-            if hasattr(DataEventType, 'WORK_FAILED'):
-                router.subscribe(DataEventType.WORK_FAILED.value, _on_work_failed)
-            if hasattr(DataEventType, 'WORK_TIMEOUT'):
-                router.subscribe(DataEventType.WORK_TIMEOUT.value, _on_work_timeout)
-            if hasattr(DataEventType, 'WORK_COMPLETED'):
-                router.subscribe(DataEventType.WORK_COMPLETED.value, _on_work_completed)
-            if hasattr(DataEventType, 'TASK_ABANDONED'):
-                router.subscribe(DataEventType.TASK_ABANDONED.value, _on_task_abandoned)
+            if hasattr(DataEventType, "WORK_FAILED"):
+                self._register_subscription(router, DataEventType.WORK_FAILED.value, _on_work_failed)
+            if hasattr(DataEventType, "WORK_TIMEOUT"):
+                self._register_subscription(router, DataEventType.WORK_TIMEOUT.value, _on_work_timeout)
+            if hasattr(DataEventType, "WORK_COMPLETED"):
+                self._register_subscription(router, DataEventType.WORK_COMPLETED.value, _on_work_completed)
+            if hasattr(DataEventType, "TASK_ABANDONED"):
+                self._register_subscription(router, DataEventType.TASK_ABANDONED.value, _on_task_abandoned)
 
             # Wire BACKPRESSURE_RELEASED to resume population when cluster pressure drops
-            if hasattr(DataEventType, 'BACKPRESSURE_RELEASED'):
-                router.subscribe(DataEventType.BACKPRESSURE_RELEASED.value, _on_backpressure_released)
+            if hasattr(DataEventType, "BACKPRESSURE_RELEASED"):
+                self._register_subscription(router, DataEventType.BACKPRESSURE_RELEASED.value, _on_backpressure_released)
 
             _events_wired = True
+            self._wired_data_events = True
             logger.info("[QueuePopulatorDaemon] Subscribed to data events (incl. WORK_FAILED/TIMEOUT/COMPLETED/TASK_ABANDONED/BACKPRESSURE_RELEASED)")
 
         except ImportError:
@@ -1171,9 +1251,15 @@ class UnifiedQueuePopulatorDaemon:
 
             router = get_router()
 
+            def _extract_p2p_payload(event: Any) -> dict[str, Any]:
+                if isinstance(event, dict):
+                    return event
+                payload = getattr(event, "payload", None)
+                return payload if isinstance(payload, dict) else {}
+
             def _on_node_dead(event: Any) -> None:
-                payload = event if isinstance(event, dict) else getattr(event, "payload", {})
-                node_id = payload.get("node_id", "")
+                payload = _extract_p2p_payload(event)
+                node_id = payload.get("node_id") or ""
                 if node_id:
                     self._populator._dead_nodes.add(node_id)
                     logger.warning(
@@ -1182,8 +1268,8 @@ class UnifiedQueuePopulatorDaemon:
                     )
 
             def _on_node_recovered(event: Any) -> None:
-                payload = event if isinstance(event, dict) else getattr(event, "payload", {})
-                node_id = payload.get("node_id", "")
+                payload = _extract_p2p_payload(event)
+                node_id = payload.get("node_id") or ""
                 if node_id:
                     self._populator._dead_nodes.discard(node_id)
                     logger.info(
@@ -1192,14 +1278,17 @@ class UnifiedQueuePopulatorDaemon:
                     )
 
             def _on_cluster_unhealthy(event: Any) -> None:
-                payload = event if isinstance(event, dict) else getattr(event, "payload", {})
-                healthy = payload.get("healthy_nodes", 0)
-                total = payload.get("total_nodes", 0)
+                payload = _extract_p2p_payload(event)
+                raw_healthy = payload.get("healthy_nodes", 0)
+                raw_total = payload.get("total_nodes", 0)
+                healthy = raw_healthy if isinstance(raw_healthy, (int, float)) and not isinstance(raw_healthy, bool) and math.isfinite(raw_healthy) else 0
+                total = raw_total if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) and math.isfinite(raw_total) else 0
                 logger.warning(
                     f"[QueuePopulator] Cluster unhealthy: {healthy}/{total}"
                 )
                 if total > 0:
-                    self._populator._cluster_health_factor = max(0.2, healthy / total)
+                    ratio = max(0.0, healthy) / total
+                    self._populator._cluster_health_factor = min(1.0, max(0.2, ratio))
                 else:
                     self._populator._cluster_health_factor = 0.5
 
@@ -1211,14 +1300,16 @@ class UnifiedQueuePopulatorDaemon:
             events_subscribed = []
 
             for event_name, handler in [
-                ('P2P_NODE_DEAD', _on_node_dead),
-                ('NODE_UNHEALTHY', _on_node_dead),
-                ('NODE_RECOVERED', _on_node_recovered),
-                ('P2P_CLUSTER_UNHEALTHY', _on_cluster_unhealthy),
-                ('P2P_CLUSTER_HEALTHY', _on_cluster_healthy),
+                ("P2P_NODE_DEAD", _on_node_dead),
+                ("NODE_UNHEALTHY", _on_node_dead),
+                ("NODE_RECOVERED", _on_node_recovered),
+                ("P2P_CLUSTER_UNHEALTHY", _on_cluster_unhealthy),
+                ("P2P_CLUSTER_HEALTHY", _on_cluster_healthy),
             ]:
                 if hasattr(DataEventType, event_name):
-                    router.subscribe(getattr(DataEventType, event_name).value, handler)
+                    self._register_subscription(
+                        router, getattr(DataEventType, event_name).value, handler
+                    )
                     events_subscribed.append(event_name)
 
             if events_subscribed:
@@ -1235,12 +1326,12 @@ class UnifiedQueuePopulatorDaemon:
         status["daemon_running"] = self._running
         return status
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Check daemon health status.
 
         December 2025: Added to satisfy CoordinatorProtocol for unified health monitoring.
         """
-        from app.coordination.protocols import HealthCheckResult, CoordinatorStatus
+        from app.coordination.protocols import CoordinatorStatus, HealthCheckResult
 
         if not self._running:
             return HealthCheckResult(
@@ -1249,24 +1340,23 @@ class UnifiedQueuePopulatorDaemon:
                 message="Queue populator daemon not running",
             )
 
+        # Check if all targets met first — when all targets are met the queue is intentionally idle
+        if self._populator.all_targets_met():
+            return HealthCheckResult(
+                healthy=True,
+                status=CoordinatorStatus.RUNNING,
+                message="All Elo targets met - queue populator idle",
+                details=self.get_status(),
+            )
+
         # Check queue depth
         current_depth = self._populator.get_current_queue_depth()
-        min_depth = self._populator.config.min_queue_depth
 
         if current_depth == 0:
             return HealthCheckResult(
                 healthy=False,
                 status=CoordinatorStatus.DEGRADED,
                 message="Queue is empty - no work items available",
-                details=self.get_status(),
-            )
-
-        # Check if all targets met
-        if self._populator.all_targets_met():
-            return HealthCheckResult(
-                healthy=True,
-                status=CoordinatorStatus.RUNNING,
-                message="All Elo targets met - queue populator idle",
                 details=self.get_status(),
             )
 
@@ -1295,19 +1385,21 @@ class UnifiedQueuePopulatorDaemon:
 _populator: UnifiedQueuePopulator | None = None
 _daemon: UnifiedQueuePopulatorDaemon | None = None
 _events_wired: bool = False  # Track if events already subscribed to prevent duplicates
+_singleton_lock = threading.RLock()
 
 
 def get_queue_populator(
     config: QueuePopulatorConfig | None = None,
-    work_queue: Optional["WorkQueue"] = None,
+    work_queue: WorkQueue | None = None,
 ) -> UnifiedQueuePopulator:
     """Get or create the singleton QueuePopulator instance."""
     global _populator
-    if _populator is None:
-        _populator = UnifiedQueuePopulator(config=config, work_queue=work_queue)
-    elif work_queue is not None and _populator._work_queue is None:
-        _populator.set_work_queue(work_queue)
-    return _populator
+    with _singleton_lock:
+        if _populator is None:
+            _populator = UnifiedQueuePopulator(config=config, work_queue=work_queue)
+        elif work_queue is not None and _populator._work_queue is None:
+            _populator.set_work_queue(work_queue)
+        return _populator
 
 
 def get_queue_populator_daemon(
@@ -1315,17 +1407,19 @@ def get_queue_populator_daemon(
 ) -> UnifiedQueuePopulatorDaemon:
     """Get or create the singleton daemon instance."""
     global _daemon
-    if _daemon is None:
-        _daemon = UnifiedQueuePopulatorDaemon(config=config)
-    return _daemon
+    with _singleton_lock:
+        if _daemon is None:
+            _daemon = UnifiedQueuePopulatorDaemon(config=config)
+        return _daemon
 
 
 def reset_queue_populator() -> None:
     """Reset singletons for testing."""
     global _populator, _daemon, _events_wired
-    _populator = None
-    _daemon = None
-    _events_wired = False
+    with _singleton_lock:
+        _populator = None
+        _daemon = None
+        _events_wired = False
 
 
 async def start_queue_populator_daemon(
@@ -1401,9 +1495,17 @@ def wire_queue_populator_events() -> UnifiedQueuePopulator:
     return populator
 
 
-def load_populator_config_from_yaml(yaml_config: dict[str, Any]) -> QueuePopulatorConfig:
+def load_populator_config_from_yaml(yaml_config: dict[str, Any] | None) -> QueuePopulatorConfig:
     """Load QueuePopulatorConfig from YAML configuration dict."""
-    populator = yaml_config.get("queue_populator", {})
+    raw_populator = yaml_config.get("queue_populator") if isinstance(yaml_config, dict) else None
+    populator = raw_populator if isinstance(raw_populator, dict) else {}
+
+    board_types = populator.get("board_types")
+    if not isinstance(board_types, list):
+        board_types = ["square8", "square19", "hex8", "hexagonal"]
+    player_counts = populator.get("player_counts")
+    if not isinstance(player_counts, list):
+        player_counts = [2, 3, 4]
 
     return QueuePopulatorConfig(
         enabled=populator.get("enabled", True),
@@ -1416,8 +1518,8 @@ def load_populator_config_from_yaml(yaml_config: dict[str, Any]) -> QueuePopulat
         selfplay_ratio=populator.get("selfplay_ratio", 0.60),
         training_ratio=populator.get("training_ratio", 0.30),
         tournament_ratio=populator.get("tournament_ratio", 0.10),
-        board_types=populator.get("board_types", ["square8", "square19", "hex8", "hexagonal"]),
-        player_counts=populator.get("player_counts", [2, 3, 4]),
+        board_types=list(board_types),
+        player_counts=list(player_counts),
         selfplay_games_per_item=populator.get("selfplay_games_per_item", 50),
         selfplay_priority=populator.get("selfplay_priority", 75),
         training_priority=populator.get("training_priority", 100),
@@ -1441,30 +1543,23 @@ PopulatorConfig = QueuePopulatorConfig  # Alias for backward compatibility
 QueuePopulator = UnifiedQueuePopulator  # Alias for backward compatibility
 
 __all__ = [
-    # Constants
     "BOARD_CONFIGS",
-    "LARGE_BOARDS",
     "DEFAULT_CURRICULUM_WEIGHTS",
-    "MINIMUM_EXPLORATION_GAMES",
     "EXPLORATION_CONFIGS_PER_CYCLE",
     "EXPLORATION_STALE_THRESHOLD_HOURS",
-    # Enums
+    "LARGE_BOARDS",
+    "MINIMUM_EXPLORATION_GAMES",
     "BoardType",
-    # Data classes
-    "QueuePopulatorConfig",
     "ConfigTarget",
-    # Main classes
+    "PopulatorConfig",
+    "QueuePopulator",
+    "QueuePopulatorConfig",
     "UnifiedQueuePopulator",
     "UnifiedQueuePopulatorDaemon",
-    # Singleton functions
     "get_queue_populator",
     "get_queue_populator_daemon",
+    "load_populator_config_from_yaml",
     "reset_queue_populator",
     "start_queue_populator_daemon",
-    # Utilities
     "wire_queue_populator_events",
-    "load_populator_config_from_yaml",
-    # Backward-compatible aliases
-    "PopulatorConfig",  # Alias for QueuePopulatorConfig
-    "QueuePopulator",   # Alias for UnifiedQueuePopulator
 ]

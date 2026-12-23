@@ -372,12 +372,21 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   temporary = false,
 }) => {
   const [failedExport, setFailedExport] = useState<LoadableScenario | null>(null);
+  const safeTags = Array.isArray(scenario.tags) ? scenario.tags : [];
   const rulesTags = developerToolsEnabled
-    ? scenario.tags.filter((tag) => tag.startsWith('Rules_'))
+    ? safeTags.filter((tag) => typeof tag === 'string' && tag.startsWith('Rules_'))
     : [];
   const otherTags = developerToolsEnabled
-    ? scenario.tags.filter((tag) => !tag.startsWith('Rules_'))
+    ? safeTags.filter((tag) => typeof tag === 'string' && !tag.startsWith('Rules_'))
     : [];
+  const categoryLabel = Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, scenario.category)
+    ? CATEGORY_LABELS[scenario.category]
+    : scenario.category;
+  const difficultyLabel =
+    scenario.difficulty &&
+    Object.prototype.hasOwnProperty.call(DIFFICULTY_LABELS, scenario.difficulty)
+      ? DIFFICULTY_LABELS[scenario.difficulty]
+      : scenario.difficulty;
 
   return (
     <div className="p-3 rounded-xl border border-slate-700 bg-slate-800/50 flex justify-between items-start gap-3 hover:border-slate-600 transition-colors">
@@ -415,7 +424,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
         )}
         <div className="flex flex-wrap gap-1 mt-2">
           <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
-            {CATEGORY_LABELS[scenario.category] || scenario.category}
+            {categoryLabel}
           </span>
           <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-300">
             {scenario.boardType}
@@ -433,7 +442,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
                     : 'bg-red-900/50 text-red-300'
               }`}
             >
-              {DIFFICULTY_LABELS[scenario.difficulty]}
+              {difficultyLabel}
             </span>
           )}
           {developerToolsEnabled && rulesTags.length > 0 && (

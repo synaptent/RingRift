@@ -8,12 +8,14 @@ training event emission separate from the daemon/event-shell code in
 from __future__ import annotations
 
 import contextlib
-import json
 import importlib
+import json
 import logging
+import math
 import os
 import sqlite3
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,21 +26,23 @@ from app.coordination.event_utils import make_config_key
 from app.coordination.protocols import CoordinatorStatus, HealthCheckResult
 
 # January 2026: Cluster manifest integration for data pre-positioning.
+get_data_registry: Any
 try:
     from app.distributed.data_catalog import get_data_registry
 
     HAS_DATA_CATALOG = True
 except ImportError:
     HAS_DATA_CATALOG = False
-    get_data_registry = None  # type: ignore[assignment]
+    get_data_registry = None
 
+get_sync_facade: Any
 try:
     from app.coordination.sync_facade import get_sync_facade
 
     HAS_SYNC_FACADE = True
 except ImportError:
     HAS_SYNC_FACADE = False
-    get_sync_facade = None  # type: ignore[assignment]
+    get_sync_facade = None
 
 # NFS path for cluster-wide coordination (Lambda GH200 nodes).
 NFS_COORDINATION_PATH = Path(
@@ -62,6 +66,30 @@ except ImportError:
     STALE_CHECK_INTERVAL_SECONDS = 300
 
 logger = logging.getLogger(__name__)
+
+
+def _coerce_finite_float(value: Any, default: float | None = None) -> float | None:
+    """Coerce a numeric value to a finite float, returning default on None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _parse_metadata_json(raw: Any) -> dict[str, Any]:
+    """Safely parse JSON metadata from SQLite, falling back to {} on corruption."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _coordinator_compat_attr(name: str, default: Any) -> Any:
@@ -104,11 +132,11 @@ class TrainingJob:
 
     @property
     def age_hours(self) -> float:
-        return (time.time() - self.started_at) / 3600
+        return max(0.0, (time.time() - self.started_at) / 3600)
 
     @property
     def heartbeat_age_seconds(self) -> float:
-        return time.time() - self.last_heartbeat
+        return max(0.0, time.time() - self.last_heartbeat)
 
     @property
     def is_stale(self) -> bool:
@@ -256,12 +284,23 @@ class TrainingProtocolMixin:
                 logger.debug(f"[TrainingCoordinator] No data sources for {config_key}")
                 return None
 
-            # Score each source
+            # Score each source without mutating caller-owned dicts
             scored_sources: list[dict[str, Any]] = []
-            for source in sources:
+            for raw_source in sources:
+                if not isinstance(raw_source, dict):
+                    continue
+                source = dict(raw_source)
                 score = 0.0
                 node_id = source.get("node_id", "")
-                game_count = source.get("game_count", 0)
+                raw_games = source.get("game_count", 0)
+                if raw_games is None or isinstance(raw_games, bool):
+                    game_count = 0
+                else:
+                    try:
+                        parsed_games = float(raw_games)
+                        game_count = int(parsed_games) if math.isfinite(parsed_games) and parsed_games > 0 else 0
+                    except (TypeError, ValueError):
+                        game_count = 0
 
                 # Locality bonus: prefer data already at target node
                 if node_id == target:
@@ -278,13 +317,13 @@ class TrainingProtocolMixin:
                 elif game_count >= 1000:
                     score += 10.0
 
-                # Recency bonus (if last_updated available)
-                last_updated = source.get("last_updated", 0)
-                if last_updated:
+                # Recency bonus (if last_updated is valid and not future-skewed)
+                last_updated = _coerce_finite_float(source.get("last_updated"), default=0.0) or 0.0
+                if last_updated > 0.0:
                     age_hours = (time.time() - last_updated) / 3600
-                    if age_hours < 1:
+                    if 0.0 <= age_hours < 1.0:
                         score += 20.0
-                    elif age_hours < 6:
+                    elif 0.0 <= age_hours < 6.0:
                         score += 10.0
 
                 source["score"] = score
@@ -375,12 +414,16 @@ class TrainingProtocolMixin:
 
         try:
             facade = sync_facade_getter()
-            response = await facade.trigger_priority_sync(
+            sync_coro = facade.trigger_priority_sync(
                 reason=f"training_pre_positioning_{config_key}",
                 source_node=source_node,
                 config_key=config_key,
                 data_type="games",
             )
+            if sync_timeout is not None and math.isfinite(sync_timeout) and sync_timeout > 0:
+                response = await asyncio.wait_for(sync_coro, timeout=sync_timeout)
+            else:
+                response = await sync_coro
 
             if response.success:
                 logger.info(
@@ -614,10 +657,12 @@ class TrainingProtocolMixin:
 
             conn = self._get_connection()
             now = time.time()
-            job_id = f"{config_key}_{int(now)}_{os.getpid()}"
+            job_id = f"{config_key}_{int(now)}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+            safe_model_version = "" if model_version is None else str(model_version)
 
             # Jan 6, 2026: P2 - Capture Elo before training starts
             before_elo = self._get_current_elo(board_type, num_players)
+            serialized_metadata = json.dumps(metadata or {})
 
             try:
                 conn.execute(
@@ -628,8 +673,8 @@ class TrainingProtocolMixin:
                     (
                         job_id, board_type, num_players,
                         self._node_name, self._node_ip, os.getpid(),
-                        now, now, model_version, before_elo,
-                        json.dumps(metadata or {})
+                        now, now, safe_model_version, before_elo,
+                        serialized_metadata,
                     )
                 )
                 conn.commit()
@@ -641,7 +686,7 @@ class TrainingProtocolMixin:
                     job_id=job_id,
                     board_type=board_type,
                     num_players=num_players,
-                    model_version=model_version,
+                    model_version=safe_model_version,
                 )
 
                 return job_id
@@ -664,8 +709,8 @@ class TrainingProtocolMixin:
                 self._get_connection().rollback()
             lock.release()
             return None
-        except (AttributeError, TypeError) as e:
-            # Programming errors - log critically
+        except (AttributeError, TypeError, ValueError) as e:
+            # Programming/serialization errors - release lock and re-raise
             logger.critical(f"Training coordinator bug: {e}")
             lock.release()
             raise
@@ -698,16 +743,19 @@ class TrainingProtocolMixin:
         conn = self._get_connection()
         now = time.time()
 
+        safe_epochs = 0 if isinstance(epochs_completed, bool) else max(0, int(epochs_completed))
         updates = ["last_heartbeat = ?", "epochs_completed = ?"]
-        params: list[Any] = [now, epochs_completed]
+        params: list[Any] = [now, safe_epochs]
 
-        if best_val_loss < float("inf"):
+        finite_loss = _coerce_finite_float(best_val_loss, default=None)
+        if finite_loss is not None:
             updates.append("best_val_loss = ?")
-            params.append(best_val_loss)
+            params.append(finite_loss)
 
-        if current_elo > 0:
+        finite_elo = _coerce_finite_float(current_elo, default=None)
+        if finite_elo is not None and finite_elo > 0:
             updates.append("current_elo = ?")
-            params.append(current_elo)
+            params.append(finite_elo)
 
         if metadata:
             updates.append("metadata = ?")
@@ -754,6 +802,13 @@ class TrainingProtocolMixin:
         if not job:
             return False
 
+        resolved_val_loss = _coerce_finite_float(final_val_loss, default=None)
+        if resolved_val_loss is None:
+            resolved_val_loss = job["best_val_loss"]
+        resolved_elo = _coerce_finite_float(final_elo, default=None)
+        if resolved_elo is None:
+            resolved_elo = job["current_elo"]
+
         # Archive to history
         # Jan 6, 2026: P2 - Include before_elo for Elo delta tracking
         conn.execute(
@@ -765,8 +820,8 @@ class TrainingProtocolMixin:
             (
                 job_id, job["board_type"], job["num_players"],
                 job["node_name"], job["started_at"], now, status,
-                final_val_loss or job["best_val_loss"],
-                final_elo or job["current_elo"],
+                resolved_val_loss,
+                resolved_elo,
                 job["epochs_completed"], job["before_elo"],
                 job["metadata"]
             )
@@ -794,8 +849,8 @@ class TrainingProtocolMixin:
             job_id=job_id,
             board_type=job["board_type"],
             num_players=job["num_players"],
-            final_val_loss=final_val_loss or job["best_val_loss"],
-            final_elo=final_elo or job["current_elo"],
+            final_val_loss=resolved_val_loss,
+            final_elo=resolved_elo,
             epochs_completed=job["epochs_completed"],
             status=status,
             model_path=canonical_model,
@@ -993,7 +1048,7 @@ class TrainingProtocolMixin:
                     ),
                     name=f"training_coordinator_emit_{event_type.lower()}",
                 )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit {event_type}: {e}")
 
     def get_active_jobs(self) -> list[TrainingJob]:
@@ -1022,7 +1077,7 @@ class TrainingProtocolMixin:
                 epochs_completed=row["epochs_completed"],
                 best_val_loss=row["best_val_loss"],
                 current_elo=row["current_elo"],
-                metadata=json.loads(row["metadata"] or "{}"),
+                metadata=_parse_metadata_json(row["metadata"]),
             ))
         return jobs
 
@@ -1052,7 +1107,7 @@ class TrainingProtocolMixin:
             epochs_completed=row["epochs_completed"],
             best_val_loss=row["best_val_loss"],
             current_elo=row["current_elo"],
-            metadata=json.loads(row["metadata"] or "{}"),
+            metadata=_parse_metadata_json(row["metadata"]),
         )
 
     def get_training_history(
@@ -1062,6 +1117,8 @@ class TrainingProtocolMixin:
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Get training history."""
+        if limit <= 0:
+            return []
         conn = self._get_connection()
 
         query = "SELECT * FROM training_history WHERE 1=1"
@@ -1070,7 +1127,7 @@ class TrainingProtocolMixin:
         if board_type:
             query += " AND board_type = ?"
             params.append(board_type)
-        if num_players:
+        if num_players is not None:
             query += " AND num_players = ?"
             params.append(num_players)
 
@@ -1103,8 +1160,9 @@ class TrainingProtocolMixin:
                 limit=1,
             )
             if leaderboard:
-                # Return the top Elo rating
-                return leaderboard[0].elo
+                # Return the top finite Elo rating
+                top_elo = _coerce_finite_float(getattr(leaderboard[0], "elo", None), default=0.0)
+                return top_elo if top_elo is not None else 0.0
         except ImportError:
             logger.debug("[TrainingCoordinator] EloService not available")
         except (sqlite3.DatabaseError, sqlite3.OperationalError) as e:
@@ -1136,6 +1194,14 @@ class TrainingProtocolMixin:
         Returns:
             True if a training record was updated, False otherwise
         """
+        valid_elo = _coerce_finite_float(final_elo, default=None)
+        if valid_elo is None:
+            logger.warning(
+                f"[TrainingCoordinator] Ignoring non-finite final_elo={final_elo!r} "
+                f"for {board_type}_{num_players}p"
+            )
+            return False
+
         conn = self._get_connection()
 
         # Find the most recent completed training for this config
@@ -1163,13 +1229,13 @@ class TrainingProtocolMixin:
         # Update the final_elo
         conn.execute(
             "UPDATE training_history SET final_elo = ? WHERE history_id = ?",
-            (final_elo, history_id)
+            (valid_elo, history_id)
         )
         conn.commit()
 
         logger.info(
             f"[TrainingCoordinator] Updated final_elo for {board_type}_{num_players}p "
-            f"training job {row['job_id']}: {old_elo} → {final_elo:.0f}"
+            f"training job {row['job_id']}: {old_elo} → {valid_elo:.0f}"
         )
         return True
 
@@ -1183,7 +1249,8 @@ class TrainingProtocolMixin:
         age_threshold = now - (TRAINING_TIMEOUT_HOURS * 3600)
 
         cursor = conn.execute(
-            '''SELECT job_id, board_type, num_players, node_name, started_at
+            '''SELECT job_id, board_type, num_players, node_name, started_at,
+                      epochs_completed, best_val_loss, before_elo, current_elo, metadata
                FROM training_jobs
                WHERE status = 'running'
                  AND (last_heartbeat < ? OR started_at < ?)''',
@@ -1196,15 +1263,18 @@ class TrainingProtocolMixin:
                 f"Cleaning up stale training job {job['job_id']} "
                 f"from {job['node_name']}"
             )
-            # Archive with failed status
+            # Archive with stale status, preserving progress telemetry
             conn.execute(
                 '''INSERT INTO training_history
                    (job_id, board_type, num_players, node_name, started_at,
-                    completed_at, status, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, 'stale', '{}')''',
+                    completed_at, status, final_val_loss, before_elo, final_elo,
+                    epochs_completed, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, 'stale', ?, ?, ?, ?, ?)''',
                 (
                     job["job_id"], job["board_type"], job["num_players"],
-                    job["node_name"], job["started_at"], now
+                    job["node_name"], job["started_at"], now,
+                    job["best_val_loss"], job["before_elo"], job["current_elo"],
+                    job["epochs_completed"], job["metadata"] or "{}",
                 )
             )
             conn.execute(
@@ -1238,21 +1308,24 @@ class TrainingProtocolMixin:
                ORDER BY started_at''',
             (time.time(),)
         )
-        active_jobs = [
-            {
-                "config": f"{row['board_type']}_{row['num_players']}p",
-                "node": row["node_name"],
-                "epochs": row["epochs_completed"],
-                "best_loss": round(row["best_val_loss"], 4),
-                "hours": round(row["hours_running"], 2),
-            }
-            for row in cursor.fetchall()
-        ]
+        active_jobs = []
+        for row in cursor.fetchall():
+            loss_val = _coerce_finite_float(row["best_val_loss"], default=None)
+            hours_val = _coerce_finite_float(row["hours_running"], default=0.0) or 0.0
+            active_jobs.append(
+                {
+                    "config": f"{row['board_type']}_{row['num_players']}p",
+                    "node": row["node_name"],
+                    "epochs": row["epochs_completed"],
+                    "best_loss": round(loss_val, 4) if loss_val is not None else None,
+                    "hours": round(max(0.0, hours_val), 2),
+                }
+            )
 
         return {
             "active_jobs": active_count,
             "max_concurrent": MAX_TOTAL_CONCURRENT_TRAINING,
-            "slots_available": MAX_TOTAL_CONCURRENT_TRAINING - active_count,
+            "slots_available": max(0, MAX_TOTAL_CONCURRENT_TRAINING - active_count),
             "coordinator_node": self._node_name,
             "db_path": str(self._db_path),
             "using_nfs": "nfs" in str(self._db_path).lower(),
@@ -1310,7 +1383,7 @@ class TrainingProtocolMixin:
         """
         import asyncio
         return await asyncio.to_thread(
-            self.start_training, board_type, num_players, node_name, metadata
+            self.start_training, board_type, num_players, node_name or "", metadata
         )
 
     async def complete_training_async(

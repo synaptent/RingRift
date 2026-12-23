@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .gpu_parallel_games import ParallelGameRunner
 
 logger = logging.getLogger("app.ai.gpu_parallel_games")
 
@@ -40,8 +43,17 @@ class GPUPersonaMixin:
 
     def _default_weights(self) -> dict[str, float]:
         """Load best heuristic weights for the current board configuration."""
-        board_type = self.board_type or "square8"
-        if self.board_size == 19:
+        board_type = self.board_type
+        if not board_type:
+            if self.board_size == 19:
+                board_type = "square19"
+            elif self.board_size == 9:
+                board_type = "hex8"
+            elif self.board_size == 25:
+                board_type = "hexagonal"
+            else:
+                board_type = "square8"
+        elif self.board_size == 19:
             board_type = "square19"
         elif self.board_size == 8 and board_type not in ("square8", "hex8"):
             board_type = "square8"
@@ -65,7 +77,7 @@ class GPUPersonaMixin:
                         self.num_players,
                     )
                     return weights
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Registry weight loading failed: %s", exc)
 
         try:
@@ -79,7 +91,7 @@ class GPUPersonaMixin:
                     self.num_players,
                 )
                 return weights
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Profile weight loading failed: %s", exc)
 
         return {
@@ -122,6 +134,11 @@ class GPUPersonaMixin:
 
         weights_list: list[list[dict[str, float]]] = []
         if self.per_player_personas:
+            if len(self.per_player_personas) != self.num_players:
+                raise ValueError(
+                    f"per_player_personas length ({len(self.per_player_personas)}) "
+                    f"must match num_players ({self.num_players})"
+                )
             player_weights = [
                 self._resolve_persona_weights(persona_id)
                 for persona_id in self.per_player_personas
@@ -166,10 +183,15 @@ class GPUPersonaMixin:
         first_elem = weights_list[0]
         if isinstance(first_elem, list):
             current_players = self.state.current_player.cpu().numpy()
-            return [
-                weights_list[game_idx][int(current_players[game_idx]) - 1]
-                for game_idx in range(self.batch_size)
-            ]
+            selected: list[dict[str, float]] = []
+            for game_idx in range(self.batch_size):
+                game_weights = weights_list[game_idx]
+                if not game_weights:
+                    selected.append({})
+                    continue
+                player_idx = max(0, min(int(current_players[game_idx]) - 1, len(game_weights) - 1))
+                selected.append(game_weights[player_idx])
+            return selected
         if isinstance(first_elem, dict):
             if not first_elem or len(weights_list) == 1:
                 return None
@@ -190,7 +212,7 @@ class GPUPersonaMixin:
         for short_name in GPUPersonaMixin.get_available_personas():
             full_id = f"heuristic_v1_{short_name}"
             if full_id in HEURISTIC_WEIGHT_PROFILES:
-                personas[short_name] = HEURISTIC_WEIGHT_PROFILES[full_id]
+                personas[short_name] = dict(HEURISTIC_WEIGHT_PROFILES[full_id])
         return personas
 
     @classmethod
@@ -201,7 +223,7 @@ class GPUPersonaMixin:
             raise ValueError(
                 f"Unknown matchup '{matchup_name}'. Available: {available}"
             )
-        return cls.TRAINING_MATCHUPS[matchup_name]
+        return list(cls.TRAINING_MATCHUPS[matchup_name])
 
     @classmethod
     def get_all_training_matchups(cls) -> list[str]:
@@ -214,7 +236,7 @@ class GPUPersonaMixin:
         matchup_name: str,
         batch_size: int = 64,
         **kwargs: Any,
-    ) -> "ParallelGameRunner":
+    ) -> ParallelGameRunner:
         """Factory method to create a runner with a predefined matchup."""
         matchup = cls.get_training_matchup(matchup_name)
         return cls(

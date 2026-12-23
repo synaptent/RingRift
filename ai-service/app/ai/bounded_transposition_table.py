@@ -31,7 +31,7 @@ class BoundedTranspositionTable:
     @classmethod
     def from_memory_limit(
         cls, memory_limit_bytes: int, entry_size_estimate: int = 4000
-    ) -> "BoundedTranspositionTable":
+    ) -> BoundedTranspositionTable:
         """Create table with entries capped by memory limit.
 
         Args:
@@ -43,6 +43,8 @@ class BoundedTranspositionTable:
         Returns:
             BoundedTranspositionTable configured for the memory limit
         """
+        if entry_size_estimate <= 0:
+            raise ValueError("entry_size_estimate must be positive")
         max_entries = max(1000, memory_limit_bytes // entry_size_estimate)
         return cls(
             max_entries=max_entries, entry_size_estimate=entry_size_estimate
@@ -57,10 +59,11 @@ class BoundedTranspositionTable:
         Returns:
             The value if found, None otherwise
         """
-        if key in self._table:
-            self._table.move_to_end(key)
+        table = self._table
+        if key in table:
+            table.move_to_end(key)
             self.hits += 1
-            return self._table[key]
+            return table[key]
         self.misses += 1
         return None
 
@@ -71,13 +74,17 @@ class BoundedTranspositionTable:
             key: The key to store
             value: The value to store
         """
-        if key in self._table:
-            self._table.move_to_end(key)
-        else:
-            if len(self._table) >= self.max_entries:
-                self._table.popitem(last=False)
-                self.evictions += 1
-        self._table[key] = value
+        if self.max_entries <= 0:
+            return
+        table = self._table
+        if key in table:
+            table[key] = value
+            table.move_to_end(key)
+            return
+        while len(table) >= self.max_entries:
+            table.popitem(last=False)
+            self.evictions += 1
+        table[key] = value
 
     def __contains__(self, key: Hashable) -> bool:
         """Check if key exists in table."""

@@ -36,12 +36,16 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
+import numbers
+import sqlite3
 import time
 import warnings
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Final
+from typing import Any, Final
 
 from prometheus_client import Counter, Gauge, Histogram
 
@@ -49,7 +53,6 @@ logger = logging.getLogger(__name__)
 
 from app.metrics.constants import (
     DURATION_BUCKETS_SECONDS,
-    LATENCY_BUCKETS_SECONDS,
     SHORT_DURATION_BUCKETS,
 )
 
@@ -58,6 +61,59 @@ from app.metrics.constants import (
 # =============================================================================
 # Use the centralized registry to avoid duplicate metric registration.
 from app.metrics.registry import safe_metric as _safe_metric
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _safe_inc(counter: Any, amount: float | int = 1) -> None:
+    """Increment a Prometheus counter only for finite positive amounts."""
+    if _is_finite_number(amount) and amount > 0:
+        counter.inc(amount)
+
+
+def _safe_observe(histogram: Any, value: float | int, *, allow_negative: bool = False) -> None:
+    """Observe a finite value on a Prometheus histogram, clamping negative values if disallowed."""
+    if not _is_finite_number(value):
+        return
+    val = float(value)
+    if not allow_negative and val < 0.0:
+        val = 0.0
+    histogram.observe(val)
+
+
+def _safe_set(
+    gauge: Any,
+    value: float | int,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> None:
+    """Set a Prometheus gauge only for finite values, with optional clamping."""
+    if not _is_finite_number(value):
+        return
+    val = float(value)
+    if min_value is not None and val < min_value:
+        val = min_value
+    if max_value is not None and val > max_value:
+        val = max_value
+    gauge.set(val)
+
+
+def _coerce_finite(value: Any, default: float) -> float:
+    """Coerce a raw value to float if finite, else return default."""
+    if _is_finite_number(value):
+        return float(value)
+    return default
+
+
+def _coerce_non_negative_int(value: Any, default: int = 0) -> int:
+    """Coerce a raw value to non-negative int if finite, else return default."""
+    if _is_finite_number(value):
+        return max(0, int(value))
+    return default
 
 # =============================================================================
 # Selfplay Metrics
@@ -391,15 +447,15 @@ def record_selfplay_batch(
     """
     np_str = str(num_players)
 
-    SELFPLAY_GAMES_TOTAL.labels(board_type, np_str, orchestrator).inc(games)
-    SELFPLAY_BATCH_DURATION.labels(board_type, np_str).observe(duration_seconds)
+    _safe_inc(SELFPLAY_GAMES_TOTAL.labels(board_type, np_str, orchestrator), games)
+    _safe_observe(SELFPLAY_BATCH_DURATION.labels(board_type, np_str), duration_seconds)
 
-    if duration_seconds > 0:
+    if _is_finite_number(games) and games >= 0 and _is_finite_number(duration_seconds) and duration_seconds > 0:
         rate = games / duration_seconds
-        SELFPLAY_GAMES_PER_SECOND.labels(board_type, np_str).set(rate)
+        if math.isfinite(rate):
+            _safe_set(SELFPLAY_GAMES_PER_SECOND.labels(board_type, np_str), rate, min_value=0.0)
 
-    if errors > 0:
-        SELFPLAY_ERRORS_TOTAL.labels(board_type, np_str, "batch_error").inc(errors)
+    _safe_inc(SELFPLAY_ERRORS_TOTAL.labels(board_type, np_str, "batch_error"), errors)
 
 
 def record_training_run(
@@ -427,17 +483,14 @@ def record_training_run(
     np_str = str(num_players)
 
     TRAINING_RUNS_TOTAL.labels(board_type, np_str, model_type).inc()
-    TRAINING_RUN_DURATION.labels(board_type, np_str).observe(duration_seconds)
-    TRAINING_LOSS.labels(board_type, np_str, "final").set(final_loss)
+    _safe_observe(TRAINING_RUN_DURATION.labels(board_type, np_str), duration_seconds)
+    _safe_set(TRAINING_LOSS.labels(board_type, np_str, "final"), final_loss)
 
     if final_accuracy is not None:
-        TRAINING_ACCURACY.labels(board_type, np_str, "final").set(final_accuracy)
+        _safe_set(TRAINING_ACCURACY.labels(board_type, np_str, "final"), final_accuracy)
 
-    if samples > 0:
-        TRAINING_SAMPLES_PROCESSED.labels(board_type, np_str).inc(samples)
-
-    if epochs > 0:
-        TRAINING_EPOCHS_TOTAL.labels(board_type, np_str).inc(epochs)
+    _safe_inc(TRAINING_SAMPLES_PROCESSED.labels(board_type, np_str), samples)
+    _safe_inc(TRAINING_EPOCHS_TOTAL.labels(board_type, np_str), epochs)
 
 
 def record_evaluation(
@@ -466,14 +519,19 @@ def record_evaluation(
     """
     np_str = str(num_players)
 
-    EVALUATION_GAMES_TOTAL.labels(board_type, np_str, eval_type).inc(games)
-    EVALUATION_ELO_DELTA.labels(board_type, np_str, candidate_model).set(elo_delta)
+    _safe_inc(EVALUATION_GAMES_TOTAL.labels(board_type, np_str, eval_type), games)
+    _safe_set(EVALUATION_ELO_DELTA.labels(board_type, np_str, candidate_model), elo_delta)
 
     if win_rate is not None:
-        EVALUATION_WIN_RATE.labels(board_type, np_str, candidate_model, opponent).set(win_rate)
+        _safe_set(
+            EVALUATION_WIN_RATE.labels(board_type, np_str, candidate_model, opponent),
+            win_rate,
+            min_value=0.0,
+            max_value=1.0,
+        )
 
-    if duration_seconds > 0:
-        EVALUATION_DURATION.labels(board_type, np_str, eval_type).observe(duration_seconds)
+    if _is_finite_number(duration_seconds) and duration_seconds > 0:
+        _safe_observe(EVALUATION_DURATION.labels(board_type, np_str, eval_type), duration_seconds)
 
 
 def record_model_promotion(
@@ -495,8 +553,8 @@ def record_model_promotion(
     np_str = str(num_players)
 
     MODEL_PROMOTIONS_TOTAL.labels(board_type, np_str, promotion_type).inc()
-    MODEL_PROMOTION_ELO_GAIN.labels(board_type, np_str).observe(elo_gain)
-    CURRENT_MODEL_ELO.labels(board_type, np_str).set(new_elo)
+    _safe_observe(MODEL_PROMOTION_ELO_GAIN.labels(board_type, np_str), elo_gain, allow_negative=True)
+    _safe_set(CURRENT_MODEL_ELO.labels(board_type, np_str), new_elo)
 
 
 def record_promotion_rejection(
@@ -529,10 +587,10 @@ def record_pipeline_stage(
         success: Whether the stage succeeded
         error_type: Error type if failed
     """
-    PIPELINE_STAGE_DURATION.labels(stage).observe(duration_seconds)
+    _safe_observe(PIPELINE_STAGE_DURATION.labels(stage), duration_seconds)
 
-    if not success and error_type:
-        PIPELINE_ERRORS_TOTAL.labels(stage, error_type).inc()
+    if not success:
+        PIPELINE_ERRORS_TOTAL.labels(stage, error_type or "unknown").inc()
 
 
 def record_data_sync(
@@ -553,11 +611,11 @@ def record_data_sync(
         success: Whether sync succeeded
         error_type: Error type if failed
     """
-    DATA_SYNC_DURATION.labels(source, destination).observe(duration_seconds)
-    DATA_SYNC_GAMES.labels(source, destination).inc(games)
+    _safe_observe(DATA_SYNC_DURATION.labels(source, destination), duration_seconds)
+    _safe_inc(DATA_SYNC_GAMES.labels(source, destination), games)
 
-    if not success and error_type:
-        DATA_SYNC_ERRORS.labels(source, destination, error_type).inc()
+    if not success:
+        DATA_SYNC_ERRORS.labels(source, destination, error_type or "unknown").inc()
 
 
 def record_model_sync(
@@ -572,7 +630,7 @@ def record_model_sync(
         duration_seconds: Sync duration
         direction: Sync direction (push, pull)
     """
-    MODEL_SYNC_DURATION.labels(model_type).observe(duration_seconds)
+    _safe_observe(MODEL_SYNC_DURATION.labels(model_type), duration_seconds)
     MODEL_SYNC_TOTAL.labels(model_type, direction).inc()
 
 
@@ -584,6 +642,7 @@ def record_sync_coordinator_op(
     duration_seconds: float,
     success: bool = True,
     error_type: str | None = None,
+    direction: str = "download",
 ) -> None:
     """Record metrics for a SyncCoordinator operation.
 
@@ -595,14 +654,15 @@ def record_sync_coordinator_op(
         duration_seconds: Operation duration
         success: Whether operation succeeded
         error_type: Error type if failed
+        direction: Byte transfer direction ('download' or 'upload')
     """
     SYNC_COORDINATOR_OPS.labels(category, transport).inc()
-    SYNC_COORDINATOR_FILES.labels(category, transport).inc(files_synced)
-    SYNC_COORDINATOR_BYTES.labels(category, transport, "download").inc(bytes_transferred)
-    SYNC_COORDINATOR_DURATION.labels(category, transport).observe(duration_seconds)
+    _safe_inc(SYNC_COORDINATOR_FILES.labels(category, transport), files_synced)
+    _safe_inc(SYNC_COORDINATOR_BYTES.labels(category, transport, direction), bytes_transferred)
+    _safe_observe(SYNC_COORDINATOR_DURATION.labels(category, transport), duration_seconds)
 
-    if not success and error_type:
-        SYNC_COORDINATOR_ERRORS.labels(category, transport, error_type).inc()
+    if not success:
+        SYNC_COORDINATOR_ERRORS.labels(category, transport, error_type or "unknown").inc()
 
 
 def update_data_server_status(port: int, running: bool) -> None:
@@ -621,7 +681,7 @@ def update_sync_sources_count(count: int) -> None:
     Args:
         count: Number of sources discovered
     """
-    SYNC_SOURCES_DISCOVERED.set(count)
+    _safe_set(SYNC_SOURCES_DISCOVERED, count, min_value=0.0)
 
 
 def record_nfs_skip(category: str) -> None:
@@ -641,18 +701,18 @@ def time_pipeline_stage(stage: str) -> Generator[None]:
         with time_pipeline_stage("selfplay"):
             run_selfplay()
     """
-    start = time.time()
+    start = time.monotonic()
     success = True
     error_type = None
 
     try:
         yield
-    except Exception as e:
+    except BaseException as e:
         success = False
         error_type = type(e).__name__
         raise
     finally:
-        duration = time.time() - start
+        duration = max(0.0, time.monotonic() - start)
         record_pipeline_stage(stage, duration, success, error_type)
 
 
@@ -663,7 +723,7 @@ def set_pipeline_state(orchestrator: str, state: int) -> None:
         orchestrator: Orchestrator identifier
         state: State code (0=idle, 1=selfplay, 2=training, 3=eval, 4=promotion)
     """
-    PIPELINE_STATE.labels(orchestrator).set(state)
+    _safe_set(PIPELINE_STATE.labels(orchestrator), state)
 
 
 # Pipeline state constants
@@ -712,26 +772,32 @@ def record_training_data_quality(
     np_str = str(num_players)
 
     # Quality score gauges
-    TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "avg").set(avg_quality)
-    TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "min").set(min_quality)
-    TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "max").set(max_quality)
+    _safe_set(TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "avg"), avg_quality)
+    _safe_set(TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "min"), min_quality)
+    _safe_set(TRAINING_DATA_QUALITY_SCORE.labels(board_type, np_str, "max"), max_quality)
 
     # High quality count and total
-    TRAINING_DATA_HIGH_QUALITY_COUNT.labels(board_type, np_str).set(high_quality_count)
-    TRAINING_DATA_GAMES_TOTAL.labels(board_type, np_str).set(total_games)
+    _safe_set(TRAINING_DATA_HIGH_QUALITY_COUNT.labels(board_type, np_str), high_quality_count, min_value=0.0)
+    _safe_set(TRAINING_DATA_GAMES_TOTAL.labels(board_type, np_str), total_games, min_value=0.0)
 
     # Elo gauges
-    TRAINING_DATA_ELO.labels(board_type, np_str, "avg").set(avg_elo)
-    TRAINING_DATA_ELO.labels(board_type, np_str, "min").set(min_elo)
-    TRAINING_DATA_ELO.labels(board_type, np_str, "max").set(max_elo)
+    _safe_set(TRAINING_DATA_ELO.labels(board_type, np_str, "avg"), avg_elo)
+    _safe_set(TRAINING_DATA_ELO.labels(board_type, np_str, "min"), min_elo)
+    _safe_set(TRAINING_DATA_ELO.labels(board_type, np_str, "max"), max_elo)
 
     # Decisive ratio
-    TRAINING_DATA_DECISIVE_RATIO.labels(board_type, np_str).set(decisive_ratio)
+    _safe_set(
+        TRAINING_DATA_DECISIVE_RATIO.labels(board_type, np_str),
+        decisive_ratio,
+        min_value=0.0,
+        max_value=1.0,
+    )
 
     # Histogram of quality scores (if provided)
     if quality_scores:
+        hist = TRAINING_DATA_QUALITY_HISTOGRAM.labels(board_type, np_str)
         for score in quality_scores:
-            TRAINING_DATA_QUALITY_HISTOGRAM.labels(board_type, np_str).observe(score)
+            _safe_observe(hist, score)
 
 
 def update_quality_bridge_status(
@@ -748,10 +814,10 @@ def update_quality_bridge_status(
         refresh_age_seconds: Seconds since last refresh
         avg_quality: Average quality score in lookup
     """
-    QUALITY_BRIDGE_STATUS.labels("quality_lookup_size").set(quality_lookup_size)
-    QUALITY_BRIDGE_STATUS.labels("elo_lookup_size").set(elo_lookup_size)
-    QUALITY_BRIDGE_STATUS.labels("refresh_age_seconds").set(refresh_age_seconds)
-    QUALITY_BRIDGE_STATUS.labels("avg_quality").set(avg_quality)
+    _safe_set(QUALITY_BRIDGE_STATUS.labels("quality_lookup_size"), quality_lookup_size, min_value=0.0)
+    _safe_set(QUALITY_BRIDGE_STATUS.labels("elo_lookup_size"), elo_lookup_size, min_value=0.0)
+    _safe_set(QUALITY_BRIDGE_STATUS.labels("refresh_age_seconds"), refresh_age_seconds, min_value=0.0)
+    _safe_set(QUALITY_BRIDGE_STATUS.labels("avg_quality"), avg_quality)
 
 
 def record_high_quality_sync(
@@ -764,7 +830,7 @@ def record_high_quality_sync(
         games_synced: Number of high-quality games synced
         transport: Transport used for sync
     """
-    QUALITY_SYNC_STATS.labels(transport).inc(games_synced)
+    _safe_inc(QUALITY_SYNC_STATS.labels(transport), games_synced)
 
 
 def collect_quality_metrics_from_bridge() -> bool:
@@ -783,16 +849,28 @@ def collect_quality_metrics_from_bridge() -> bool:
 
         bridge = get_quality_bridge()
         status = bridge.get_status()
+        if not isinstance(status, dict):
+            return False
 
         update_quality_bridge_status(
-            quality_lookup_size=status.get("quality_lookup_size", 0),
-            elo_lookup_size=status.get("elo_lookup_size", 0),
-            refresh_age_seconds=status.get("last_refresh_age_seconds", 0),
-            avg_quality=status.get("avg_quality_score", 0),
+            quality_lookup_size=_coerce_non_negative_int(status.get("quality_lookup_size"), 0),
+            elo_lookup_size=_coerce_non_negative_int(status.get("elo_lookup_size"), 0),
+            refresh_age_seconds=_coerce_finite(status.get("last_refresh_age_seconds"), 0.0),
+            avg_quality=_coerce_finite(status.get("avg_quality_score"), 0.0),
         )
 
         return True
-    except (ImportError, ModuleNotFoundError, AttributeError, KeyError, TypeError):
+    except (
+        ImportError,
+        ModuleNotFoundError,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        sqlite3.Error,
+    ):
         logger.exception("Failed to collect quality metrics from bridge")
         return False
 
@@ -810,6 +888,7 @@ def collect_quality_metrics_from_manifest(
     Returns:
         True if metrics were collected successfully
     """
+    manifest = None
     try:
         from pathlib import Path
 
@@ -821,7 +900,6 @@ def collect_quality_metrics_from_manifest(
             Path.home() / "ringrift" / "ai-service" / "data" / "data_manifest.db",
         ]
 
-        manifest = None
         for path in manifest_paths:
             if path.exists():
                 manifest = DataManifest(path)
@@ -835,25 +913,41 @@ def collect_quality_metrics_from_manifest(
             board_type=board_type if board_type != "all" else None,
             num_players=num_players if board_type != "all" else None,
         )
+        if not isinstance(dist, dict):
+            return False
 
         record_training_data_quality(
             board_type=board_type,
             num_players=num_players,
-            avg_quality=dist.get("avg_quality_score", 0.0),
-            min_quality=dist.get("min_quality_score", 0.0),
-            max_quality=dist.get("max_quality_score", 0.0),
-            high_quality_count=0,  # Would need additional query
-            total_games=dist.get("total_games", 0),
-            avg_elo=dist.get("avg_player_elo", 1500.0),
-            min_elo=1200.0,  # Default
-            max_elo=2400.0,  # Default
-            decisive_ratio=dist.get("decisive_rate", 0.5),
+            avg_quality=_coerce_finite(dist.get("avg_quality_score"), 0.0),
+            min_quality=_coerce_finite(dist.get("min_quality_score"), 0.0),
+            max_quality=_coerce_finite(dist.get("max_quality_score"), 0.0),
+            high_quality_count=_coerce_non_negative_int(dist.get("high_quality_count"), 0),
+            total_games=_coerce_non_negative_int(dist.get("total_games"), 0),
+            avg_elo=_coerce_finite(dist.get("avg_player_elo"), 1500.0),
+            min_elo=_coerce_finite(dist.get("min_player_elo"), 1200.0),
+            max_elo=_coerce_finite(dist.get("max_player_elo"), 2400.0),
+            decisive_ratio=_coerce_finite(dist.get("decisive_rate"), 0.5),
         )
 
         return True
-    except (ImportError, ModuleNotFoundError, OSError, AttributeError, KeyError, TypeError):
+    except (
+        ImportError,
+        ModuleNotFoundError,
+        OSError,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        sqlite3.Error,
+    ):
         logger.exception("Failed to collect quality metrics from manifest")
         return False
+    finally:
+        if manifest is not None and hasattr(manifest, "close"):
+            with contextlib.suppress(OSError, sqlite3.Error, RuntimeError):
+                manifest.close()
 
 
 # =============================================================================
@@ -873,7 +967,7 @@ def update_selfplay_queue_size(
         queue_size: Current number of pending selfplay jobs/configs
         orchestrator: Orchestrator identifier
     """
-    SELFPLAY_QUEUE_SIZE.labels(orchestrator).set(queue_size)
+    _safe_set(SELFPLAY_QUEUE_SIZE.labels(orchestrator), queue_size, min_value=0.0)
 
 
 def record_pipeline_iteration(
@@ -988,19 +1082,24 @@ def record_gpu_metrics(
     idx = str(gpu_index)
 
     if utilization_percent is not None:
-        GPU_UTILIZATION_PERCENT.labels(node, idx).set(utilization_percent)
+        _safe_set(
+            GPU_UTILIZATION_PERCENT.labels(node, idx),
+            utilization_percent,
+            min_value=0.0,
+            max_value=100.0,
+        )
 
     if memory_used_gb is not None:
-        GPU_MEMORY_USED_GB.labels(node, idx).set(memory_used_gb)
+        _safe_set(GPU_MEMORY_USED_GB.labels(node, idx), memory_used_gb, min_value=0.0)
 
     if memory_total_gb is not None:
-        GPU_MEMORY_TOTAL_GB.labels(node, idx).set(memory_total_gb)
+        _safe_set(GPU_MEMORY_TOTAL_GB.labels(node, idx), memory_total_gb, min_value=0.0)
 
     if temperature_celsius is not None:
-        GPU_TEMPERATURE_CELSIUS.labels(node, idx).set(temperature_celsius)
+        _safe_set(GPU_TEMPERATURE_CELSIUS.labels(node, idx), temperature_celsius)
 
     if power_watts is not None:
-        GPU_POWER_WATTS.labels(node, idx).set(power_watts)
+        _safe_set(GPU_POWER_WATTS.labels(node, idx), power_watts, min_value=0.0)
 
 
 def record_selfplay_throughput(
@@ -1015,7 +1114,7 @@ def record_selfplay_throughput(
         config_key: Config key (e.g., "hex8_2p")
         games_per_hour: Games completed per hour
     """
-    SELFPLAY_GAMES_PER_HOUR.labels(node, config_key).set(games_per_hour)
+    _safe_set(SELFPLAY_GAMES_PER_HOUR.labels(node, config_key), games_per_hour, min_value=0.0)
 
 
 # =============================================================================
@@ -1066,7 +1165,7 @@ def record_event_handler_duration(
         handler: Handler name (e.g., "FeedbackLoopController")
         duration_seconds: Execution duration in seconds
     """
-    EVENT_HANDLER_DURATION.labels(event_type, handler).observe(duration_seconds)
+    _safe_observe(EVENT_HANDLER_DURATION.labels(event_type, handler), duration_seconds)
 
 
 def record_event_handler_error(
@@ -1107,7 +1206,7 @@ def update_event_queue_size(
         queue_type: Type of queue (e.g., "main", "dlq")
         size: Current queue size
     """
-    EVENT_QUEUE_SIZE.labels(queue_type).set(size)
+    _safe_set(EVENT_QUEUE_SIZE.labels(queue_type), size, min_value=0.0)
 
 
 def record_event_processing_lag(
@@ -1120,7 +1219,7 @@ def record_event_processing_lag(
         event_type: Type of event
         lag_seconds: Lag between emission and processing
     """
-    EVENT_PROCESSING_LAG.labels(event_type).set(lag_seconds)
+    _safe_set(EVENT_PROCESSING_LAG.labels(event_type), lag_seconds, min_value=0.0)
 
 
 @contextmanager
@@ -1136,17 +1235,15 @@ def time_event_handler(
 
     Automatically records duration and errors.
     """
-    start = time.time()
-    error_type = None
+    start = time.monotonic()
 
     try:
         yield
-    except Exception as e:
-        error_type = type(e).__name__
-        record_event_handler_error(event_type, handler, error_type)
+    except BaseException as e:
+        record_event_handler_error(event_type, handler, type(e).__name__)
         raise
     finally:
-        duration = time.time() - start
+        duration = max(0.0, time.monotonic() - start)
         record_event_handler_duration(event_type, handler, duration)
 
 
@@ -1215,7 +1312,7 @@ def record_p2p_rtt(
         transport: Transport type (tailscale, ssh, http)
         rtt_seconds: RTT in seconds
     """
-    P2P_RTT_SECONDS.labels(peer, transport).set(rtt_seconds)
+    _safe_set(P2P_RTT_SECONDS.labels(peer, transport), rtt_seconds, min_value=0.0)
 
 
 def record_p2p_packet_loss(
@@ -1228,7 +1325,7 @@ def record_p2p_packet_loss(
         peer: Peer identifier
         loss_rate: Loss rate (0-1)
     """
-    P2P_PACKET_LOSS_RATE.labels(peer).set(loss_rate)
+    _safe_set(P2P_PACKET_LOSS_RATE.labels(peer), loss_rate, min_value=0.0, max_value=1.0)
 
 
 def record_p2p_transport_health(
@@ -1243,7 +1340,12 @@ def record_p2p_transport_health(
         transport: Transport type
         health_score: Health score (0-1)
     """
-    P2P_TRANSPORT_HEALTH.labels(peer, transport).set(health_score)
+    _safe_set(
+        P2P_TRANSPORT_HEALTH.labels(peer, transport),
+        health_score,
+        min_value=0.0,
+        max_value=1.0,
+    )
 
 
 def record_p2p_transport_success(
@@ -1274,9 +1376,9 @@ def update_p2p_peer_counts(
         dead: Number of dead peers
         unknown: Number of peers with unknown status
     """
-    P2P_PEER_COUNT.labels("alive").set(alive)
-    P2P_PEER_COUNT.labels("dead").set(dead)
-    P2P_PEER_COUNT.labels("unknown").set(unknown)
+    _safe_set(P2P_PEER_COUNT.labels("alive"), alive, min_value=0.0)
+    _safe_set(P2P_PEER_COUNT.labels("dead"), dead, min_value=0.0)
+    _safe_set(P2P_PEER_COUNT.labels("unknown"), unknown, min_value=0.0)
 
 
 def record_leader_change() -> None:
@@ -1349,9 +1451,14 @@ def record_config_starvation(
         allocation_percentage: Current selfplay allocation (0-100)
     """
     CONFIG_STARVATION_STATUS.labels(config_key).set(1 if is_starving else 0)
-    CONFIG_GAMES_TOTAL.labels(config_key).set(total_games)
-    CONFIG_LAST_GAME_AGE_HOURS.labels(config_key).set(hours_since_last_game)
-    CONFIG_ALLOCATION_PERCENTAGE.labels(config_key).set(allocation_percentage)
+    _safe_set(CONFIG_GAMES_TOTAL.labels(config_key), total_games, min_value=0.0)
+    _safe_set(CONFIG_LAST_GAME_AGE_HOURS.labels(config_key), hours_since_last_game, min_value=0.0)
+    _safe_set(
+        CONFIG_ALLOCATION_PERCENTAGE.labels(config_key),
+        allocation_percentage,
+        min_value=0.0,
+        max_value=100.0,
+    )
 
 
 def update_starved_config_count(count: int) -> None:
@@ -1360,7 +1467,7 @@ def update_starved_config_count(count: int) -> None:
     Args:
         count: Number of configs currently starving
     """
-    STARVED_CONFIG_COUNT.set(count)
+    _safe_set(STARVED_CONFIG_COUNT, count, min_value=0.0)
 
 
 # =============================================================================
@@ -1425,10 +1532,10 @@ def update_training_state(
         state: Training state (use TRAINING_STATE_* constants)
         duration_seconds: Duration in current state
     """
-    TRAINING_STATE.labels(config_key).set(state)
+    _safe_set(TRAINING_STATE.labels(config_key), state)
 
     state_name = TRAINING_STATE_NAMES.get(state, "unknown")
-    TRAINING_STATE_DURATION.labels(config_key, state_name).set(duration_seconds)
+    _safe_set(TRAINING_STATE_DURATION.labels(config_key, state_name), duration_seconds, min_value=0.0)
 
 
 def record_training_state_transition(
@@ -1458,5 +1565,5 @@ def update_training_counts(
         active: Number of active training runs
         queued: Number of configs waiting for training
     """
-    TRAINING_ACTIVE_COUNT.set(active)
-    TRAINING_QUEUE_DEPTH.set(queued)
+    _safe_set(TRAINING_ACTIVE_COUNT, active, min_value=0.0)
+    _safe_set(TRAINING_QUEUE_DEPTH, queued, min_value=0.0)

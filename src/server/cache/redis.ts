@@ -79,6 +79,7 @@ export const connectRedis = async (): Promise<RedisClient> => {
 
     await client.connect();
     redisClient = client;
+    cacheService = null;
 
     // Initialize rate limiters with Redis client
     // Note: rate-limiter-flexible@9+ with redis@5+ requires the client to be connected
@@ -111,11 +112,21 @@ export const getRedisClient = (): RedisClient | null => {
 
 export const disconnectRedis = async (): Promise<void> => {
   if (redisClient) {
-    await redisClient.quit();
-    redisClient = null;
+    const client = redisClient;
+    try {
+      await client.quit();
+    } finally {
+      if (redisClient === client) {
+        redisClient = null;
+      }
+      cacheService = null;
+    }
     logger.info('Redis client disconnected');
   }
 };
+
+const isPositiveIntTtl = (ttlSeconds: number): boolean =>
+  typeof ttlSeconds === 'number' && Number.isInteger(ttlSeconds) && ttlSeconds > 0;
 
 // Cache utility functions
 export class CacheService {
@@ -157,7 +168,15 @@ export class CacheService {
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<boolean> {
     try {
       const serialized = JSON.stringify(value);
-      if (ttlSeconds) {
+      if (typeof serialized !== 'string') {
+        logger.warn(`Cache set skipped for key ${key}: value is not JSON-serializable`);
+        return false;
+      }
+      if (ttlSeconds !== undefined) {
+        if (!isPositiveIntTtl(ttlSeconds)) {
+          logger.warn(`Cache set rejected invalid TTL for key ${key}`, { ttlSeconds });
+          return false;
+        }
         await this.client.setEx(key, ttlSeconds, serialized);
       } else {
         await this.client.set(key, serialized);
@@ -195,6 +214,10 @@ export class CacheService {
   }
 
   async expire(key: string, ttlSeconds: number): Promise<boolean> {
+    if (!isPositiveIntTtl(ttlSeconds)) {
+      logger.warn(`Cache expire rejected invalid TTL for key ${key}`, { ttlSeconds });
+      return false;
+    }
     try {
       await this.client.expire(key, ttlSeconds);
       return true;
@@ -227,7 +250,7 @@ export class CacheService {
   async hGet(key: string, field: string): Promise<string | null> {
     try {
       const result = await this.client.hGet(key, field);
-      if (result) {
+      if (result !== null && result !== undefined) {
         getMetricsService().recordCacheHit();
         return result;
       }
@@ -252,12 +275,12 @@ export class CacheService {
   async hGetAll(key: string): Promise<Record<string, string>> {
     try {
       const result = await this.client.hGetAll(key);
-      if (Object.keys(result).length > 0) {
+      if (result && Object.keys(result).length > 0) {
         getMetricsService().recordCacheHit();
-      } else {
-        getMetricsService().recordCacheMiss();
+        return result;
       }
-      return result;
+      getMetricsService().recordCacheMiss();
+      return result ?? {};
     } catch (error) {
       logger.error(`Cache hGetAll error for key ${key}:`, error);
       return {};
@@ -276,6 +299,9 @@ export class CacheService {
 
   // List operations
   async lPush(key: string, ...values: string[]): Promise<number> {
+    if (values.length === 0) {
+      return 0;
+    }
     try {
       return await this.client.lPush(key, values);
     } catch (error) {
@@ -285,6 +311,9 @@ export class CacheService {
   }
 
   async rPush(key: string, ...values: string[]): Promise<number> {
+    if (values.length === 0) {
+      return 0;
+    }
     try {
       return await this.client.rPush(key, values);
     } catch (error) {
@@ -322,6 +351,9 @@ export class CacheService {
 
   // Set operations
   async sAdd(key: string, ...members: string[]): Promise<number> {
+    if (members.length === 0) {
+      return 0;
+    }
     try {
       return await this.client.sAdd(key, members);
     } catch (error) {
@@ -331,6 +363,9 @@ export class CacheService {
   }
 
   async sRem(key: string, ...members: string[]): Promise<number> {
+    if (members.length === 0) {
+      return 0;
+    }
     try {
       return await this.client.sRem(key, members);
     } catch (error) {
@@ -342,12 +377,12 @@ export class CacheService {
   async sMembers(key: string): Promise<string[]> {
     try {
       const result = await this.client.sMembers(key);
-      if (result.length > 0) {
+      if (Array.isArray(result) && result.length > 0) {
         getMetricsService().recordCacheHit();
-      } else {
-        getMetricsService().recordCacheMiss();
+        return result;
       }
-      return result;
+      getMetricsService().recordCacheMiss();
+      return Array.isArray(result) ? result : [];
     } catch (error) {
       logger.error(`Cache sMembers error for key ${key}:`, error);
       return [];
@@ -356,11 +391,10 @@ export class CacheService {
 
   async sIsMember(key: string, member: string): Promise<boolean> {
     try {
-      const result = await this.client.sIsMember(key, member);
-      // redis.sIsMember returns 1 when the member exists, 0 otherwise.
-      // Normalizing to a boolean keeps the public API consistent with the
-      // rest of CacheService (e.g. `exists`).
-      if (result === 1) {
+      const result: unknown = await this.client.sIsMember(key, member);
+      // node-redis returns 1/0 in v4 and boolean true/false in v5+.
+      // Normalizing both representations keeps the public API consistent.
+      if (result === 1 || result === true) {
         getMetricsService().recordCacheHit();
         return true;
       }
@@ -378,6 +412,10 @@ export class CacheService {
    * that only the holder can release or extend the lock.
    */
   async acquireLock(key: string, ttlSeconds: number, token = 'locked'): Promise<boolean> {
+    if (!isPositiveIntTtl(ttlSeconds)) {
+      logger.warn(`Cache acquireLock rejected invalid TTL for key ${key}`, { ttlSeconds });
+      return false;
+    }
     try {
       // Returns 'OK' if set, null if not set (already exists)
       const result = await this.client.set(key, token, {
@@ -415,6 +453,10 @@ export class CacheService {
 
   /** Push a held lock's expiry out again, only if we still hold it. */
   async extendLock(key: string, token: string, ttlSeconds: number): Promise<boolean> {
+    if (!isPositiveIntTtl(ttlSeconds)) {
+      logger.warn(`Cache extendLock rejected invalid TTL for key ${key}`, { ttlSeconds });
+      return false;
+    }
     try {
       const extended = await this.client.eval(
         "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end",

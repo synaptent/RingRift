@@ -46,9 +46,11 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -88,17 +90,27 @@ class EloDrift:
 
     @property
     def max_rating_diff(self) -> float:
-        """Maximum absolute rating difference."""
-        if not self.rating_diffs:
+        """Maximum absolute rating difference (ignoring non-finite entries)."""
+        finite_diffs = [
+            abs(d)
+            for d in self.rating_diffs.values()
+            if isinstance(d, (int, float)) and math.isfinite(d)
+        ]
+        if not finite_diffs:
             return 0.0
-        return max(abs(d) for d in self.rating_diffs.values())
+        return max(finite_diffs)
 
     @property
     def avg_rating_diff(self) -> float:
-        """Average absolute rating difference."""
-        if not self.rating_diffs:
+        """Average absolute rating difference (ignoring non-finite entries)."""
+        finite_diffs = [
+            abs(d)
+            for d in self.rating_diffs.values()
+            if isinstance(d, (int, float)) and math.isfinite(d)
+        ]
+        if not finite_diffs:
             return 0.0
-        return sum(abs(d) for d in self.rating_diffs.values()) / len(self.rating_diffs)
+        return sum(finite_diffs) / len(finite_diffs)
 
     @property
     def is_significant(self) -> bool:
@@ -139,8 +151,10 @@ class DriftHistory:
             "participants": drift.participants_in_both,
         }
         self.snapshots.append(snapshot)
-        # Keep only the most recent snapshots
-        if len(self.snapshots) > self.max_snapshots:
+        # Keep only the most recent snapshots (handle non-positive bounds safely)
+        if self.max_snapshots <= 0:
+            self.snapshots = []
+        elif len(self.snapshots) > self.max_snapshots:
             self.snapshots = self.snapshots[-self.max_snapshots:]
 
     @property
@@ -323,9 +337,23 @@ class EloReconciler:
                 }
             }
             self._drift_history_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._drift_history_path, "w") as f:
-                json.dump(data, f, indent=2)
-        except Exception as e:
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    dir=self._drift_history_path.parent,
+                    prefix=".elo_drift_history_",
+                    suffix=".tmp",
+                    delete=False,
+                ) as f:
+                    tmp_path = f.name
+                    json.dump(data, f, indent=2)
+                os.replace(tmp_path, self._drift_history_path)
+            finally:
+                if tmp_path is not None and os.path.exists(tmp_path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_path)
+        except Exception as e:  # noqa: BLE001
             # Non-fatal - history is a nice-to-have
             print(f"[EloReconciler] Warning: Failed to save drift history: {e}")
 
@@ -345,7 +373,7 @@ class EloReconciler:
                     snapshots=hist_data.get("snapshots", []),
                     max_snapshots=hist_data.get("max_snapshots", 100),
                 )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Non-fatal - start fresh if history is corrupted
             print(f"[EloReconciler] Warning: Failed to load drift history: {e}")
 
@@ -492,11 +520,6 @@ class EloReconciler:
         """
         synced_at = datetime.now(timezone.utc).isoformat()
 
-        # Create temp file for remote DB export
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
-            temp_export = f.name
-
         try:
             # Export matches from remote - construct Python script as single string
             python_script = f'''python3 -c "
@@ -552,6 +575,16 @@ else:
             # Parse response
             try:
                 data = json.loads(result.stdout.strip())
+                if not isinstance(data, dict):
+                    return SyncResult(
+                        remote_host=remote_host,
+                        synced_at=synced_at,
+                        matches_added=0,
+                        matches_skipped=0,
+                        matches_conflict=0,
+                        participants_added=0,
+                        error="Unexpected JSON payload type from remote host",
+                    )
                 if "error" in data:
                     return SyncResult(
                         remote_host=remote_host,
@@ -591,7 +624,7 @@ else:
             )
             self._emit_sync_metrics(result)
             return result
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             result = SyncResult(
                 remote_host=remote_host,
                 synced_at=synced_at,
@@ -603,10 +636,6 @@ else:
             )
             self._emit_sync_metrics(result)
             return result
-        finally:
-            # Cleanup temp file
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temp_export)
 
     def _emit_sync_metrics(self, result: SyncResult) -> None:
         """Emit Prometheus metrics for a sync result."""
@@ -737,6 +766,13 @@ else:
                         skipped += 1
                     continue
 
+                # Validate required player columns before INSERT (NOT NULL constraints)
+                player1_id = match.get("player1_id")
+                player2_id = match.get("player2_id")
+                if not player1_id or not player2_id:
+                    skipped += 1
+                    continue
+
                 # Insert new match
                 cur.execute(
                     """
@@ -749,8 +785,8 @@ else:
                     """,
                     (
                         match_id,
-                        match.get("player1_id"),
-                        match.get("player2_id"),
+                        player1_id,
+                        player2_id,
                         match.get("winner_id"),
                         match.get("player1_rating_before"),
                         match.get("player2_rating_before"),
@@ -763,14 +799,15 @@ else:
                         match.get("source", f"sync:{remote_host}"),
                     ),
                 )
+                existing_ids.add(match_id)
                 added += 1
 
-                # Track new participants
-                for pid in [match.get("player1_id"), match.get("player2_id")]:
-                    if pid:
-                        participants_added.add(pid)
+                # Track candidate participants from newly added matches
+                participants_added.add(player1_id)
+                participants_added.add(player2_id)
 
-            # Ensure participants exist
+            # Ensure participants exist and count only genuinely inserted rows
+            new_participants_count = 0
             for pid in participants_added:
                 cur.execute(
                     """
@@ -779,6 +816,8 @@ else:
                     """,
                     (pid,),
                 )
+                if cur.rowcount and cur.rowcount > 0:
+                    new_participants_count += 1
 
             conn.commit()
 
@@ -792,32 +831,58 @@ else:
             matches_skipped=skipped,
             matches_conflict=conflicts,
             matches_resolved=resolved,
-            participants_added=len(participants_added),
+            participants_added=new_participants_count,
         )
+
+    @staticmethod
+    def _parse_timestamp_utc(value: str | int | float) -> datetime | None:
+        """Parse an ISO-8601 string or numeric Unix timestamp into UTC datetime."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if not math.isfinite(value):
+                return None
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                numeric = float(text)
+            except ValueError:
+                return None
+            if not math.isfinite(numeric):
+                return None
+            return datetime.fromtimestamp(numeric, tz=timezone.utc)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
 
     def _is_newer_timestamp(
         self,
-        incoming: str | None,
-        existing: str | None,
+        incoming: str | int | float | None,
+        existing: str | int | float | None,
     ) -> bool:
         """Compare timestamps to determine if incoming is newer.
 
         Returns True if incoming timestamp is more recent than existing.
-        If either is None or unparseable, defaults to accepting incoming.
+        Normalizes naive and timezone-aware ISO timestamps as well as numeric
+        Unix timestamps into UTC to prevent TypeError on mixed formats.
         """
-        if not incoming:
+        if incoming is None or incoming == "":
             return False
-        if not existing:
+        if existing is None or existing == "":
             return True
 
-        try:
-            # Try ISO format first
-            incoming_dt = datetime.fromisoformat(incoming.replace("Z", "+00:00"))
-            existing_dt = datetime.fromisoformat(existing.replace("Z", "+00:00"))
+        incoming_dt = self._parse_timestamp_utc(incoming)
+        existing_dt = self._parse_timestamp_utc(existing)
+        if incoming_dt is not None and existing_dt is not None:
             return incoming_dt > existing_dt
-        except (ValueError, AttributeError):
-            # Fall back to string comparison (works for ISO timestamps)
-            return incoming > existing
+
+        # Fall back to string comparison when one side is an unparseable string
+        return str(incoming) > str(existing)
 
     def _update_match(
         self,
@@ -950,7 +1015,13 @@ else:
                     params.append(num_players)
 
                 cur.execute(query, params)
-                return {row[0]: row[1] for row in cur.fetchall() if row[1] is not None}
+                return {
+                    row[0]: float(row[1])
+                    for row in cur.fetchall()
+                    if row[1] is not None
+                    and isinstance(row[1], (int, float))
+                    and math.isfinite(row[1])
+                }
 
             elif "participants" in tables:
                 # Check if participants table has a rating column
@@ -968,7 +1039,13 @@ else:
                         params.append(num_players)
 
                     cur.execute(query, params)
-                    return {row[0]: row[1] for row in cur.fetchall()}
+                    return {
+                        row[0]: float(row[1])
+                        for row in cur.fetchall()
+                        if row[1] is not None
+                        and isinstance(row[1], (int, float))
+                        and math.isfinite(row[1])
+                    }
 
             return {}
 
@@ -1001,7 +1078,9 @@ else:
 
             hosts = []
             if "hosts" in config:
-                for name, info in config.get("hosts", {}).items():
+                for _name, info in config.get("hosts", {}).items():
+                    if not isinstance(info, dict):
+                        continue
                     if not info.get("p2p_enabled", True):
                         continue
                     status = str(info.get("status", "")).lower()

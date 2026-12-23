@@ -372,3 +372,36 @@ class TestLogAIDecision:
         # Should have logged at error level
         error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert len(error_records) > 0
+
+
+class TestDecisionLogSafetyRegressions:
+    """Regression tests for None stats, non-finite JSON, and __exit__ logging isolation."""
+
+    def test_create_decision_log_from_stats_handles_explicit_none_values(self):
+        decision = create_decision_log_from_stats(
+            move="place(1,1)",
+            stats={"score": None, "time_ms": None, "depth": None, "simulations": None},
+            game_id="g1",
+        )
+        summary = decision.summary()
+        assert "score=0.000" in summary
+        assert "time=0.0ms" in summary
+
+    def test_to_json_produces_strict_rfc_json_on_non_finite_floats(self):
+        decision = AIDecisionLog(
+            engine_type="mcts",
+            move_score=float("nan"),
+            time_ms=float("inf"),
+        )
+        raw = decision.to_json()
+        parsed = json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        assert parsed["move_score"] is None
+        assert parsed["time_ms"] is None
+
+    def test_context_exit_does_not_mask_body_exception_if_logging_fails(self):
+        from unittest.mock import patch
+
+        with patch("app.ai.decision_log.log_ai_decision", side_effect=RuntimeError("metrics down")):
+            with pytest.raises(ValueError, match="original engine error"):
+                with AIDecisionContext(game_id="g1", auto_log=True):
+                    raise ValueError("original engine error")

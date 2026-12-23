@@ -34,11 +34,14 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
+import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -140,28 +143,41 @@ class ArchitectureStats:
             training_hours: Training time invested in this architecture
             games_evaluated: Number of games in this evaluation
         """
+        if not isinstance(elo, (int, float)) or isinstance(elo, bool) or not math.isfinite(elo):
+            raise ValueError(f"elo must be a finite number, got {elo!r}")
+        if (
+            not isinstance(training_hours, (int, float))
+            or isinstance(training_hours, bool)
+            or not math.isfinite(training_hours)
+        ):
+            raise ValueError(f"training_hours must be a finite number, got {training_hours!r}")
+
+        elo_val = float(elo)
+        hours_val = max(0.0, float(training_hours))
+        games_val = max(0, int(games_evaluated))
+
         self.evaluation_count += 1
-        self.games_evaluated += games_evaluated
-        self.training_hours += training_hours
+        self.games_evaluated += games_val
+        self.training_hours += hours_val
         self.last_evaluation_time = time.time()
 
-        # Update Elo bounds
-        if elo > self.best_elo:
-            self.best_elo = elo
-        if elo < self.worst_elo or self.evaluation_count == 1:
-            self.worst_elo = elo
+        # Update Elo bounds (initialize both best and worst on first observation)
+        if self.evaluation_count == 1 or elo_val > self.best_elo:
+            self.best_elo = elo_val
+        if self.evaluation_count == 1 or elo_val < self.worst_elo:
+            self.worst_elo = elo_val
 
-        # Welford's online algorithm for mean and variance
-        self._elo_sum += elo
-        self._elo_sum_sq += elo * elo
+        # Welford-style online mean and non-negative population variance
+        self._elo_sum += elo_val
+        self._elo_sum_sq += elo_val * elo_val
 
         n = self.evaluation_count
         self.avg_elo = self._elo_sum / n
 
         if n >= 2:
-            # Population variance
+            # Clamp tiny negative float cancellation to 0.0
             mean_sq = self.avg_elo * self.avg_elo
-            self.elo_variance = (self._elo_sum_sq / n) - mean_sq
+            self.elo_variance = max(0.0, (self._elo_sum_sq / n) - mean_sq)
 
         # Update efficiency
         if self.training_hours > 0:
@@ -169,7 +185,7 @@ class ArchitectureStats:
 
         # Jan 2026: Track Elo history for velocity calculation
         now = time.time()
-        self._elo_history.append((now, elo))
+        self._elo_history.append((now, elo_val))
         # Prune old entries
         cutoff = now - self._max_history_age
         self._elo_history = [(t, e) for t, e in self._elo_history if t >= cutoff]
@@ -220,19 +236,25 @@ class ArchitectureStats:
             elo: Elo rating achieved under this harness
             games: Number of games evaluated
         """
+        if not isinstance(elo, (int, float)) or isinstance(elo, bool) or not math.isfinite(elo):
+            raise ValueError(f"elo must be a finite number, got {elo!r}")
+        if not isinstance(games, int) or isinstance(games, bool) or games < 0:
+            raise ValueError(f"games must be a non-negative int, got {games!r}")
+
+        elo_val = float(elo)
         # Update games count
         prev_games = self.harness_games.get(harness, 0)
         new_games = prev_games + games
         self.harness_games[harness] = new_games
 
-        # Update Elo using weighted average
-        prev_elo = self.harness_elos.get(harness, elo)
-        if prev_games == 0:
-            self.harness_elos[harness] = elo
+        # Update Elo using weighted average (guard against zero total games)
+        prev_elo = self.harness_elos.get(harness, elo_val)
+        if prev_games == 0 or new_games == 0:
+            self.harness_elos[harness] = elo_val
         else:
             # Weighted average of previous and new Elo
             self.harness_elos[harness] = (
-                prev_elo * prev_games + elo * games
+                prev_elo * prev_games + elo_val * games
             ) / new_games
 
         # Update variance using Welford's algorithm (simplified)
@@ -310,8 +332,21 @@ class ArchitectureStats:
         stats.harness_elos = data.get("harness_elos", {}).copy()
         stats.harness_games = data.get("harness_games", {}).copy()
         stats.harness_variance = data.get("harness_variance", {}).copy()
-        # Elo history for velocity (Jan 2026)
-        stats._elo_history = [tuple(x) for x in data.get("_elo_history", [])]
+        # Elo history for velocity (Jan 2026) - skip malformed entries safely
+        raw_history = data.get("_elo_history", [])
+        parsed_history: list[tuple[float, float]] = []
+        if isinstance(raw_history, list):
+            for entry in raw_history:
+                if (
+                    isinstance(entry, (list, tuple))
+                    and len(entry) == 2
+                    and isinstance(entry[0], (int, float))
+                    and isinstance(entry[1], (int, float))
+                    and math.isfinite(entry[0])
+                    and math.isfinite(entry[1])
+                ):
+                    parsed_history.append((float(entry[0]), float(entry[1])))
+        stats._elo_history = parsed_history
         return stats
 
 
@@ -336,6 +371,7 @@ class ArchitectureTracker:
         self._stats: dict[str, ArchitectureStats] = {}
         self._state_path = Path(state_path or "data/architecture_stats.json")
         self._dirty = False
+        self._instance_lock = threading.RLock()
         self._load_state()
 
     @classmethod
@@ -359,33 +395,53 @@ class ArchitectureTracker:
             return
 
         try:
-            with open(self._state_path) as f:
+            with open(self._state_path, encoding="utf-8") as f:
                 data = json.load(f)
 
-            for key, stats_data in data.get("stats", {}).items():
-                self._stats[key] = ArchitectureStats.from_dict(stats_data)
+            if not isinstance(data, dict):
+                logger.warning("ArchitectureTracker: State file top-level JSON is not an object")
+                return
+
+            stats_map = data.get("stats", {})
+            if not isinstance(stats_map, dict):
+                logger.warning("ArchitectureTracker: State file 'stats' field is not an object")
+                return
+
+            for key, stats_data in stats_map.items():
+                if isinstance(stats_data, dict):
+                    self._stats[key] = ArchitectureStats.from_dict(stats_data)
 
             logger.info(
                 f"ArchitectureTracker: Loaded {len(self._stats)} architecture stats"
             )
-        except (json.JSONDecodeError, OSError, KeyError, TypeError) as e:
+        except (json.JSONDecodeError, OSError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"ArchitectureTracker: Could not load state: {e}")
 
     def _save_state(self) -> None:
-        """Persist state to disk."""
+        """Persist state to disk atomically."""
         if not self._dirty:
             return
 
+        tmp_path: Path | None = None
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             data = {
                 "stats": {key: stats.to_dict() for key, stats in self._stats.items()},
                 "last_updated": time.time(),
             }
-            with open(self._state_path, "w") as f:
-                json.dump(data, f, indent=2)
+            tmp_path = self._state_path.with_name(
+                f".{self._state_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+            )
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, allow_nan=False)
+                f.flush()
+                with contextlib.suppress(OSError):
+                    os.fsync(f.fileno())
+            os.replace(tmp_path, self._state_path)
             self._dirty = False
-        except OSError as e:
+        except (OSError, ValueError, TypeError) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             logger.error(f"ArchitectureTracker: Could not save state: {e}")
 
     def record_evaluation(
@@ -412,7 +468,7 @@ class ArchitectureTracker:
         """
         key = f"{architecture}:{board_type}_{num_players}p"
 
-        with self._lock:
+        with self._instance_lock:
             if key not in self._stats:
                 self._stats[key] = ArchitectureStats(
                     architecture=architecture,
@@ -434,7 +490,8 @@ class ArchitectureTracker:
     ) -> ArchitectureStats | None:
         """Get stats for a specific architecture/config combination."""
         key = f"{architecture}:{board_type}_{num_players}p"
-        return self._stats.get(key)
+        with self._instance_lock:
+            return self._stats.get(key)
 
     def get_all_stats(
         self,
@@ -450,14 +507,15 @@ class ArchitectureTracker:
         Returns:
             List of ArchitectureStats matching filters
         """
-        results = []
-        for stats in self._stats.values():
-            if board_type and stats.board_type != board_type:
-                continue
-            if num_players and stats.num_players != num_players:
-                continue
-            results.append(stats)
-        return results
+        with self._instance_lock:
+            results = []
+            for stats in self._stats.values():
+                if board_type and stats.board_type != board_type:
+                    continue
+                if num_players and stats.num_players != num_players:
+                    continue
+                results.append(stats)
+            return results
 
     def get_best_architecture(
         self,
@@ -533,6 +591,23 @@ class ArchitectureTracker:
         Returns:
             Dictionary mapping architecture -> allocation weight (sums to 1.0)
         """
+        if (
+            not isinstance(temperature, (int, float))
+            or isinstance(temperature, bool)
+            or not math.isfinite(temperature)
+            or temperature <= 0
+        ):
+            raise ValueError(f"temperature must be positive and finite, got {temperature!r}")
+
+        safe_vel_weight = (
+            float(velocity_weight)
+            if isinstance(velocity_weight, (int, float))
+            and not isinstance(velocity_weight, bool)
+            and math.isfinite(velocity_weight)
+            and velocity_weight >= 0.0
+            else 0.0
+        )
+
         candidates = self.get_all_stats(board_type, num_players)
         if not candidates:
             return {}
@@ -547,16 +622,19 @@ class ArchitectureTracker:
         adjusted_scores = []
         for stats in candidates:
             base_score = stats.efficiency_score
+            if not math.isfinite(base_score):
+                base_score = 0.0
             velocity = stats.compute_elo_velocity()
 
             # Momentum boost: positive velocity boosts score, negative doesn't penalize
             # This encourages allocation to architectures that are actively improving
-            if velocity > 0:
-                momentum = 1.0 + (velocity * velocity_weight)
+            if math.isfinite(velocity) and velocity > 0:
+                momentum = 1.0 + (velocity * safe_vel_weight)
             else:
                 momentum = 1.0  # No penalty for stalled/regressing architectures
 
-            adjusted_scores.append(base_score * momentum)
+            score = base_score * momentum
+            adjusted_scores.append(score if math.isfinite(score) else 0.0)
 
         max_score = max(adjusted_scores) if adjusted_scores else 0.0
 
@@ -566,8 +644,8 @@ class ArchitectureTracker:
             exp_scores.append(math.exp((score - max_score) / temperature))
 
         total = sum(exp_scores)
-        if total <= 0:
-            # Uniform weights if all scores are 0
+        if not math.isfinite(total) or total <= 0:
+            # Uniform weights if all scores are 0 or invalid
             uniform = 1.0 / len(candidates)
             return {s.architecture: uniform for s in candidates}
 
@@ -774,7 +852,7 @@ def wire_architecture_tracker_to_events() -> bool:
         True if successfully wired, False otherwise.
     """
     try:
-        from app.coordination.event_router import subscribe, DataEventType
+        from app.coordination.event_router import DataEventType, subscribe
 
         # Subscribe to EVALUATION_COMPLETED events
         subscribe(DataEventType.EVALUATION_COMPLETED, _on_evaluation_completed)
@@ -784,7 +862,7 @@ def wire_architecture_tracker_to_events() -> bool:
     except ImportError:
         # Try alternate event bus
         try:
-            from app.distributed.data_events import get_event_bus, DataEventType
+            from app.distributed.data_events import DataEventType, get_event_bus
 
             bus = get_event_bus()
             bus.subscribe(DataEventType.EVALUATION_COMPLETED, _on_evaluation_completed)
@@ -794,6 +872,6 @@ def wire_architecture_tracker_to_events() -> bool:
         except ImportError:
             logger.debug("ArchitectureTracker: Event system not available")
             return False
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
         logger.warning(f"ArchitectureTracker: Failed to wire events: {e}")
         return False

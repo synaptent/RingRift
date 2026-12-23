@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -98,6 +99,31 @@ class GameSample:
     avg_elo: float = 1500.0  # Average player Elo from manifest
 
 
+def _sample_indices(
+    total: int,
+    n: int,
+    weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """Sample up to ``n`` unique indices from ``range(total)`` safely with optional weights."""
+    if total <= 0 or n <= 0:
+        return np.empty(0, dtype=np.int64)
+
+    count = min(n, total)
+    if weights is not None and len(weights) == total:
+        w = np.asarray(weights, dtype=np.float64)
+        w = np.where(np.isfinite(w) & (w > 0.0), w, 0.0)
+        nonzero = int(np.count_nonzero(w))
+        if nonzero > 0:
+            if nonzero < count:
+                # Add a tiny floor to zero-weight entries so replace=False never fails
+                floor = max(float(w.sum()) * 1e-9 / total, 1e-12)
+                w = np.where(w > 0.0, w, floor)
+            probs = w / w.sum()
+            return np.random.choice(total, size=count, replace=False, p=probs)
+
+    return np.random.choice(total, size=count, replace=False)
+
+
 class CircularBuffer:
     """Thread-safe circular buffer for streaming samples."""
 
@@ -119,24 +145,11 @@ class CircularBuffer:
     def sample(self, n: int, weights: np.ndarray | None = None) -> list[Any]:
         """Sample n items from buffer."""
         with self.lock:
-            if len(self.buffer) == 0:
+            if len(self.buffer) == 0 or n <= 0:
                 return []
 
-            n = min(n, len(self.buffer))
-
-            if weights is not None and len(weights) == len(self.buffer):
-                # Weighted sampling
-                indices = np.random.choice(
-                    len(self.buffer),
-                    size=n,
-                    replace=False,
-                    p=weights / weights.sum()
-                )
-            else:
-                # Uniform sampling
-                indices = np.random.choice(len(self.buffer), size=n, replace=False)
-
-            return [self.buffer[i] for i in indices]
+            indices = _sample_indices(len(self.buffer), n, weights)
+            return [self.buffer[int(i)] for i in indices]
 
     def get_all(self) -> list[Any]:
         """Get all items in buffer."""
@@ -158,12 +171,12 @@ class DatabasePoller:
 
     def __init__(
         self,
-        db_path: Path,
+        db_path: str | Path,
         board_type: str | None = None,
         num_players: int | None = None,
         freshness_window_days: int | None = None,
     ):
-        self.db_path = db_path
+        self.db_path = Path(db_path)
         self.board_type = board_type
         self.num_players = num_players
         self.freshness_window_days = freshness_window_days
@@ -183,37 +196,36 @@ class DatabasePoller:
             return []
 
         try:
-            conn = self._get_connection()
-            cursor = conn.cursor()
+            with contextlib.closing(self._get_connection()) as conn:
+                cursor = conn.cursor()
 
-            # Build query
-            query = """
-                SELECT game_id, board_type, num_players, winner, move_history,
-                       created_at, completed_at
-                FROM games
-                WHERE status = 'completed'
-            """
-            params = []
+                # Build query
+                query = """
+                    SELECT game_id, board_type, num_players, winner, move_history,
+                           created_at, completed_at
+                    FROM games
+                    WHERE status = 'completed'
+                """
+                params: list[Any] = []
 
-            if self.board_type:
-                query += " AND board_type = ?"
-                params.append(self.board_type)
+                if self.board_type:
+                    query += " AND board_type = ?"
+                    params.append(self.board_type)
 
-            if self.num_players:
-                query += " AND num_players = ?"
-                params.append(self.num_players)
+                if self.num_players:
+                    query += " AND num_players = ?"
+                    params.append(self.num_players)
 
-            # Freshness window - only include games from last N days
-            if self.freshness_window_days is not None:
-                query += " AND completed_at >= datetime('now', ?)"
-                params.append(f"-{self.freshness_window_days} days")
+                # Freshness window - only include games from last N days
+                if self.freshness_window_days is not None:
+                    query += " AND completed_at >= datetime('now', ?)"
+                    params.append(f"-{self.freshness_window_days} days")
 
-            query += " ORDER BY completed_at DESC LIMIT ?"
-            params.append(limit)
+                query += " ORDER BY completed_at DESC LIMIT ?"
+                params.append(limit)
 
-            cursor.execute(query, params)
-            rows = cursor.fetchall()
-            conn.close()
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
 
             # Filter to new games only
             new_games = []
@@ -227,7 +239,7 @@ class DatabasePoller:
 
             return new_games
 
-        except Exception as e:
+        except (sqlite3.Error, OSError, ValueError) as e:
             logger.error(f"Error polling database: {e}")
             return []
 
@@ -237,30 +249,30 @@ class DatabasePoller:
             return 0
 
         try:
-            conn = self._get_connection()
-            cursor = conn.cursor()
+            with contextlib.closing(self._get_connection()) as conn:
+                cursor = conn.cursor()
 
-            query = "SELECT COUNT(*) FROM games WHERE status = 'completed'"
-            params = []
+                query = "SELECT COUNT(*) FROM games WHERE status = 'completed'"
+                params: list[Any] = []
 
-            if self.board_type:
-                query = query.replace("WHERE", "WHERE board_type = ? AND")
-                params.append(self.board_type)
+                if self.board_type:
+                    query += " AND board_type = ?"
+                    params.append(self.board_type)
 
-            if self.num_players:
-                if "board_type" in query:
+                if self.num_players:
                     query += " AND num_players = ?"
-                else:
-                    query = query.replace("WHERE", "WHERE num_players = ? AND")
-                params.append(self.num_players)
+                    params.append(self.num_players)
 
-            cursor.execute(query, params)
-            count = cursor.fetchone()[0]
-            conn.close()
+                if self.freshness_window_days is not None:
+                    query += " AND completed_at >= datetime('now', ?)"
+                    params.append(f"-{self.freshness_window_days} days")
+
+                cursor.execute(query, params)
+                count = cursor.fetchone()[0]
 
             return count
 
-        except Exception as e:
+        except (sqlite3.Error, OSError, ValueError) as e:
             logger.error(f"Error getting game count: {e}")
             return 0
 
@@ -272,27 +284,49 @@ class DatabasePoller:
 
 def extract_samples_from_game(game: dict[str, Any]) -> list[GameSample]:
     """Extract training samples from a game record."""
-    samples = []
+    samples: list[GameSample] = []
 
-    try:
-        move_history = json.loads(game.get("move_history") or "[]")
-    except json.JSONDecodeError:
+    raw_moves = game.get("move_history")
+    if isinstance(raw_moves, list):
+        move_history = raw_moves
+    else:
+        try:
+            move_history = json.loads(raw_moves or "[]")
+        except (json.JSONDecodeError, TypeError):
+            return samples
+
+    if not isinstance(move_history, list):
         return samples
 
-    game_id = game["game_id"]
-    board_type = game["board_type"]
-    num_players = game["num_players"]
+    game_id = game.get("game_id")
+    board_type = game.get("board_type")
+    num_players = game.get("num_players")
+    if (
+        not game_id
+        or not board_type
+        or not isinstance(num_players, int)
+        or isinstance(num_players, bool)
+        or num_players <= 0
+    ):
+        return samples
+
     winner = game.get("winner")
 
-    # Parse timestamp
-    completed_at = game.get("completed_at", "")
-    try:
-        if completed_at:
+    # Parse timestamp (ISO string or numeric epoch seconds)
+    completed_at = game.get("completed_at")
+    if (
+        isinstance(completed_at, (int, float))
+        and not isinstance(completed_at, bool)
+        and math.isfinite(completed_at)
+    ):
+        timestamp = float(completed_at)
+    elif isinstance(completed_at, str) and completed_at:
+        try:
             dt = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
             timestamp = dt.timestamp()
-        else:
+        except ValueError:
             timestamp = time.time()
-    except ValueError:
+    else:
         timestamp = time.time()
 
     # Create sample for each move
@@ -341,7 +375,7 @@ class StreamingDataPipeline:
 
     def __init__(
         self,
-        db_path: Path,
+        db_path: str | Path,
         board_type: str | None = None,
         num_players: int | None = None,
         config: StreamingConfig | None = None,
@@ -361,16 +395,21 @@ class StreamingDataPipeline:
         self.board_type = board_type
         self.num_players = num_players
         self.config = config or StreamingConfig()
+        self._db_pool_size = max(1, db_pool_size)
 
         # Initialize components
         self.buffer = CircularBuffer(self.config.buffer_size)
         self.poller = DatabasePoller(
-            db_path, board_type, num_players,
+            self.db_path, board_type, num_players,
             freshness_window_days=self.config.freshness_window_days,
         )
 
         # Async DB polling with ThreadPoolExecutor
-        self._db_executor = ThreadPoolExecutor(max_workers=db_pool_size, thread_name_prefix="db_poll")
+        self._db_executor = ThreadPoolExecutor(
+            max_workers=self._db_pool_size,
+            thread_name_prefix="db_poll",
+        )
+        self._executor_shutdown = False
         self._prefetch_task: asyncio.Task | None = None
         self._prefetch_buffer: list[dict[str, Any]] = []
 
@@ -392,6 +431,13 @@ class StreamingDataPipeline:
         if self._running:
             return
 
+        if self._executor_shutdown:
+            self._db_executor = ThreadPoolExecutor(
+                max_workers=self._db_pool_size,
+                thread_name_prefix="db_poll",
+            )
+            self._executor_shutdown = False
+
         self._running = True
         self._poll_task = asyncio.create_task(self._poll_loop())
         logger.info(f"Started streaming pipeline for {self.db_path}")
@@ -403,13 +449,16 @@ class StreamingDataPipeline:
             self._poll_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poll_task
+            self._poll_task = None
         # Cancel any pending prefetch
         if self._prefetch_task and not self._prefetch_task.done():
             self._prefetch_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._prefetch_task
+        self._prefetch_task = None
         # Shutdown executor
         self._db_executor.shutdown(wait=False)
+        self._executor_shutdown = True
         logger.info("Stopped streaming pipeline")
 
     def set_quality_lookup(
@@ -572,7 +621,7 @@ class StreamingDataPipeline:
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in poll loop: {e}")
                 poll_interval = self.config.poll_interval_seconds  # Fallback
 
@@ -593,7 +642,7 @@ class StreamingDataPipeline:
         if not samples:
             return np.array([])
 
-        weights = np.ones(len(samples))
+        weights = np.ones(len(samples), dtype=np.float64)
         current_time = time.time()
 
         # Normalize weights to sum to 1.0
@@ -602,15 +651,29 @@ class StreamingDataPipeline:
         priority_w = max(0.0, 1.0 - recency_w - quality_w)
 
         for i, sample in enumerate(samples):
-            # Recency factor (newer samples weighted higher)
-            age_hours = (current_time - sample.timestamp) / 3600
-            recency_factor = np.exp(-age_hours / 24)  # Half-life of 24 hours
+            # Recency factor (clamp negative ages so future clocks cannot overflow exp)
+            ts = sample.timestamp
+            if isinstance(ts, (int, float)) and math.isfinite(ts):
+                age_hours = max(0.0, (current_time - float(ts)) / 3600.0)
+            else:
+                age_hours = 0.0
+            recency_factor = math.exp(-min(age_hours / 24.0, 700.0))
 
-            # Quality factor from manifest (0-1)
-            quality_factor = sample.quality_score
+            # Quality factor from manifest (sanitize non-finite values)
+            qf = sample.quality_score
+            quality_factor = (
+                max(0.0, float(qf))
+                if isinstance(qf, (int, float)) and math.isfinite(qf)
+                else 0.0
+            )
 
-            # Priority factor (base priority, could be recency-adjusted externally)
-            priority_factor = sample.priority
+            # Priority factor (sanitize non-finite values)
+            pf = sample.priority
+            priority_factor = (
+                max(0.0, float(pf))
+                if isinstance(pf, (int, float)) and math.isfinite(pf)
+                else 0.0
+            )
 
             # Combined weight
             weights[i] = (
@@ -619,8 +682,8 @@ class StreamingDataPipeline:
                 + priority_w * priority_factor
             )
 
-        # Ensure minimum weight to prevent starvation
-        weights = np.maximum(weights, 0.01)
+        # Ensure finite minimum weight to prevent starvation / NaN poisoning
+        weights = np.where(np.isfinite(weights), np.maximum(weights, 0.01), 0.01)
 
         return weights
 
@@ -633,16 +696,21 @@ class StreamingDataPipeline:
         Returns:
             List of GameSample objects
         """
+        if batch_size <= 0:
+            return []
+
         all_samples = self.buffer.get_all()
 
-        if len(all_samples) < batch_size:
+        if len(all_samples) <= batch_size:
             return all_samples
 
-        if self.config.priority_sampling:
-            weights = self._compute_sample_weights(all_samples)
-            return self.buffer.sample(batch_size, weights)
-        else:
-            return self.buffer.sample(batch_size)
+        weights = (
+            self._compute_sample_weights(all_samples)
+            if self.config.priority_sampling
+            else None
+        )
+        indices = _sample_indices(len(all_samples), batch_size, weights)
+        return [all_samples[int(i)] for i in indices]
 
     async def stream_batches(
         self,
@@ -658,6 +726,9 @@ class StreamingDataPipeline:
         Yields:
             Batches of GameSample objects
         """
+        if max_batches is not None and max_batches <= 0:
+            return
+
         # Start pipeline if not running
         if not self._running:
             await self.start()
@@ -671,7 +742,7 @@ class StreamingDataPipeline:
         batches_yielded = 0
 
         while self._running:
-            if max_batches and batches_yielded >= max_batches:
+            if max_batches is not None and batches_yielded >= max_batches:
                 break
 
             batch = self.get_batch(batch_size)
@@ -742,13 +813,17 @@ class MultiDBStreamingPipeline:
             for db_path in db_paths
         ]
         self.config = config or StreamingConfig()
+        self._running = False
+        self._total_batches_yielded: int = 0
 
     async def start(self):
         """Start all pipelines."""
+        self._running = True
         await asyncio.gather(*[p.start() for p in self.pipelines])
 
     async def stop(self):
         """Stop all pipelines."""
+        self._running = False
         await asyncio.gather(*[p.stop() for p in self.pipelines])
 
     async def stream_batches(
@@ -760,12 +835,18 @@ class MultiDBStreamingPipeline:
 
         Samples are drawn proportionally from each database's buffer.
         """
-        await self.start()
+        if max_batches is not None and max_batches <= 0:
+            return
+        if batch_size <= 0:
+            return
+
+        if not self._running:
+            await self.start()
 
         batches_yielded = 0
 
-        while True:
-            if max_batches and batches_yielded >= max_batches:
+        while self._running:
+            if max_batches is not None and batches_yielded >= max_batches:
                 break
 
             # Collect samples from all pipelines
@@ -776,10 +857,11 @@ class MultiDBStreamingPipeline:
 
             if len(all_samples) >= batch_size:
                 # Sample batch
-                indices = np.random.choice(len(all_samples), size=batch_size, replace=False)
-                batch = [all_samples[i] for i in indices]
+                indices = _sample_indices(len(all_samples), batch_size)
+                batch = [all_samples[int(i)] for i in indices]
                 yield batch
                 batches_yielded += 1
+                self._total_batches_yielded += 1
 
             await asyncio.sleep(0.01)
 
@@ -789,6 +871,9 @@ class MultiDBStreamingPipeline:
             "num_databases": len(self.pipelines),
             "total_buffer_size": sum(len(p.buffer) for p in self.pipelines),
             "total_samples_ingested": sum(p._total_samples_ingested for p in self.pipelines),
-            "total_batches_yielded": sum(p._total_batches_yielded for p in self.pipelines),
+            "total_batches_yielded": (
+                self._total_batches_yielded
+                + sum(p._total_batches_yielded for p in self.pipelines)
+            ),
         }
         return stats

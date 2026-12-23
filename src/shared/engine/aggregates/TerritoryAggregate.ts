@@ -665,7 +665,8 @@ export function enumerateTerritoryEliminationMoves(
     return [];
   }
 
-  const processedRegionKeySet = new Set(processedRegion.spaces.map((p) => positionToString(p)));
+  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+  const processedRegionKeySet = buildRegionKeySet(processedRegion.spaces, isHex);
   const nextMoveNumber = computeNextMoveNumber(state);
   const moves: Move[] = [];
 
@@ -727,12 +728,30 @@ export function enumerateTerritoryEliminationMoves(
  *
  * DELEGATES TO EliminationAggregate for canonical eligibility check.
  */
+function getHexAltKey(pos: Position): string {
+  return typeof pos.z === 'number'
+    ? `${pos.x},${pos.y}`
+    : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
+}
+
+function buildRegionKeySet(spaces: Position[], isHex: boolean): Set<string> {
+  const keys = new Set<string>();
+  for (const p of spaces) {
+    keys.add(positionToString(p));
+    if (isHex) {
+      keys.add(getHexAltKey(p));
+    }
+  }
+  return keys;
+}
+
 export function canProcessTerritoryRegion(
   board: BoardState,
   region: Territory,
   ctx: TerritoryProcessingContext
 ): boolean {
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+  const regionKeySet = buildRegionKeySet(region.spaces, isHex);
   const eliminationContext = ctx.eliminationContext ?? 'territory';
 
   for (const [key, stack] of board.stacks.entries()) {
@@ -862,48 +881,86 @@ export function applyTerritoryRegion(
   ctx: TerritoryProcessingContext
 ): TerritoryProcessingOutcome {
   const nextBoard = cloneBoard(board);
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
 
   // 1. Determine border markers for this region
   const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces);
 
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
+  const regionKeySet = buildRegionKeySet(region.spaces, isHex);
 
-  // 2. Eliminate all stacks inside the region before collapsing spaces.
+  // 2 & 3. Eliminate all stacks inside the region and collapse all region spaces
+  //        without double-counting duplicates or already-collapsed cells.
   let internalEliminations = 0;
+  let newlyCollapsedCount = 0;
+  const processedKeys = new Set<string>();
 
   for (const pos of region.spaces) {
     const key = positionToString(pos);
-    const stack = nextBoard.stacks.get(key);
-    if (!stack) {
+    const altKey = isHex ? getHexAltKey(pos) : undefined;
+    if (processedKeys.has(key) || (altKey !== undefined && processedKeys.has(altKey))) {
       continue;
     }
+    processedKeys.add(key);
+    if (altKey !== undefined) {
+      processedKeys.add(altKey);
+    }
 
-    internalEliminations += stack.stackHeight;
-    nextBoard.stacks.delete(key);
-  }
+    const stack =
+      nextBoard.stacks.get(key) ??
+      (altKey !== undefined ? nextBoard.stacks.get(altKey) : undefined);
+    if (stack) {
+      internalEliminations += stack.stackHeight;
+    }
 
-  // 3. Collapse all spaces in the region to ctx.player's colour.
-  for (const pos of region.spaces) {
-    const key = positionToString(pos);
     nextBoard.markers.delete(key);
     nextBoard.stacks.delete(key);
+    if (altKey !== undefined) {
+      nextBoard.markers.delete(altKey);
+      nextBoard.stacks.delete(altKey);
+    }
+
+    const wasCollapsed =
+      nextBoard.collapsedSpaces.has(key) ||
+      (altKey !== undefined && nextBoard.collapsedSpaces.has(altKey));
     nextBoard.collapsedSpaces.set(key, ctx.player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // 4. Collapse all border markers to ctx.player's colour.
   for (const pos of borderMarkers) {
     const key = positionToString(pos);
-    if (regionKeySet.has(key)) {
-      continue; // Skip interior spaces
+    const altKey = isHex ? getHexAltKey(pos) : undefined;
+    if (
+      regionKeySet.has(key) ||
+      processedKeys.has(key) ||
+      (altKey !== undefined && (regionKeySet.has(altKey) || processedKeys.has(altKey)))
+    ) {
+      continue; // Skip interior or already-processed spaces
+    }
+    processedKeys.add(key);
+    if (altKey !== undefined) {
+      processedKeys.add(altKey);
     }
 
     nextBoard.markers.delete(key);
     nextBoard.stacks.delete(key);
+    if (altKey !== undefined) {
+      nextBoard.markers.delete(altKey);
+      nextBoard.stacks.delete(altKey);
+    }
+
+    const wasCollapsed =
+      nextBoard.collapsedSpaces.has(key) ||
+      (altKey !== undefined && nextBoard.collapsedSpaces.has(altKey));
     nextBoard.collapsedSpaces.set(key, ctx.player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
-  // Territory gain is |region.spaces| + |borderMarkers|
-  const territoryGain = region.spaces.length + borderMarkers.length;
+  const territoryGain = newlyCollapsedCount;
 
   const territoryGainedByPlayer: { [player: number]: number } = {};
   if (territoryGain > 0) {
@@ -914,10 +971,8 @@ export function applyTerritoryRegion(
   const eliminatedRingsByPlayer: { [player: number]: number } = {};
   if (internalEliminations > 0) {
     eliminatedRingsByPlayer[ctx.player] = internalEliminations;
-
-    const updatedElims = { ...nextBoard.eliminatedRings };
-    updatedElims[ctx.player] = (updatedElims[ctx.player] || 0) + internalEliminations;
-    nextBoard.eliminatedRings = updatedElims;
+    nextBoard.eliminatedRings[ctx.player] =
+      (nextBoard.eliminatedRings[ctx.player] || 0) + internalEliminations;
   }
 
   return {
@@ -1045,7 +1100,7 @@ export function applyProcessTerritoryRegionDecision(
     ...state,
     board: outcome.board,
     players: nextPlayers,
-    totalRingsEliminated: state.totalRingsEliminated + internalElims,
+    totalRingsEliminated: (state.totalRingsEliminated || 0) + internalElims,
   };
 
   const representative = region.spaces[0];
@@ -1122,7 +1177,7 @@ export function applyEliminateRingsFromStackDecision(
     ...state,
     board: eliminationResult.updatedBoard,
     players: nextPlayers,
-    totalRingsEliminated: state.totalRingsEliminated + eliminationResult.ringsEliminated,
+    totalRingsEliminated: (state.totalRingsEliminated || 0) + eliminationResult.ringsEliminated,
   };
 
   return { nextState };
@@ -1194,8 +1249,15 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
     lastMoveAt: Date;
   };
 
-  const key = positionToString(action.stackPosition);
-  const stack = newState.board.stacks.get(key);
+  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+  const primaryKey = positionToString(action.stackPosition);
+  const altKey = isHex ? getHexAltKey(action.stackPosition) : undefined;
+  const resolvedKey = newState.board.stacks.has(primaryKey)
+    ? primaryKey
+    : altKey !== undefined && newState.board.stacks.has(altKey)
+      ? altKey
+      : primaryKey;
+  const stack = newState.board.stacks.get(resolvedKey);
 
   if (!stack) {
     throw new Error('TerritoryAggregate: Stack to eliminate not found');
@@ -1210,21 +1272,24 @@ export function mutateEliminateStack(state: GameState, action: EliminateStackAct
   const eliminationContext = action.eliminationContext;
   const ringsToEliminate = eliminationContext === 'line' ? 1 : capHeight;
 
-  // Remove rings from top
+  // Remove rings from top without mutating input stack in-place
   const remainingRings = stack.rings.slice(ringsToEliminate);
 
   if (remainingRings.length === 0) {
-    newState.board.stacks.delete(key);
+    newState.board.stacks.delete(resolvedKey);
   } else {
-    stack.rings = remainingRings;
-    stack.stackHeight = remainingRings.length;
-    stack.capHeight = calculateCapHeight(remainingRings);
-    stack.controllingPlayer = remainingRings[0];
+    newState.board.stacks.set(resolvedKey, {
+      ...stack,
+      rings: remainingRings,
+      stackHeight: remainingRings.length,
+      capHeight: calculateCapHeight(remainingRings),
+      controllingPlayer: remainingRings[0],
+    });
   }
 
   // Update elimination counts
   if (ringsToEliminate > 0) {
-    newState.totalRingsEliminated += ringsToEliminate;
+    newState.totalRingsEliminated = (state.totalRingsEliminated || 0) + ringsToEliminate;
     newState.board.eliminatedRings[topRingOwner] =
       (newState.board.eliminatedRings[topRingOwner] || 0) + ringsToEliminate;
 

@@ -44,12 +44,15 @@ export function moveMatchKey(move: Move): string {
         : move.collapsedMarkers;
     return JSON.stringify(['choose_line_option', move.player, lines, squares(collapsed)]);
   }
-  if (type === 'choose_territory_option' && move.disconnectedRegions?.length) {
+  if (
+    (type === 'choose_territory_option' || type === 'process_territory_region') &&
+    move.disconnectedRegions?.length
+  ) {
     // The service annotates a region with the actor. The TS detector
     // can label it with the enclosing player. Only the actor and the
     // exact squares are chosen. Always apply the host's region metadata.
     const regions = move.disconnectedRegions.map((r) => JSON.stringify(squares(r.spaces))).sort();
-    return JSON.stringify([...actor, regions]);
+    return JSON.stringify(['choose_territory_option', move.player, regions]);
   }
   const endpoints = [...actor, square(move.from), square(move.to)];
   if (type === 'place_ring') return JSON.stringify([...endpoints, move.placementCount ?? 1]);

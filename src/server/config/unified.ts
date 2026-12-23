@@ -453,7 +453,7 @@ export type AppConfig = z.infer<typeof ConfigSchema>;
 if (!inJestRuntime) {
   // Skip secrets validation in Jest to avoid test interference; tests should
   // use validateSecretsOrThrow directly with controlled env vars.
-  validateSecretsOrThrow(isProduction);
+  validateSecretsOrThrow(isProduction, { warn: (msg) => console.warn(msg) });
 }
 
 // Parse and freeze the final config so downstream code gets a fully

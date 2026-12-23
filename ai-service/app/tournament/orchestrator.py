@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import sqlite3
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,6 +56,23 @@ except ImportError:
     emit_elo_updated = None
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_positive_int(value: Any) -> bool:
+    """Return True if value is a positive integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _coerce_finite_float(value: Any, default: float) -> float:
+    """Coerce value to float if finite, else return default."""
+    if _is_finite_number(value):
+        return float(value)
+    return default
 
 
 @dataclass
@@ -110,7 +129,14 @@ class TournamentOrchestrator:
             persist_to_elo_db: Persist results to unified Elo database
             record_metrics: Record Prometheus metrics
         """
-        self.board_type = board_type
+        if not isinstance(board_type, str) or not board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {board_type!r}")
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {num_players!r}")
+        if not _is_positive_int(max_workers):
+            raise ValueError(f"max_workers must be an integer >= 1, got {max_workers!r}")
+
+        self.board_type = board_type.strip()
         self.num_players = num_players
         self.max_workers = max_workers
         self.persist_to_elo_db = persist_to_elo_db
@@ -148,7 +174,7 @@ class TournamentOrchestrator:
             try:
                 from app.training.elo_service import get_elo_service
                 self._elo_service = get_elo_service()
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, sqlite3.Error) as e:
                 logger.debug(f"EloService unavailable: {e}")
                 self._elo_service = None
         return self._elo_service
@@ -170,6 +196,17 @@ class TournamentOrchestrator:
         Returns:
             TournamentSummary with results
         """
+        if len(agents) < 2:
+            raise ValueError(f"Round-robin tournament requires at least 2 agents, got {len(agents)}")
+        if any(not isinstance(a, str) or not a.strip() for a in agents):
+            raise ValueError("All agent IDs must be non-empty strings")
+        if len(set(agents)) != len(agents):
+            raise ValueError("Duplicate agent IDs are not allowed in round-robin tournament")
+        if not _is_positive_int(games_per_pairing):
+            raise ValueError(
+                f"games_per_pairing must be an integer >= 1, got {games_per_pairing!r}"
+            )
+
         from app.models import BoardType
         from app.tournament import TournamentResults
 
@@ -197,7 +234,7 @@ class TournamentOrchestrator:
         # Compute win rates
         results.compute_stats()
         win_rates = {
-            agent_id: stats.get("win_rate", 0.0)
+            agent_id: _coerce_finite_float(stats.get("win_rate"), 0.0)
             for agent_id, stats in results.agent_stats.items()
         }
 
@@ -250,6 +287,23 @@ class TournamentOrchestrator:
         Returns:
             Tuple of (TournamentSummary, list of EvaluationResult)
         """
+        if not isinstance(candidate_model, str) or not candidate_model.strip():
+            raise ValueError(f"candidate_model must be a non-empty string, got {candidate_model!r}")
+        if not baseline_models:
+            raise ValueError("baseline_models must contain at least one baseline model")
+        if any(not isinstance(b, str) or not b.strip() for b in baseline_models):
+            raise ValueError("All baseline_models entries must be non-empty strings")
+        if candidate_model in baseline_models:
+            raise ValueError("candidate_model cannot also appear in baseline_models")
+        if len(set(baseline_models)) != len(baseline_models):
+            raise ValueError("Duplicate entries are not allowed in baseline_models")
+        if not _is_positive_int(games_per_pairing):
+            raise ValueError(
+                f"games_per_pairing must be an integer >= 1, got {games_per_pairing!r}"
+            )
+        if not _is_finite_number(elo_threshold):
+            raise ValueError(f"elo_threshold must be finite, got {elo_threshold!r}")
+
         all_agents = [candidate_model, *baseline_models]
 
         # Run round-robin
@@ -261,17 +315,22 @@ class TournamentOrchestrator:
 
         # Compute evaluation results
         evaluation_results = []
-        candidate_elo = summary.final_ratings.get(candidate_model, 1500)
-        candidate_win_rate = summary.win_rates.get(candidate_model, 0.5)
+        raw_candidate_elo = summary.final_ratings.get(candidate_model, 1500.0)
+        candidate_elo_valid = _is_finite_number(raw_candidate_elo)
+        candidate_elo = float(raw_candidate_elo) if candidate_elo_valid else float("nan")
+        candidate_win_rate = _coerce_finite_float(summary.win_rates.get(candidate_model), 0.5)
 
         for baseline in baseline_models:
-            baseline_elo = summary.final_ratings.get(baseline, 1500)
-            elo_delta = candidate_elo - baseline_elo
-
-            # Get head-to-head stats
-            for _result in summary.agent_stats.get(candidate_model, {}).get("match_results", []):
-                # This is simplified - actual h2h would need match filtering
-                pass
+            raw_baseline_elo = summary.final_ratings.get(baseline, 1500.0)
+            baseline_elo_valid = _is_finite_number(raw_baseline_elo)
+            if candidate_elo_valid and baseline_elo_valid:
+                elo_delta = candidate_elo - float(raw_baseline_elo)
+                passed = elo_delta >= elo_threshold
+                confidence = self._compute_confidence(summary.total_games, elo_delta)
+            else:
+                elo_delta = float("nan")
+                passed = False
+                confidence = 0.0
 
             eval_result = EvaluationResult(
                 candidate_id=candidate_model,
@@ -279,8 +338,8 @@ class TournamentOrchestrator:
                 elo_delta=elo_delta,
                 win_rate=candidate_win_rate,
                 games_played=summary.total_games,
-                passed=elo_delta >= elo_threshold,
-                confidence=self._compute_confidence(summary.total_games, elo_delta),
+                passed=passed,
+                confidence=confidence,
             )
             evaluation_results.append(eval_result)
 
@@ -313,28 +372,38 @@ class TournamentOrchestrator:
             return
 
         try:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+
             for eval_result in evaluation_results:
-                # Emit Elo update for the candidate vs each baseline
+                coro = None
                 try:
-                    asyncio.get_running_loop().create_task(
-                        emit_elo_updated(
-                            model_id=eval_result.candidate_id,
-                            new_elo=summary.final_ratings.get(eval_result.candidate_id, 1500),
-                            elo_delta=eval_result.elo_delta,
-                            games_played=eval_result.games_played,
-                            opponent_id=eval_result.baseline_id,
-                            source="tournament_orchestrator",
-                        )
+                    coro = emit_elo_updated(
+                        model_id=eval_result.candidate_id,
+                        new_elo=_coerce_finite_float(
+                            summary.final_ratings.get(eval_result.candidate_id), 1500.0
+                        ),
+                        elo_delta=eval_result.elo_delta,
+                        games_played=eval_result.games_played,
+                        opponent_id=eval_result.baseline_id,
+                        source="tournament_orchestrator",
                     )
-                except RuntimeError:
-                    # No event loop running
-                    pass
+                    loop.create_task(coro)
+                except (RuntimeError, TypeError, ValueError) as e:
+                    if coro is not None and hasattr(coro, "close"):
+                        coro.close()
+                    logger.debug(
+                        f"[TournamentOrchestrator] Failed to schedule event for "
+                        f"{eval_result.candidate_id}: {e}"
+                    )
 
             logger.debug(
                 f"[TournamentOrchestrator] Emitted {len(evaluation_results)} "
                 f"evaluation events for {candidate_id}"
             )
-        except Exception as e:
+        except (RuntimeError, AttributeError, TypeError, ValueError) as e:
             logger.warning(f"[TournamentOrchestrator] Failed to emit events: {e}")
 
     def run_shadow_eval(
@@ -370,7 +439,7 @@ class TournamentOrchestrator:
             elo_threshold=elo_threshold,
         )
 
-        passed = all(r.passed for r in eval_results)
+        passed = bool(eval_results) and all(r.passed for r in eval_results)
 
         logger.info(
             f"Shadow eval {candidate}: {'PASSED' if passed else 'FAILED'} "
@@ -404,7 +473,7 @@ class TournamentOrchestrator:
                 num_players=self.num_players,
             )
             return rating.elo if rating else None
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - intentional DB boundary fallback
             logger.warning(f"Failed to get Elo for {agent_id}: {e}")
             return None
 
@@ -417,6 +486,9 @@ class TournamentOrchestrator:
         Returns:
             List of agent ratings sorted by Elo
         """
+        if not _is_positive_int(top_n):
+            raise ValueError(f"top_n must be an integer >= 1, got {top_n!r}")
+
         try:
             elo_service = self.elo_service
             if elo_service is not None:
@@ -425,22 +497,35 @@ class TournamentOrchestrator:
                     num_players=self.num_players,
                     limit=top_n,
                 )
-                confidence_games = getattr(elo_service, "CONFIDENCE_GAMES", 0) or 1
-                return [
-                    {
-                        "agent_id": entry.participant_id,
-                        "elo": entry.rating,
-                        "uncertainty": max(0.0, 1.0 - min(1.0, entry.games_played / confidence_games)),
-                        "games_played": entry.games_played,
-                    }
-                    for entry in entries
-                ]
+                raw_conf_games = getattr(elo_service, "CONFIDENCE_GAMES", 0)
+                confidence_games = raw_conf_games if _is_finite_number(raw_conf_games) and raw_conf_games > 0 else 1
+                leaderboard_rows: list[dict[str, Any]] = []
+                for entry in entries:
+                    raw_games = entry.games_played
+                    games_played = (
+                        max(0, int(raw_games))
+                        if raw_games is not None and not isinstance(raw_games, bool)
+                        else 0
+                    )
+                    leaderboard_rows.append(
+                        {
+                            "agent_id": entry.participant_id,
+                            "elo": entry.rating,
+                            "uncertainty": max(0.0, 1.0 - min(1.0, games_played / confidence_games)),
+                            "games_played": games_played,
+                        }
+                    )
+                return leaderboard_rows
 
             ratings = self.elo_db.get_ratings_for_config(
                 board_type=self.board_type,
                 num_players=self.num_players,
             )
-            sorted_ratings = sorted(ratings, key=lambda r: r.elo, reverse=True)
+            sorted_ratings = sorted(
+                ratings,
+                key=lambda r: _coerce_finite_float(r.elo, float("-inf")),
+                reverse=True,
+            )
             return [
                 {
                     "agent_id": r.agent_id,
@@ -450,7 +535,7 @@ class TournamentOrchestrator:
                 }
                 for r in sorted_ratings[:top_n]
             ]
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - intentional DB boundary fallback
             logger.warning(f"Failed to get leaderboard: {e}")
             return []
 
@@ -459,13 +544,18 @@ class TournamentOrchestrator:
 
         Simple heuristic based on game count and Elo magnitude.
         """
+        if not _is_finite_number(elo_delta):
+            return 0.0
+        if not _is_finite_number(games) or games <= 0:
+            return 0.0
+
         # More games = more confidence
-        game_factor = min(1.0, games / 100)
+        game_factor = max(0.0, min(1.0, games / 100.0))
 
         # Larger Elo differences = more clear-cut
-        elo_factor = min(1.0, abs(elo_delta) / 100)
+        elo_factor = max(0.0, min(1.0, abs(elo_delta) / 100.0))
 
-        return (game_factor + elo_factor) / 2
+        return (game_factor + elo_factor) / 2.0
 
     def _record_tournament_metrics(
         self,
@@ -484,7 +574,7 @@ class TournamentOrchestrator:
                 duration_seconds=duration,
                 eval_type=tournament_type,
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, TypeError, ValueError, AttributeError) as e:
             logger.debug(f"Failed to record tournament metrics: {e}")
 
     def _record_evaluation_metrics(self, result: EvaluationResult) -> None:
@@ -500,7 +590,7 @@ class TournamentOrchestrator:
                 candidate_model=result.candidate_id,
                 opponent=result.baseline_id,
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, TypeError, ValueError, AttributeError) as e:
             logger.debug(f"Failed to record evaluation metrics: {e}")
 
 
@@ -542,8 +632,9 @@ def run_quick_evaluation(
         games_per_pairing=games_per_pairing,
     )
 
-    passed = all(r.passed for r in results)
-    avg_delta = sum(r.elo_delta for r in results) / len(results) if results else 0
+    passed = bool(results) and all(r.passed for r in results)
+    finite_deltas = [r.elo_delta for r in results if _is_finite_number(r.elo_delta)]
+    avg_delta = sum(finite_deltas) / len(finite_deltas) if finite_deltas else 0.0
 
     return passed, avg_delta
 

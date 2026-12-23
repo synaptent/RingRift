@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,6 +145,13 @@ def save_periodic_checkpoint(
     return checkpoint_path
 
 
+def _derive_checkpoint_variant_path(save_path: str, tag: str) -> str:
+    """Derive a sibling checkpoint path (e.g. ``model_<tag>.pth``) safely for any suffix."""
+    p = Path(save_path)
+    suffix = p.suffix or ".pth"
+    return str(p.with_name(f"{p.stem}_{tag}{suffix}"))
+
+
 def save_best_model_artifacts(
     *,
     model_to_save: nn.Module,
@@ -180,7 +188,7 @@ def save_best_model_artifacts(
     from datetime import datetime as dt
 
     timestamp = dt.now().strftime("%Y%m%d_%H%M%S")
-    version_path = save_path.replace(".pth", f"_{timestamp}.pth")
+    version_path = _derive_checkpoint_variant_path(save_path, timestamp)
     save_model_checkpoint(
         model_to_save,
         version_path,
@@ -220,11 +228,12 @@ def finalize_training_checkpoints(
         checkpoint_dir,
         f"checkpoint_final_epoch_{config.epochs_per_iter}.pth",
     )
+    final_epoch_idx = max(0, config.epochs_per_iter - 1)
     if async_checkpointer is not None:
         async_checkpointer.save_async(
             model_to_save_final,
             optimizer,
-            config.epochs_per_iter - 1,
+            final_epoch_idx,
             avg_val_loss,
             final_checkpoint_path,
             scheduler=epoch_scheduler,
@@ -234,7 +243,7 @@ def finalize_training_checkpoints(
         save_checkpoint(
             model_to_save_final,
             optimizer,
-            config.epochs_per_iter - 1,
+            final_epoch_idx,
             avg_val_loss,
             final_checkpoint_path,
             scheduler=epoch_scheduler,
@@ -243,7 +252,11 @@ def finalize_training_checkpoints(
     logger.info("Training completed. Final checkpoint saved.")
 
     overfitting_detected = False
-    if best_train_loss_at_best_val > 0 and best_val_loss != float("inf"):
+    if (
+        math.isfinite(best_train_loss_at_best_val)
+        and math.isfinite(best_val_loss)
+        and best_train_loss_at_best_val > 0
+    ):
         divergence = (best_val_loss - best_train_loss_at_best_val) / best_train_loss_at_best_val
         if divergence > overfit_divergence_threshold:
             overfitting_detected = True
@@ -276,7 +289,7 @@ def finalize_training_checkpoints(
         )
         try:
             averaged_state_dict = checkpoint_averager.get_averaged_state_dict()
-            averaged_path = save_path.replace(".pth", "_averaged.pth")
+            averaged_path = _derive_checkpoint_variant_path(save_path, "averaged")
             model_to_save_final.load_state_dict(averaged_state_dict)
             checkpoint_info = {
                 "epoch": config.epochs_per_iter,
@@ -313,29 +326,35 @@ def finalize_training_checkpoints(
         )
         checkpoint_averager.cleanup()
 
-    if early_stopper is not None and not skip_averaging:
-        if avg_val_loss > early_stopper.best_loss * 1.05:
-            logger.info(
-                "[Auto-Restore Best] Final loss (%.4f) > best loss (%.4f). Restoring best weights before final save.",
-                avg_val_loss,
-                early_stopper.best_loss,
-            )
-            early_stopper.restore_best_weights(model_to_save_final)
-            save_model_checkpoint(
-                model_to_save_final,
-                save_path,
-                training_info={
-                    "epoch": (
-                        early_stopper.best_epoch
-                        if hasattr(early_stopper, "best_epoch")
-                        else config.epochs_per_iter
-                    ),
-                    "best_val_loss": early_stopper.best_loss,
-                    "auto_restored": True,
-                },
-                board_type=config.board_type,
-                num_players=num_players,
-            )
+    if (
+        early_stopper is not None
+        and not skip_averaging
+        and hasattr(early_stopper, "restore_best_weights")
+        and math.isfinite(avg_val_loss)
+        and math.isfinite(early_stopper.best_loss)
+        and avg_val_loss > early_stopper.best_loss + 0.05 * abs(early_stopper.best_loss)
+    ):
+        logger.info(
+            "[Auto-Restore Best] Final loss (%.4f) > best loss (%.4f). Restoring best weights before final save.",
+            avg_val_loss,
+            early_stopper.best_loss,
+        )
+        early_stopper.restore_best_weights(model_to_save_final)
+        save_model_checkpoint(
+            model_to_save_final,
+            save_path,
+            training_info={
+                "epoch": (
+                    early_stopper.best_epoch
+                    if hasattr(early_stopper, "best_epoch")
+                    else config.epochs_per_iter
+                ),
+                "best_val_loss": early_stopper.best_loss,
+                "auto_restored": True,
+            },
+            board_type=config.board_type,
+            num_players=num_players,
+        )
 
     return final_checkpoint_path
 
