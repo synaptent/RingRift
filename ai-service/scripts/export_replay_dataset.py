@@ -427,6 +427,7 @@ from app.training.export_core import (
     compute_multi_player_values,
     encode_state_with_history,
     merge_policy_targets,
+    positive_policy_weights,
     resolve_multiplayer_outcome,
     value_from_final_ranking,
     value_from_final_winner,
@@ -1531,7 +1532,7 @@ def export_replay_dataset_multi(
                 # Use current player's perspective (stored in 'perspective' variable)
                 if use_rank_aware_values:
                     value = value_from_final_ranking(
-                        final_state, perspective=perspective, num_players=num_players
+                        final_state, perspective=perspective, num_players=num_players_in_game
                     )
                 else:
                     value = value_from_final_winner(final_state, perspective=perspective)
@@ -1548,17 +1549,13 @@ def export_replay_dataset_multi(
                     key_map = move_probs_key_map.get(move_index, {})
                     soft_indices = []
                     soft_values = []
-                    for move_key, prob in soft_probs.items():
+                    for move_key, prob in positive_policy_weights(soft_probs):
                         normalized_key = _normalize_db_move_key(move_key)
                         policy_idx = key_map.get(normalized_key)
-                        if policy_idx is not None and prob > 0:
+                        if policy_idx is not None:
                             soft_indices.append(policy_idx)
-                            soft_values.append(float(prob))
+                            soft_values.append(prob)
                     if soft_indices:
-                        # Normalize probabilities to sum to 1
-                        total = sum(soft_values)
-                        if total > 0:
-                            soft_values = [v / total for v in soft_values]
                         slot_indices, slot_values = merge_policy_targets(soft_indices, soft_values)
                         policy_indices_list.append(slot_indices)
                         policy_values_list.append(slot_values)
@@ -2904,7 +2901,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         export_context = {
             **options,
             "exporter": "serial",
-            "publication_identity_version": 2,
+            "publication_identity_version": 3,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }

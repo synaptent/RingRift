@@ -217,3 +217,15 @@ def test_cached_multiplayer_exports_with_old_labels_are_not_reused(tmp_path) -> 
     assert _get_cache_key("hex8", 2, out) == old[2]
     assert _get_cache_key("hex8", 3, out) != old[3]
     assert _get_cache_key("hex8", 4, out) != old[4]
+
+
+def test_corrupt_db_weight_aborts_before_publication(tmp_path, finished_4p, monkeypatch):
+    initial, moves, final = finished_4p
+    dst = tmp_path / "experimental_out.npz"
+    dst.write_bytes(b"previous")
+    # An unknown move key would previously disappear in the legal-move filter.
+    corrupt = {i: {"unmapped": float("nan")} for i in range(len(moves))}
+    monkeypatch.setattr(GameReplayDB, "get_move_probs_batch", lambda self, ids: {"g": corrupt})
+    with pytest.raises(ValueError, match="policy weight"):
+        _export_sequential(tmp_path, initial, moves, final, final.winner, 4)
+    assert dst.read_bytes() == b"previous"
