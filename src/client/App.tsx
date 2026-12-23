@@ -32,6 +32,7 @@ import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
+import VerifyEmailPage from './pages/VerifyEmailPage';
 import NotFoundPage from './pages/NotFoundPage';
 
 // Suspense fallback component for lazy-loaded routes
@@ -159,6 +160,8 @@ function App() {
                 path="/reset-password"
                 element={!user ? <ResetPasswordPage /> : <Navigate to="/" />}
               />
+              {/* Opened from the confirmation email, signed in or not */}
+              <Route path="/verify-email" element={<VerifyEmailPage />} />
               {/* Public sandbox route (no auth required) */}
               <Route path="/sandbox" element={<SandboxGameHost />} />
               <Route path="/puzzles" element={<ChainPuzzlePage />} />

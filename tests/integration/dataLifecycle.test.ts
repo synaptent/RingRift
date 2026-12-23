@@ -146,6 +146,7 @@ interface MockUser {
   deletedAt: Date | null;
   verificationToken: string | null;
   verificationTokenExpires: Date | null;
+  verificationEmailSentAt: Date | null;
   passwordResetToken: string | null;
   passwordResetExpires: Date | null;
 }
@@ -288,6 +289,7 @@ function createMockPrisma(): MockPrismaClient {
           deletedAt: data.deletedAt || null,
           verificationToken: data.verificationToken || null,
           verificationTokenExpires: data.verificationTokenExpires || null,
+          verificationEmailSentAt: data.verificationEmailSentAt || null,
           passwordResetToken: data.passwordResetToken || null,
           passwordResetExpires: data.passwordResetExpires || null,
         };
@@ -329,6 +331,15 @@ function createMockPrisma(): MockPrismaClient {
           if (where.emailVerified !== undefined && user.emailVerified !== where.emailVerified)
             matches = false;
           if (where.createdAt?.lt && user.createdAt >= where.createdAt.lt) matches = false;
+          // As in SQL, null is not earlier than any date
+          if (
+            where.verificationEmailSentAt?.lt &&
+            !(
+              user.verificationEmailSentAt &&
+              user.verificationEmailSentAt < where.verificationEmailSentAt.lt
+            )
+          )
+            matches = false;
           if (where.deletedAt === null && user.deletedAt !== null) matches = false;
           if (matches) {
             if (data.deletedAt !== undefined) user.deletedAt = data.deletedAt;
@@ -655,6 +666,7 @@ async function createTestUser(
     password?: string;
     emailVerified?: boolean;
     createdAt?: Date;
+    verificationEmailSentAt?: Date;
     gamesPlayed?: number;
     gamesWon?: number;
     rating?: number;
@@ -671,6 +683,7 @@ async function createTestUser(
       isActive: true,
       emailVerified: options.emailVerified !== undefined ? options.emailVerified : true,
       createdAt: options.createdAt || new Date(),
+      verificationEmailSentAt: options.verificationEmailSentAt || null,
       gamesPlayed: options.gamesPlayed || 0,
       gamesWon: options.gamesWon || 0,
       rating: options.rating || 1200,
@@ -954,6 +967,7 @@ describe('Data Lifecycle Validation Tests', () => {
       const { user } = await createTestUser('unverified@example.com', 'unverifieduser', {
         emailVerified: false,
         createdAt: daysAgo(unverifiedDays),
+        verificationEmailSentAt: daysAgo(unverifiedDays),
       });
 
       expect(user.emailVerified).toBe(false);
@@ -970,11 +984,25 @@ describe('Data Lifecycle Validation Tests', () => {
       expect(updatedUser?.isActive).toBe(false);
     });
 
+    test('should keep old unverified accounts that were never sent a confirmation email', async () => {
+      const { user } = await createTestUser('never-emailed@example.com', 'neveremailed', {
+        emailVerified: false,
+        createdAt: daysAgo(400),
+      });
+
+      const report = await new DataRetentionService(mockPrisma as any).runRetentionTasks();
+
+      expect(report.deletedUnverified).toBe(0);
+      expect(users.get(user.id)?.deletedAt).toBeNull();
+      expect(users.get(user.id)?.isActive).toBe(true);
+    });
+
     test('should not soft delete recently created unverified accounts', async () => {
       // Create unverified account with recent createdAt
       const { user } = await createTestUser('new-unverified@example.com', 'newunverified', {
         emailVerified: false,
         createdAt: daysAgo(2), // Only 2 days old
+        verificationEmailSentAt: daysAgo(2),
       });
 
       expect(user.emailVerified).toBe(false);

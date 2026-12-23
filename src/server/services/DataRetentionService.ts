@@ -285,8 +285,10 @@ export class DataRetentionService {
    * Soft-delete unverified accounts older than the threshold.
    *
    * Accounts that haven't verified their email within the retention period
-   * (default: 7 days) are marked as deleted. They will be hard deleted
-   * after the soft-delete retention period passes.
+   * (default: 7 days) of being sent the confirmation email are marked as
+   * deleted. They will be hard deleted after the soft-delete retention period
+   * passes. Accounts that were never sent one (email was not set up, or sending
+   * failed) had no way to verify and are kept.
    *
    * This prevents accumulation of abandoned registrations while still
    * allowing legitimate users time to verify.
@@ -304,12 +306,12 @@ export class DataRetentionService {
 
     // Soft-delete unverified accounts that are:
     // - Not yet verified
-    // - Created before the cutoff date
+    // - Sent the confirmation email before the cutoff date (null never matches)
     // - Not already deleted
     const result = await this.prisma.user.updateMany({
       where: {
         emailVerified: false,
-        createdAt: { lt: cutoffDate },
+        verificationEmailSentAt: { lt: cutoffDate },
         deletedAt: null,
       },
       data: {
