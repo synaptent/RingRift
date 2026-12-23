@@ -1,5 +1,5 @@
 import { authDestination } from '../utils/authDestination';
-import React, { useState, FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Input } from '../components/ui/Input';
@@ -11,8 +11,8 @@ export default function RegisterPage() {
   const { register } = useAuth();
   const location = useLocation();
   const redirectTo = authDestination(location.state);
-  const locationState = location.state as { email?: string } | null;
-  const initialEmail = locationState?.email ?? '';
+  const locationState = location.state as { email?: unknown } | null;
+  const initialEmail = typeof locationState?.email === 'string' ? locationState.email : '';
 
   const [email, setEmail] = useState(initialEmail);
   const [username, setUsername] = useState('');
@@ -21,11 +21,24 @@ export default function RegisterPage() {
   const cameFromLogin = Boolean(initialEmail);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
 
-    if (!email || !username || !password || !confirmPassword) {
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
+
+    if (!trimmedEmail || !trimmedUsername || !password || !confirmPassword) {
       setError('Please fill in all fields.');
       return;
     }
@@ -35,12 +48,14 @@ export default function RegisterPage() {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError(null);
 
     try {
-      await register(email, username, password, confirmPassword);
+      await register(trimmedEmail, trimmedUsername, password, confirmPassword);
     } catch (err: unknown) {
+      if (!isMountedRef.current) return;
       const errorCode = extractErrorCode(err);
       const serverMessage = extractErrorMessage(err, '');
 
@@ -51,14 +66,22 @@ export default function RegisterPage() {
         RATE_LIMIT_EXCEEDED: 'Too many attempts. Please wait before trying again.',
       };
 
+      const mappedMessage =
+        errorCode && Object.prototype.hasOwnProperty.call(errorMessages, errorCode)
+          ? errorMessages[errorCode]
+          : undefined;
+
       const displayMessage =
-        (errorCode && errorMessages[errorCode]) ||
+        mappedMessage ||
         serverMessage ||
         'Registration failed. Please check your details and try again.';
 
       setError(displayMessage);
     } finally {
-      setIsSubmitting(false);
+      submittingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
