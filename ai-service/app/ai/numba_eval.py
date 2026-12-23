@@ -92,7 +92,7 @@ def encode_key(q: int, r: int) -> int:
     """Encode (q, r) into a single integer key for fast lookup."""
     # Offset to handle negative coordinates (hex boards)
     # Using 16 bits per coordinate allows range [-32768, 32767]
-    return ((q + 32768) << 16) | (r + 32768)
+    return ((q + 32768) << 16) | ((r + 32768) & 0xFFFF)
 
 
 @njit(cache=True)
