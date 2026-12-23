@@ -332,7 +332,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await page.goto('/lobby');
 
     await expect(page).toHaveURL(/\/login(?:\?|$)/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: /RingRift.*Login/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   });
 
   test('handles expired token on API request', async ({ page, context }) => {
