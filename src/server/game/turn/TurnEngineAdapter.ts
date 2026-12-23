@@ -148,6 +148,12 @@ export class TurnEngineAdapter {
     // Debug checkpoint before processing
     debugHook?.('before-processMove', beforeState);
 
+    // Track sequential auto-resolved bookkeeping moves within a single processMove
+    // call so each synthesized no_*_action gets a unique, monotonic moveNumber
+    // even while stateAccessor still points to beforeState.
+    let autoMoveStep = 0;
+    const isHexBoard = beforeState.boardType === 'hex8' || beforeState.boardType === 'hexagonal';
+
     // Create delegates that route decisions to players
     const delegates: TurnProcessingDelegates = {
       resolveDecision: async (decision: PendingDecision): Promise<Move> => {
@@ -173,7 +179,8 @@ export class TurnEngineAdapter {
           decision.type === 'no_placement_action_required'
         ) {
           const currentState = stateAccessor.getGameState();
-          const moveNumber = currentState.moveHistory.length + 1;
+          autoMoveStep += 1;
+          const moveNumber = currentState.moveHistory.length + 1 + autoMoveStep;
 
           let moveType: Move['type'] | undefined;
           switch (decision.type) {
@@ -199,7 +206,7 @@ export class TurnEngineAdapter {
             id: `auto-${moveType}-${moveNumber}`,
             type: moveType,
             player: decision.player,
-            to: { x: 0, y: 0 },
+            to: isHexBoard ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 },
             timestamp: new Date(),
             thinkTime: 0,
             moveNumber,
@@ -267,7 +274,9 @@ export class TurnEngineAdapter {
       // Handle victory if game ended
       if (result.victoryResult?.isGameOver) {
         const gameResult = this.convertVictoryToGameResult(result.victoryResult);
-        eventEmitter?.emit('game:ended', { result: gameResult });
+        if (gameResult) {
+          eventEmitter?.emit('game:ended', { result: gameResult });
+        }
 
         return {
           success: true,
@@ -343,6 +352,10 @@ export class TurnEngineAdapter {
     // still records every visited phase.
     if (interactiveMoves.length === 0 && state.gameStatus === 'active') {
       const moveNumber = state.moveHistory.length + 1;
+      const originPos =
+        state.boardType === 'hex8' || state.boardType === 'hexagonal'
+          ? { x: 0, y: 0, z: 0 }
+          : { x: 0, y: 0 };
 
       if (state.currentPhase === 'ring_placement') {
         return [
@@ -350,7 +363,7 @@ export class TurnEngineAdapter {
             id: `no-placement-action-${moveNumber}`,
             type: 'no_placement_action',
             player: state.currentPlayer,
-            to: { x: 0, y: 0 },
+            to: originPos,
             timestamp: new Date(),
             thinkTime: 0,
             moveNumber,
@@ -364,7 +377,7 @@ export class TurnEngineAdapter {
             id: `no-movement-action-${moveNumber}`,
             type: 'no_movement_action',
             player: state.currentPlayer,
-            to: { x: 0, y: 0 },
+            to: originPos,
             timestamp: new Date(),
             thinkTime: 0,
             moveNumber,
