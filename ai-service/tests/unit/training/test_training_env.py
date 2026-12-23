@@ -341,6 +341,11 @@ class TestRingRiftEnv:
         env = RingRiftEnv(max_moves=100, allow_early_cutoff=True)
         assert env.max_moves == 100
 
+    def test_make_env_passes_early_cutoff_through(self):
+        """A config can keep a lower cap; by default it is raised."""
+        assert make_env(TrainingEnvConfig(max_moves=100, allow_early_cutoff=True)).max_moves == 100
+        assert make_env(TrainingEnvConfig(max_moves=100)).max_moves == 2310
+
     def test_reset_returns_game_state(self):
         """Test reset returns a valid game state."""
         env = RingRiftEnv()

@@ -286,7 +286,11 @@ class TrainingEnvConfig:
         default is chosen for the given board/player combination
         (see :func:`get_theoretical_max_moves`). Hitting this limit
         is treated as a host-level cutoff and surfaced as the
-        ``"max_moves"`` victory_reason in ``info``.
+        ``"max_moves"`` victory_reason in ``info``. A lower value is raised
+        to the proven maximum game length unless ``allow_early_cutoff``.
+    allow_early_cutoff:
+        Keep a ``max_moves`` below the proven maximum on purpose, for short
+        checks whose cut-off games are not results.
     reward_mode:
         Reward shaping mode used by :meth:`RingRiftEnv.step`:
 
@@ -316,6 +320,7 @@ class TrainingEnvConfig:
     # Experimental overrides for ablation studies
     rings_per_player: int | None = None  # Override default rings per player
     lps_rounds_required: int = 3  # LPS victory threshold (default: 3 consecutive rounds)
+    allow_early_cutoff: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or not (2 <= self.num_players <= 4):
@@ -390,6 +395,7 @@ def make_env(config: TrainingEnvConfig | None = None) -> RingRiftEnv:
         use_default_rules_engine=config.use_default_rules_engine,
         rings_per_player=config.rings_per_player,
         lps_rounds_required=config.lps_rounds_required,
+        allow_early_cutoff=config.allow_early_cutoff,
     )
 
 
