@@ -40,68 +40,60 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import socket
 import sqlite3
 import threading
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
-from app.config.cluster_config import load_cluster_config
 from app.distributed.cluster_config_manager import (
     ClusterConfigManager,
     NodeSyncPolicy as ConfigNodeSyncPolicy,
 )
 from app.distributed.data_location_registry import DataLocationRegistry
 from app.distributed.node_capacity_manager import (
-    NodeCapacityManager,
     NodeCapacity,
+    NodeCapacityManager,
     NodeInventory,
 )
-from app.distributed.sync_target_selector import (
-    SyncTargetSelector,
-    SyncCandidateNode as SelectorSyncCandidateNode,
-)
+from app.distributed.sync_target_selector import SyncTargetSelector
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    # Enums
-    "DataType",
-    "NodeRole",
-    "DataSource",  # January 2026: S3/OWC unified sync
-    # Data classes
-    "GameLocation",
-    "ModelLocation",
-    "NPZLocation",
-    "CheckpointLocation",
-    "SyncReceipt",
-    "TorrentMetadata",
-    "ExternalStorageLocation",  # January 2026: S3/OWC tracking
-    "NodeCapacity",
-    "NodeInventory",
-    "SyncCandidateNode",
-    # Backwards compatibility alias (historical name)
-    "SyncTarget",
-    "DiskCleanupPolicy",
-    "DiskCleanupResult",
-    "CleanupCandidate",
-    "NodeSyncPolicy",
-    # Main class
-    "ClusterManifest",
-    # Singleton accessors
-    "get_cluster_manifest",
-    "reset_cluster_manifest",
-    # Constants
     "MANIFEST_DB_NAME",
-    "SCHEMA_VERSION",
     "MAX_DISK_USAGE_PERCENT",
     "MIN_FREE_DISK_PERCENT",
     "REPLICATION_TARGET_COUNT",
+    "SCHEMA_VERSION",
+    "CheckpointLocation",
+    "CleanupCandidate",
+    "ClusterManifest",
+    "DataSource",
+    "DataType",
+    "DiskCleanupPolicy",
+    "DiskCleanupResult",
+    "ExternalStorageLocation",
+    "GameLocation",
+    "ModelLocation",
+    "NPZLocation",
+    "NodeCapacity",
+    "NodeInventory",
+    "NodeRole",
+    "NodeSyncPolicy",
+    "SyncCandidateNode",
+    "SyncReceipt",
+    "SyncTarget",
+    "TorrentMetadata",
+    "get_cluster_manifest",
+    "reset_cluster_manifest",
 ]
 
 # Constants
@@ -272,7 +264,7 @@ class TorrentMetadata:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "TorrentMetadata":
+    def from_dict(cls, data: dict[str, Any]) -> TorrentMetadata:
         """Create from dictionary."""
         return cls(
             info_hash=data["info_hash"],
@@ -326,7 +318,7 @@ class ExternalStorageLocation:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ExternalStorageLocation":
+    def from_dict(cls, data: dict[str, Any]) -> ExternalStorageLocation:
         """Create from dictionary."""
         return cls(
             config_key=data["config_key"],
@@ -438,20 +430,35 @@ class CleanupCandidate:
 
         priority = 0.0
 
-        # Age factor: older is higher priority
-        priority += min(self.age_days / 30.0, 5.0) * 10  # Max 50 points
+        # Age factor: older is higher priority (clamp non-finite/negative from clock skew)
+        safe_age = (
+            float(self.age_days)
+            if _is_finite_number(self.age_days) and self.age_days > 0.0
+            else 0.0
+        )
+        priority += min(safe_age / 30.0, 5.0) * 10  # Max 50 points
 
-        # Quality factor: lower quality is higher priority
-        priority += (1.0 - self.quality_score) * 30  # Max 30 points
+        # Quality factor: lower quality is higher priority (clamp to [0.0, 1.0])
+        safe_quality = (
+            max(0.0, min(1.0, float(self.quality_score)))
+            if _is_finite_number(self.quality_score)
+            else 0.5
+        )
+        priority += (1.0 - safe_quality) * 30  # Max 30 points
 
         # Schema factor: older schema is higher priority
-        if self.schema_version > 0:
+        if isinstance(self.schema_version, int) and not isinstance(self.schema_version, bool) and self.schema_version > 0:
             # Assume current schema is ~12, older versions get higher priority
             schema_age = max(0, 12 - self.schema_version)
             priority += schema_age * 5  # 5 points per version behind
 
         # Replication factor: more replicas = safer to delete
-        priority += min(self.replication_count, 5) * 5  # Max 25 points
+        safe_replicas = (
+            max(0, int(self.replication_count))
+            if _is_finite_number(self.replication_count)
+            else 0
+        )
+        priority += min(safe_replicas, 5) * 5  # Max 25 points
 
         return priority
 
@@ -471,6 +478,58 @@ class NodeSyncPolicy:
 # =============================================================================
 # Helper Functions
 # =============================================================================
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite int/float (excluding bool)."""
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE wildcard characters using backslash."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_config_key(config_key: str) -> tuple[str | None, int | None]:
+    """Parse config_key like 'hex8_2p' or 'hex_v2_4p' into (board_type, num_players)."""
+    if not isinstance(config_key, str) or "_" not in config_key:
+        return (None, None)
+    board_type, players_part = config_key.rsplit("_", 1)
+    if not board_type or not players_part:
+        return (None, None)
+    digits = players_part[:-1] if players_part.lower().endswith("p") else players_part
+    try:
+        num_players = int(digits)
+    except ValueError:
+        return (None, None)
+    if num_players <= 0:
+        return (None, None)
+    return (board_type, num_players)
+
+
+def _safe_json_str_list(raw: Any) -> list[str]:
+    """Safely parse a JSON array of strings, returning [] on corruption."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, str)]
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    """Extract a dict payload from an event object or raw dict."""
+    if isinstance(event, dict):
+        return event
+    payload = getattr(event, "payload", None)
+    return payload if isinstance(payload, dict) else {}
 
 
 def _cleanup_orphaned_wal_files(db_path: Path) -> bool:
@@ -618,10 +677,11 @@ class ClusterManifest:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
 
-        # Phase 1: Create tables (without indexes that depend on new columns)
-        cursor.executescript("""
+            # Phase 1: Create tables (without indexes that depend on new columns)
+            cursor.executescript("""
             -- Game locations table
             CREATE TABLE IF NOT EXISTS game_locations (
                 game_id TEXT NOT NULL,
@@ -762,15 +822,15 @@ class ClusterManifest:
                 updated_at REAL NOT NULL
             );
         """)
-        conn.commit()
+            conn.commit()
 
-        # Phase 2: Migrate existing databases to add new columns
-        # This handles databases created before is_consolidated was added
-        # Must run BEFORE creating indexes that depend on these columns
-        self._migrate_schema(conn)
+            # Phase 2: Migrate existing databases to add new columns
+            # This handles databases created before is_consolidated was added
+            # Must run BEFORE creating indexes that depend on these columns
+            self._migrate_schema(conn)
 
-        # Phase 3: Create indexes (including ones that depend on migrated columns)
-        cursor.executescript(f"""
+            # Phase 3: Create indexes (including ones that depend on migrated columns)
+            cursor.executescript(f"""
             -- Indexes for efficient queries
             CREATE INDEX IF NOT EXISTS idx_game_locations_node
                 ON game_locations(node_id);
@@ -817,8 +877,9 @@ class ClusterManifest:
                 ('schema_version', '{SCHEMA_VERSION}', {time.time()}),
                 ('created_at', '{time.time()}', {time.time()});
         """)
-        conn.commit()
-        conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
         logger.debug(f"Initialized cluster manifest at {self.db_path}")
 
@@ -885,7 +946,7 @@ class ClusterManifest:
         except ImportError as e:
             logger.debug(f"[ClusterManifest] Event router not importable: {e}")
             return False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[ClusterManifest] Failed to subscribe to events: {e}")
             return False
 
@@ -896,7 +957,9 @@ class ClusterManifest:
         making them visible in the manifest immediately.
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
+            if not payload:
+                return
             db_path = payload.get("db_path", "")
             game_count = payload.get("game_count", 0)
             board_type = payload.get("board_type")
@@ -921,7 +984,7 @@ class ClusterManifest:
                 f"({game_count} games, {config_key or 'unknown config'})"
             )
 
-        except Exception as e:
+        except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ClusterManifest] Error handling NEW_GAMES_AVAILABLE: {e}")
 
     async def _on_s3_upload(self, event: Any) -> None:
@@ -930,7 +993,9 @@ class ClusterManifest:
         Updates manifest to note that games are now also available in S3.
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
+            if not payload:
+                return
             db_path = payload.get("db_path", "")
             s3_key = payload.get("s3_key", "")
             game_count = payload.get("game_count", 0)
@@ -953,7 +1018,7 @@ class ClusterManifest:
                 f"({game_count} games)"
             )
 
-        except Exception as e:
+        except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ClusterManifest] Error handling GAMES_UPLOADED_TO_S3: {e}")
 
     async def _on_owc_upload(self, event: Any) -> None:
@@ -962,7 +1027,9 @@ class ClusterManifest:
         Updates manifest to note that games are now also available on OWC drive.
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
+            if not payload:
+                return
             db_path = payload.get("db_path", "")
             dest_path = payload.get("dest_path", "")
             game_count = payload.get("game_count", 0)
@@ -985,7 +1052,7 @@ class ClusterManifest:
                 f"({game_count} games)"
             )
 
-        except Exception as e:
+        except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ClusterManifest] Error handling GAMES_UPLOADED_TO_OWC: {e}")
 
     async def _on_backup_completed(self, event: Any) -> None:
@@ -1013,20 +1080,24 @@ class ClusterManifest:
         }
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
+            if not payload:
+                return
 
             # Skip failed backups
             if not payload.get("success", False):
                 return
 
             backup_details = payload.get("backup_details", [])
-            if not backup_details:
+            if not isinstance(backup_details, list) or not backup_details:
                 return
 
             s3_registered = 0
             owc_registered = 0
 
             for detail in backup_details:
+                if not isinstance(detail, dict):
+                    continue
                 config_key = detail.get("config_key", "")
                 game_count = detail.get("game_count", 0)
 
@@ -1063,7 +1134,7 @@ class ClusterManifest:
                     f"{s3_registered} S3 + {owc_registered} OWC locations"
                 )
 
-        except Exception as e:
+        except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[ClusterManifest] Error handling BACKUP_COMPLETED: {e}")
 
     def _migrate_schema(self, conn: sqlite3.Connection) -> None:
@@ -1360,7 +1431,7 @@ class ClusterManifest:
 
             if row:
                 # Update existing - merge seeders
-                existing_seeders = json.loads(row[0]) if row[0] else []
+                existing_seeders = _safe_json_str_list(row[0])
                 if self.node_id not in existing_seeders:
                     existing_seeders.append(self.node_id)
 
@@ -1414,8 +1485,8 @@ class ClusterManifest:
                     file_size=row[3],
                     piece_size=row[4],
                     piece_count=row[5],
-                    seeders=json.loads(row[6]) if row[6] else [],
-                    web_seeds=json.loads(row[7]) if row[7] else [],
+                    seeders=_safe_json_str_list(row[6]),
+                    web_seeds=_safe_json_str_list(row[7]),
                     created_at=row[8],
                     last_seen=row[9],
                 )
@@ -1430,17 +1501,19 @@ class ClusterManifest:
         Returns:
             TorrentMetadata or None if not found
         """
+        basename = file_path.rsplit("/", 1)[-1]
+        escaped_name = _escape_like(basename)
         with self._connection() as conn:
             cursor = conn.cursor()
-            # Match on exact path or filename
+            # Match on exact path or path-boundary filename (escaping SQL LIKE wildcards)
             cursor.execute("""
                 SELECT info_hash, file_path, torrent_path, file_size, piece_size,
                        piece_count, seeders, web_seeds, created_at, last_seen
                 FROM torrent_metadata
-                WHERE file_path = ? OR file_path LIKE ?
+                WHERE file_path = ? OR file_path = ? OR file_path LIKE ? ESCAPE '\\'
                 ORDER BY last_seen DESC
                 LIMIT 1
-            """, (file_path, f"%/{file_path.split('/')[-1]}"))
+            """, (file_path, basename, f"%/{escaped_name}"))
 
             row = cursor.fetchone()
             if row:
@@ -1451,8 +1524,8 @@ class ClusterManifest:
                     file_size=row[3],
                     piece_size=row[4],
                     piece_count=row[5],
-                    seeders=json.loads(row[6]) if row[6] else [],
-                    web_seeds=json.loads(row[7]) if row[7] else [],
+                    seeders=_safe_json_str_list(row[6]),
+                    web_seeds=_safe_json_str_list(row[7]),
                     created_at=row[8],
                     last_seen=row[9],
                 )
@@ -1481,7 +1554,7 @@ class ClusterManifest:
             if not row:
                 return False
 
-            seeders = json.loads(row[0]) if row[0] else []
+            seeders = _safe_json_str_list(row[0])
             if node_id in seeders:
                 return False  # Already seeding
 
@@ -1519,7 +1592,7 @@ class ClusterManifest:
             if not row:
                 return False
 
-            seeders = json.loads(row[0]) if row[0] else []
+            seeders = _safe_json_str_list(row[0])
             if node_id not in seeders:
                 return False
 
@@ -1551,7 +1624,7 @@ class ClusterManifest:
             )
             row = cursor.fetchone()
             if row and row[0]:
-                return json.loads(row[0])
+                return _safe_json_str_list(row[0])
             return []
 
     def list_all_torrents(self) -> list[TorrentMetadata]:
@@ -1578,8 +1651,8 @@ class ClusterManifest:
                     file_size=row[3],
                     piece_size=row[4],
                     piece_count=row[5],
-                    seeders=json.loads(row[6]) if row[6] else [],
-                    web_seeds=json.loads(row[7]) if row[7] else [],
+                    seeders=_safe_json_str_list(row[6]),
+                    web_seeds=_safe_json_str_list(row[7]),
                     created_at=row[8],
                     last_seen=row[9],
                 ))
@@ -1591,11 +1664,13 @@ class ClusterManifest:
         Useful for finding files that are safe to download via BitTorrent.
 
         Args:
-            min_seeders: Minimum number of seeders required
+            min_seeders: Minimum number of seeders required (must be >= 1)
 
         Returns:
             List of well-seeded TorrentMetadata entries
         """
+        if isinstance(min_seeders, bool) or not isinstance(min_seeders, int) or min_seeders <= 0:
+            return []
         all_torrents = self.list_all_torrents()
         return [t for t in all_torrents if len(t.seeders) >= min_seeders]
 
@@ -1699,22 +1774,31 @@ class ClusterManifest:
                 ORDER BY game_count DESC
             """, (config_key,))
 
-            return [
-                ExternalStorageLocation(
-                    config_key=row[0],
-                    source=DataSource(row[1]),
-                    path=row[2],
-                    game_count=row[3],
-                    file_size=row[4],
-                    board_type=row[5],
-                    num_players=row[6],
-                    registered_at=row[7],
-                    last_verified=row[8],
-                    s3_bucket=row[9],
-                    owc_host=row[10],
+            locations: list[ExternalStorageLocation] = []
+            for row in cursor.fetchall():
+                try:
+                    source = DataSource(row[1])
+                except ValueError:
+                    logger.warning(
+                        f"[ClusterManifest] Skipping external storage row with unknown source={row[1]!r}"
+                    )
+                    continue
+                locations.append(
+                    ExternalStorageLocation(
+                        config_key=row[0],
+                        source=source,
+                        path=row[2],
+                        game_count=row[3],
+                        file_size=row[4],
+                        board_type=row[5],
+                        num_players=row[6],
+                        registered_at=row[7],
+                        last_verified=row[8],
+                        s3_bucket=row[9],
+                        owc_host=row[10],
+                    )
                 )
-                for row in cursor.fetchall()
-            ]
+            return locations
 
     def find_across_all_sources(
         self,
@@ -1744,29 +1828,24 @@ class ClusterManifest:
             DataSource.OWC: [],
         }
 
-        # Parse config key
-        parts = config_key.split("_")
-        board_type = parts[0] if parts else None
-        num_players = int(parts[1].rstrip("p")) if len(parts) > 1 else None
+        # Safely parse config key (handles multi-underscore board types and malformed keys)
+        board_type, num_players = _parse_config_key(config_key)
 
-        # Find LOCAL and P2P databases
+        # Find LOCAL and P2P databases (and route virtual s3/owc rows appropriately)
         db_locations = self.find_databases_for_config(
             config_key=config_key,
             board_type=board_type,
             num_players=num_players,
         )
 
-        for loc in db_locations:
-            node_id = loc.get("node_id", "")
-            if node_id == self.node_id:
-                result[DataSource.LOCAL].append(loc)
-            else:
-                result[DataSource.P2P].append(loc)
+        seen_s3_keys: set[str] = set()
+        seen_owc_paths: set[str] = set()
 
-        # Find S3 and OWC external storage
+        # Find S3 and OWC external storage first (richer metadata: bucket/host)
         external = self.find_external_storage_for_config(config_key)
         for ext in external:
             if ext.source == DataSource.S3:
+                seen_s3_keys.add(ext.path)
                 result[DataSource.S3].append({
                     "s3_key": ext.path,
                     "game_count": ext.game_count,
@@ -1775,6 +1854,7 @@ class ClusterManifest:
                     "registered_at": ext.registered_at,
                 })
             elif ext.source == DataSource.OWC:
+                seen_owc_paths.add(ext.path)
                 result[DataSource.OWC].append({
                     "owc_path": ext.path,
                     "game_count": ext.game_count,
@@ -1782,6 +1862,35 @@ class ClusterManifest:
                     "owc_host": ext.owc_host,
                     "registered_at": ext.registered_at,
                 })
+
+        for loc in db_locations:
+            node_id = loc.get("node_id", "")
+            if node_id == self.node_id:
+                result[DataSource.LOCAL].append(loc)
+            elif node_id == "s3":
+                s3_key = loc.get("db_path", "")
+                if s3_key and s3_key not in seen_s3_keys:
+                    seen_s3_keys.add(s3_key)
+                    result[DataSource.S3].append({
+                        "s3_key": s3_key,
+                        "game_count": loc.get("game_count", 0),
+                        "file_size": loc.get("file_size", 0),
+                        "s3_bucket": None,
+                        "registered_at": loc.get("registered_at", 0.0),
+                    })
+            elif node_id == "owc":
+                owc_path = loc.get("db_path", "")
+                if owc_path and owc_path not in seen_owc_paths:
+                    seen_owc_paths.add(owc_path)
+                    result[DataSource.OWC].append({
+                        "owc_path": owc_path,
+                        "game_count": loc.get("game_count", 0),
+                        "file_size": loc.get("file_size", 0),
+                        "owc_host": None,
+                        "registered_at": loc.get("registered_at", 0.0),
+                    })
+            else:
+                result[DataSource.P2P].append(loc)
 
         return result
 
@@ -1990,7 +2099,7 @@ class ClusterManifest:
 
         try:
             nodes_to_refresh = nodes or [n.name for n in get_active_nodes()]
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug(f"[ClusterManifest] Could not get active nodes: {e}")
             nodes_to_refresh = []
 
@@ -2004,7 +2113,7 @@ class ClusterManifest:
                     # Direct cache invalidation fallback
                     self._capacity_manager._node_capacity.pop(node_id, None)
                 refreshed += 1
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
                 logger.debug(f"Could not refresh capacity for {node_id}: {e}")
 
         if refreshed > 0:
@@ -2201,67 +2310,99 @@ class ClusterManifest:
         Returns:
             Number of entries imported
         """
+        if not isinstance(state, dict):
+            return 0
+
         node_id = state.get("node_id")
-        if not node_id:
+        if not isinstance(node_id, str) or not node_id:
             return 0
 
         imported = 0
 
         # Import games
-        for game in state.get("games", []):
-            self.register_game(
-                game_id=game["game_id"],
-                node_id=node_id,
-                db_path=game["db_path"],
-                board_type=game.get("board_type"),
-                num_players=game.get("num_players"),
-                engine_mode=game.get("engine_mode"),
-            )
-            imported += 1
+        games = state.get("games", [])
+        if isinstance(games, list):
+            for game in games:
+                if not isinstance(game, dict):
+                    continue
+                game_id = game.get("game_id")
+                db_path = game.get("db_path")
+                if not game_id or not db_path:
+                    continue
+                self.register_game(
+                    game_id=game_id,
+                    node_id=node_id,
+                    db_path=db_path,
+                    board_type=game.get("board_type"),
+                    num_players=game.get("num_players"),
+                    engine_mode=game.get("engine_mode"),
+                )
+                imported += 1
 
         # Import models
-        for model in state.get("models", []):
-            self.register_model(
-                model_path=model["model_path"],
-                node_id=node_id,
-                board_type=model.get("board_type"),
-                num_players=model.get("num_players"),
-                model_version=model.get("model_version"),
-                file_size=model.get("file_size", 0),
-            )
-            imported += 1
+        models = state.get("models", [])
+        if isinstance(models, list):
+            for model in models:
+                if not isinstance(model, dict):
+                    continue
+                model_path = model.get("model_path")
+                if not model_path:
+                    continue
+                self.register_model(
+                    model_path=model_path,
+                    node_id=node_id,
+                    board_type=model.get("board_type"),
+                    num_players=model.get("num_players"),
+                    model_version=model.get("model_version"),
+                    file_size=model.get("file_size", 0),
+                )
+                imported += 1
 
         # Import NPZ files
-        for npz in state.get("npz_files", []):
-            self.register_npz(
-                npz_path=npz["npz_path"],
-                node_id=node_id,
-                board_type=npz.get("board_type"),
-                num_players=npz.get("num_players"),
-                sample_count=npz.get("sample_count", 0),
-                file_size=npz.get("file_size", 0),
-            )
-            imported += 1
+        npz_files = state.get("npz_files", [])
+        if isinstance(npz_files, list):
+            for npz in npz_files:
+                if not isinstance(npz, dict):
+                    continue
+                npz_path = npz.get("npz_path")
+                if not npz_path:
+                    continue
+                self.register_npz(
+                    npz_path=npz_path,
+                    node_id=node_id,
+                    board_type=npz.get("board_type"),
+                    num_players=npz.get("num_players"),
+                    sample_count=npz.get("sample_count", 0),
+                    file_size=npz.get("file_size", 0),
+                )
+                imported += 1
 
         # Import checkpoints (December 2025)
-        for checkpoint in state.get("checkpoints", []):
-            self.register_checkpoint(
-                checkpoint_path=checkpoint["checkpoint_path"],
-                node_id=node_id,
-                config_key=checkpoint.get("config_key"),
-                board_type=checkpoint.get("board_type"),
-                num_players=checkpoint.get("num_players"),
-                epoch=checkpoint.get("epoch", 0),
-                step=checkpoint.get("step", 0),
-                loss=checkpoint.get("loss") or 0.0,
-                file_size=checkpoint.get("file_size", 0),
-                is_best=checkpoint.get("is_best", False),
-            )
-            imported += 1
+        checkpoints = state.get("checkpoints", [])
+        if isinstance(checkpoints, list):
+            for checkpoint in checkpoints:
+                if not isinstance(checkpoint, dict):
+                    continue
+                checkpoint_path = checkpoint.get("checkpoint_path")
+                if not checkpoint_path:
+                    continue
+                self.register_checkpoint(
+                    checkpoint_path=checkpoint_path,
+                    node_id=node_id,
+                    config_key=checkpoint.get("config_key"),
+                    board_type=checkpoint.get("board_type"),
+                    num_players=checkpoint.get("num_players"),
+                    epoch=checkpoint.get("epoch", 0),
+                    step=checkpoint.get("step", 0),
+                    loss=checkpoint.get("loss") or 0.0,
+                    file_size=checkpoint.get("file_size", 0),
+                    is_best=checkpoint.get("is_best", False),
+                )
+                imported += 1
 
         # Import capacity
         capacity = state.get("capacity")
-        if capacity:
+        if isinstance(capacity, dict):
             self.update_node_capacity(
                 node_id=node_id,
                 total_bytes=capacity.get("total_bytes", 0),
@@ -2315,10 +2456,10 @@ class ClusterManifest:
             cursor.execute("""
                 SELECT board_type || '_' || num_players || 'p', COUNT(DISTINCT game_id)
                 FROM game_locations
-                WHERE board_type IS NOT NULL
+                WHERE board_type IS NOT NULL AND num_players IS NOT NULL
                 GROUP BY board_type, num_players
             """)
-            games_by_config = {row[0]: row[1] for row in cursor.fetchall()}
+            games_by_config = {row[0]: row[1] for row in cursor.fetchall() if row[0]}
 
             # Under-replicated games
             cursor.execute("""
@@ -2372,14 +2513,9 @@ class ClusterManifest:
         Returns:
             Dict mapping node_id to game count for this config
         """
-        # Parse config key
-        parts = config_key.replace("_", " ").split()
-        if len(parts) < 2:
-            return {}
-        board_type = parts[0]
-        try:
-            num_players = int(parts[1].rstrip("p"))
-        except ValueError:
+        # Parse config key (supports multi-underscore board types)
+        board_type, num_players = _parse_config_key(config_key)
+        if board_type is None or num_players is None:
             return {}
 
         with self._connection() as conn:
@@ -2583,9 +2719,11 @@ class ClusterManifest:
                         LIMIT 100
                     """)
                     row = cursor.fetchone()
-                    if row and row[0]:
-                        quality_score = float(row[0])
-                except sqlite3.Error:
+                    if row and row[0] is not None:
+                        parsed_quality = float(row[0])
+                        if math.isfinite(parsed_quality):
+                            quality_score = max(0.0, min(1.0, parsed_quality))
+                except (sqlite3.Error, ValueError, TypeError):
                     pass
 
             except sqlite3.Error as e:
@@ -2605,7 +2743,7 @@ class ClusterManifest:
                 path=db_path,
                 data_type=DataType.GAME,
                 size_bytes=stat.st_size,
-                age_days=age_days,
+                age_days=max(0.0, age_days),
                 quality_score=quality_score,
                 schema_version=schema_version,
                 replication_count=replication_count,
@@ -2615,7 +2753,7 @@ class ClusterManifest:
                 game_count=game_count,
             )
 
-        except Exception as e:
+        except (OSError, sqlite3.Error, ValueError, TypeError) as e:
             logger.debug(f"Error analyzing {db_path}: {e}")
             return None
 
@@ -2679,7 +2817,7 @@ class ClusterManifest:
                 path=npz_path,
                 data_type=DataType.NPZ,
                 size_bytes=stat.st_size,
-                age_days=age_days,
+                age_days=max(0.0, age_days),
                 quality_score=quality_score,
                 schema_version=0,
                 replication_count=replication_count,
@@ -2688,35 +2826,37 @@ class ClusterManifest:
                 num_players=num_players,
             )
 
-        except Exception as e:
+        except (OSError, sqlite3.Error, ValueError, TypeError) as e:
             logger.debug(f"Error analyzing {npz_path}: {e}")
             return None
 
     def _get_db_replication_count(self, db_path: Path) -> int:
         """Get replication count for a database by checking manifest."""
         db_name = db_path.name
+        escaped_name = _escape_like(db_name)
 
         with self._connection() as conn:
             cursor = conn.cursor()
-            # Check how many nodes have games from this DB
+            # Match exact path or path-boundary filename (escaping SQL LIKE wildcards)
             cursor.execute("""
                 SELECT COUNT(DISTINCT node_id)
                 FROM game_locations
-                WHERE db_path LIKE ?
-            """, (f"%{db_name}",))
+                WHERE db_path = ? OR db_path = ? OR db_path LIKE ? ESCAPE '\\'
+            """, (str(db_path), db_name, f"%/{escaped_name}"))
             return cursor.fetchone()[0]
 
     def _get_npz_replication_count(self, npz_path: Path) -> int:
         """Get replication count for an NPZ file by checking manifest."""
         npz_name = npz_path.name
+        escaped_name = _escape_like(npz_name)
 
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT COUNT(DISTINCT node_id)
                 FROM npz_locations
-                WHERE npz_path LIKE ?
-            """, (f"%{npz_name}",))
+                WHERE npz_path = ? OR npz_path = ? OR npz_path LIKE ? ESCAPE '\\'
+            """, (str(npz_path), npz_name, f"%/{escaped_name}"))
             return cursor.fetchone()[0]
 
     def run_disk_cleanup(
@@ -2822,7 +2962,7 @@ class ClusterManifest:
                     f"{result.bytes_freed / 1024 / 1024:.1f} MB freed total)"
                 )
 
-            except Exception as e:
+            except OSError as e:
                 error_msg = f"Failed to delete {candidate.path}: {e}"
                 logger.error(error_msg)
                 result.errors.append(error_msg)
@@ -2831,10 +2971,16 @@ class ClusterManifest:
         if not policy.dry_run:
             capacity = self.update_local_capacity()
 
-        result.final_usage_percent = (
-            result.initial_usage_percent - (result.bytes_freed / capacity.total_bytes * 100)
-            if policy.dry_run else capacity.usage_percent
-        )
+        if policy.dry_run:
+            if capacity.total_bytes > 0:
+                projected = result.initial_usage_percent - (
+                    result.bytes_freed / capacity.total_bytes * 100.0
+                )
+            else:
+                projected = result.initial_usage_percent
+            result.final_usage_percent = max(0.0, min(100.0, projected))
+        else:
+            result.final_usage_percent = capacity.usage_percent
 
         logger.info(
             f"Disk cleanup complete: freed {result.bytes_freed / 1024 / 1024:.1f} MB, "
@@ -2944,11 +3090,13 @@ class ClusterManifest:
 
         Args:
             file_path: Path to the file to check
-            min_copies: Minimum number of verified copies required
+            min_copies: Minimum number of verified copies required (must be >= 1)
 
         Returns:
             True if file has min_copies verified replicas, False otherwise
         """
+        if isinstance(min_copies, bool) or not isinstance(min_copies, int) or min_copies <= 0:
+            return False
         verified_count = self.get_verified_replication_count(file_path)
         return verified_count >= min_copies
 
@@ -2970,6 +3118,8 @@ class ClusterManifest:
         Returns:
             List of Path objects for files needing sync
         """
+        if not _is_finite_number(max_age_hours) or max_age_hours < 0.0:
+            return []
         if data_dir is None:
             data_dir = self.db_path.parent.parent / "games"
 
@@ -3175,7 +3325,7 @@ def get_cluster_manifest(auto_subscribe: bool = True) -> ClusterManifest:
                     # Subscribe to real-time events for immediate manifest updates
                     # This reduces lag from 5 minutes (gossip) to near-real-time
                     _cluster_manifest.subscribe_to_events()
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(f"[ClusterManifest] Event subscription deferred: {e}")
 
     return _cluster_manifest
@@ -3184,6 +3334,7 @@ def get_cluster_manifest(auto_subscribe: bool = True) -> ClusterManifest:
 def reset_cluster_manifest() -> None:
     """Reset the singleton (for testing)."""
     global _cluster_manifest
-    if _cluster_manifest is not None:
-        _cluster_manifest.close()
-    _cluster_manifest = None
+    with _cluster_manifest_lock:
+        if _cluster_manifest is not None:
+            _cluster_manifest.close()
+        _cluster_manifest = None
