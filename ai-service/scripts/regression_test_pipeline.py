@@ -70,6 +70,7 @@ TRAIN_LR = 3e-4
 EVAL_GAMES = 2
 EVAL_BUDGET = 32
 QUICK_FIXTURE_GAMES = 8
+GENERATED_QUICK_FIXTURE = "quick_test.jsonl"
 
 # Supported checkpoint naming families across the canonical CNN variants.
 # The smoke test should validate that a trained checkpoint looks like a real
@@ -294,7 +295,7 @@ def test_export(r: TestResult, jsonl_path: Path, npz_path: Path):
                "Export may be dropping most positions")
         return
 
-    if jsonl_path.name == "quick_test.jsonl":
+    if jsonl_path.name == GENERATED_QUICK_FIXTURE:
         # The quick fixture is single-config and the CLI samples every decision.
         # A minimum shape alone can miss a dropped game in a mixed batch.
         with jsonl_path.open() as records:
@@ -794,29 +795,28 @@ def _detect_state_dict_groups(state_dict: dict[str, Any]) -> dict[str, str]:
 
 def _find_or_create_quick_jsonl(tmpdir: Path) -> Path:
     """For --quick mode: find an existing JSONL or generate a deterministic one."""
-    quick_path = tmpdir / "quick_test.jsonl"
-
-    # Try existing test fixtures
     test_fixtures = [
         PROJECT_ROOT / "tests" / "fixtures" / "selfplay_hex8_2p.jsonl",
         PROJECT_ROOT / "data" / "selfplay" / "regression_test.jsonl",
     ]
-    for fixture in test_fixtures:
-        if fixture.exists() and fixture.stat().st_size > 1024:
-            shutil.copy2(fixture, quick_path)
-            logger.info(f"  Using existing test fixture: {fixture}")
-            return quick_path
-
-    logger.info(
-        "  No test fixture found, generating %d deterministic random games...",
-        QUICK_FIXTURE_GAMES,
-    )
-    try:
-        _write_quick_fixture_jsonl(quick_path)
-    except Exception as e:
-        logger.warning(f"  Quick JSONL generation failed: {e}")
-        logger.warning("  Cannot proceed without test data")
-    return quick_path
+    # A valid prefix can pass the export checks. Publish only after the writer
+    # has closed successfully and the entire requested batch is present.
+    with tempfile.TemporaryDirectory(dir=tmpdir) as staging:
+        for fixture in test_fixtures:
+            if fixture.is_file() and fixture.stat().st_size > 1024:
+                staged = Path(staging) / fixture.name
+                shutil.copy2(fixture, staged)
+                logger.info("  Using existing test fixture: %s", fixture)
+                break
+        else:
+            logger.info("  Generating %d deterministic random games...", QUICK_FIXTURE_GAMES)
+            staged = Path(staging) / GENERATED_QUICK_FIXTURE
+            _write_quick_fixture_jsonl(staged)
+            with staged.open() as records:
+                count = sum(1 for line in records if line.strip())
+            if count != QUICK_FIXTURE_GAMES:
+                raise RuntimeError(f"Generated {count} games, expected {QUICK_FIXTURE_GAMES}")
+        return staged.replace(tmpdir / staged.name)
 
 
 def _write_quick_fixture_jsonl(path: Path) -> None:
@@ -1186,7 +1186,10 @@ def main() -> None:
         # Test 2: JSONL -> NPZ Export
         # ---------------------------------------------------------------
         logger.info("\n[TEST 2] JSONL -> NPZ Export")
-        test_export(jsonl_path, npz_path)
+        export_result = test_export(jsonl_path, npz_path)
+        if args.quick and not export_result.passed:
+            logger.error("  Refusing to train on an unverified quick export")
+            sys.exit(1)
 
         # ---------------------------------------------------------------
         # Test 3: Training
