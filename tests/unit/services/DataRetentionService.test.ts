@@ -253,7 +253,7 @@ describe('DataRetentionService', () => {
       expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
         where: {
           emailVerified: false,
-          createdAt: { lt: expect.any(Date) },
+          verificationEmailSentAt: { lt: expect.any(Date) },
           deletedAt: null,
         },
         data: {

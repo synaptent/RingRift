@@ -3,9 +3,10 @@ import crypto from 'crypto';
 import { mockDb, prismaStub, resetPrismaMockDb } from '../utils/prismaTestUtils';
 
 const mockSendPasswordResetEmail = jest.fn(async () => true);
+const mockSendVerificationEmail = jest.fn(async () => true);
 
 jest.mock('../../src/server/utils/email', () => ({
-  sendVerificationEmail: jest.fn(async () => true),
+  sendVerificationEmail: (...args: unknown[]) => mockSendVerificationEmail(...args),
   sendPasswordResetEmail: (...args: unknown[]) => mockSendPasswordResetEmail(...args),
 }));
 
@@ -278,26 +279,127 @@ describe('Auth HTTP routes safety regressions', () => {
     );
   });
 
-  it('clears persisted passwordResetToken when sendPasswordResetEmail fails in /forgot-password', async () => {
-    mockDb.users.push({
-      id: 'user-reset-fail',
-      email: 'fail@example.com',
-      username: 'failuser',
-      passwordHash: 'hashed:Secret123',
-      role: 'USER',
-      isActive: true,
-      emailVerified: true,
-      createdAt: new Date(),
+  describe('email delivery', () => {
+    const REPLY = {
+      success: true,
+      message: 'If an account exists with this email, a password reset link has been sent.',
+    };
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const addUser = (extra: Record<string, unknown> = {}) =>
+      mockDb.users.push({
+        id: 'user-mail',
+        email: 'known@example.com',
+        username: 'knownuser',
+        passwordHash: 'hashed:Secret123',
+        role: 'USER',
+        isActive: true,
+        emailVerified: false,
+        createdAt: new Date(),
+        ...extra,
+      });
+    const stored = () => mockDb.users.find((u) => u.id === 'user-mail');
+    const forgot = (email: string) =>
+      request(createTestApp()).post('/api/auth/forgot-password').send({ email });
+
+    it.each([
+      ['sent', async () => true],
+      ['refused', async () => false],
+      [
+        'failing',
+        async () => {
+          throw new Error('provider down');
+        },
+      ],
+      ['never answered', () => new Promise<boolean>(() => {})],
+    ])('/forgot-password answers the same as for an unknown address when %s', async (_n, send) => {
+      addUser();
+      mockSendPasswordResetEmail.mockImplementationOnce(send);
+
+      const known = await forgot('known@example.com');
+      const unknown = await forgot('unknown@example.com');
+
+      expect(known.status).toBe(200);
+      expect(unknown.status).toBe(200);
+      expect(known.body).toEqual(REPLY);
+      expect(unknown.body).toEqual(REPLY);
+      expect(mockSendPasswordResetEmail).toHaveBeenCalledTimes(1);
     });
-    mockSendPasswordResetEmail.mockResolvedValueOnce(false);
 
-    await request(createTestApp())
-      .post('/api/auth/forgot-password')
-      .send({ email: 'fail@example.com' })
-      .expect(500);
+    it('stores the emailed reset token', async () => {
+      addUser();
+      await forgot('known@example.com');
+      await flush();
+      expect(mockSendPasswordResetEmail).toHaveBeenCalledWith(
+        'known@example.com',
+        stored()?.passwordResetToken
+      );
+      expect(stored()?.passwordResetToken).toMatch(/^[0-9a-f]{64}$/);
+    });
 
-    const stored = mockDb.users.find((u) => u.id === 'user-reset-fail');
-    expect(stored?.passwordResetToken).toBeNull();
-    expect(stored?.passwordResetExpires).toBeNull();
+    it('drops the reset token when the email is not sent, keeping an earlier link working', async () => {
+      addUser();
+      mockSendPasswordResetEmail.mockResolvedValueOnce(false);
+      await forgot('known@example.com');
+      await flush();
+      expect(stored()?.passwordResetToken).toBeNull();
+      expect(stored()?.passwordResetExpires).toBeNull();
+
+      const expires = new Date(Date.now() + 1000 * 60);
+      Object.assign(stored()!, { passwordResetToken: 'earlier', passwordResetExpires: expires });
+      mockSendPasswordResetEmail.mockResolvedValueOnce(false);
+      await forgot('known@example.com');
+      await flush();
+      expect(stored()?.passwordResetToken).toBe('earlier');
+      expect(stored()?.passwordResetExpires).toBe(expires);
+    });
+
+    it('lets an unverified account log in, and verifies it by password reset', async () => {
+      addUser({
+        passwordResetToken: 'emailed-token',
+        passwordResetExpires: new Date(Date.now() + 60_000),
+      });
+      const app = createTestApp();
+      await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'known@example.com', password: 'Secret123' })
+        .expect(200);
+      await request(app)
+        .post('/api/auth/reset-password')
+        .send({ token: 'emailed-token', newPassword: 'NewPassword123' })
+        .expect(200);
+      expect(stored()?.emailVerified).toBe(true);
+    });
+
+    const register = () =>
+      request(createTestApp()).post('/api/auth/register').send({
+        email: 'new@example.com',
+        username: 'newuser',
+        password: 'Secret123',
+        confirmPassword: 'Secret123',
+      });
+    const registered = () => mockDb.users.find((u) => u.email === 'new@example.com');
+
+    it('records when the confirmation email was sent', async () => {
+      await register().expect(201);
+      await flush();
+      expect(registered()?.verificationEmailSentAt).toBeInstanceOf(Date);
+    });
+
+    it.each([
+      ['refused', async () => false],
+      [
+        'failing',
+        async () => {
+          throw new Error('provider down');
+        },
+      ],
+      ['never answered', () => new Promise<boolean>(() => {})],
+    ])('registers without marking the email as sent when sending is %s', async (_n, send) => {
+      mockSendVerificationEmail.mockImplementationOnce(send);
+      await register().expect(201);
+      await flush();
+      expect(registered()).toBeDefined();
+      expect(registered()?.verificationEmailSentAt).toBeUndefined();
+    });
   });
 });

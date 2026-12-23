@@ -530,11 +530,24 @@ export const EnvSchema = z.object({
   // EMAIL (OPTIONAL)
   // ===================================================================
 
-  /** Email provider to use (ses or smtp) */
-  EMAIL_PROVIDER: z.enum(['ses', 'smtp', 'mock']).optional(),
+  /** Email provider to use. 'smtp' is accepted but not implemented: nothing is sent. */
+  EMAIL_PROVIDER: z.enum(['resend', 'ses', 'smtp', 'mock']).optional(),
 
   /** Email sender address */
   EMAIL_FROM: z.string().optional(),
+
+  // --- Resend Configuration ---
+  /** Resend API key (a sending-only key limited to the site's domain is enough) */
+  RESEND_API_KEY: z.string().trim().optional(),
+
+  /** Most emails sent through Resend per UTC day (its free plan allows 100) */
+  EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(90),
+
+  /** Most emails sent through Resend per UTC month (its free plan allows 3,000) */
+  EMAIL_MONTHLY_LIMIT: z.coerce.number().int().positive().default(2800),
+
+  /** Most emails sent through Resend to one address per UTC day */
+  EMAIL_RECIPIENT_DAILY_LIMIT: z.coerce.number().int().positive().default(5),
 
   // --- AWS SES Configuration ---
   /** AWS SES region */
@@ -546,7 +559,7 @@ export const EnvSchema = z.object({
   /** AWS secret access key for SES */
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
 
-  // --- SMTP Configuration (legacy) ---
+  // --- SMTP Configuration (legacy, not implemented) ---
   /** SMTP server host */
   SMTP_HOST: z.string().optional(),
 

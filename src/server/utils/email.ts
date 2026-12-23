@@ -1,6 +1,7 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
 import { logger } from './logger';
 import { config } from '../config';
+import { reserveEmailSend } from './emailLimits';
 
 interface EmailOptions {
   to: string;
@@ -84,6 +85,77 @@ async function sendViaSES(options: EmailOptions): Promise<boolean> {
   }
 }
 
+const RESEND_API_URL = 'https://api.resend.com/emails';
+const RESEND_TIMEOUT_MS = 10_000;
+
+/**
+ * Resend's machine-readable error name (for example `daily_quota_exceeded`).
+ * The accompanying message is left out because it can repeat the address.
+ */
+async function resendErrorName(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.json()) as { name?: unknown } | null;
+    return typeof body?.name === 'string' && /^[a-z_]{1,60}$/.test(body.name)
+      ? body.name
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Send email via Resend's HTTP API
+ */
+async function sendViaResend(options: EmailOptions): Promise<boolean> {
+  const apiKey = config.email.resend?.apiKey;
+  if (!apiKey) {
+    logger.error('Resend is not configured: RESEND_API_KEY is missing');
+    return false;
+  }
+
+  try {
+    const limitReached = await reserveEmailSend(options.to, config.email.limits);
+    if (limitReached) {
+      logger.error('Email not sent: sending limit reached', { limit: limitReached });
+      return false;
+    }
+
+    const response = await fetch(RESEND_API_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        // Resend refuses requests without a User-Agent.
+        'User-Agent': 'ringrift-server',
+      },
+      body: JSON.stringify({
+        from: config.email.from || 'RingRift <noreply@ringrift.ai>',
+        to: [options.to],
+        subject: options.subject,
+        text: options.text,
+        ...(options.html && { html: options.html }),
+      }),
+      signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      logger.error('Failed to send email via Resend', {
+        status: response.status,
+        errorName: await resendErrorName(response),
+      });
+      return false;
+    }
+
+    logger.info('Email sent via Resend');
+    return true;
+  } catch (error) {
+    logger.error('Failed to send email via Resend', {
+      errorType: error instanceof Error ? error.name : 'UnknownError',
+    });
+    return false;
+  }
+}
+
 /**
  * Mock email sender for development/testing
  * Account links are sensitive even in local logs.
@@ -103,19 +175,22 @@ async function sendViaMock(options: EmailOptions): Promise<boolean> {
  * Send an email using the configured provider
  *
  * Provider selection:
+ * - 'resend': Resend HTTP API
  * - 'ses': AWS Simple Email Service
- * - 'smtp': SMTP server (not yet implemented)
+ * - 'smtp': SMTP server (not implemented)
  * - 'mock': Log only (default for development)
  */
 export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
   const provider = config.email.provider;
 
-  if (config.isProduction && provider !== 'ses') {
-    logger.error('Email delivery requires a configured SES provider');
+  if (config.isProduction && provider !== 'resend' && provider !== 'ses') {
+    logger.error('Email delivery requires a configured Resend or SES provider');
     return false;
   }
 
   switch (provider) {
+    case 'resend':
+      return sendViaResend(options);
     case 'ses':
       return sendViaSES(options);
     case 'mock':
@@ -135,10 +210,10 @@ export const sendVerificationEmail = async (email: string, token: string): Promi
   return sendEmail({
     to: email,
     subject: 'Verify your RingRift account',
-    text: `Please verify your email by clicking the following link: ${verificationLink}`,
+    text: `Please confirm your email within 7 days by opening this link: ${verificationLink}\n\nAccounts that stay unconfirmed are removed. If you didn't create an account, you can safely ignore this email.`,
     html: `
       <h1>Welcome to RingRift!</h1>
-      <p>Please verify your email by clicking the link below:</p>
+      <p>Please confirm your email within 7 days by clicking the link below. Accounts that stay unconfirmed are removed.</p>
       <a href="${verificationLink}">Verify Email</a>
       <p>If you didn't create an account, you can safely ignore this email.</p>
     `,
@@ -154,7 +229,7 @@ export const sendPasswordResetEmail = async (email: string, token: string): Prom
   return sendEmail({
     to: email,
     subject: 'Reset your RingRift password',
-    text: `You requested a password reset. Click the following link to reset your password: ${resetLink}`,
+    text: `You requested a password reset. Click the following link to reset your password: ${resetLink}\n\nThis link will expire in 1 hour. If you didn't request this, you can safely ignore this email.`,
     html: `
       <h1>Password Reset Request</h1>
       <p>You requested a password reset. Click the link below to reset your password:</p>

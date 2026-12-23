@@ -1712,14 +1712,17 @@ Maximum upload file size in bytes.
 
 ### `EMAIL_PROVIDER`
 
-| Property | Value                 |
-| -------- | --------------------- |
-| Type     | `ses`, `smtp`, `mock` |
-| Default  | `mock`                |
-| Required | No                    |
+| Property | Value                           |
+| -------- | ------------------------------- |
+| Type     | `resend`, `ses`, `smtp`, `mock` |
+| Default  | `mock`                          |
+| Required | No                              |
 
-Email delivery provider. Use `mock` for local/test environments, `smtp` for
-legacy SMTP delivery, or `ses` for AWS SES.
+Email delivery provider. Use `mock` for local/test environments, `resend` for
+Resend, or `ses` for AWS SES. `smtp` is accepted but not implemented. In
+production, only `resend` and `ses` send email. With any other value, or when the
+key is missing, sign-up and password reset still answer normally, nothing is
+sent, and the server logs an error.
 
 ### `EMAIL_FROM`
 
@@ -1730,6 +1733,48 @@ legacy SMTP delivery, or `ses` for AWS SES.
 | Required | No       |
 
 Email sender address. Preferred over the legacy `SMTP_FROM` variable.
+
+### `RESEND_API_KEY`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `string` |
+| Default  | None     |
+| Required | No       |
+
+Resend API key. Required when `EMAIL_PROVIDER=resend`. Use a key that can only send
+and is limited to the domain in `EMAIL_FROM`, which must be verified in Resend.
+
+### `EMAIL_DAILY_LIMIT`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `90`     |
+| Required | No       |
+
+Most emails sent through Resend per UTC day. Resend's free plan allows 100; it does
+not queue what goes over.
+
+### `EMAIL_MONTHLY_LIMIT`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `2800`   |
+| Required | No       |
+
+Most emails sent through Resend per UTC month. Resend's free plan allows 3,000.
+
+### `EMAIL_RECIPIENT_DAILY_LIMIT`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `5`      |
+| Required | No       |
+
+Most emails sent through Resend to one address per UTC day.
 
 ### `AWS_SES_REGION`
 
@@ -1943,7 +1988,7 @@ Days of inactivity before considering a user for cleanup operations. Used for id
 | Default  | `7`      |
 | Required | No       |
 
-Days to retain unverified user accounts before soft-deleting them. [`cleanupUnverifiedAccounts()`](../../src/server/services/DataRetentionService.ts) marks these accounts as deleted with `isActive: false`.
+Days to retain unverified user accounts, counted from when the confirmation email was sent, before soft-deleting them. Accounts that were never sent one are kept. [`cleanupUnverifiedAccounts()`](../../src/server/services/DataRetentionService.ts) marks these accounts as deleted with `isActive: false`.
 
 ### `DATA_RETENTION_GAME_DATA_MONTHS`
 
