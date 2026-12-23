@@ -356,9 +356,7 @@ def export_npz(jsonl: Path, npz: Path) -> bool:
     # --gpu-selfplay is needed because GumbelMCTSAI records only player actions,
     # not bookkeeping phase transitions (line processing, territory, etc.).
     # The converter auto-injects these when --gpu-selfplay is set.
-    # Delete existing NPZ first to avoid stale data if export fails
-    if npz.exists():
-        npz.unlink()
+    # The converter publishes atomically. Check its exit before using the output.
     # v4 and v5-heavy need v3 encoder (64 channels); v2 uses v2 encoder (40 channels)
     encoder = "v3" if MODEL_VERSION in ("v4", "v5-heavy") else "v2"
     cmd = [sys.executable, str(SCRIPT_DIR / "jsonl_to_npz.py"),
