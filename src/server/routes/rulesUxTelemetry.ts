@@ -20,12 +20,14 @@ function truncateString(value: string, maxLength = MAX_STRING_LENGTH): string {
   return value.length > maxLength ? value.slice(0, maxLength) : value;
 }
 
+const FORBIDDEN_NESTED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Validate and sanitize the optional nested payload object.
  * Rejects payloads that are too deep, have too many keys, or exceed size limits.
  */
 function sanitizeNestedPayload(raw: unknown, depth = 0): Record<string, unknown> | null {
-  if (raw === null || raw === undefined || typeof raw !== 'object') {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }
 
@@ -33,11 +35,11 @@ function sanitizeNestedPayload(raw: unknown, depth = 0): Record<string, unknown>
     return null; // Too deep, reject
   }
 
-  // Check serialized size as a rough bound
+  // Check serialized UTF-8 byte size as a rough bound
   try {
     const serialized = JSON.stringify(raw);
-    if (serialized.length > MAX_PAYLOAD_SIZE_BYTES) {
-      return null; // Too large, reject
+    if (typeof serialized !== 'string' || Buffer.byteLength(serialized) > MAX_PAYLOAD_SIZE_BYTES) {
+      return null; // Too large or not serializable, reject
     }
   } catch {
     return null; // Not serializable, reject
@@ -52,18 +54,24 @@ function sanitizeNestedPayload(raw: unknown, depth = 0): Record<string, unknown>
 
   const sanitized: Record<string, unknown> = {};
   for (const key of keys.slice(0, MAX_PAYLOAD_KEYS)) {
+    if (FORBIDDEN_NESTED_KEYS.has(key)) {
+      continue;
+    }
     const value = obj[key];
     if (typeof value === 'string') {
       sanitized[key] = truncateString(value);
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
+    } else if (
+      (typeof value === 'number' && Number.isFinite(value)) ||
+      typeof value === 'boolean'
+    ) {
       sanitized[key] = value;
-    } else if (typeof value === 'object' && value !== null) {
+    } else if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       const nested = sanitizeNestedPayload(value, depth + 1);
       if (nested !== null) {
         sanitized[key] = nested;
       }
     }
-    // Skip functions, symbols, undefined
+    // Skip functions, symbols, undefined, arrays, non-finite numbers
   }
 
   return sanitized;
@@ -127,7 +135,7 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
 
   if (
     typeof numPlayers !== 'number' ||
-    !Number.isFinite(numPlayers) ||
+    !Number.isInteger(numPlayers) ||
     numPlayers < 1 ||
     numPlayers > 4
   ) {
@@ -138,11 +146,12 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
     );
   }
 
+  const normalizedBoardType = truncateString(boardType.trim());
   const payload: RulesUxEventPayload = {
     type,
     // RulesUxEventPayload expects BoardType but we accept any string at runtime
     // and rely on MetricsService to normalise label values.
-    boardType: boardType as unknown as RulesUxEventPayload['boardType'],
+    boardType: normalizedBoardType as unknown as RulesUxEventPayload['boardType'],
     numPlayers,
   };
 

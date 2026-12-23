@@ -14,6 +14,7 @@ import winston from 'winston';
 import path from 'path';
 import { config } from '../config';
 import { redactEmail, getRequestContext } from './logger';
+import { redactInvitePath } from './redactInvite';
 
 // ============================================================================
 // Types
@@ -165,7 +166,7 @@ function extractClientInfo(
   }
   const pathValue = req.originalUrl || req.path;
   if (pathValue) {
-    result.path = pathValue;
+    result.path = redactInvitePath(pathValue);
   }
 
   return result;
@@ -213,11 +214,16 @@ export function audit(
   if (options.reason) entry.reason = options.reason;
   if (options.details) entry.details = options.details;
 
-  // Log at appropriate level based on result
-  if (result === 'success') {
-    auditLogger.info(entry);
-  } else {
-    auditLogger.warn(entry);
+  // Log at appropriate level based on result; audit transport failures must
+  // never break live authentication or request handling.
+  try {
+    if (result === 'success') {
+      auditLogger.info(entry);
+    } else {
+      auditLogger.warn(entry);
+    }
+  } catch {
+    // Best-effort forensic logging; do not disrupt caller control flow.
   }
 }
 
