@@ -206,12 +206,16 @@ def export_parallel(
     include_sources: set[str] | None = None,
     exclude_sources: set[str] | None = None,
     archive_existing: bool = False,
+    require_absent: bool = False,
 ) -> int | None:
     """
     Export training samples using parallel encoding.
 
     If a required source is missing or cannot be opened, raise before publishing
     any output or recording a cache entry for an incomplete batch.
+
+    With require_absent, refuse to replace a target that appeared after the
+    caller checked it. Explicit replacements keep their existing behavior.
 
     This is the main export function that:
     1. Optionally checks cache to skip if unchanged
@@ -409,7 +413,12 @@ def export_parallel(
         output_identity = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
 
     archived = publish_npz(
-        target, write, validate, archive_existing=archive_existing, on_published=capture if use_cache else None
+        target,
+        write,
+        validate,
+        archive_existing=archive_existing,
+        require_absent=require_absent,
+        on_published=capture if use_cache else None,
     )
     if archived is not None:
         logger.info("Archived previous export at %s", archived)

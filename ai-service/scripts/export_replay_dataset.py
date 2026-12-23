@@ -1678,7 +1678,8 @@ def export_replay_dataset_multi(
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
     write_mp = True
-    if os.path.exists(output_path) and append:
+    existing_output = os.path.exists(output_path)
+    if existing_output and append:
         try:
             with np.load(output_path, allow_pickle=True) as data:
                 if "features" in data:
@@ -1707,8 +1708,14 @@ def export_replay_dataset_multi(
                         existing_victory_types = data["victory_types"]
                         victory_types_arr = np.concatenate([existing_victory_types, victory_types_arr], axis=0)
                     print(f"Appended to existing dataset at {output_path}; new total samples: {values_arr.shape[0]}")
+                else:
+                    raise ValueError("Existing dataset has no features array")
         except Exception as exc:
-            print(f"Warning: failed to append to existing {output_path}: {exc}")
+            # Append publishes without an archive. Never fall through with only the new rows.
+            raise ValueError(
+                f"Cannot append to {output_path}. Nothing was published and the existing file "
+                f"was left unchanged. Choose a new --output path. Cause: {exc}"
+            ) from exc
 
     # Phase 5: Compute additional metadata for validation
     # Compute max policy index across all samples
@@ -1875,9 +1882,18 @@ def export_replay_dataset_multi(
             from app.coordination.npz_validation import validate_npz_structure
 
             validation_result = validate_npz_structure(temp)
-        except ImportError:
+        except ImportError as e:
+            # An append replaces the prior file without archiving it.
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
             print("[NPZ VALIDATION] Skipped (npz_validation module not available)")
         except Exception as e:
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
             print(f"[NPZ VALIDATION] Warning: Validation check failed: {e}")
         else:
             if not validation_result.valid:
@@ -1907,7 +1923,12 @@ def export_replay_dataset_multi(
             pass  # Contract check is advisory
 
     archived = publish_npz(
-        output_path, write, validate, archive_existing=not append, on_published=on_published
+        output_path,
+        write,
+        validate,
+        archive_existing=not append,
+        require_absent=append and not existing_output,
+        on_published=on_published,
     )
     if archived is not None:
         print(f"[export] archived existing output -> {archived}", file=sys.stderr)
@@ -2833,6 +2854,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         print(f"[PARALLEL] Using {num_workers} worker processes for encoding")
         result = export_parallel(
             archive_existing=archive_existing,
+            require_absent=args.append,
             include_sources=include_sources,
             exclude_sources=exclude_sources,
             db_paths=db_paths,

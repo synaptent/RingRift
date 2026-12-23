@@ -85,12 +85,15 @@ def publish_npz(
     validate: Callable[[Path], None],
     *,
     archive_existing: bool,
+    require_absent: bool = False,
     on_published: Callable[[os.stat_result], None] | None = None,
 ) -> Path | None:
     """Write and validate beside the destination. Write and validation failures must raise.
 
     Return the archive path if an existing file was preserved. An archive requires
     hard-link support for regular files. An unsupported link leaves the live file intact.
+    With require_absent, refuse any existing directory entry (including a dangling
+    symlink) under the publication lock, before staging.
     An optional observer receives the committed inode's stat while locked.
     It must not raise or perform cache I/O. Missing stats skip notification.
     """
@@ -102,6 +105,10 @@ def publish_npz(
             previous = live.lstat().st_mode
         except FileNotFoundError:
             previous = None
+        if require_absent and previous is not None:
+            raise FileExistsError(
+                f"Output {live} already exists. Nothing was published. Choose a new --output path."
+            )
         # New files follow the process umask. Keep replacements private until validated.
         mode = 0o666 if previous is None else 0o600
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)

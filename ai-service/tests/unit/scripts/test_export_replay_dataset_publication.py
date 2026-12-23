@@ -176,10 +176,18 @@ def test_sequential_exporter_wiring():
     assert disk.lineno < publish.lineno
     keywords = {kw.arg: ast.unparse(kw.value) for kw in publish.keywords}
     assert keywords["archive_existing"] == "not append"
+    assert keywords["require_absent"] == "append and (not existing_output)"
     assert keywords["on_published"] == "on_published"
     (validate_fn,) = [n for n in function.body if getattr(n, "name", "") == "validate"]
-    (reject,) = [n for n in ast.walk(validate_fn) if isinstance(n, ast.Raise)]
-    assert any(reject in ast.walk(stmt) for n in ast.walk(validate_fn) if isinstance(n, ast.Try) for stmt in n.orelse)
+    (check,) = [n for n in validate_fn.body if isinstance(n, ast.Try) and n.orelse]
+    assert [ast.unparse(h.type) for h in check.handlers] == ["ImportError", "Exception"]
+    (reject,) = [n for stmt in check.orelse for n in ast.walk(stmt) if isinstance(n, ast.Raise)]
+    assert "validation rejected" in ast.unparse(reject)
+    for handler in check.handlers:
+        (guard,) = [n for n in handler.body if isinstance(n, ast.If)]
+        assert ast.unparse(guard.test) == "append and existing_output"
+        assert len(guard.body) == 1 and isinstance(guard.body[0], ast.Raise)
+    assert sum(isinstance(n, ast.Raise) for n in ast.walk(validate_fn)) == 3
 
 
 def test_ambiguous_replace_keeps_only_surviving_backup(publication, tmp_path, monkeypatch):
@@ -1152,3 +1160,222 @@ def test_serial_cache_belongs_to_publisher(publication, tmp_path, monkeypatch, c
     with np.load(live) as data:
         assert data["values"].tolist() == [0, 1]
     assert json.loads(entry().read_text())["samples_exported"] == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["missing_globals", "missing_features", "truncated", "shape", "shape_without_mp", "create", "rebuild", "match",
+     "late", "dangling"],
+)
+def test_serial_append_guard(tmp_path, publication, case):
+    """Isolate the existing-file join before staging, without encoding games."""
+    np = pytest.importorskip("numpy")
+    path = tmp_path / "output.npz"
+    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    start = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "write_mp")
+    end = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "max_policy_index")
+    # Include the entire join and check if execution reaches the next stage.
+    code = compile(ast.Module(body=body[start:end], type_ignores=[]), "serial_append", "exec")
+
+    def arrays(markers, channels):
+        rows = np.asarray(markers)
+        return {
+            "features": np.zeros((len(rows), channels, 8, 8), dtype=np.float32),
+            "globals": rows[:, None],
+            "values": rows,
+            "policy_indices": rows[:, None],
+            "policy_values": np.ones((len(rows), 1)),
+            "values_mp": np.zeros((len(rows), 4)),
+            "num_players": np.full(len(rows), 2),
+        }
+
+    if case not in ("create", "late", "dangling"):
+        prior = arrays([1, 2], 56 if case.startswith("shape") else 40)
+        if case.startswith("missing_"):
+            del prior[case.removeprefix("missing_")]
+        if case == "shape_without_mp":
+            del prior["values_mp"]
+            del prior["num_players"]
+        np.savez_compressed(path, **prior)
+        if case == "truncated":
+            path.write_bytes(path.read_bytes()[:-50])
+        before = path.read_bytes(), path.stat().st_ino
+
+    scope = {"np": np, "os": os, "output_path": str(path), "append": case != "rebuild"}
+    scope.update({f"{k}_arr": v for k, v in arrays([3, 4, 5], 40).items()})
+    if case == "dangling":
+        path.symlink_to("missing.npz")
+        prior_link = path.lstat()
+    if case in ("late", "dangling", "create", "rebuild", "match"):
+        exec(code, scope)
+        assert scope["values_arr"].tolist() == ([1, 2, 3, 4, 5] if case == "match" else [3, 4, 5])
+    else:
+        with pytest.raises(ValueError, match="--output") as caught:
+            exec(code, scope)
+        assert str(path) in str(caught.value)
+        assert caught.value.__cause__ is not None
+    if case not in ("create", "late", "dangling"):
+        assert (path.read_bytes(), path.stat().st_ino) == before
+    if case not in ("create", "rebuild", "late", "dangling"):
+        return
+
+    if case == "late":
+        before = _other_writer(publication, path)
+    published = []
+    scope.update(publish_npz=publication.publish_npz, on_published=published.append, write=write, validate=validate)
+    (publish,) = [n for n in body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "archived"]
+    save = compile(ast.Module(body=[publish], type_ignores=[]), "serial_publish", "exec")
+    if case in ("late", "dangling"):
+        with pytest.raises(FileExistsError, match="--output"):
+            exec(save, scope)
+            if case == "late":
+                assert path.read_bytes() == before[0]
+        assert not published
+        assert list(tmp_path.iterdir()) == [path]
+        if case == "late":
+            assert (path.read_bytes(), path.stat().st_ino) == before
+        else:
+            assert os.path.samestat(path.lstat(), prior_link) and os.readlink(path) == "missing.npz"
+    else:
+        exec(save, scope)
+        assert len(published) == 1 and path.read_bytes() == b"new"
+        if case == "rebuild":
+            assert scope["archived"].read_bytes() == before[0]
+
+
+def _other_writer(publication, target):
+    def check(temp):
+        assert temp.read_bytes() == b"competing export"
+
+    publication.publish_npz(target, lambda temp: temp.write_bytes(b"competing export"), check, archive_existing=False)
+    return target.read_bytes(), target.stat().st_ino
+
+
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("compete", [False, True])
+def test_parallel_append_late_file(dispatch, parallel, publication, tmp_path, alias, compete):
+    live = requested = tmp_path / "out.npz"
+    if alias:
+        requested = tmp_path / "alias.npz"
+        requested.symlink_to(live.name)
+    receipts = []
+
+    def load(*args, **kwargs):
+        if compete:
+            receipts.append(_other_writer(publication, live))
+        return [object()]
+
+    parallel.load.side_effect = load
+    dispatch.exporter.side_effect = parallel.call
+    if compete:
+        with pytest.raises(FileExistsError, match="--output"):
+            dispatch.invoke(requested, append=True, use_cache=True)
+            assert live.read_bytes() == receipts[0][0]
+        assert receipts == [(live.read_bytes(), live.stat().st_ino)]
+        parallel.cache.record_export.assert_not_called()
+    else:
+        assert dispatch.invoke(requested, append=True, use_cache=True) == 0
+        parallel.cache.record_export.assert_called_once()
+    if alias:
+        assert requested.is_symlink() and os.readlink(requested) == live.name
+    assert set(tmp_path.iterdir()) == {live, requested}
+
+
+@pytest.mark.parametrize("kind", ["regular", "alias", "dangling"])
+def test_create_only_rejects_directory_entry(publication, tmp_path, kind):
+    live = tmp_path / "out.npz"
+    other = tmp_path / "other.npz"
+    if kind == "regular":
+        live.write_bytes(b"prior")
+    else:
+        if kind == "alias":
+            other.write_bytes(b"prior")
+        live.symlink_to(other.name)
+    snapshot = set(tmp_path.iterdir())
+    prior = live.lstat()
+    with pytest.raises(FileExistsError, match="--output") as caught:
+        publication.publish_npz(
+            live, lambda _: pytest.fail("staged"), validate, archive_existing=True,
+            require_absent=True, on_published=lambda _: pytest.fail("notified")
+        )
+    assert str(live) in str(caught.value)
+    assert set(tmp_path.iterdir()) == snapshot
+    assert os.path.samestat(prior, live.lstat())
+    if kind != "regular":
+        assert live.is_symlink() and os.readlink(live) == other.name
+    if kind != "dangling":
+        assert live.read_bytes() == b"prior"
+
+
+@pytest.mark.parametrize(
+    ("mode", "fault"),
+    [(mode, fault) for mode in ("existing", "new", "rebuild") for fault in ("missing", "error")]
+    + [("existing", "invalid"), ("existing", "valid")],
+)
+def test_serial_append_validation(tmp_path, publication, monkeypatch, mode, fault):
+    """An existing append target has no recovery archive if validation fails."""
+    np = pytest.importorskip("numpy")
+    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    (validate_fn,) = [n for n in body if getattr(n, "name", "") == "validate"]
+    (publish,) = [n for n in body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "archived"]
+    code = compile(ast.Module(body=[validate_fn, publish], type_ignores=[]), "serial_validation", "exec")
+
+    name = "app.coordination.npz_validation"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "app/coordination/npz_validation.py")
+    validator = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, validator)
+    spec.loader.exec_module(validator)
+    monkeypatch.setitem(sys.modules, "app.training", None)
+
+    def save(path, markers, moves):
+        with path.open("wb") as stream:
+            np.savez_compressed(
+                stream, features=np.zeros((len(markers), 40, 8, 8), dtype=np.float32),
+                values=np.asarray(markers, dtype=np.float32), policy_indices=np.zeros((len(markers), 1)),
+                move_numbers=np.arange(moves),
+            )
+
+    live = tmp_path / "test.npz"
+    if mode != "new":
+        save(live, [1, 2], 2)
+        publication.publish_npz(live, lambda p: save(p, [8, 9], 2), lambda p: None, archive_existing=False)
+        assert validator.validate_npz_structure(live).valid
+        before = live.read_bytes(), live.stat().st_ino
+
+    def fail(path):
+        raise RuntimeError("injected validator failure")
+
+    if fault == "missing":
+        monkeypatch.setitem(sys.modules, name, None)
+    elif fault == "error":
+        monkeypatch.setattr(validator, "validate_npz_structure", fail)
+
+    published = []
+    moves = 3 if mode == "existing" and fault != "valid" else 5
+    scope = dict(
+        Path=Path, np=np, output_path=str(live), append=mode != "rebuild", existing_output=mode != "new",
+        publish_npz=publication.publish_npz, on_published=published.append,
+        write=lambda path: save(path, [1, 2, 3, 4, 5], moves),
+    )
+    if mode == "existing" and fault != "valid":
+        with pytest.raises(ValueError) as caught:
+            exec(code, scope)
+        if fault == "invalid":
+            assert "validation rejected" in str(caught.value)
+        else:
+            assert "validation could not run" in str(caught.value)
+            assert isinstance(caught.value.__cause__, ImportError if fault == "missing" else RuntimeError)
+        assert (live.read_bytes(), live.stat().st_ino) == before
+        assert not published
+        assert list(tmp_path.iterdir()) == [live]
+    else:
+        exec(code, scope)
+        assert len(published) == 1
+        with np.load(live) as data:
+            assert data["values"].tolist() == [1, 2, 3, 4, 5]
+        if mode == "rebuild":
+            assert scope["archived"].read_bytes() == before[0]
+        else:
+            assert scope["archived"] is None
