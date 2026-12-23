@@ -1778,13 +1778,15 @@ def train_model(
 
                             # Apply to value loss (per-sample then weighted mean)
                             if use_multi_player_loss and value_pred.ndim == 2 and value_targets.ndim == 2:
-                                num_slots = value_pred.size(1)
+                                # multi_player_value_loss already validated every active seat.
+                                # A three-seat head can have a four-column padded target.
+                                num_slots = min(value_pred.size(1), value_targets.size(1))
                                 slot_idx = torch.arange(num_slots, device=value_pred.device).unsqueeze(0)
                                 if isinstance(effective_num_players, torch.Tensor):
                                     active_mask = slot_idx < effective_num_players.to(value_pred.device).unsqueeze(1)
                                 else:
                                     active_mask = slot_idx < int(effective_num_players)
-                                sq_err = (value_pred - value_targets) ** 2
+                                sq_err = (value_pred[:, :num_slots] - value_targets[:, :num_slots]) ** 2
                                 active_counts = active_mask.float().sum(dim=1).clamp(min=1.0)
                                 per_sample_value_loss = (sq_err * active_mask.float()).sum(dim=1) / active_counts
                             else:
