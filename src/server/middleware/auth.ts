@@ -138,26 +138,44 @@ export const authorize = (roles: string[]) => {
 };
 
 const extractToken = (req: Request): string | null => {
-  // Check Authorization header
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.substring(7);
+  // Check Authorization header (RFC 6750 scheme comparison is case-insensitive)
+  const authHeader = req.headers?.authorization;
+  if (typeof authHeader === 'string') {
+    const match = /^bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match) {
+      const bearerToken = match[1].trim();
+      if (bearerToken.length > 0) {
+        return bearerToken;
+      }
+    }
   }
 
   // Check cookie
   const cookieToken = req.cookies?.token;
-  if (cookieToken) {
-    return cookieToken;
+  if (typeof cookieToken === 'string') {
+    const trimmedCookie = cookieToken.trim();
+    if (trimmedCookie.length > 0) {
+      return trimmedCookie;
+    }
   }
 
   // Check query parameter (for WebSocket connections)
-  const queryToken = req.query.token as string;
-  if (queryToken) {
-    return queryToken;
+  const queryToken = req.query?.token;
+  if (typeof queryToken === 'string') {
+    const trimmedQuery = queryToken.trim();
+    if (trimmedQuery.length > 0) {
+      return trimmedQuery;
+    }
   }
 
   return null;
 };
+
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+
+const isValidTokenVersion = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
 export const getAccessTokenSecret = (): string => {
   return config.auth.jwtSecret;
@@ -176,10 +194,22 @@ const getRefreshTokenSecret = (): string => {
 export const verifyToken = (token: string): VerifiedAccessToken => {
   try {
     const secret = getAccessTokenSecret();
-    const decoded = jwt.verify(token, secret) as AccessTokenPayload;
-
-    if (!decoded.userId || !decoded.email) {
+    const rawDecoded = jwt.verify(token, secret);
+    if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid token payload');
+    }
+    const decoded = rawDecoded as Partial<AccessTokenPayload> & { type?: unknown };
+
+    if (
+      decoded.type === 'refresh' ||
+      !isNonEmptyString(decoded.userId) ||
+      !isNonEmptyString(decoded.email)
+    ) {
+      throw new Error('Invalid token payload');
+    }
+
+    if (decoded.tv !== undefined && !isValidTokenVersion(decoded.tv)) {
+      throw new Error('Invalid token version claim');
     }
 
     const result: VerifiedAccessToken = {
@@ -187,7 +217,7 @@ export const verifyToken = (token: string): VerifiedAccessToken => {
       email: decoded.email,
     };
 
-    if (typeof decoded.tv === 'number') {
+    if (decoded.tv !== undefined) {
       result.tokenVersion = decoded.tv;
     }
 
@@ -316,10 +346,22 @@ export const verifyRefreshToken = (
   try {
     const secret = getRefreshTokenSecret();
 
-    const decoded = jwt.verify(token, secret) as RefreshTokenPayload;
-
-    if (!decoded.userId || !decoded.email || decoded.type !== 'refresh') {
+    const rawDecoded = jwt.verify(token, secret);
+    if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid refresh token payload');
+    }
+    const decoded = rawDecoded as Partial<RefreshTokenPayload>;
+
+    if (
+      !isNonEmptyString(decoded.userId) ||
+      !isNonEmptyString(decoded.email) ||
+      decoded.type !== 'refresh'
+    ) {
+      throw new Error('Invalid refresh token payload');
+    }
+
+    if (decoded.tv !== undefined && !isValidTokenVersion(decoded.tv)) {
+      throw new Error('Invalid refresh token version claim');
     }
 
     const result: { userId: string; email: string; tokenVersion?: number } = {
@@ -327,7 +369,7 @@ export const verifyRefreshToken = (
       email: decoded.email,
     };
 
-    if (typeof decoded.tv === 'number') {
+    if (decoded.tv !== undefined) {
       result.tokenVersion = decoded.tv;
     }
 
