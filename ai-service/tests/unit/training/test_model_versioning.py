@@ -30,11 +30,13 @@ from app.training.model_versioning import (
     ModelVersionManager,
     VersionMismatchError,
     are_versions_compatible,
+    check_checkpoint_compatibility,
     compute_state_dict_checksum,
+    get_checkpoint_info,
     get_model_config,
     get_model_version,
+    validate_checkpoint_for_evaluation,
 )
-
 
 # =============================================================================
 # ModelMetadata Tests
@@ -431,3 +433,123 @@ class TestEdgeCases:
 
         # Legacy checkpoint has no _versioning_metadata key
         assert manager.METADATA_KEY not in checkpoint
+
+
+class _DummyHex8RegressionModel(nn.Module):
+    ARCHITECTURE_VERSION = "v3.1.0"
+
+    def __init__(self):
+        super().__init__()
+        self.board_size = 9
+        self.hex_radius = 4
+        self.num_players = 2
+        self.policy_size = 4500
+        self.num_filters = 128
+        self.num_blocks = 13
+        self.linear = nn.Linear(4, 2)
+
+
+class TestModelVersioningRegressions:
+    def test_compute_state_dict_checksum_handles_requires_grad_and_bfloat16(self):
+        state_dict = {
+            "w_grad": torch.ones(4, 4, dtype=torch.float32, requires_grad=True),
+            "w_bf16": torch.ones(4, 4, dtype=torch.bfloat16),
+        }
+        checksum = compute_state_dict_checksum(state_dict)
+        assert isinstance(checksum, str) and len(checksum) == 64
+        assert checksum == compute_state_dict_checksum(state_dict)
+
+    def test_create_metadata_and_save_load_roundtrip_populates_top_level_fields(self, tmp_path):
+        mgr = ModelVersionManager()
+        model = _DummyHex8RegressionModel()
+        meta = mgr.create_metadata(model)
+        assert meta.board_type == "hex8"
+        assert meta.board_size == 9
+        assert meta.num_players == 2
+        assert meta.policy_size == 4500
+        assert meta.memory_tier == "v4"
+
+        ckpt_path = tmp_path / "hex8_v3.pth"
+        mgr.save_checkpoint(model, meta, str(ckpt_path))
+        loaded_sd, loaded_meta = mgr.load_checkpoint(str(ckpt_path), strict=True)
+        assert "linear.weight" in loaded_sd
+        assert loaded_meta.board_type == "hex8"
+        assert loaded_meta.num_players == 2
+
+        ok, reason = check_checkpoint_compatibility(str(ckpt_path), "_DummyHex8RegressionModel")
+        assert ok is True and reason == "compatible"
+        info = get_checkpoint_info(str(ckpt_path))
+        assert info["has_metadata"] is True and info["error"] is None
+
+    def test_load_and_inspect_handle_non_dict_and_missing_state_dict_cleanly(self, tmp_path):
+        bad_path = tmp_path / "list_ckpt.pth"
+        torch.save([1, 2, 3], bad_path)
+
+        mgr = ModelVersionManager()
+        with pytest.raises(ModelVersioningError):
+            mgr.load_checkpoint(str(bad_path), strict=True)
+        with pytest.raises(ModelVersioningError):
+            mgr.get_metadata(str(bad_path))
+
+        ok, reason = check_checkpoint_compatibility(str(bad_path), "SimpleModel")
+        assert ok is False and "dict" in reason.lower()
+        info = get_checkpoint_info(str(bad_path))
+        assert info["error"] is not None
+
+        missing_sd_path = tmp_path / "missing_sd.pth"
+        torch.save(
+            {
+                ModelVersionManager.METADATA_KEY: ModelMetadata(
+                    architecture_version="v2.0.0",
+                    model_class="SimpleModel",
+                ).to_dict(),
+            },
+            missing_sd_path,
+        )
+        with pytest.raises(ModelVersioningError):
+            mgr.load_checkpoint(str(missing_sd_path), strict=True)
+
+    def test_validate_checkpoint_for_evaluation_checks_metadata_fields_when_config_omits_them(
+        self, tmp_path
+    ):
+        ckpt_path = tmp_path / "meta_only.pth"
+        meta = ModelMetadata(
+            architecture_version="v3.0.0",
+            model_class="HexNeuralNet_v3",
+            config={},
+            board_type="hex8",
+            num_players=4,
+        )
+        torch.save(
+            {
+                ModelVersionManager.METADATA_KEY: meta.to_dict(),
+                ModelVersionManager.STATE_DICT_KEY: {"w": torch.zeros(2)},
+            },
+            ckpt_path,
+        )
+        with pytest.raises(CheckpointConfigError):
+            validate_checkpoint_for_evaluation(str(ckpt_path), board_type="square8", num_players=2)
+
+    def test_migrate_legacy_checkpoint_rejects_non_dict_and_populates_top_level_fields(
+        self, tmp_path
+    ):
+        mgr = ModelVersionManager()
+        bad_legacy = tmp_path / "bad_legacy.pth"
+        torch.save([1, 2, 3], bad_legacy)
+        with pytest.raises(ModelVersioningError):
+            mgr.migrate_legacy_checkpoint(
+                str(bad_legacy), str(tmp_path / "out.pth"), "SimpleModel", {}
+            )
+
+        good_legacy = tmp_path / "good_legacy.pth"
+        torch.save({"w": torch.zeros(2, 2)}, good_legacy)
+        out_path = tmp_path / "migrated.pth"
+        meta = mgr.migrate_legacy_checkpoint(
+            str(good_legacy),
+            str(out_path),
+            "HexNeuralNet_v3",
+            {"board_type": "hex8", "board_size": 9, "num_players": 2, "policy_size": 4500},
+        )
+        assert meta.board_type == "hex8"
+        assert meta.num_players == 2
+        assert out_path.exists()

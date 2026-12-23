@@ -43,10 +43,10 @@ Typical usage:
 """
 from __future__ import annotations
 
-
 import hashlib
 import logging
 import os
+import threading
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -662,7 +662,7 @@ def get_model_config(model: nn.Module) -> dict[str, Any]:
             config["movement_idx_shape"] = list(model.movement_idx.shape)
     else:
         # Generic extraction for unknown models
-        attrs = ['board_size', 'in_channels', 'num_filters', 'policy_size']
+        attrs = ['board_size', 'in_channels', 'num_filters', 'policy_size', 'num_players']
         for attr in attrs:
             if hasattr(model, attr):
                 config[attr] = getattr(model, attr)
@@ -724,8 +724,11 @@ def compute_state_dict_checksum(state_dict: dict[str, torch.Tensor]) -> str:
         hasher.update(key.encode('utf-8'))
         # Hash value data - handle both tensors and scalar values
         if hasattr(value, 'cpu') and hasattr(value, 'numpy'):
-            # PyTorch tensor
-            hasher.update(value.cpu().numpy().tobytes())
+            # PyTorch tensor (detach for requires_grad, handle bfloat16/non-contiguous)
+            tensor = value.detach().cpu().contiguous() if hasattr(value, 'detach') else value.cpu()
+            if getattr(tensor, 'dtype', None) == torch.bfloat16:
+                tensor = tensor.view(torch.int16)
+            hasher.update(tensor.numpy().tobytes())
         elif hasattr(value, 'tobytes'):
             # NumPy array
             hasher.update(value.tobytes())
@@ -818,15 +821,20 @@ class ModelVersionManager:
         )
         if isinstance(trained_per_seat, bool):
             training_info[PER_SEAT_VALUES_KEY] = trained_per_seat
-
+        config = get_model_config(model)
         return ModelMetadata(
             architecture_version=get_model_version(model),
             model_class=model.__class__.__name__,
-            config=get_model_config(model),
+            config=config,
             training_info=training_info,
-            created_at=datetime.now(timezone.utc).isoformat(),
+           created_at=datetime.now(timezone.utc).isoformat(),
             checksum=compute_state_dict_checksum(state_dict),
             parent_checkpoint=parent_checkpoint,
+            board_type=config.get("board_type"),
+            board_size=config.get("board_size"),
+            num_players=config.get("num_players"),
+            policy_size=config.get("policy_size"),
+            memory_tier=config.get("memory_tier"),
         )
 
     def save_checkpoint(
@@ -885,7 +893,9 @@ class ModelVersionManager:
         # 2. Validate the temp file loads correctly
         # 3. Atomically rename to final path
         path_obj = Path(path)
-        temp_path = path_obj.with_suffix('.pth.tmp')
+        temp_path = path_obj.with_name(
+            f"{path_obj.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
 
         try:
             torch.save(checkpoint, temp_path)
@@ -907,7 +917,7 @@ class ModelVersionManager:
                         os.sync()  # Re-sync before retry
 
                     test_load = safe_load_checkpoint(temp_path, map_location='cpu', warn_on_unsafe=False)
-                    if test_load is None or self.STATE_DICT_KEY not in test_load:
+                    if not isinstance(test_load, dict) or self.STATE_DICT_KEY not in test_load:
                         raise ValueError("Saved checkpoint is invalid or missing state_dict")
                     last_error = None
                     break  # Success
@@ -921,8 +931,8 @@ class ModelVersionManager:
                 temp_path.unlink(missing_ok=True)
                 raise RuntimeError(f"Post-save validation failed after {max_retries} attempts: {last_error}")
 
-            # Atomic rename to final path
-            temp_path.rename(path_obj)
+            # Atomic replace to final path
+            os.replace(temp_path, path_obj)
 
             # Dec 2025: Generate SHA256 sidecar file for transfer verification
             # This enables checksum verification on cluster nodes
@@ -1002,12 +1012,29 @@ class ModelVersionManager:
                 checkpoint_path=path,
             ) from exc
 
+        if not isinstance(checkpoint, dict):
+            raise ModelVersioningError(
+                f"Invalid checkpoint format in {path}: expected dict, got {type(checkpoint).__name__}"
+            )
+
         # Check if this is a versioned checkpoint
         if self.METADATA_KEY not in checkpoint:
             return self._handle_legacy_checkpoint(checkpoint, path, strict)
 
+        raw_metadata = checkpoint[self.METADATA_KEY]
+        if not isinstance(raw_metadata, dict):
+            raise ModelVersioningError(
+                f"Invalid metadata format in {path}: expected dict, got {type(raw_metadata).__name__}"
+            )
+        if self.STATE_DICT_KEY not in checkpoint or not isinstance(
+            checkpoint[self.STATE_DICT_KEY], dict
+        ):
+            raise ModelVersioningError(
+                f"Versioned checkpoint {path} is missing a valid '{self.STATE_DICT_KEY}' dict"
+            )
+
         # Load metadata
-        metadata = ModelMetadata.from_dict(checkpoint[self.METADATA_KEY])
+        metadata = ModelMetadata.from_dict(raw_metadata)
         state_dict = checkpoint[self.STATE_DICT_KEY]
 
         # Verify checksum if requested
@@ -1209,10 +1236,21 @@ class ModelVersionManager:
             warn_on_unsafe=False,
         )
 
+        if not isinstance(checkpoint, dict):
+            raise ModelVersioningError(
+                f"Invalid checkpoint format in {path}: expected dict, got {type(checkpoint).__name__}"
+            )
+
         if self.METADATA_KEY not in checkpoint:
             raise LegacyCheckpointError(path)
 
-        return ModelMetadata.from_dict(checkpoint[self.METADATA_KEY])
+        raw_metadata = checkpoint[self.METADATA_KEY]
+        if not isinstance(raw_metadata, dict):
+            raise ModelVersioningError(
+                f"Invalid metadata format in {path}: expected dict, got {type(raw_metadata).__name__}"
+            )
+
+        return ModelMetadata.from_dict(raw_metadata)
 
     def migrate_legacy_checkpoint(
         self,
@@ -1249,6 +1287,11 @@ class ModelVersionManager:
             warn_on_unsafe=False,
         )
 
+        if not isinstance(checkpoint, dict):
+            raise ModelVersioningError(
+                f"Invalid legacy checkpoint format in {legacy_path}: expected dict, got {type(checkpoint).__name__}"
+            )
+
         # Extract state dict
         if self.STATE_DICT_KEY in checkpoint:
             state_dict = checkpoint[self.STATE_DICT_KEY]
@@ -1280,6 +1323,11 @@ class ModelVersionManager:
             created_at=datetime.now(timezone.utc).isoformat(),
             checksum=compute_state_dict_checksum(state_dict),
             parent_checkpoint=legacy_path,
+            board_type=config.get("board_type"),
+            board_size=config.get("board_size"),
+            num_players=config.get("num_players"),
+            policy_size=config.get("policy_size"),
+            memory_tier=config.get("memory_tier"),
         )
 
         # Create versioned checkpoint
@@ -1305,7 +1353,9 @@ class ModelVersionManager:
             os.makedirs(dir_path, exist_ok=True)
 
         output_path_obj = Path(output_path)
-        temp_path = output_path_obj.with_suffix('.pth.tmp')
+        temp_path = output_path_obj.with_name(
+            f"{output_path_obj.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
 
         try:
             torch.save(versioned_checkpoint, temp_path)
@@ -1313,10 +1363,10 @@ class ModelVersionManager:
 
             # Validate before finalizing
             test_load = safe_load_checkpoint(temp_path, map_location='cpu', warn_on_unsafe=False)
-            if test_load is None:
+            if not isinstance(test_load, dict):
                 raise ValueError("Migrated checkpoint is invalid")
 
-            temp_path.rename(output_path_obj)
+            os.replace(temp_path, output_path_obj)
         except Exception as e:
             temp_path.unlink(missing_ok=True)
             raise RuntimeError(f"Failed to migrate checkpoint: {e}")
@@ -1537,11 +1587,23 @@ def check_checkpoint_compatibility(
     except Exception as e:
         return False, f"Failed to load checkpoint: {e}"
 
+    if not isinstance(checkpoint, dict):
+        return (
+            False,
+            f"Invalid checkpoint format: expected dict, got {type(checkpoint).__name__}",
+        )
+
     manager = ModelVersionManager()
 
     # Check if checkpoint has metadata
     if manager.METADATA_KEY in checkpoint:
-        metadata = ModelMetadata.from_dict(checkpoint[manager.METADATA_KEY])
+        raw_metadata = checkpoint[manager.METADATA_KEY]
+        if not isinstance(raw_metadata, dict):
+            return False, "Invalid checkpoint metadata: expected dict"
+        try:
+            metadata = ModelMetadata.from_dict(raw_metadata)
+        except (TypeError, ValueError, KeyError) as e:
+            return False, f"Failed to parse checkpoint metadata: {e}"
 
         # Check model class
         if metadata.model_class != expected_model_class:
@@ -1625,13 +1687,22 @@ def get_checkpoint_info(checkpoint_path: str) -> dict[str, Any]:
         info["error"] = f"Failed to load checkpoint: {e}"
         return info
 
+    if not isinstance(checkpoint, dict):
+        info["error"] = (
+            f"Invalid checkpoint format: expected dict, got {type(checkpoint).__name__}"
+        )
+        return info
+
     manager = ModelVersionManager()
 
     # Extract metadata if present
     if manager.METADATA_KEY in checkpoint:
         info["has_metadata"] = True
         try:
-            metadata = ModelMetadata.from_dict(checkpoint[manager.METADATA_KEY])
+            raw_metadata = checkpoint[manager.METADATA_KEY]
+            if not isinstance(raw_metadata, dict):
+                raise TypeError(f"expected dict, got {type(raw_metadata).__name__}")
+            metadata = ModelMetadata.from_dict(raw_metadata)
             info["model_class"] = metadata.model_class
             info["architecture_version"] = metadata.architecture_version
             info["config"] = metadata.config
@@ -1707,23 +1778,30 @@ def validate_checkpoint_for_evaluation(
         logger.warning(warning)
         return True, warning
 
-    config = metadata.config
+    config = metadata.config if isinstance(metadata.config, dict) else {}
     mismatches: dict[str, tuple[Any, Any]] = {}
 
-    # Check board_type
+    expected_board_type = getattr(board_type, "value", board_type)
+
+    # Check board_type (prefer config, fall back to top-level metadata field)
     ckpt_board_type = config.get("board_type")
-    if ckpt_board_type and ckpt_board_type != board_type:
-        mismatches["board_type"] = (board_type, ckpt_board_type)
+    if ckpt_board_type is None:
+        ckpt_board_type = metadata.board_type
+    ckpt_board_type = getattr(ckpt_board_type, "value", ckpt_board_type)
+    if ckpt_board_type and ckpt_board_type != expected_board_type:
+        mismatches["board_type"] = (expected_board_type, ckpt_board_type)
 
     # Check num_players - CRITICAL for model architecture
     ckpt_num_players = config.get("num_players")
+    if ckpt_num_players is None:
+        ckpt_num_players = metadata.num_players
     if ckpt_num_players and ckpt_num_players != num_players:
         mismatches["num_players"] = (num_players, ckpt_num_players)
 
     if mismatches:
         raise CheckpointConfigError(
             checkpoint_path=checkpoint_path,
-            expected_config={"board_type": board_type, "num_players": num_players},
+            expected_config={"board_type": expected_board_type, "num_players": num_players},
             checkpoint_config=config,
             mismatches=mismatches,
         )
