@@ -43,7 +43,7 @@ export default function ForgotPasswordPage() {
         } catch {
           data = {};
         }
-        const errorCode = data.error?.code;
+        const errorCode = data?.error?.code;
         const errorMessages: Record<string, string> = {
           RATE_LIMIT_EXCEEDED: 'Too many requests. Please wait before trying again.',
           SERVER_EMAIL_SEND_FAILED: 'Failed to send reset email. Please try again later.',
