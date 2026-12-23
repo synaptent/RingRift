@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { getDatabaseClient } from '../database/connection';
@@ -51,6 +52,7 @@ interface RefreshTokenPayload {
   userId: string;
   email: string;
   type: 'refresh';
+  jti?: string;
   tv?: number;
 }
 
@@ -330,6 +332,7 @@ export const generateRefreshToken = (
     userId: user.id,
     email: user.email,
     type: 'refresh',
+    jti: randomUUID(),
   };
 
   // Mirror the access-token tokenVersion claim on refresh tokens so that
