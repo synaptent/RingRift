@@ -87,7 +87,8 @@ At a high level, client code falls into three categories:
 **Examples:**
 
 - [`BoardView.tsx`](./components/BoardView.tsx)
-- [`GameHUD.tsx`](./components/GameHUD.tsx)
+- [`GameHUD.tsx`](./components/GameHUD.tsx) – online games only; local games use `components/game/`.
+- [`components/game/`](./components/game) – the page around the board: `GameTable` (layout), `PlayerPanel`, `TurnGuidePanel` (whose turn it is and what they can do), `GameTopBar` and `MorePanel`. The guide's words come from [`turnGuide.ts`](./components/game/turnGuide.ts), a pure function of what the engine already offers.
 - [`GameEventLog.tsx`](./components/GameEventLog.tsx)
 - [`VictoryModal.tsx`](./components/VictoryModal.tsx)
 - [`AIDebugView.tsx`](./components/AIDebugView.tsx)
@@ -222,7 +223,7 @@ For sandbox games under `/sandbox` the flow is local to the browser but still or
    - Call the shared orchestrator (`processTurn` / `processTurnAsync`) and aggregates.
    - Track `GameState`, victory results, and any pending decisions.
 5. `SandboxContext` exposes derived fields such as `getSandboxGameState` and sandbox diagnostics (stall watchdog state, capture targets, trace handles).
-6. `SandboxGameHost` maps this data into standard view models plus sandbox‑specific summaries, and renders the same presentational components used by backend games (`BoardView`, `GameHUD`, `GameEventLog`, `VictoryModal`, plus sandbox panels).
+6. `SandboxGameHost` maps this data into standard view models plus sandbox‑specific summaries, and renders `BoardView`, the `components/game/` page, `GameEventLog` and `VictoryModal`, with `SandboxGameTools` inside "More".
 
 A simplified flow:
 
@@ -783,7 +784,7 @@ Current responsibilities in [`SandboxGameHost.tsx`](./pages/SandboxGameHost.tsx)
   - Surfaces `sandboxStallWarning` and `sandboxLastProgressAt` from [`SandboxContext.tsx`](./contexts/SandboxContext.tsx).
   - Provides “Copy AI trace” functionality backed by the `__RINGRIFT_SANDBOX_TRACE__` buffer.
 - Layout and HUD:
-  - Renders [`BoardView.tsx`](./components/BoardView.tsx), [`SandboxTouchControlsPanel.tsx`](./components/SandboxTouchControlsPanel.tsx), [`GameEventLog.tsx`](./components/GameEventLog.tsx), phase guide, and sandbox notes.
+  - Renders [`BoardView.tsx`](./components/BoardView.tsx), the `components/game/` page and [`GameEventLog.tsx`](./components/GameEventLog.tsx).
 
 **Target mapping:**
 

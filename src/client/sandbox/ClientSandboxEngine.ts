@@ -1227,47 +1227,19 @@ export class ClientSandboxEngine {
     const state = this.getGameState();
 
     // DEBUG: Log chain capture context request
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Called:', {
-      gameStatus: state.gameStatus,
-      currentPhase: state.currentPhase,
-      currentPlayer: state.currentPlayer,
-      chainCapturePosition: state.chainCapturePosition,
-    });
 
     if (state.gameStatus !== 'active' || state.currentPhase !== 'chain_capture') {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Early exit: not in chain_capture phase'
-      );
       return null;
     }
 
     const allMoves = this.getValidMoves(state.currentPlayer);
     // DEBUG: Log all moves
-    // eslint-disable-next-line no-console
-    console.log(
-      '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] getValidMoves returned:',
-      {
-        totalMoves: allMoves.length,
-        moveTypes: allMoves.map((m) => m.type),
-      }
-    );
 
     const moves = allMoves.filter((m) => m.type === 'continue_capture_segment');
 
     // DEBUG: Log filtered moves
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] After filtering:', {
-      continueMoves: moves.length,
-      moves: moves.map((m) => ({ type: m.type, from: m.from, to: m.to })),
-    });
 
     if (moves.length === 0) {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] No continuation moves found'
-      );
       return null;
     }
 
@@ -3203,21 +3175,6 @@ export class ClientSandboxEngine {
                 }),
               };
 
-              // RR-DEBUG-2026-01-10: Log territory elimination choice for debugging
-              // eslint-disable-next-line no-console
-              console.log('[ClientSandboxEngine] Building territory ring_elimination choice:', {
-                choiceId: choice.id,
-                playerNumber: choice.playerNumber,
-                eliminationContext: territoryEliminationContext,
-                optionsCount: choice.options.length,
-                options: choice.options.map((opt) => ({
-                  stackPosition: opt.stackPosition,
-                  capHeight: opt.capHeight,
-                  totalHeight: opt.totalHeight,
-                  ringsToEliminate: opt.ringsToEliminate,
-                })),
-              });
-
               const response = await this.interactionHandler.requestChoice(choice);
               const selectedPos = response.selectedOption?.stackPosition as Position | undefined;
 
@@ -3770,6 +3727,23 @@ export class ClientSandboxEngine {
       state.moveHistory.length === edit.before.moveHistory.length + 1 &&
       state.moveHistory[state.moveHistory.length - 1]?.type === 'place_ring'
     );
+  }
+
+  /** How many rings the player may still choose for the stack they just placed. */
+  public getPlacementChoice(): { counts: number[]; current: number } | null {
+    const edit = this.editablePlacement;
+    if (!edit || !this.canAdjustPlacement(stringToPosition(edit.key))) return null;
+    return { counts: edit.counts, current: this._ringsPlacedThisTurn };
+  }
+
+  /** Replaces this turn's placement with another number of rings on the same space. */
+  public async changePlacementCount(count: number): Promise<boolean> {
+    const edit = this.editablePlacement;
+    const choice = this.getPlacementChoice();
+    if (!edit || !choice || count === choice.current || !choice.counts.includes(count)) {
+      return false;
+    }
+    return this.placeForHuman(edit.before, stringToPosition(edit.key), count, true);
   }
 
   private async placeForHuman(

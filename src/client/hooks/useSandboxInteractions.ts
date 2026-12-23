@@ -19,7 +19,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
@@ -52,7 +52,18 @@ export function useSandboxInteractions({
   const applyingPayment = useRef<PlayerChoice | null>(null);
 
   // Invalid move feedback
-  const { shakingCellKey, triggerInvalidMove, analyzeInvalidMove } = useInvalidMoveFeedback();
+  const {
+    shakingCellKey,
+    invalidMoveMessage,
+    clearInvalidMoveMessage,
+    triggerInvalidMove,
+    analyzeInvalidMove,
+  } = useInvalidMoveFeedback({ showToast: false });
+
+  // A reason belongs to the position it was given for.
+  const position = sandboxEngine?.getGameState();
+  const step = position && `${position.moveHistory.length}:${position.currentPhase}`;
+  useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
 
   // AI turn management
   const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded } = useSandboxAILoop({
@@ -390,6 +401,7 @@ export function useSandboxInteractions({
 
   return {
     shakingCellKey,
+    invalidMoveMessage,
     handleCellClick,
     handleCellDoubleClick,
     handleCellContextMenu,

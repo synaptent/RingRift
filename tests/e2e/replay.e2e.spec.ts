@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { registerAndLogin, goToSandbox } from './helpers/test-utils';
+import { registerAndLogin, goToSandbox, openGameTools } from './helpers/test-utils';
 
 async function goToReplaySandbox(page: Page) {
   await page.route('**/api/games**', async (route) => {
@@ -18,11 +18,7 @@ async function goToReplaySandbox(page: Page) {
 }
 
 async function openReplayPanel(page: Page, expand = true) {
-  const advancedPanels = page.getByTestId('sandbox-advanced-sidebar-panels');
-  await expect(advancedPanels).toBeVisible();
-  if (!(await advancedPanels.evaluate((element) => (element as HTMLDetailsElement).open))) {
-    await advancedPanels.locator('summary').click();
-  }
+  await openGameTools(page);
 
   const replayPanel = page.getByTestId('replay-panel');
   await expect(replayPanel).toBeVisible();

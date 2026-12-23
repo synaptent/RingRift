@@ -114,7 +114,6 @@ function HostedAIProgress({ player }: { player: GameState['players'][number] }) 
       isAiThinking
       thinkingStartedAt={startedAt}
       aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
-      aiPlayerName={player.username || `AI-${player.playerNumber}`}
     />
   );
 }
@@ -1423,7 +1422,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         {showBoardControls && (
           <BoardControlsOverlay
             mode={isPlayer ? 'backend' : 'spectator'}
-            hasTouchControlsPanel
             onClose={() => setShowBoardControls(false)}
           />
         )}

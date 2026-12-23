@@ -6,11 +6,10 @@
  * docs/architecture/SANDBOX_GAME_HOST_DECOMPOSITION_PLAN.md
  */
 
-export { OptionalMoveBar, type OptionalMoveBarProps, type OptionalStep } from './OptionalMoveBar';
 export { SandboxBoardSection, type SandboxBoardSectionProps } from './SandboxBoardSection';
 export {
-  SandboxGameSidebar,
-  type SandboxGameSidebarProps,
+  SandboxGameTools,
+  type SandboxGameToolsProps,
   type SaveStatus,
   type SyncState,
-} from './SandboxGameSidebar';
+} from './SandboxGameTools';

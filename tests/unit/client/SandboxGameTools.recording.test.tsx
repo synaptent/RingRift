@@ -1,19 +1,15 @@
 import '@testing-library/jest-dom';
-import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
-  SandboxGameSidebar,
-  type SandboxGameSidebarProps,
+  SandboxGameTools,
+  type SandboxGameToolsProps,
   type SyncState,
-} from '../../../src/client/components/sandbox/SandboxGameSidebar';
+} from '../../../src/client/components/sandbox/SandboxGameTools';
 import { createTestGameState, createTestPlayer } from '../../utils/fixtures';
 import { GameSyncService } from '../../../src/client/services/GameSyncService';
 
 jest.mock('../../../src/client/components/ReplayPanel', () => ({ ReplayPanel: () => null }));
 jest.mock('../../../src/client/components/GameEventLog', () => ({ GameEventLog: () => null }));
-jest.mock('../../../src/client/components/SandboxTouchControlsPanel', () => ({
-  SandboxTouchControlsPanel: () => null,
-}));
 jest.mock('../../../src/client/services/GameSyncService', () => ({
   GameSyncService: { triggerSync: jest.fn() },
 }));
@@ -26,17 +22,17 @@ function sidebar(
   count: number,
   status: SyncState['status'] = 'idle',
   nextRetryAt: number | null = null,
-  overrides: Partial<SandboxGameSidebarProps> = {}
+  overrides: Partial<SandboxGameToolsProps> = {}
 ) {
   // No board or live game is mounted.
-  const props: Partial<SandboxGameSidebarProps> = {
+  const props: Partial<SandboxGameToolsProps> = {
     config: {
       boardType: 'square8',
       numPlayers: 2,
       aiDifficulties: [4, 4],
       playerTypes: ['human', 'human'],
     },
-    boardTypeValue: 'square8',
+    boardName: 'Small square',
     gameState: null,
     isLoggedIn: true,
     showAdvancedSidebarPanels: true,
@@ -53,80 +49,10 @@ function sidebar(
     syncState: { status, nextRetryAt },
     ...overrides,
   };
-  return <SandboxGameSidebar {...(props as SandboxGameSidebarProps)} />;
+  return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
 }
 
-describe('mobile clock row', () => {
-  const gameState = createTestGameState({
-    gameStatus: 'active',
-    currentPlayer: 1,
-    players: [
-      createTestPlayer(1, { type: 'human', timeRemaining: 70_000 }),
-      createTestPlayer(2, { type: 'ai', timeRemaining: 58_000 }),
-    ],
-  });
-  const hudViewModel = toHUDViewModel(gameState, {
-    isSpectator: false,
-    lastHeartbeatAt: null,
-    connectionStatus: 'connected',
-  });
-  const timed = {
-    gameState,
-    hudViewModel,
-    isMobile: true,
-    timeControl: { type: 'rapid' as const, initialTime: 300, increment: 0 },
-  };
-
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it.each([true, false])(
-    'shows each seat once and only counts down the human turn (signed in %s)',
-    (isLoggedIn) => {
-      render(sidebar(0, 'idle', null, { ...timed, isLoggedIn }));
-      const human = screen.getByTitle('Player 1 (current turn)');
-      expect(human).toHaveTextContent('P1: 1:10');
-      act(() => {
-        jest.advanceTimersByTime(1000);
-      });
-      expect(human).toHaveTextContent('P1: 1:09');
-      expect(screen.getByTitle('Player 2')).toHaveTextContent('P2: 0:58');
-    }
-  );
-
-  it('removes the live clocks when replaying or disabling clocks', () => {
-    const { rerender } = render(sidebar(0, 'idle', null, timed));
-    expect(screen.getByText(/P1: 1:10/)).toBeVisible();
-    for (const change of [
-      { isInReplayMode: true },
-      { timeControl: undefined },
-      {
-        hudViewModel: {
-          ...hudViewModel,
-          players: hudViewModel.players.map((p) => {
-            const seat = { ...p };
-            delete seat.timeRemaining;
-            return seat;
-          }),
-        },
-      },
-    ]) {
-      rerender(sidebar(0, 'idle', null, { ...timed, ...change }));
-      expect(screen.queryByText(/P[12]: \d+:/)).toBeNull();
-    }
-  });
-
-  it('keeps one existing compact row on desktop', () => {
-    render(sidebar(0, 'idle', null, { ...timed, isMobile: false }));
-    expect(screen.getByText(/P1: 1:10/)).toBeVisible();
-  });
-});
-
-describe('sandbox notes', () => {
+describe('about this game', () => {
   const human = createTestPlayer(1);
   const service = createTestPlayer(2, {
     type: 'ai',
@@ -136,10 +62,9 @@ describe('sandbox notes', () => {
     type: 'ai',
     aiProfile: { difficulty: 8, mode: 'local_heuristic' },
   });
-  const notes = () => screen.getByRole('heading', { name: 'Sandbox Notes' }).parentElement;
+  const notes = () => screen.getByRole('heading', { name: 'About this game' }).parentElement;
   const guest = {
     isLoggedIn: false,
-    showAdvancedSidebarPanels: false,
     gameSaveStatus: 'idle' as const,
   };
   const live = (players: (typeof human)[]) =>
@@ -147,27 +72,27 @@ describe('sandbox notes', () => {
 
   it('distinguishes the board, the AI service and guest recording storage', () => {
     render(live([human, service]));
-    expect(notes()).toHaveTextContent('1 human seat · 1 AI');
-    expect(notes()).toHaveTextContent(/may send positions to the AI service for Player 2/i);
-    expect(notes()).toHaveTextContent(/Automatic guest recordings stay in this browser/i);
-    expect(notes()).not.toHaveTextContent(
-      /local sandbox only|entirely in-browser|local AI|no backend/i
+    expect(notes()).toHaveTextContent('1 person and 1 computer');
+    expect(notes()).toHaveTextContent(
+      /sends positions to our server to choose moves for player 2/i
     );
+    expect(notes()).toHaveTextContent(/Finished games are saved in this browser only/i);
+    expect(notes()).not.toHaveTextContent(/entirely|weaker one|your account/i);
   });
 
   it('follows the seats when an opponent switches to local play', () => {
     const { rerender } = render(live([human, service, local]));
-    expect(notes()).toHaveTextContent(/AI service for Player 2/);
-    expect(notes()).toHaveTextContent(/Player 3 uses weaker local AI/);
+    expect(notes()).toHaveTextContent(/our server to choose moves for player 2/);
+    expect(notes()).toHaveTextContent(/computer in seat 3 is the weaker one/);
     rerender(live([human, { ...local, playerNumber: 2, id: service.id }, local]));
-    expect(notes()).toHaveTextContent(/Player 2 uses weaker local AI/);
-    expect(notes()).not.toHaveTextContent(/AI service/);
+    expect(notes()).toHaveTextContent(/computer in seat 2 is the weaker one/);
+    expect(notes()).not.toHaveTextContent(/our server/);
   });
 
   it('allows for a service call on older AI seats without a mode', () => {
     render(live([human, createTestPlayer(2, { type: 'ai' })]));
-    expect(notes()).toHaveTextContent(/may send positions to the AI service/);
-    expect(notes()).not.toHaveTextContent(/local AI/);
+    expect(notes()).toHaveTextContent(/sends positions to our server/);
+    expect(notes()).not.toHaveTextContent(/weaker one/);
   });
 
   it('avoids inferring a local opponent before the engine is ready', () => {
@@ -182,19 +107,19 @@ describe('sandbox notes', () => {
         },
       })
     );
-    expect(notes()).toHaveTextContent('1 human seat · 1 AI');
-    expect(notes()).not.toHaveTextContent(/parity|fallback|entirely|local AI|local sandbox only/i);
+    expect(notes()).toHaveTextContent('1 person and 1 computer');
+    expect(notes()).not.toHaveTextContent(/parity|fallback|entirely|weaker one|sandbox/i);
   });
 
   it('explains possible server sync independently of AI seats or an upload receipt', () => {
     const { rerender } = render(sidebar(0));
-    expect(notes()).toHaveTextContent('Square 8×8 · 2 human seats · 0 AI');
-    expect(notes()).toHaveTextContent(/recordings may sync to the server/i);
-    expect(notes()).not.toHaveTextContent(/entirely|AI service|local AI|saved to server/i);
+    expect(notes()).toHaveTextContent('Small square with 2 people and 0 computers.');
+    expect(notes()).toHaveTextContent(/saved to your account/i);
+    expect(notes()).not.toHaveTextContent(/entirely|our server|weaker one|browser only/i);
     rerender(sidebar(1, 'offline', null, { autoSaveGames: false }));
-    expect(notes()).toHaveTextContent(/recordings may sync to the server/i);
+    expect(notes()).toHaveTextContent(/saved to your account/i);
     rerender(sidebar(0, 'idle', null, { autoSaveGames: false }));
-    expect(notes()).not.toHaveTextContent(/sync to the server/);
+    expect(notes()).not.toHaveTextContent(/saved to your account/);
     expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
   });
 
@@ -206,7 +131,7 @@ describe('sandbox notes', () => {
       })
     );
     expect(notes()).toHaveTextContent(/replay/i);
-    expect(notes()).not.toHaveTextContent(/AI service|local AI|recordings|entirely/i);
+    expect(notes()).not.toHaveTextContent(/our server|weaker one|saved|entirely/i);
   });
 });
 

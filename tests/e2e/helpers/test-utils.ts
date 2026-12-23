@@ -466,6 +466,15 @@ export async function assertMoveLogged(page: Page, movePattern: RegExp): Promise
   await expect(moveEntry).toBeVisible({ timeout: 10_000 });
 }
 
+/** Opens "More" beside a local game, where the log, the move list and the switches are. */
+export async function openGameTools(page: Page): Promise<void> {
+  const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!(await tools.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await tools.locator('summary').first().click();
+  }
+  await expect(tools).toHaveAttribute('open', '');
+}
+
 /**
  * Waits for the game log to show recent moves.
  */

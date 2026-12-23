@@ -5,7 +5,7 @@
  * - Sandbox evaluation panel + /api/games/sandbox/evaluate wiring
  * - Evaluation error handling
  * - AI opponent count and swap-rule options
- * - Change Setup functionality
+ * - Change setup functionality
  */
 
 import React from 'react';
@@ -185,10 +185,6 @@ jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
 }));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
-}));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
   ...jest.requireActual('../../../src/client/components/TeachingOverlay'),
@@ -346,10 +342,6 @@ jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
-}));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
 }));
 jest.mock('../../../src/client/hooks/useKeyboardNavigation', () => ({
   __esModule: true,
@@ -552,7 +544,7 @@ describe('SandboxGameHost - Evaluation Panel', () => {
     expect(payload.rulesOptions).toEqual({ swapRuleEnabled: false });
   });
 
-  it('invokes resetSandboxEngine and clears sandbox host flags when Change Setup is clicked', () => {
+  it('invokes resetSandboxEngine and clears sandbox host flags when Change setup is clicked', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
       gameStatus: 'active',
@@ -585,7 +577,7 @@ describe('SandboxGameHost - Evaluation Panel', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Change Setup/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Change setup/i }));
 
     expect(resetSandboxEngine).toHaveBeenCalledTimes(1);
     expect(setBackendSandboxError).toHaveBeenCalledWith(null);

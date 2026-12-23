@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import './looks.css';
 @import './board.css';
+@import './game.css';
 
 @theme {
   --color-cyan-200: #a5f3fc;

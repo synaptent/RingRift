@@ -1,0 +1,79 @@
+/* The game page. Phone first: opponents, board, what to do, your score. */
+.game-table {
+  --board-max-height: 70dvh;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+  width: 100%;
+  max-width: 85rem;
+  margin-inline: auto;
+  padding: 0 0.75rem 1rem;
+}
+
+.game-table > * {
+  min-width: 0;
+}
+
+.game-table-guide {
+  min-height: 8rem;
+  padding-inline: 0.25rem;
+}
+
+@media (min-width: 64rem) {
+  .game-table {
+    --board-max-height: calc(100dvh - 6.5rem);
+
+    grid-template:
+      'board others' auto
+      'board guide' minmax(15rem, 1fr)
+      'board near' auto
+      'board tools' auto / minmax(0, 1fr) 22.5rem;
+    gap: 1.25rem 3.25rem;
+    padding: 0 max(1rem, 4vw) 1.5rem;
+  }
+
+  .game-table-others {
+    grid-area: others;
+  }
+
+  .game-table-board {
+    /* Stays in view while the player reads further down the side. */
+    position: sticky;
+    top: 0.75rem;
+    grid-area: board;
+    align-self: start;
+  }
+
+  .game-table-guide {
+    grid-area: guide;
+    align-self: center;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .game-table-near {
+    grid-area: near;
+  }
+
+  .game-table-tools {
+    grid-area: tools;
+  }
+}
+
+/* A key to the marks on the board, for example the parts of a long line. */
+.choice-swatch {
+  position: relative;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}
+
+.choice-swatch::before {
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--tone);
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--tone) var(--fill), transparent);
+  content: '';
+}

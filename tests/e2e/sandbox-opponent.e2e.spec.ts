@@ -33,7 +33,7 @@ test('teaching scenarios ask before starting with a weaker opponent', async ({ p
   await expect(setup).toBeVisible();
   await load();
   await choose.getByRole('button', { name: /Play with weaker local AI/ }).click();
-  await expect(page.getByRole('button', { name: 'Reset Scenario' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
   await expect(page.getByText('Weaker local AI', { exact: true }).first()).toBeVisible();
   expect(probes.map((url) => url.searchParams.get('numPlayers'))).toEqual(['2', '2']);
   expect(moves).toEqual([]);

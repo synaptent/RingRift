@@ -545,7 +545,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       act(() => {
         jest.advanceTimersByTime(5000);
       });
-      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('5.0s');
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('Still looking');
       return {
         game,
         refresh: (change: Partial<GameState>) => view.rerender(show({ ...game, ...change })),
@@ -556,15 +556,15 @@ describe('BackendGameHost (React host behaviour)', () => {
       const { refresh } = thinkingGame();
       refresh({ currentPlayer: 2 });
       const bar = screen.getByTestId('ai-think-time-progress');
-      expect(bar).toHaveAccessibleName('Bot 2 is thinking');
-      expect(bar).toHaveTextContent('0.0s');
-      expect(bar).not.toHaveTextContent('Still searching');
+      expect(bar).toHaveTextContent('Level 4 usually takes');
     });
 
     it('starts at zero on a new phase for the same AI', () => {
       const { refresh } = thinkingGame();
       refresh({ currentPhase: 'capture' });
-      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent(
+        'Level 4 usually takes'
+      );
     });
 
     it('starts at zero after a recorded action even when the same seat and phase continue', () => {
@@ -583,7 +583,9 @@ describe('BackendGameHost (React host behaviour)', () => {
           },
         ],
       });
-      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent(
+        'Level 4 usually takes'
+      );
     });
 
     it('continues through a refresh including player clock updates', () => {
@@ -594,7 +596,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       act(() => {
         jest.advanceTimersByTime(1000);
       });
-      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('6.0s');
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('Still looking');
     });
 
     it('restarts after a fallback offer closes even if no move has been played', () => {
@@ -610,7 +612,9 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(screen.queryByTestId('ai-think-time-progress')).toBeNull();
       mockFallback = null;
       refresh({});
-      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent('0.0s');
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent(
+        'Level 4 usually takes'
+      );
     });
 
     it.each(['human', 'local', 'choice'])(

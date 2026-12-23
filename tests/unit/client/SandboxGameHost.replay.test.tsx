@@ -215,10 +215,6 @@ jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
 }));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
-}));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
   ...jest.requireActual('../../../src/client/components/TeachingOverlay'),
@@ -352,10 +348,6 @@ jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
 }));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
-}));
 jest.mock('../../../src/client/contexts/SoundContext', () => ({
   __esModule: true,
   useSoundOptional: () => null,
@@ -486,22 +478,21 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       replayPanelProps.onReplayModeChange(true);
     });
 
-    expect(screen.getByText(/Viewing replay - board is read-only/i)).toBeInTheDocument();
+    expect(screen.getByText('Watching a replay')).toBeInTheDocument();
 
     const sourceCell = getSquareCell(0, 0);
     fireEvent.click(sourceCell);
 
-    const panel = screen.getByTestId('sandbox-touch-controls');
-    expect(panel).toHaveTextContent('Selection');
-    expect(panel).not.toHaveTextContent('(0, 0)');
+    const board = screen.getByTestId('board-view');
+    expect(board.querySelector('[aria-pressed="true"]')).toBeNull();
 
     act(() => {
       replayPanelProps.onReplayModeChange(false);
       replayPanelProps.onStateChange(null);
     });
 
-    fireEvent.click(sourceCell);
-    expect(panel).toHaveTextContent('(0, 0)');
+    fireEvent.click(getSquareCell(0, 0));
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move');
   });
 
   it('uses the replay state board type when in replay mode', () => {
@@ -616,7 +607,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       replayPanelProps.onReplayModeChange(true);
     });
 
-    expect(screen.getByText(/Viewing replay - board is read-only/i)).toBeInTheDocument();
+    expect(screen.getByText('Watching a replay')).toBeInTheDocument();
 
     // Forking now waits for the opponent readiness check before it builds the engine.
     await act(async () => {
@@ -634,7 +625,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       })
     );
 
-    expect(screen.queryByText(/Viewing replay - board is read-only/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Watching a replay')).not.toBeInTheDocument();
   });
 
   it('handles autosave failures from ReplayService.storeGame without breaking sandbox UI', async () => {
@@ -692,7 +683,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
     await waitFor(() => {
       expect(mockStoreGame).toHaveBeenCalled();
-      expect(screen.getByText('Error')).toBeInTheDocument();
+      expect(screen.getByText('This game could not be saved.')).toBeInTheDocument();
     });
 
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();

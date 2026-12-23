@@ -46,18 +46,12 @@ test.describe('Board controls & shortcuts overlay', () => {
       const overlay = page.getByTestId('board-controls-overlay');
       await expect(overlay).toBeVisible();
 
-      // Basic mouse/touch controls section should mention click/tap semantics.
-      await expect(
-        page.getByTestId('board-controls-basic-section').getByText(/click or tap a cell/i)
-      ).toBeVisible();
-
-      // Keyboard shortcuts section should mention the "?" toggle shortcut.
-      await expect(
-        page.getByTestId('board-controls-keyboard-section').getByText(/keyboard shortcuts/i)
-      ).toBeVisible();
-      await expect(
-        page.getByTestId('board-controls-keyboard-section').getByText(/\?/i)
-      ).toBeVisible();
+      await expect(page.getByTestId('board-controls-basic-section')).toContainText(
+        'Press a marked space'
+      );
+      await expect(page.getByTestId('board-controls-keyboard-section')).toContainText(
+        'Open or close this list'
+      );
 
       // Pressing Escape should close the overlay.
       await page.keyboard.press('Escape');
@@ -86,18 +80,16 @@ test.describe('Board controls & shortcuts overlay', () => {
   });
 
   test.describe('Sandbox game (mobile / touch-first)', () => {
-    test('shows sandbox touch controls overlay and allows dismissal via close button', async ({
-      page,
-    }) => {
+    test('shows the controls for a local game and closes from its button', async ({ page }) => {
       // Navigate to sandbox setup.
       await goToSandbox(page);
 
       // Launch Game: this may fall back to local sandbox engine.
       await startSharedDeviceGame(page);
 
-      // Wait for sandbox board + touch controls to appear.
+      // Wait for the board and what to do next to appear.
       await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
 
       // Sandbox host should render the help button in its header.
       const helpButton = page.getByTestId('board-controls-button');
@@ -109,16 +101,10 @@ test.describe('Board controls & shortcuts overlay', () => {
       const overlay = page.getByTestId('board-controls-overlay');
       await expect(overlay).toBeVisible();
 
-      // Overlay should mention sandbox touch controls and key sandbox panel actions.
-      await expect(
-        page.getByRole('heading', { name: 'Sandbox touch controls', exact: true })
-      ).toBeVisible();
-
-      const sandboxControlsSection = page.getByTestId('board-controls-sandbox-section');
-      await expect(sandboxControlsSection.getByText(/Clear selection/i)).toBeVisible();
-      await expect(sandboxControlsSection.getByText(/Finish move/i)).toBeVisible();
-      await expect(sandboxControlsSection.getByText(/Show valid targets/i)).toBeVisible();
-      await expect(sandboxControlsSection.getByText(/Show movement grid/i)).toBeVisible();
+      await expect(overlay.getByRole('dialog', { name: 'Controls' })).toBeVisible();
+      await expect(page.getByTestId('board-controls-basic-section')).toContainText(
+        'Press a marked space'
+      );
 
       // Dismiss via close button (touch-friendly).
       const closeButton = page.getByTestId('board-controls-close-button');
@@ -148,11 +134,11 @@ test.describe('Board help on short or narrow screens', () => {
       const overlay = page.getByTestId('board-controls-overlay');
       const close = page.getByTestId('board-controls-close-button');
       await expect(close).toBeInViewport({ ratio: 1 });
-      await expect(overlay.getByText('Basic mouse / touch controls')).toBeInViewport();
+      await expect(overlay.getByText('Mouse or touch')).toBeInViewport();
       // The focused close button stays in the panel while the instructions scroll.
       await expect(close).toBeFocused();
       await page.keyboard.press('End');
-      await expect(overlay.getByText(/This overlay is informational only/)).toBeInViewport({
+      await expect(overlay.getByText('Open or close this list')).toBeInViewport({
         ratio: 1,
       });
       await expect(close).toBeInViewport({ ratio: 1 });

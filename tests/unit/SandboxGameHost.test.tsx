@@ -6,7 +6,7 @@ import * as announcements from '../../src/client/components/ScreenReaderAnnounce
 import * as persistence from '../../src/client/hooks/useSandboxPersistence';
 import * as sounds from '../../src/client/hooks/useGameSoundEffects';
 import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
-import * as sidebar from '../../src/client/components/sandbox/SandboxGameSidebar';
+import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
@@ -340,7 +340,7 @@ describe('SandboxGameHost', () => {
       }
 
       function start(request: 'fork' | 'scenario' = 'fork') {
-        const panel = jest.spyOn(sidebar, 'SandboxGameSidebar').mockReturnValue(null);
+        const panel = jest.spyOn(sidebar, 'SandboxGameTools').mockReturnValue(null);
         const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
         const success = jest.spyOn(toast, 'success').mockReturnValue('fork');
         const position = createTestGameState({ id: 'recording', currentPlayer: 1 });
@@ -880,7 +880,7 @@ describe('SandboxGameHost', () => {
         };
         sandboxValue.isConfigured = true;
         first.rerender(host());
-        const clock = () => screen.queryByTestId('hud-time-control-summary');
+        const clock = () => screen.queryByTestId('player-clock-1');
         expect(Boolean(clock())).toBe(timed);
         first.unmount();
         const returned = render(host());
