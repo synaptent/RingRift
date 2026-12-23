@@ -10,6 +10,7 @@ import { loadGuestReview, loadOnlineReview } from '../../src/client/services/gam
 import { authApi, gameApi } from '../../src/client/services/api';
 import * as LocalGameStorage from '../../src/client/services/LocalGameStorage';
 import { createTestGameState } from '../utils/fixtures';
+import { AUTH_UNAUTHORIZED_EVENT } from '../../src/client/utils/authEvents';
 import type { User } from '../../src/shared/types/user';
 
 jest.mock('../../src/client/services/api', () => ({
@@ -94,6 +95,32 @@ describe('AuthContext race & storage safety invariants', () => {
 
     expect(localStorage.getItem('token')).toBe('fresh-token');
     expect(result.current.user?.id).toBe('u2');
+  });
+
+  it('still signs in when a late 401 from the previous session arrives during login', async () => {
+    (authApi.getProfile as jest.Mock).mockReturnValueOnce(new Promise<User>(() => undefined));
+    let resolveLogin!: (value: { user: User; token: string }) => void;
+    (authApi.login as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLogin = resolve;
+      })
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.login('player@example.com', 'password');
+    });
+    act(() => {
+      window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT));
+    });
+    await act(async () => {
+      resolveLogin({ user: { id: 'u4', username: 'Player' } as User, token: 'new-token' });
+      await pending;
+    });
+
+    expect(localStorage.getItem('token')).toBe('new-token');
+    expect(result.current.user?.id).toBe('u4');
   });
 
   it('applies back-to-back updateUser calls without dropping earlier updates (functional state updater)', async () => {

@@ -58,10 +58,10 @@ async function withReplayDeadline<T>(
       controller.abort();
     }, timeoutMs);
   });
-  const requestPromise = send(controller.signal);
-  // Prevent late AbortError rejections after timeout from becoming unhandled.
-  void requestPromise.catch(() => undefined);
   try {
+    const requestPromise = send(controller.signal);
+    // Prevent late AbortError rejections after timeout from becoming unhandled.
+    void requestPromise.catch(() => undefined);
     // Include the body read. Some transports do not settle promptly on abort.
     return await Promise.race([requestPromise, deadline]);
   } finally {

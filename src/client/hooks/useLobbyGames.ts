@@ -72,10 +72,9 @@ function readRoomCard(game: Game): Game | undefined {
     return;
   if (
     createdAt != null &&
-    ((!(createdAt instanceof Date) &&
-      typeof createdAt !== 'string' &&
-      typeof createdAt !== 'number') ||
-      !Number.isFinite(new Date(createdAt).getTime()))
+    !(createdAt instanceof Date) &&
+    typeof createdAt !== 'string' &&
+    typeof createdAt !== 'number'
   )
     return;
   let card = game;

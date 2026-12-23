@@ -165,6 +165,17 @@ describe('websocket rateLimits safety regressions', () => {
     expect(expire).toHaveBeenCalledWith('matchmaking:join:u2', 60);
   });
 
+  it('still refuses an over-limit message when the expiry check fails', async () => {
+    (getRedisClient as jest.Mock).mockReturnValue({
+      incr: jest.fn().mockResolvedValue(9999),
+      expire: jest.fn().mockResolvedValue(true),
+      ttl: jest.fn().mockRejectedValue(new Error('connection lost')),
+    });
+
+    await expect(checkChatRateLimit({ id: 'sock-3', userId: 'u3' }, 'g3')).resolves.toBe(false);
+    await expect(checkMatchmakingRateLimit({ id: 'sock-3', userId: 'u3' })).resolves.toBe(false);
+  });
+
   it('bounds in-memory counter maps under high unique-key churn', () => {
     (getRedisClient as jest.Mock).mockReturnValue(null);
     for (let i = 0; i < 10_500; i++) {

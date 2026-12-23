@@ -95,11 +95,12 @@ async function checkSharedWindow(
         const count = await redis.incr(key);
         if (count === 1) await redis.expire(key, windowSeconds);
         if (count > limit) {
-          if (typeof redis.ttl === 'function') {
-            const remainingTtl = await redis.ttl(key);
-            if (remainingTtl === -1) {
+          try {
+            if (typeof redis.ttl === 'function' && (await redis.ttl(key)) === -1) {
               await redis.expire(key, windowSeconds);
             }
+          } catch {
+            // Repairing a missing expiry is best effort. The refusal stands.
           }
           logger.warn(label + ' rate limit exceeded (redis)', { ...context, count });
           return false;

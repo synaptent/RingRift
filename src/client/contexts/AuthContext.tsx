@@ -32,11 +32,8 @@ function isRejectedCredentials(error: unknown): boolean {
 }
 
 function writeStoredToken(token: string): void {
-  try {
-    localStorage.setItem('token', token);
-  } catch {
-    // Allow in-memory auth when storage is unavailable
-  }
+  // Requests read the token from storage, so a failed write must fail the sign-in.
+  localStorage.setItem('token', token);
 }
 
 function clearStoredToken(): void {
@@ -104,9 +101,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const login = async (email: string, password: string, rememberMe?: boolean) => {
-    const version = ++sessionVersionRef.current;
+    sessionVersionRef.current += 1;
     const { user: userData, token } = await authApi.login(email, password, rememberMe);
-    if (sessionVersionRef.current !== version) return;
     writeStoredToken(token);
     setUser(userData);
     setIsLoading(false);
@@ -118,14 +114,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
     password: string,
     confirmPassword: string
   ) => {
-    const version = ++sessionVersionRef.current;
+    sessionVersionRef.current += 1;
     const { user: userData, token } = await authApi.register(
       email,
       username,
       password,
       confirmPassword
     );
-    if (sessionVersionRef.current !== version) return;
     writeStoredToken(token);
     setUser(userData);
     setIsLoading(false);

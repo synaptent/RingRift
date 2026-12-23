@@ -88,7 +88,7 @@ export async function runWithTimeout<T>(
   const MAX_SET_TIMEOUT_MS = 2_147_483_647;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
-  const racePromises: Promise<T>[] = [operation()];
+  const racePromises: Promise<T>[] = [];
 
   if (timeoutMs !== Number.POSITIVE_INFINITY) {
     const normalizedMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
@@ -117,6 +117,7 @@ export async function runWithTimeout<T>(
   }
 
   try {
+    racePromises.unshift(operation());
     const result = await Promise.race(racePromises);
     const durationMs = Math.max(0, now() - start);
     return {
