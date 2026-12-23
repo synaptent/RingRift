@@ -1392,8 +1392,12 @@ class TestVictoryDetection:
         state = create_minimal_game_state()
         mutable = MutableGameState.from_immutable(state)
 
-        # Eliminate player 2
+        # Eliminate player 2. Player 1 needs a stack: on a bare board a lone
+        # player who can still place a ring has not won yet.
         mutable._players[2].rings_in_hand = 0
+        mutable._stacks["3,3"] = MutableStack(
+            position=Position(x=3, y=3), rings=[1], stack_height=1, cap_height=1, controlling_player=1
+        )
 
         assert mutable.is_game_over()
 
@@ -1418,8 +1422,12 @@ class TestVictoryDetection:
         state = create_minimal_game_state()
         mutable = MutableGameState.from_immutable(state)
 
-        # Eliminate player 2
+        # Eliminate player 2. Player 1 needs a stack: on a bare board a lone
+        # player who can still place a ring has not won yet.
         mutable._players[2].rings_in_hand = 0
+        mutable._stacks["3,3"] = MutableStack(
+            position=Position(x=3, y=3), rings=[1], stack_height=1, cap_height=1, controlling_player=1
+        )
 
         winner = mutable.get_winner()
         assert winner == 1
@@ -1555,8 +1563,8 @@ class TestVictoryDetection:
         mutable.unmake_move(undo)
         assert mutable._move_history == []
 
-    def test_stalemate_tiebreak_uses_last_actor_before_lowest_player(self):
-        """Canonical stalemate ladder should honor last actor when earlier rungs tie."""
+    def test_stalemate_tiebreak_uses_last_turn_actor(self):
+        """The last turn action decides when the earlier steps tie."""
         state = create_minimal_game_state()
         state.board.stacks.clear()
         state.board.markers.clear()

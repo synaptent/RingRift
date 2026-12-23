@@ -319,11 +319,59 @@ class TestGetMovesEndpoint:
             }
         ]
 
-        response = test_client.get("/api/replay/games/test-game/moves")
+        response = test_client.get("/api/replay/games/test-game/moves?start=1&end=2")
         assert response.status_code == 200
         data = response.json()
         assert len(data["moves"]) == 1
         assert data["moves"][0]["moveNumber"] == 1
+        assert data["hasMore"] is True
+        mock_db.get_move_records.assert_called_once_with("test-game", start=1, end=2)
+
+    @pytest.mark.parametrize(
+        ("total", "numbers"),
+        [
+            (10, [0, 1]),  # Truncated final response despite a successful query.
+            (1, [1]),  # Stored rows start at zero, unlike the move inside the payload.
+            (2, [0, 0]),
+            (2, [1, 0]),
+            (1, [0, 1]),
+        ],
+    )
+    def test_inconsistent_page_is_not_returned_as_complete(self, test_client, mock_db, total, numbers):
+        mock_db.get_game_metadata.return_value = {"total_moves": total}
+        mock_db.get_move_records.return_value = [
+            {
+                "moveNumber": n,
+                "turnNumber": 1,
+                "player": 1,
+                "phase": "movement",
+                "moveType": "move_stack",
+                "move": {"moveNumber": n + 1},
+            }
+            for n in numbers
+        ]
+
+        response = test_client.get("/api/replay/games/test-game/moves")
+        assert response.status_code == 409
+        assert "moves" not in response.json()
+
+    def test_explicit_end_cannot_bypass_the_page_limit(self, test_client, mock_db):
+        mock_db.get_game_metadata.return_value = {"total_moves": 3}
+        mock_db.get_move_records.return_value = [
+            {
+                "moveNumber": 1,
+                "turnNumber": 1,
+                "player": 1,
+                "phase": "movement",
+                "moveType": "move_stack",
+                "move": {},
+            }
+        ]
+
+        response = test_client.get("/api/replay/games/test-game/moves?start=1&end=999999&limit=1")
+        assert response.status_code == 200
+        mock_db.get_move_records.assert_called_once_with("test-game", start=1, end=2)
+        assert response.json()["hasMore"] is True
 
     def test_get_moves_game_not_found(self, test_client, mock_db):
         """Should return 404 when game not found."""
