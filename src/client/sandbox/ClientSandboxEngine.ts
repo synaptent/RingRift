@@ -1403,7 +1403,11 @@ export class ClientSandboxEngine {
 
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
-    this.opponents = new SandboxOpponents(localOnly, () => this.gameState.moveHistory.length);
+    this.opponents = new SandboxOpponents(
+      localOnly,
+      () => this.gameState.moveHistory.length,
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+    );
   }
 
   public async maybeRunAITurn(rng?: LocalAIRng): Promise<void> {
@@ -1411,6 +1415,7 @@ export class ClientSandboxEngine {
     const effectiveRng = rng ?? (() => this.rng.next());
 
     const hooks: SandboxAIHooks = {
+      stallOwner: this,
       opponents: () => this.opponents,
       getPlayerStacks: (playerNumber: number, board: BoardState) =>
         this.getPlayerStacks(playerNumber, board),

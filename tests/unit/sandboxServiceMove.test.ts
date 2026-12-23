@@ -19,18 +19,16 @@
  * Mock-count assertions are made inside each test: tests/setup-core.ts:100-102 runs
  * `jest.clearAllMocks()` in a global `afterEach` before this file's own `afterEach`.
  *
- * NOTE(owner): `move` is only checked for truthiness. A response `{ move: 'x' }` or
- * `{ move: 5 }` is returned as a result whose `move` is that string or number (run; see the
- * "move is not validated" test; src/client/sandbox/sandboxServiceMove.ts:66-69).
+ * Invalid move containers and malformed action lists must stop at the transport boundary.
+ * The local rules engine still determines which candidate matches the service response.
  *
  * NOTE(owner): an array body that has a `move` property is accepted and mapped like an
  * object, and an array body without one gives null (run; src/client/sandbox/
  * sandboxServiceMove.ts:61-69). Likewise an array `searchStatsSummary` is returned as is
  * (run; :96-99), although the declared type is `Record<string, unknown> | null`.
  *
- * NOTE(owner): a response `difficulty` sent as a string (for example '7') is dropped without
- * a trace: the key is absent from the result and no `difficulty_mismatch` is derived (run;
- * :74-78, :86). Only finite numbers take part.
+ * Only finite numbers are reported as played difficulty. An explicit conflicting or
+ * malformed tier blocks automatic acceptance, even when a legal move is supplied.
  *
  * NOTE(owner): `evaluation` is the one field with no fallback: when the body has none, the
  * result still carries the key `evaluation` with value `undefined` (run; :83). Callers that
@@ -41,6 +39,7 @@
  * aiServiceAvailability.ts:12-14), as asserted by the first control test below.
  */
 
+import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import { tryRequestSandboxAIMove } from '../../src/client/sandbox/sandboxServiceMove';
 import * as availabilityModule from '../../src/client/utils/aiServiceAvailability';
 
@@ -386,11 +385,47 @@ describe('response handling', () => {
     { label: 'a string', move: 'x' },
     { label: 'a number', move: 5 },
     { label: 'true', move: true },
-  ])('move is not validated beyond being truthy: $label is returned as is', async ({ move }) => {
+    { label: 'an array', move: [] },
+    { label: 'missing actor', move: { type: 'skip_placement' } },
+    { label: 'missing type', move: { player: 2 } },
+  ])('malformed move container: $label', async ({ move }) => {
     installOk({ move });
-    const result = await call();
-    expect(result).not.toBeNull();
-    expect(result?.move).toBe(move);
+    expect(await call()).toBeNull();
+  });
+
+  const point = { x: 0, y: 1, z: null };
+  const formedLines = [{ player: 2, positions: [point] }];
+  it.each([
+    { type: 'process_line', formedLines: [null] },
+    { type: 'choose_line_option', formedLines: 'x' },
+    { type: 'process_line', formedLines: [{ positions: 3 }] },
+    { type: 'choose_line_option', formedLines, collapsedMarkers: 'ab' },
+    { type: 'process_line', formedLines, collapsedMarkers: {} },
+    { type: 'choose_territory_option', disconnectedRegions: [null] },
+    { type: 'choose_territory_option', disconnectedRegions: 'x' },
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: {} }] },
+    { type: 'recovery_slide', collapsePositions: 5 },
+    { type: 'recovery_slide', collapsePositions: [null] },
+    { type: 'recovery_slide', extractionStacks: 5 },
+    { type: 'recovery_slide', extractionStacks: ['1,2', {}] },
+  ])('malformed move list in $type (case $#)', async (fields) => {
+    installOk({ move: { ...MOVE, ...fields } });
+    expect(await call()).toBeNull();
+  });
+
+  it.each([
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: [{ x: -1, y: 0, z: 1 }] }] },
+    { type: 'process_line', formedLines, collapsedMarkers: null },
+    { type: 'choose_line_option', formedLines, collapsedMarkers: [point] },
+    { type: 'choose_territory_option', disconnectedRegions: [{ spaces: [point] }] },
+    { type: 'recovery_slide', collapsePositions: [point], extractionStacks: ['1,2'] },
+    { type: 'skip_placement', formedLines: null, disconnectedRegions: null },
+  ])('preserves matching keys next to malformed move cases for $type', async (fields) => {
+    const move = { ...MOVE, ...fields };
+    const key = moveMatchKey(move as unknown as Found['move']);
+    const result = await callWith({ move });
+    expect(result.move).toBe(move);
+    expect(moveMatchKey(result.move)).toBe(key);
   });
 });
 
@@ -670,10 +705,10 @@ describe('result mapping', () => {
     expect(result.evaluation).toBeUndefined();
   });
 
-  it('a response difficulty sent as a string is dropped and raises no mismatch', async () => {
+  it('a string difficulty is omitted from telemetry but still raises a mismatch', async () => {
     const result = await callWith({ difficulty: '3' });
     expect('difficulty' in result).toBe(false);
-    expect(result.fallbackReason).toBeNull();
+    expect(result.fallbackReason).toBe('difficulty_mismatch');
   });
 });
 
@@ -710,17 +745,17 @@ describe('fallbackReason', () => {
       body: { fallbackReason: '', fallbackUsed: true, difficulty: 3 },
       expected: 'service_degraded',
     },
-    { label: 'numeric text', body: { fallbackReason: 5 }, expected: null },
+    { label: 'numeric text', body: { fallbackReason: 5 }, expected: 'service_degraded' },
     { label: 'null text', body: { fallbackReason: null }, expected: null },
-    { label: 'object text', body: { fallbackReason: { a: 1 } }, expected: null },
+    { label: 'object text', body: { fallbackReason: { a: 1 } }, expected: 'service_degraded' },
     {
       label: 'numeric text with fallbackUsed',
       body: { fallbackReason: 5, fallbackUsed: true },
       expected: 'service_degraded',
     },
     { label: 'fallbackUsed true', body: { fallbackUsed: true }, expected: 'service_degraded' },
-    { label: "fallbackUsed 'true'", body: { fallbackUsed: 'true' }, expected: null },
-    { label: 'fallbackUsed 1', body: { fallbackUsed: 1 }, expected: null },
+    { label: "fallbackUsed 'true'", body: { fallbackUsed: 'true' }, expected: 'service_degraded' },
+    { label: 'fallbackUsed 1', body: { fallbackUsed: 1 }, expected: 'service_degraded' },
     { label: 'fallbackUsed false', body: { fallbackUsed: false }, expected: null },
     {
       label: "fallbackUsed 'true' with a mismatch",
@@ -734,10 +769,53 @@ describe('fallbackReason', () => {
     },
     { label: 'difficulty equal (7 vs 7)', body: { difficulty: 7 }, expected: null },
     { label: 'difficulty absent', body: {}, expected: null },
-    { label: 'difficulty NaN', body: { difficulty: NaN }, expected: null },
-    { label: 'difficulty Infinity', body: { difficulty: Infinity }, expected: null },
-    { label: "difficulty the string '3'", body: { difficulty: '3' }, expected: null },
+    { label: 'difficulty NaN', body: { difficulty: NaN }, expected: 'difficulty_mismatch' },
+    {
+      label: 'difficulty Infinity',
+      body: { difficulty: Infinity },
+      expected: 'difficulty_mismatch',
+    },
+    {
+      label: "difficulty the string '3'",
+      body: { difficulty: '3' },
+      expected: 'difficulty_mismatch',
+    },
     { label: 'difficulty null', body: { difficulty: null }, expected: null },
+    {
+      label: 'matching full reply',
+      body: { aiTier: 7, difficulty: 7, fallbackUsed: false, fallbackReason: null },
+      expected: null,
+    },
+    { label: 'matching echo only', body: { aiTier: 7 }, expected: null },
+    {
+      label: 'legacy null fields',
+      body: { aiTier: null, difficulty: null, fallbackUsed: null },
+      expected: null,
+    },
+    { label: 'different echo alone', body: { aiTier: 3 }, expected: 'difficulty_mismatch' },
+    {
+      label: 'echo disagrees with service',
+      body: { aiTier: 3, difficulty: 7 },
+      expected: 'difficulty_mismatch',
+    },
+    {
+      label: 'different level despite clean flag',
+      body: { aiTier: 7, difficulty: 3, fallbackUsed: false },
+      expected: 'difficulty_mismatch',
+    },
+    { label: 'malformed echo', body: { aiTier: '7' }, expected: 'difficulty_mismatch' },
+    { label: 'out of range', body: { difficulty: 11 }, expected: 'difficulty_mismatch' },
+    {
+      label: 'blank reason with flag',
+      body: { fallbackReason: '  ', fallbackUsed: true },
+      expected: 'service_degraded',
+    },
+    {
+      label: 'malformed false flag',
+      body: { fallbackUsed: 'false' },
+      expected: 'service_degraded',
+    },
+    { label: 'malformed difficulty', body: { difficulty: true }, expected: 'difficulty_mismatch' },
     {
       label: 'difficulty 0 against requested 7',
       body: { difficulty: 0 },
@@ -826,6 +904,44 @@ describe('timeout', () => {
     const init = fetchArgs(0)[1];
     await jest.advanceTimersByTimeAsync(200000);
     expect(init.signal.aborted).toBe(false);
+  });
+});
+
+describe('noncooperative transport', () => {
+  it.each([
+    ['fetch', 'timeout'],
+    ['body', 'timeout'],
+    ['fetch', 'exit'],
+    ['body', 'exit'],
+  ])('releases a stalled %s on %s before the reader finishes', async (stage, reason) => {
+    const parent = new AbortController();
+    const watched = watchParent(parent);
+    let finish!: (value: unknown) => void;
+    const stalled = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const json = jest.fn(() => stalled);
+    installFetch(() => (stage === 'fetch' ? stalled : Promise.resolve({ ok: true, json })));
+    const settled = jest.fn();
+    void tryRequestSandboxAIMove(PAYLOAD, watched.signal).then(settled);
+    await jest.advanceTimersByTimeAsync(51_999);
+    expect(settled).not.toHaveBeenCalled();
+    expect(json).toHaveBeenCalledTimes(stage === 'body' ? 1 : 0);
+    if (reason === 'exit') parent.abort();
+    await jest.advanceTimersByTimeAsync(reason === 'exit' ? 0 : 1);
+    expect(fetchArgs(0)[1].signal.aborted).toBe(true);
+    expect(settled).toHaveBeenCalledWith(null);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(watched.removed).toHaveLength(1);
+    expect(watched.removed[0].listener).toBe(watched.added[0].listener);
+
+    // A late move must not be parsed or reach the replacement board.
+    const late = okResponse({ move: MOVE });
+    finish(stage === 'fetch' ? late : { move: MOVE });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(late.json).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -932,7 +1048,7 @@ describe('concurrent calls', () => {
     const parentB = new AbortController();
     const { mock, pending } = installPendingFetch();
     const first = tryRequestSandboxAIMove(PAYLOAD, parentA.signal);
-    const secondMove = { id: 'move-second' };
+    const secondMove = { ...MOVE, id: 'move-second', player: 1 };
     const second = tryRequestSandboxAIMove({ ...PAYLOAD, playerNumber: 1 }, parentB.signal);
     expect(mock).toHaveBeenCalledTimes(2);
     expect(pending[0].init.signal).not.toBe(pending[1].init.signal);
