@@ -1298,11 +1298,19 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
     });
 
-    it('still ends the game when a player with rings leaves a waiting human', async () => {
+    it.each([
+      ['connected', true],
+      ['disconnected_expired', false],
+    ])('awards the win only for a rival still in the game (rival %s)', async (kind, awardWin) => {
       setUp('human');
       disconnect('second');
+      // The beaten player is connected either way and must not affect the result.
+      wsServer['playerConnectionStates'].set(gameId + ':' + userId, { kind: 'connected' } as never);
+      wsServer['playerConnectionStates'].set(gameId + ':third', { kind } as never);
       await expire('second', 2);
-      expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual([
+        [2, awardWin],
+      ]);
     });
   });
 
