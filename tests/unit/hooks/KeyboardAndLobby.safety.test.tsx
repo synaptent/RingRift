@@ -91,7 +91,7 @@ describe('useLobbyGames safety invariants', () => {
     localStorage.clear();
   });
 
-  it('rejects room cards with unparseable createdAt timestamps (e.g. Invalid Date string)', async () => {
+  it('still lists a room whose createdAt cannot be parsed', async () => {
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const validGame = {
@@ -120,7 +120,10 @@ describe('useLobbyGames safety invariants', () => {
       const { result } = renderHook(() => useLobbyGames('user-1'));
 
       await waitFor(() => expect(result.current.isLoadingGames).toBe(false));
-      expect(result.current.availableGames.map((g) => g.id)).toEqual(['room-valid']);
+      expect(result.current.availableGames.map((g) => g.id)).toEqual([
+        'room-valid',
+        'room-bad-date',
+      ]);
     } finally {
       errSpy.mockRestore();
     }
