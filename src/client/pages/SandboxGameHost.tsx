@@ -2754,8 +2754,6 @@ export const SandboxGameHost: React.FC = () => {
           />
         </main>
 
-        <OptionalMoveBar step={optionalStep} onDecline={() => void declineOptionalStep()} />
-
         <RingPlacementCountDialog
           isOpen={!!sandboxRingPlacementCountPrompt}
           maxCount={sandboxRingPlacementCountPrompt?.maxCount ?? 1}
@@ -2819,6 +2817,9 @@ export const SandboxGameHost: React.FC = () => {
           />
         )}
       </div>
+
+      {/* Outside the spaced column, which would leave a gap for it even while it is empty. */}
+      <OptionalMoveBar step={optionalStep} onDecline={() => void declineOptionalStep()} />
     </div>
   );
 };
