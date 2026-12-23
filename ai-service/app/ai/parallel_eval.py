@@ -67,10 +67,15 @@ def evaluate_moves_parallel(
         num_workers = NUM_WORKERS
 
     num_moves = len(move_data)
+    if num_moves == 0:
+        return np.array([], dtype=np.float64)
 
     # For small number of moves, don't bother with parallelism
     if num_moves < PARALLEL_THRESHOLD or num_workers <= 1:
-        return _evaluate_chunk(state_data, move_data, player_number, weights)
+        return np.array(
+            _evaluate_chunk(state_data, move_data, player_number, weights),
+            dtype=np.float64,
+        )
 
     # Split moves into chunks for each worker
     chunk_size = max(1, num_moves // num_workers)
@@ -151,8 +156,7 @@ def serialize_state_for_parallel(arrays: BoardArrays) -> dict:
         'player_eliminated': arrays.player_eliminated.tobytes(),
         'player_territory': arrays.player_territory.tobytes(),
         'center_mask': arrays.center_mask.tobytes(),
-        'neighbors': arrays.neighbors.tobytes(),
-        'num_neighbors': arrays.num_neighbors.tobytes(),
+        'neighbor_indices': arrays.neighbor_indices.tobytes(),
         'victory_rings': arrays.victory_rings,
         'victory_territory': arrays.victory_territory,
     }
@@ -185,10 +189,10 @@ def _reconstruct_board_arrays(data: dict) -> BoardArrays:
 
     # Reconstruct 2D arrays
     max_neighbors = 8 if arrays.board_type != 2 else 6  # BOARD_HEX = 2
-    arrays.neighbors = np.frombuffer(
-        data['neighbors'], dtype=np.int32
+    neighbor_bytes = data.get('neighbor_indices', data.get('neighbors'))
+    arrays.neighbor_indices = np.frombuffer(
+        neighbor_bytes, dtype=np.int32
     ).copy().reshape(arrays.num_positions, max_neighbors)
-    arrays.num_neighbors = np.frombuffer(data['num_neighbors'], dtype=np.int8).copy()
 
     return arrays
 
@@ -213,6 +217,8 @@ def evaluate_moves_threaded(
         num_threads = NUM_WORKERS
 
     num_moves = len(move_data)
+    if num_moves == 0:
+        return np.array([], dtype=np.float64)
 
     if num_moves < PARALLEL_THRESHOLD or num_threads <= 1:
         return batch_evaluate_positions(arrays, move_data, player_number, weights)
