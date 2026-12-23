@@ -374,6 +374,7 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
       {hudViewModel &&
         (isMobile ? (
           <MobileGameHUD
+            isSandbox
             isLocalSandboxOnly={!isLoggedIn}
             viewModel={hudViewModel}
             timeControl={timeControl}
@@ -393,11 +394,12 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
             }}
           />
         ) : (
+          // The board header already opens help. Only mobile needs the extra touch shortcut.
           <GameHUD
+            isSandbox
             isLocalSandboxOnly={!isLoggedIn}
             viewModel={hudViewModel}
             timeControl={timeControl}
-            onShowBoardControls={onShowBoardControls}
             hideVictoryConditions={true}
             rulesUxContext={{
               boardType: boardTypeValue,

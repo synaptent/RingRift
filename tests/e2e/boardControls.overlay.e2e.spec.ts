@@ -125,3 +125,35 @@ test.describe('Board controls & shortcuts overlay', () => {
     });
   });
 });
+
+// A centred, unbounded dialog can have a visible middle while both ends are unreachable.
+test.describe('Board help on short or narrow screens', () => {
+  test.use({ hasTouch: true });
+
+  for (const viewport of [
+    { width: 393, height: 851 },
+    { width: 568, height: 320 },
+  ]) {
+    test(`can read to the end and dismiss at ${viewport.width}×${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await goToSandbox(page, '/sandbox?preset=hex8-2h');
+      await page.getByTestId('board-controls-button').tap();
+
+      const overlay = page.getByTestId('board-controls-overlay');
+      const close = page.getByTestId('board-controls-close-button');
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await expect(overlay.getByText('Basic mouse / touch controls')).toBeInViewport();
+      // The focused close button stays in the panel while the instructions scroll.
+      await expect(close).toBeFocused();
+      await page.keyboard.press('End');
+      await expect(overlay.getByText(/This overlay is informational only/)).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await close.tap();
+      await expect(overlay).toHaveCount(0);
+    });
+  }
+});
