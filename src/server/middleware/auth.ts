@@ -314,11 +314,16 @@ export const generateToken = (user: {
   } as SignOptions);
 };
 
-export const generateRefreshToken = (user: {
-  id: string;
-  email: string;
-  tokenVersion?: number;
-}): string => {
+export const generateRefreshToken = (
+  user: {
+    id: string;
+    email: string;
+    tokenVersion?: number;
+  },
+  options?: {
+    expiresIn?: SignOptions['expiresIn'];
+  }
+): string => {
   const secret = getRefreshTokenSecret();
 
   const payload: RefreshTokenPayload = {
@@ -334,7 +339,7 @@ export const generateRefreshToken = (user: {
   }
 
   return jwt.sign(payload, secret, {
-    expiresIn: config.auth.refreshTokenExpiresIn,
+    expiresIn: options?.expiresIn ?? config.auth.refreshTokenExpiresIn,
     issuer: 'ringrift',
     audience: 'ringrift-users',
   } as SignOptions);
