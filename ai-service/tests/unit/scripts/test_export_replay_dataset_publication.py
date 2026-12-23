@@ -1379,3 +1379,124 @@ def test_serial_append_validation(tmp_path, publication, monkeypatch, mode, faul
             assert scope["archived"].read_bytes() == before[0]
         else:
             assert scope["archived"] is None
+
+
+@pytest.mark.parametrize("players", [2, 3, 4])
+@pytest.mark.parametrize("warm", [False, True])
+def test_read_error_after_first_row_never_certifies_partial_sources(
+    parallel, tmp_path, monkeypatch, players, warm
+):
+    import __future__
+    import sqlite3
+
+    cache = _isolated_cache(tmp_path, monkeypatch)
+    a, b = (tmp_path / name for name in ("a.sqlite", "b.sqlite"))
+    for db in (a, b):
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute("CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER)")
+            conn.executemany("INSERT INTO games VALUES (?, 'square8', ?)",
+                             [(db.stem + str(i), players) for i in (1, 2)])
+            conn.commit()
+        finally:
+            conn.close()
+
+    fail = False
+    emitted = []
+
+    class Reader:
+        def __init__(self, path):
+            self.path = path
+
+        def iterate_games(self, **kwargs):
+            conn = sqlite3.connect(self.path)
+            try:
+                for (game_id,) in conn.execute("SELECT game_id FROM games ORDER BY game_id"):
+                    emitted.append(game_id)
+                    yield {"game_id": game_id, "source": "selfplay"}, object(), [object()]
+                    if fail and game_id == "b1":
+                        raise sqlite3.OperationalError("second source interrupted")
+            finally:
+                conn.close()
+
+    scope = parallel.call.__globals__
+    scope.update(GameReplayDB=Reader, get_export_cache=lambda: cache)
+    path = ROOT / "scripts/export_replay_dataset_parallel.py"
+    body = [n for n in ast.parse(path.read_text()).body if getattr(n, "name", "") == "load_games_from_db"]
+    exec(compile(ast.Module(body, []), str(path), "exec", __future__.annotations.compiler_flag), scope)
+    parallel.encode.side_effect = lambda games, *args, **kwargs: ([g["game_id"] for g in games], [])
+    monkeypatch.setattr(sys.modules["app.training.parallel_encoding"], "samples_to_arrays",
+                        lambda ids: {"features": parallel.np.zeros((len(ids), 1, 4, 4)),
+                                     "game_ids": parallel.np.asarray(ids)})
+    target = tmp_path / "out.npz"
+
+    def run(paths=(a, b), output=target, force=False):
+        return parallel.call([str(db) for db in paths], SimpleNamespace(value="square8"), players,
+                             str(output), use_cache=True, force_export=force)
+
+    def snapshot():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    if warm:
+        assert run() == 4
+    before = snapshot()
+    fail = True
+    emitted.clear()
+    with pytest.raises(sqlite3.OperationalError, match="second source"):
+        run(force=warm)
+    assert emitted == ["a1", "a2", "b1"]
+    assert snapshot() == before
+    fail = False
+    assert run() == (0 if warm else 4)
+    cold = tmp_path / "cold.npz"
+    assert run(output=cold) == 4
+    with parallel.np.load(target) as out, parallel.np.load(cold) as reference:
+        assert out["game_ids"].tolist() == reference["game_ids"].tolist() == ["a1", "a2", "b1", "b2"]
+    assert run(paths=(a,)) == 2
+    with parallel.np.load(target) as out:
+        assert out["game_ids"].tolist() == ["a1", "a2"]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_serial_open_failure_is_fatal(tmp_path, missing):
+    import sqlite3
+
+    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    fn = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    loop = next(n for n in fn.body if isinstance(n, ast.For) and "db_idx" in ast.unparse(n.target))
+    end = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.ImportFrom)
+               and n.module == "app.db.move_data_validator")
+    loop.body = loop.body[:end]
+    code = compile(ast.Module([loop], []), "open_sources", "exec")
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.touch()
+    if not missing:
+        b.touch()
+
+    def open_db(path):
+        if path == b:
+            raise sqlite3.OperationalError("source B failed")
+        return object()
+
+    with pytest.raises(FileNotFoundError if missing else sqlite3.OperationalError):
+        exec(code, {"os": os, "db_paths": [a, b], "_open_db_with_retry": open_db,
+                    "_is_db_locked_error": lambda _: False})
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_cli_does_not_silently_shrink_requested_inputs(explicit):
+    source = (ROOT / "scripts/export_replay_dataset.py").read_text()
+    fn = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "main")
+    assignments = {ast.unparse(n.targets[0]): n for n in fn.body if isinstance(n, ast.Assign)}
+    loop = next(n for n in fn.body if isinstance(n, ast.For) and "validate_database_for_export" in ast.unparse(n))
+    args = SimpleNamespace(db_paths=["a", "b"] if explicit else ["a"], board_type="square8", num_players=3)
+    scope = dict(args=args, db_paths=["a", "b"], os=os,
+                 validate_database_for_export=lambda path, **kw: (path == "a", "read failure"))
+    prog = compile(ast.Module([assignments["required_sources"], assignments["valid_db_paths"], loop], []),
+                   "source_validation", "exec")
+    if explicit:
+        with pytest.raises(ValueError, match="b: read failure"):
+            exec(prog, scope)
+    else:
+        exec(prog, scope)
+        assert scope["valid_db_paths"] == ["a"]

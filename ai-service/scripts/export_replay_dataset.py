@@ -999,20 +999,11 @@ def export_replay_dataset_multi(
     # Process each database
     for db_idx, db_path in enumerate(db_paths):
         if not os.path.exists(db_path):
-            print(f"  [{db_idx+1}/{len(db_paths)}] Skipping missing: {db_path}")
-            continue
+            raise FileNotFoundError(f"Missing replay source: {db_path}")
 
         print(f"  [{db_idx+1}/{len(db_paths)}] Processing: {os.path.basename(db_path)}...")
-
-        # Dec 27, 2025: Use retry logic for database lock errors during cluster sync
-        try:
-            db = _open_db_with_retry(db_path)
-        except Exception as e:
-            if _is_db_locked_error(e):
-                print(f"    SKIPPED (database locked after retries): {e}")
-            else:
-                print(f"    Error opening database: {e}")
-            continue
+        # A retryable read error must never look like a complete, cacheable export.
+        db = _open_db_with_retry(db_path)
 
         # January 2026: Move data validation gate (Phase 6 Data Integrity)
         # Validate database has no orphan games (games with total_moves > 0 but no move data)
@@ -1050,9 +1041,7 @@ def export_replay_dataset_multi(
                 # Warn and continue - orphan games will be filtered by require_moves
                 print(f"{orphan_msg} (continuing due to --no-strict)")
         elif not validation_result.has_any_move_data:
-            # Database has no move data in any format, skip entirely
-            print(f"    SKIPPED (metadata-only database, no move data)")
-            continue
+            raise ValueError(f"Replay source has no move data: {db_path}")
         elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
             # Database has inline moves only - will use fallback parsing
             print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
@@ -2677,7 +2666,9 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             print("  Proceeding with specified encoder version...")
 
     # Handle database discovery
-    db_paths = args.db_paths or []
+    # Discovery may add optional candidates. An explicit --db is a required input.
+    required_sources = set(args.db_paths or [])
+    db_paths = list(args.db_paths or [])
 
     if args.use_discovery:
         if not HAS_GAME_DISCOVERY:
@@ -2731,6 +2722,8 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             num_players=args.num_players,
         )
         if not valid:
+            if db_path in required_sources:
+                raise ValueError(f"Required replay source failed validation: {db_path}: {msg}")
             print(f"  SKIP: {os.path.basename(db_path)}")
             print(f"        {msg}")
         else:
@@ -2924,7 +2917,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         export_context = {
             **options,
             "exporter": "serial",
-            "publication_identity_version": 1,
+            "publication_identity_version": 2,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }
