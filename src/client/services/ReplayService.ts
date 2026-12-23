@@ -58,9 +58,12 @@ async function withReplayDeadline<T>(
       controller.abort();
     }, timeoutMs);
   });
+  const requestPromise = send(controller.signal);
+  // Prevent late AbortError rejections after timeout from becoming unhandled.
+  void requestPromise.catch(() => undefined);
   try {
     // Include the body read. Some transports do not settle promptly on abort.
-    return await Promise.race([send(controller.signal), deadline]);
+    return await Promise.race([requestPromise, deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -131,7 +134,8 @@ export class ReplayService {
   private configured: boolean;
 
   constructor(aiServiceUrl?: string) {
-    const url = aiServiceUrl ?? getAIServiceUrl();
+    const rawUrl = aiServiceUrl ?? getAIServiceUrl();
+    const url = typeof rawUrl === 'string' ? rawUrl.trim().replace(/\/+$/, '') : null;
     if (url) {
       this.baseUrl = `${url}/api/replay`;
       this.configured = true;
@@ -200,6 +204,9 @@ export class ReplayService {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
     }
+    if (!Number.isSafeInteger(moveNumber) || moveNumber < 0) {
+      throw new Error('Invalid replay position for the requested move.');
+    }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
     const reply = await readReplay<ReplayStateResponse>(
       `${this.baseUrl}/games/${encodeURIComponent(gameId)}/state?${params.toString()}`,
@@ -208,10 +215,10 @@ export class ReplayService {
     );
     if (
       reply?.moveNumber !== moveNumber ||
-      !Number.isSafeInteger(moveNumber) ||
-      moveNumber < 0 ||
       !Number.isSafeInteger(reply.totalMoves) ||
-      reply.totalMoves < moveNumber
+      reply.totalMoves < moveNumber ||
+      !reply.gameState ||
+      !reply.gameState.board
     ) {
       throw new Error('Invalid replay position for the requested move.');
     }
@@ -567,7 +574,8 @@ export function adaptHistoryToGameRecord(
   const startedAt = details.startedAt ?? firstHistoryTs ?? new Date().toISOString();
   const endedAt = details.endedAt ?? lastHistoryTs ?? startedAt;
 
-  const totalDurationMs = Math.max(0, new Date(endedAt).getTime() - new Date(startedAt).getTime());
+  const rawDurationMs = new Date(endedAt).getTime() - new Date(startedAt).getTime();
+  const totalDurationMs = Number.isFinite(rawDurationMs) ? Math.max(0, rawDurationMs) : 0;
   const score = readFinalScore(history.result?.finalScore, numPlayers);
 
   const record: GameRecord = {
