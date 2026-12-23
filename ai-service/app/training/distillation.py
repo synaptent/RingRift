@@ -41,7 +41,9 @@ Usage:
 
 from __future__ import annotations
 
+import copy
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,12 +69,25 @@ class DistillationConfig:
     temperature: float = 3.0  # Softmax temperature for soft targets
     alpha: float = 0.7  # Weight of soft targets (1-alpha = hard targets)
     value_temperature: float = 1.0  # Temperature for value head
-    policy_temperature: float = 3.0  # Temperature for policy head
+    policy_temperature: float | None = None  # Defaults to temperature when unset
     use_attention_transfer: bool = False  # Transfer attention maps
     attention_beta: float = 0.1  # Weight of attention loss
     use_hint_loss: bool = False  # Use intermediate layer hints
-    hint_layers: list[str] = None  # Layer names for hint loss
+    hint_layers: list[str] | None = None  # Layer names for hint loss
     hint_beta: float = 0.5  # Weight of hint loss
+
+    def __post_init__(self) -> None:
+        if self.policy_temperature is None:
+            self.policy_temperature = self.temperature
+        for name, val in (
+            ("temperature", self.temperature),
+            ("value_temperature", self.value_temperature),
+            ("policy_temperature", self.policy_temperature),
+        ):
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"{name} must be finite and > 0, got {val}")
+        if not math.isfinite(self.alpha) or not (0.0 <= self.alpha <= 1.0):
+            raise ValueError(f"alpha must be finite and in [0, 1], got {self.alpha}")
 
 
 class SoftTargetLoss(nn.Module):
@@ -80,6 +95,8 @@ class SoftTargetLoss(nn.Module):
 
     def __init__(self, temperature: float = 3.0):
         super().__init__()
+        if not math.isfinite(temperature) or temperature <= 0.0:
+            raise ValueError(f"temperature must be finite and > 0, got {temperature}")
         self.temperature = temperature
 
     def forward(
@@ -145,7 +162,12 @@ class DistillationTrainer:
             param.requires_grad = False
 
         # Loss functions
-        self.soft_loss = SoftTargetLoss(config.temperature)
+        policy_temp = (
+            config.policy_temperature
+            if config.policy_temperature is not None
+            else config.temperature
+        )
+        self.soft_loss = SoftTargetLoss(policy_temp)
         self.hard_loss = nn.CrossEntropyLoss()
         self.value_loss = nn.MSELoss()
 
@@ -201,13 +223,22 @@ class DistillationTrainer:
         ) * (self.config.value_temperature ** 2)
         losses["value_distill"] = value_distill_loss.item()
 
-        total_loss = value_distill_loss
+        soft_total = value_distill_loss
 
         # Policy distillation loss
         if student_policy is not None and teacher_policy is not None:
             policy_distill_loss = self.soft_loss(student_policy, teacher_policy)
             losses["policy_distill"] = policy_distill_loss.item()
-            total_loss = total_loss + policy_distill_loss
+            soft_total = soft_total + policy_distill_loss
+
+        def _align_value_pred(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+            if pred.shape == target.shape:
+                return pred
+            if pred.numel() == target.numel():
+                return pred.reshape_as(target)
+            return pred
+
+        hard_total: torch.Tensor | None = None
 
         # Hard target loss (if targets provided)
         if targets is not None:
@@ -215,16 +246,25 @@ class DistillationTrainer:
             if student_policy is not None:
                 hard_loss = self.hard_loss(student_policy, targets)
             else:
-                hard_loss = F.mse_loss(student_value.squeeze(), targets.float())
+                target_f = targets.float()
+                hard_loss = F.mse_loss(_align_value_pred(student_value, target_f), target_f)
             losses["hard"] = hard_loss.item()
-            total_loss = self.config.alpha * total_loss + (1 - self.config.alpha) * hard_loss
+            hard_total = hard_loss
 
         # Value hard target loss
         if value_targets is not None:
-            value_targets = value_targets.to(self.device)
-            value_hard_loss = F.mse_loss(student_value.squeeze(), value_targets)
+            value_targets = value_targets.to(self.device).float()
+            value_hard_loss = F.mse_loss(
+                _align_value_pred(student_value, value_targets),
+                value_targets,
+            )
             losses["value_hard"] = value_hard_loss.item()
-            total_loss = total_loss + (1 - self.config.alpha) * value_hard_loss
+            hard_total = value_hard_loss if hard_total is None else (hard_total + value_hard_loss)
+
+        if hard_total is not None:
+            total_loss = self.config.alpha * soft_total + (1.0 - self.config.alpha) * hard_total
+        else:
+            total_loss = soft_total
 
         losses["total"] = total_loss.item()
 
@@ -236,6 +276,9 @@ class DistillationTrainer:
 
         self.step_count += 1
         self.total_loss += total_loss.item()
+        self.soft_loss_sum += soft_total.item()
+        if hard_total is not None:
+            self.hard_loss_sum += hard_total.item()
 
         return losses
 
@@ -266,21 +309,49 @@ class EnsembleTeacher:
         if not HAS_TORCH:
             raise ImportError("PyTorch not available")
 
+        if not models:
+            raise ValueError("EnsembleTeacher requires at least one model")
+
         self.models = models
         self.device = device or get_device(prefer_gpu=True)
 
         if weights is None:
             self.weights = [1.0 / len(models)] * len(models)
         else:
+            if len(weights) != len(models):
+                raise ValueError(
+                    f"weights length ({len(weights)}) must match models length ({len(models)})"
+                )
+            if any((not math.isfinite(w)) or w < 0.0 for w in weights):
+                raise ValueError("weights must be finite and non-negative")
             total = sum(weights)
+            if total <= 0.0:
+                raise ValueError("sum of weights must be > 0")
             self.weights = [w / total for w in weights]
 
         # Move models to device and set eval mode
+        self.to(self.device)
+        self.eval()
+        for param in self.parameters():
+            param.requires_grad = False
+
+    def to(self, device: torch.device) -> EnsembleTeacher:
+        """Move all member models to the specified device."""
+        self.device = device
         for model in self.models:
-            model.to(self.device)
+            model.to(device)
+        return self
+
+    def eval(self) -> EnsembleTeacher:
+        """Set all member models to evaluation mode."""
+        for model in self.models:
             model.eval()
-            for param in model.parameters():
-                param.requires_grad = False
+        return self
+
+    def parameters(self):
+        """Yield parameters from all member models."""
+        for model in self.models:
+            yield from model.parameters()
 
     def forward(self, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Get weighted ensemble predictions."""
@@ -288,22 +359,25 @@ class EnsembleTeacher:
 
         values = []
         policies = []
+        policy_weight_sum = 0.0
 
         with torch.no_grad():
-            for model, weight in zip(self.models, self.weights, strict=False):
+            for model, weight in zip(self.models, self.weights, strict=True):
                 output = model(inputs)
                 if isinstance(output, tuple):
                     v, p = output[:2]
                     values.append(v * weight)
-                    policies.append(p * weight)
+                    if p is not None:
+                        policies.append(p * weight)
+                        policy_weight_sum += weight
                 else:
                     values.append(output * weight)
 
         # Weighted average
         ensemble_value = torch.stack(values, dim=0).sum(dim=0)
 
-        if policies:
-            ensemble_policy = torch.stack(policies, dim=0).sum(dim=0)
+        if policies and policy_weight_sum > 0.0:
+            ensemble_policy = torch.stack(policies, dim=0).sum(dim=0) / policy_weight_sum
         else:
             ensemble_policy = None
 
@@ -378,15 +452,25 @@ def distill_checkpoint_ensemble(
     if not HAS_TORCH:
         raise ImportError("PyTorch not available")
 
+    if not checkpoint_paths:
+        raise ValueError("checkpoint_paths must not be empty")
+
     # Load teacher models
     device = get_device(prefer_gpu=True)
     teachers = []
 
     for path in checkpoint_paths:
         checkpoint = safe_load_checkpoint(path, map_location=device, warn_on_unsafe=False)
-        # Assumes checkpoint has model_state_dict
-        teacher = type(student_model)()  # Create same architecture
-        teacher.load_state_dict(checkpoint["model_state_dict"])
+        state_dict = (
+            checkpoint.get("model_state_dict")
+            or checkpoint.get("state_dict")
+            or checkpoint
+            if isinstance(checkpoint, dict)
+            else checkpoint
+        )
+        # Deep-copy student architecture so parameterized models (non-empty __init__) work
+        teacher = copy.deepcopy(student_model).to(device)
+        teacher.load_state_dict(state_dict)
         teachers.append(teacher)
 
     logger.info(f"[Distillation] Loaded {len(teachers)} teacher models")
