@@ -740,6 +740,10 @@ export class MetricsService {
   /**
    * Record an HTTP request with all metrics.
    */
+  private isNonNegativeFinite(value: number): boolean {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  }
+
   public recordHttpRequest(
     method: HttpMethod,
     path: string,
@@ -752,13 +756,15 @@ export class MetricsService {
     const status = String(statusCode);
 
     this.httpRequestsTotal.labels(method, normalizedPath, status).inc();
-    this.httpRequestDuration.labels(method, normalizedPath, status).observe(durationSeconds);
+    if (this.isNonNegativeFinite(durationSeconds)) {
+      this.httpRequestDuration.labels(method, normalizedPath, status).observe(durationSeconds);
+    }
 
-    if (requestSizeBytes !== undefined) {
+    if (requestSizeBytes !== undefined && this.isNonNegativeFinite(requestSizeBytes)) {
       this.httpRequestSizeBytes.labels(method, normalizedPath).observe(requestSizeBytes);
     }
 
-    if (responseSizeBytes !== undefined) {
+    if (responseSizeBytes !== undefined && this.isNonNegativeFinite(responseSizeBytes)) {
       this.httpResponseSizeBytes.labels(method, normalizedPath, status).observe(responseSizeBytes);
     }
   }
@@ -780,8 +786,9 @@ export class MetricsService {
         // Generic ID patterns (numeric IDs, MongoDB ObjectIds, etc.)
         .replace(/\/[0-9]+(?=\/|$)/g, '/:id')
         .replace(/\/[0-9a-f]{24}(?=\/|$)/gi, '/:id')
-        // General alphanumeric IDs (e.g., short game IDs)
-        .replace(/\/[a-zA-Z0-9]{8,}(?=\/|$)/g, '/:id')
+        // General alphanumeric IDs (cuids / short game IDs containing at least one digit
+        // or uppercase character, preserving static lowercase route segments like /register)
+        .replace(/\/(?=[a-zA-Z0-9]*[0-9A-Z])[a-zA-Z0-9]{8,}(?=\/|$)/g, '/:id')
     );
   }
 
@@ -802,14 +809,18 @@ export class MetricsService {
    */
   public recordGameEnded(type: GameType, durationSeconds: number): void {
     this.gamesActive.dec();
-    this.gameDurationSeconds.labels(type).observe(durationSeconds);
+    if (this.isNonNegativeFinite(durationSeconds)) {
+      this.gameDurationSeconds.labels(type).observe(durationSeconds);
+    }
   }
 
   /**
    * Set the number of active games (for initialization or sync).
    */
   public setActiveGames(count: number): void {
-    this.gamesActive.set(count);
+    if (Number.isFinite(count)) {
+      this.gamesActive.set(Math.max(0, count));
+    }
   }
 
   /**
@@ -823,14 +834,18 @@ export class MetricsService {
    * Set the number of active users.
    */
   public setActiveUsers(count: number): void {
-    this.usersActive.set(count);
+    if (Number.isFinite(count)) {
+      this.usersActive.set(Math.max(0, count));
+    }
   }
 
   /**
    * Set the number of WebSocket connections.
    */
   public setWebSocketConnections(count: number): void {
-    this.websocketConnections.set(count);
+    if (Number.isFinite(count)) {
+      this.websocketConnections.set(Math.max(0, count));
+    }
   }
 
   /**
@@ -876,7 +891,9 @@ export class MetricsService {
    * Record service response time.
    */
   public recordServiceResponseTime(service: ServiceName, durationSeconds: number): void {
-    this.serviceResponseTime.labels(service).observe(durationSeconds);
+    if (this.isNonNegativeFinite(durationSeconds)) {
+      this.serviceResponseTime.labels(service).observe(durationSeconds);
+    }
   }
 
   // ===================
@@ -898,7 +915,9 @@ export class MetricsService {
     difficulty: string | number,
     durationSeconds: number
   ): void {
-    this.aiRequestDuration.labels(aiType, String(difficulty)).observe(durationSeconds);
+    if (this.isNonNegativeFinite(durationSeconds)) {
+      this.aiRequestDuration.labels(aiType, String(difficulty)).observe(durationSeconds);
+    }
   }
 
   /**
@@ -927,7 +946,9 @@ export class MetricsService {
    * Record game move processing latency.
    */
   public recordGameMoveLatency(boardType: string, phase: string, durationSeconds: number): void {
-    this.gameMoveLatency.labels(boardType, phase).observe(durationSeconds);
+    if (this.isNonNegativeFinite(durationSeconds)) {
+      this.gameMoveLatency.labels(boardType, phase).observe(durationSeconds);
+    }
   }
 
   // ===================
@@ -1001,7 +1022,9 @@ export class MetricsService {
     latencyMs: number,
     outcome: 'success' | 'fallback' | 'timeout' | 'error'
   ): void {
-    this.aiRequestLatencyMs.labels(outcome).observe(latencyMs);
+    if (this.isNonNegativeFinite(latencyMs)) {
+      this.aiRequestLatencyMs.labels(outcome).observe(latencyMs);
+    }
   }
 
   /**
@@ -1026,7 +1049,9 @@ export class MetricsService {
     latencyMs: number,
     outcome: AIChoiceOutcome
   ): void {
-    this.aiChoiceLatencyMs.labels(choiceType, outcome).observe(latencyMs);
+    if (this.isNonNegativeFinite(latencyMs)) {
+      this.aiChoiceLatencyMs.labels(choiceType, outcome).observe(latencyMs);
+    }
   }
 
   // ===================
@@ -1061,14 +1086,18 @@ export class MetricsService {
    * Update the orchestrator error-rate gauge (0.0–1.0).
    */
   public setOrchestratorErrorRate(rate: number): void {
-    this.orchestratorErrorRate.set(rate);
+    if (Number.isFinite(rate)) {
+      this.orchestratorErrorRate.set(Math.min(1, Math.max(0, rate)));
+    }
   }
 
   /**
    * Set the configured orchestrator rollout percentage (0–100).
    */
   public setOrchestratorRolloutPercentage(percent: number): void {
-    this.orchestratorRolloutPercentage.set(percent);
+    if (Number.isFinite(percent)) {
+      this.orchestratorRolloutPercentage.set(Math.min(100, Math.max(0, percent)));
+    }
   }
 
   /**
@@ -1165,8 +1194,12 @@ export class MetricsService {
    * @param total - Total number of contract test vectors
    */
   public updateContractTestMetrics(passing: number, total: number): void {
-    this.contractTestsPassing.set(passing);
-    this.contractTestsTotal.set(total);
+    if (Number.isFinite(passing)) {
+      this.contractTestsPassing.set(Math.max(0, passing));
+    }
+    if (Number.isFinite(total)) {
+      this.contractTestsTotal.set(Math.max(0, total));
+    }
   }
 
   /**
@@ -1186,7 +1219,9 @@ export class MetricsService {
    * @param durationMs - Processing time in milliseconds
    */
   public recordLineDetection(durationMs: number): void {
-    this.lineDetectionDuration.observe(durationMs);
+    if (this.isNonNegativeFinite(durationMs)) {
+      this.lineDetectionDuration.observe(durationMs);
+    }
   }
 
   /**
@@ -1196,7 +1231,7 @@ export class MetricsService {
    * @param depth - Number of segments in a single capture chain (>= 1)
    */
   public recordCaptureChainDepth(depth: number): void {
-    if (depth > 0) {
+    if (Number.isFinite(depth) && depth > 0) {
       this.captureChainDepth.observe(depth);
     }
   }
@@ -1228,7 +1263,7 @@ export class MetricsService {
     const boardType = (event.boardType as string) || 'unknown';
 
     const numPlayersRaw =
-      typeof event.numPlayers === 'number' && Number.isFinite(event.numPlayers)
+      typeof event.numPlayers === 'number' && Number.isInteger(event.numPlayers)
         ? event.numPlayers
         : NaN;
     const numPlayers = numPlayersRaw >= 1 && numPlayersRaw <= 4 ? String(numPlayersRaw) : 'unknown';
@@ -1296,7 +1331,7 @@ export class MetricsService {
     const boardType = (event.boardType as string) || 'unknown';
 
     const numPlayersRaw =
-      typeof event.numPlayers === 'number' && Number.isFinite(event.numPlayers)
+      typeof event.numPlayers === 'number' && Number.isInteger(event.numPlayers)
         ? event.numPlayers
         : NaN;
     const numPlayers = numPlayersRaw >= 1 && numPlayersRaw <= 4 ? String(numPlayersRaw) : 'unknown';
@@ -1360,7 +1395,9 @@ export class MetricsService {
    * @param durationMs - Duration in milliseconds
    */
   public recordLockHoldDuration(durationMs: number): void {
-    this.lockHoldDurationMs.observe(durationMs);
+    if (this.isNonNegativeFinite(durationMs)) {
+      this.lockHoldDurationMs.observe(durationMs);
+    }
   }
 
   /**
