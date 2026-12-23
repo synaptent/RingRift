@@ -212,11 +212,11 @@ describe('auditLogger', () => {
       expect(infoSpy.mock.calls[0]).toEqual([{ ...base, ip: '10.0.0.1' }]);
     });
 
-    it('prefers the first trimmed entry of x-forwarded-for over req.ip', () => {
+    it('uses req.ip even when the client sends x-forwarded-for', () => {
       audit('auth.logout', 'success', {
         req: { ip: '10.0.0.1', headers: { 'x-forwarded-for': ' 203.0.113.7 , 10.9.9.9' } },
       });
-      expect(infoSpy.mock.calls[0]).toEqual([{ ...base, ip: '203.0.113.7' }]);
+      expect(infoSpy.mock.calls[0]).toEqual([{ ...base, ip: '10.0.0.1' }]);
     });
 
     it('ignores an array-valued x-forwarded-for and falls back to req.ip', () => {

@@ -1,3 +1,5 @@
+import { config } from '../../src/server/config';
+import { markConnected } from '../../src/shared/stateMachines/connection';
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { getMetricsService } from '../../src/server/services/MetricsService';
 import { withTimeControl } from '../helpers/TimeController';
@@ -6,11 +8,17 @@ type AuthenticatedTestSocket = any;
 
 const mockGameFindUnique = jest.fn();
 
+const mockGetPendingRequest = jest.fn();
+jest.mock('../../src/server/services/RematchService', () => ({
+  getRematchService: () => ({ getPendingRequest: mockGetPendingRequest }),
+}));
+
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: () => ({
     game: {
       findUnique: mockGameFindUnique,
     },
+    chatMessage: { findMany: async () => [] },
   }),
 }));
 
@@ -145,6 +153,228 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     } as any;
   });
 
+  describe('three human seats sharing a reconnect window', () => {
+    const grace = config.server.wsReconnectionTimeoutMs;
+    const room = new Set<string>();
+    const host = () =>
+      wsServer as unknown as {
+        io: {
+          sockets: {
+            sockets: Map<string, AuthenticatedTestSocket>;
+            adapter: { rooms: Map<string, Set<string>> };
+          };
+        };
+        handleJoinGame: (socket: AuthenticatedTestSocket, game: string) => Promise<void>;
+        handleDisconnect: (socket: AuthenticatedTestSocket) => void;
+        handlePlayerMove: (
+          socket: AuthenticatedTestSocket,
+          data: { gameId: string; move: object }
+        ) => Promise<void>;
+      };
+
+    async function join(seat: number, tab = 'first') {
+      const id = 'socket-' + seat + '-' + tab;
+      const sockets = host().io.sockets.sockets;
+      const peer = {
+        id,
+        userId: 'user-' + seat,
+        username: 'Seat ' + seat,
+        emit: jest.fn(),
+        join: () => room.add(id),
+        leave: () => room.delete(id),
+        to: () => ({
+          emit: (type: string, payload: unknown) => {
+            for (const other of room) if (id !== other) sockets.get(other).emit(type, payload);
+          },
+        }),
+      };
+      sockets.set(id, peer);
+      await host().handleJoinGame(peer, gameId);
+      return peer;
+    }
+    function drop(peer: Awaited<ReturnType<typeof join>>) {
+      room.delete(peer.id);
+      host().io.sockets.sockets.delete(peer.id);
+      host().handleDisconnect(peer);
+    }
+    type Peer = Awaited<ReturnType<typeof join>>;
+    function notices(peer: Peer, type = 'player_disconnected') {
+      return peer.emit.mock.calls
+        .filter(([event]) => event === type)
+        .map(([, payload]) => payload.data.player.id);
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      room.clear();
+      host().io.sockets.adapter.rooms.set(gameId, room);
+      Object.assign(mockSession.getGameState(), {
+        players: [1, 2, 3].map((playerNumber) => ({
+          playerNumber,
+          id: 'user-' + playerNumber,
+          username: 'Seat ' + playerNumber,
+          type: 'human',
+        })),
+        spectators: ['user-4'],
+        gameStatus: 'active',
+        isRated: true,
+        currentPlayer: 2,
+      });
+      mockGameFindUnique.mockResolvedValue({
+        id: gameId,
+        allowSpectators: true,
+        player1Id: 'user-1',
+        player2Id: 'user-2',
+        player3Id: 'user-3',
+      });
+      mockSession.handlePlayerMove = jest.fn();
+    });
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    it('restores the remaining absence only to the returning socket and leaves play available', async () => {
+      const a = await join(1),
+        b = await join(2),
+        c = await join(3);
+      drop(a);
+      drop(c);
+      jest.advanceTimersByTime(1000);
+      const back = await join(1, 'back');
+      expect(back.emit.mock.calls.slice(0, 2).map(([type]) => type)).toEqual([
+        'game_state',
+        'player_disconnected',
+      ]);
+      expect(back.emit.mock.calls[1][1].data).toMatchObject({
+        gameId,
+        player: { id: 'user-3', username: 'Seat 3' },
+        reconnectionWindowMs: grace - 1000,
+      });
+      expect(notices(b)).toEqual(['user-1', 'user-3']);
+      expect(notices(b, 'player_reconnected')).toEqual(['user-1']);
+      expect(mockSession.handlePlayerMove).not.toHaveBeenCalled();
+      const move = { type: 'place_ring', player: 2, to: { x: 2, y: 2 }, placementCount: 1 };
+      await host().handlePlayerMove(b, { gameId, move });
+      expect(mockSession.handlePlayerMove).toHaveBeenCalledWith(b, move);
+      await join(3, 'back');
+      expect(notices(back, 'player_reconnected')).toEqual(['user-3']);
+      expect(notices(b, 'player_reconnected')).toEqual(['user-1', 'user-3']);
+    });
+
+    it('ignores spectator departures and all but the last tab of a seat', async () => {
+      const a = await join(1),
+        b = await join(2),
+        c = await join(3),
+        tab = await join(3, 'second');
+      const spectator = await join(4);
+      drop(spectator);
+      drop(c);
+      expect(notices(a)).toEqual([]);
+      expect(notices(b)).toEqual([]);
+      drop(tab);
+      expect(notices(a)).toEqual(['user-3']);
+      expect(notices(b)).toEqual(['user-3']);
+      const watching = await join(4, 'again');
+      expect(notices(watching)).toEqual(['user-3']);
+      expect(notices(b)).toEqual(['user-3']);
+    });
+
+    it('keeps the original deadline after a spectator joins', async () => {
+      await join(1);
+      await join(2);
+      drop(await join(3));
+      jest.advanceTimersByTime(grace - 1);
+      expect(notices(await join(4))).toEqual(['user-3']);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
+      expect(mockSession.getInteractionHandler().cancelAllChoicesForPlayer).toHaveBeenCalledWith(3);
+    });
+
+    it('reports both absent seats to a viewer in seat order with separate remaining times', async () => {
+      const a = await join(1);
+      const b = await join(2);
+      const c = await join(3);
+      drop(c);
+      jest.advanceTimersByTime(500);
+      drop(a);
+      jest.advanceTimersByTime(800);
+      const viewer = await join(4);
+      expect(notices(viewer)).toEqual(['user-1', 'user-3']);
+      const windows = viewer.emit.mock.calls
+        .filter(([event]) => event === 'player_disconnected')
+        .map(([, payload]) => payload.data.reconnectionWindowMs);
+      expect(windows).toEqual([grace - 800, grace - 1300]);
+      expect(notices(b)).toEqual(['user-3', 'user-1']);
+    });
+
+    it.each(['completed', 'finished', 'abandoned'])(
+      'does not start a reconnect countdown after the game is %s',
+      async (gameStatus) => {
+        const a = await join(1);
+        const b = await join(2);
+        const c = await join(3);
+        mockSession.getGameState().gameStatus = gameStatus;
+        drop(c);
+        expect(notices(a)).toEqual([]);
+        expect(notices(b)).toEqual([]);
+        expect(wsServer['pendingReconnections'].size).toBe(0);
+        await jest.advanceTimersByTimeAsync(grace);
+        expect(
+          mockSession.getInteractionHandler().cancelAllChoicesForPlayer
+        ).not.toHaveBeenCalled();
+        expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+      }
+    );
+
+    it('also restores absences when a live choice bypasses the normal move lock', async () => {
+      const a = await join(1);
+      await join(2);
+      drop(await join(3));
+      drop(a);
+      const handler = mockSession.getInteractionHandler();
+      const choice = {
+        id: 'same-choice',
+        gameId,
+        playerNumber: 1,
+        type: 'line_order',
+        timeoutMs: 8123,
+      };
+      handler.pendingForPlayer = jest.fn().mockReturnValue({ choice });
+      handler.resumeChoice = jest.fn().mockReturnValue(true);
+      const back = await join(1, 'choice');
+      expect(notices(back)).toEqual(['user-3']);
+      expect(handler.resumeChoice).toHaveBeenCalledWith(1, 'same-choice', back.id);
+      expect(back.emit.mock.invocationCallOrder[1]).toBeLessThan(
+        handler.resumeChoice.mock.invocationCallOrder[0]
+      );
+      expect(choice.timeoutMs).toBe(8123);
+    });
+
+    it('does not replay an absence resolved while another seat was offline', async () => {
+      const a = await join(1);
+      await join(2);
+      const c = await join(3);
+      drop(a);
+      drop(c);
+      await join(3, 'back');
+      expect(notices(await join(1, 'back'))).toEqual([]);
+    });
+
+    it.each(['completed', 'finished', 'abandoned'])(
+      'does not show reconnect windows on a %s board',
+      async (gameStatus) => {
+        const a = await join(1);
+        await join(2);
+        drop(await join(3));
+        drop(a);
+        mockSession.getGameState().gameStatus = gameStatus;
+        expect(notices(await join(1, 'back'))).toEqual([]);
+      }
+    );
+  });
+
   it('restores a pending decision on its intermediate board without waiting on its own move lock', async () => {
     const game = mockSession.getGameState();
     game.gameStatus = 'active';
@@ -207,6 +437,85 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       })
     );
     expect(mockSession.maybePerformAITurn).not.toHaveBeenCalled();
+  });
+
+  describe('rematch recovery', () => {
+    const join = (status = 'completed') => {
+      mockGameFindUnique.mockResolvedValueOnce({
+        id: gameId,
+        status,
+        allowSpectators: true,
+        player1Id: userId,
+        player2Id: 'other',
+      });
+      mockSession.getGameState().gameStatus = status;
+      return wsServer['handleJoinGame'](socket, gameId);
+    };
+    const offer = () => ({
+      id: 'offer',
+      gameId,
+      status: 'pending',
+      requesterId: 'other',
+      requesterUsername: 'Opponent',
+      expiresAt: new Date(Date.now() + 15000),
+    });
+
+    beforeEach(() => {
+      mockGetPendingRequest.mockReset();
+    });
+
+    it.each([
+      ['completed', 'other'],
+      ['finished', userId],
+    ])(
+      'restores the original %s offer from %s only to the returning seat',
+      async (status, requesterId) => {
+        const { status: requestStatus, ...payload } = { ...offer(), requesterId };
+        mockGetPendingRequest.mockResolvedValueOnce({ ...payload, status: requestStatus });
+        const broadcast = jest.fn();
+        socket.to.mockReturnValue({ emit: broadcast });
+        await join(status);
+        expect(mockGetPendingRequest).toHaveBeenCalledWith(gameId);
+        expect(socket.emit).toHaveBeenCalledWith('rematch_requested', {
+          ...payload,
+          expiresAt: payload.expiresAt.toISOString(),
+        });
+        expect(broadcast).not.toHaveBeenCalledWith('rematch_requested', expect.anything());
+        expect(wsServer['io'].to).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['spectator', 'active', 'abandoned'])('skips the lookup for %s', async (mode) => {
+      if (mode === 'spectator') socket.userId = 'guest';
+      await join(mode === 'spectator' ? 'completed' : mode);
+      expect(mockGetPendingRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'expired',
+      'answered',
+      'other game',
+      'gone',
+      'switched rooms',
+      'disconnected',
+      'lookup failed',
+    ])('preserves the join without reviving an unusable offer (%s)', async (mode) => {
+      mockGetPendingRequest.mockImplementationOnce(async () => {
+        const current = offer();
+        if (mode === 'lookup failed') throw new Error('unavailable');
+        if (mode === 'gone') return null;
+        if (mode === 'expired') current.expiresAt = new Date(0);
+        if (mode === 'answered') current.status = 'accepted';
+        if (mode === 'other game') current.gameId = 'different';
+        if (mode === 'switched rooms') socket.gameId = 'different';
+        if (mode === 'disconnected') socket.disconnected = true;
+        return current;
+      });
+      await join();
+      expect(mockGetPendingRequest).toHaveBeenCalledTimes(1);
+      expect(socket.emit).toHaveBeenCalledWith('game_state', expect.anything());
+      expect(socket.emit).not.toHaveBeenCalledWith('rematch_requested', expect.anything());
+    });
   });
 
   it('announces a join before a long AI turn so a subsequent disconnect stays last', async () => {
@@ -315,6 +624,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         id: string,
         operation: () => Promise<void>
       ) => {
+        expect(id).toBe(gameId);
         queued = operation;
         return Promise.resolve();
       }) as never);
@@ -460,6 +770,71 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     // Ensure stale choices would be cleared via interaction handler
     const interactionHandler = mockSession.getInteractionHandler();
     expect(interactionHandler.cancelAllChoicesForPlayer).toHaveBeenCalledWith(playerNumber);
+  });
+
+  it.each([
+    { transport: 'live', isRated: true },
+    { transport: 'live', isRated: false },
+    { transport: 'lobby', isRated: true },
+    { transport: 'absent', isRated: true },
+    { transport: 'stale', isRated: true },
+  ])(
+    'keeps the original multiplayer deadline on forced disconnect ($transport, rated=$isRated)',
+    async ({ transport, isRated }) => {
+      await withTimeControl(async (tc) => {
+        const state = mockSession.getGameState();
+        state.gameStatus = 'active';
+        state.isRated = isRated;
+        state.players.push({ id: 'u2', playerNumber: 2, type: 'human' });
+        mockSession.terminate = jest.fn();
+        wsServer['playerConnectionStates'].set(
+          gameId + ':u2',
+          markConnected(gameId, 'u2', 2, undefined)
+        );
+        await wsServer['handleJoinGame'](socket, gameId);
+        const timeout = config.server.wsReconnectionTimeoutMs;
+        const elapsed = transport === 'live' ? 0 : Math.floor(timeout / 2);
+        if (transport !== 'live') {
+          wsServer['handleDisconnect'](socket);
+          await tc.advanceTime(elapsed);
+        }
+        if (transport !== 'absent') wsServer['userSockets'].set(userId, socket.id);
+        if (transport === 'live' || transport === 'lobby') {
+          if (transport === 'lobby') socket.gameId = undefined;
+          socket.disconnect = jest.fn(() => wsServer['handleDisconnect'](socket));
+          wsServer['io'].sockets.sockets.set(socket.id, socket);
+        }
+        wsServer.terminateUserSessions(userId, 'Account deleted');
+        expect(mockSession.terminate).toHaveBeenCalledTimes(1);
+        await tc.advanceTime(timeout - elapsed - 1);
+        const abandon = mockSession.handleAbandonmentForDisconnectedPlayer;
+        expect(abandon).not.toHaveBeenCalled();
+        await tc.advanceTime(1);
+        expect(abandon).toHaveBeenCalledWith(playerNumber, isRated);
+        await tc.advanceTime(timeout);
+        expect(abandon).toHaveBeenCalledTimes(1);
+        expect(wsServer['pendingReconnections'].size).toBe(0);
+      });
+    }
+  );
+
+  it.each(['waiting', 'ai'])('still clears forced disconnect timers for %s games', async (mode) => {
+    await withTimeControl(async (tc) => {
+      const state = mockSession.getGameState();
+      state.gameStatus = mode === 'waiting' ? 'waiting' : 'active';
+      state.players.push({ id: 'u2', playerNumber: 2, type: mode === 'ai' ? 'ai' : 'human' });
+      mockSession.terminate = jest.fn();
+      await wsServer['handleJoinGame'](socket, gameId);
+      wsServer['userSockets'].set(userId, socket.id);
+      socket.disconnect = jest.fn(() => wsServer['handleDisconnect'](socket));
+      wsServer['io'].sockets.sockets.set(socket.id, socket);
+
+      wsServer.terminateUserSessions(userId, 'Account deleted');
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect(wsServer['pendingReconnections'].size).toBe(0);
+      await tc.advanceTime(config.server.wsReconnectionTimeoutMs);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+    });
   });
 
   it('drives reconnection timeout via timers and applies abandonment semantics', async () => {

@@ -93,6 +93,54 @@ describe('MoveHistory', () => {
     });
   });
 
+  describe('following the current row', () => {
+    const first = createTestMove(0, 'place_ring', 1);
+    const second = createTestMove(1, 'place_ring', 2);
+
+    function setup(currentMoveIndex?: number) {
+      const view = (moves: Move[]) => (
+        <MoveHistory moves={moves} boardType={boardType} currentMoveIndex={currentMoveIndex} />
+      );
+      const { rerender } = render(view([first]));
+      const list = screen.getByRole('list');
+      const scroll = jest.fn();
+      list.scrollTo = scroll;
+      // The newly selected row is outside the list viewport. Leave the
+      // rows themselves untouched so replacements get fresh DOM nodes.
+      list.getBoundingClientRect = jest.fn().mockReturnValue({ top: -100, bottom: -10 } as DOMRect);
+      return { scroll, update: (moves: Move[]) => rerender(view(moves)) };
+    }
+
+    it('reveals the new last move when following the live list', () => {
+      const { scroll, update } = setup();
+      update([first, second]);
+      expect(screen.getAllByRole('button')[1]).toHaveAttribute('aria-current', 'true');
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('reveals a replacement move at the same index', () => {
+      const { scroll, update } = setup(0);
+      update([{ ...first, id: 'replacement' }]);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it('respects manual scrolling when the selected move is unchanged', () => {
+      const { scroll, update } = setup(0);
+      update([{ ...first }]);
+      update([first, second]);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+
+    it('leaves an already visible replacement alone', () => {
+      const { scroll, update } = setup(0);
+      jest
+        .mocked(screen.getByRole('list').getBoundingClientRect)
+        .mockReturnValue({ top: -10, bottom: 10 } as DOMRect);
+      update([{ ...first, id: 'replacement' }]);
+      expect(scroll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('move types', () => {
     it('should display ring placement notation', () => {
       const moves = [createTestMove(0, 'place_ring', 1, { to: { x: 0, y: 0 } })];
@@ -163,6 +211,37 @@ describe('MoveHistory', () => {
 
       expect(screen.getByText(/Territory/)).toBeInTheDocument();
     });
+  });
+
+  describe('positionless history', () => {
+    it.each([
+      ['no_placement_action', 'No placement action'],
+      ['no_movement_action', 'No movement action'],
+      ['no_line_action', 'No line action'],
+      ['no_territory_action', 'No territory action'],
+      ['skip_placement', 'Pass'],
+      ['skip_capture', 'End Capture'],
+      ['skip_recovery', 'Skip Recovery'],
+      ['skip_territory_processing', 'Skip Territory'],
+      ['swap_sides', 'Swap Sides'],
+    ] as const)('explains %s without an invented square', (type, label) => {
+      const move = createTestMove(0, type, 2, { from: { x: 1, y: 1 }, to: { x: 0, y: 0 } });
+      render(<MoveHistory moves={[move]} boardType="square8" />);
+      const row = screen.getByRole('button');
+      expect(row).not.toHaveTextContent(/a1|b2|→/i);
+      expect(row).toHaveTextContent(label);
+      expect(row).toHaveAttribute('title', 'Move 1: P2: ' + label);
+    });
+
+    it.each(['place_ring', 'forced_elimination', 'recovery_slide'] as const)(
+      'keeps the selected square for %s',
+      (type) => {
+        render(<MoveHistory moves={[createTestMove(0, type, 1)]} boardType="square8" />);
+        const row = screen.getByRole('button');
+        expect(row).toHaveTextContent(/a1/i);
+        expect(row.title).toContain('a1');
+      }
+    );
   });
 
   describe('player colors', () => {

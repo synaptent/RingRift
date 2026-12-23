@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { readWithDeadline } from '../utils/replayRead';
 import { type LeaderboardEntry, userApi } from '../services/api';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { LeaderboardSkeleton } from '../components/Skeleton';
@@ -39,26 +40,50 @@ export default function LeaderboardPage() {
   const [isSearching, setIsSearching] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchVersion = useRef(0);
+  const searchRequest = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    fetchLeaderboard();
-  }, []);
-
-  const fetchLeaderboard = async () => {
+  const loadVersion = useRef(0);
+  const loadRequest = useRef<AbortController | null>(null);
+  const fetchLeaderboard = useCallback(async () => {
+    const version = ++loadVersion.current;
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    setError(null);
+    setIsLoading(true);
     try {
-      setIsLoading(true);
-      const response = await userApi.getLeaderboard({ limit: 50 });
-      setUsers(leaderboardUsersFromResponse(response));
+      const response = await readWithDeadline(controller, 'Leaderboard timed out.', (signal) =>
+        userApi.getLeaderboard({ limit: 50 }, signal)
+      );
+      if (version === loadVersion.current) setUsers(leaderboardUsersFromResponse(response));
     } catch (err) {
+      if (version !== loadVersion.current) return;
       console.error('Failed to fetch leaderboard:', err);
       setError('Failed to load leaderboard data');
     } finally {
-      setIsLoading(false);
+      if (version === loadVersion.current) {
+        loadRequest.current = null;
+        setIsLoading(false);
+      }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void fetchLeaderboard();
+    return () => {
+      loadVersion.current++;
+      loadRequest.current?.abort();
+    };
+  }, [fetchLeaderboard]);
 
   const handleSearch = useCallback((query: string) => {
+    // An earlier search may already be in flight when the query changes.
+    const version = ++searchVersion.current;
+    searchRequest.current?.abort();
+    searchRequest.current = null;
     setSearchQuery(query);
+    setSearchResults(null);
     setSearchFailed(false);
 
     if (searchTimerRef.current) {
@@ -66,23 +91,27 @@ export default function LeaderboardPage() {
     }
 
     if (query.length < 2) {
-      setSearchResults(null);
       setIsSearching(false);
       return;
     }
 
     setIsSearching(true);
     searchTimerRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      searchRequest.current = controller;
       try {
-        const result = await userApi.searchUsers(query, 10);
-        setSearchResults(result.users);
-        setSearchFailed(false);
+        const result = await readWithDeadline(controller, 'Player search timed out.', (signal) =>
+          userApi.searchUsers(query, 10, signal)
+        );
+        if (version === searchVersion.current) setSearchResults(result.users);
       } catch {
         // Leaderboard stays visible; the status line says the search failed
-        setSearchResults(null);
-        setSearchFailed(true);
+        if (version === searchVersion.current) setSearchFailed(true);
       } finally {
-        setIsSearching(false);
+        if (version === searchVersion.current) {
+          searchRequest.current = null;
+          setIsSearching(false);
+        }
       }
     }, 300);
   }, []);
@@ -90,6 +119,8 @@ export default function LeaderboardPage() {
   // Clean up timer on unmount
   useEffect(() => {
     return () => {
+      searchVersion.current++;
+      searchRequest.current?.abort();
       if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     };
   }, []);

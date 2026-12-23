@@ -41,15 +41,23 @@ export function trackTurnStartLps(
   if (state.gameStatus !== 'active' || !isLpsActivePhase(state.currentPhase)) return undefined;
   const hasMaterial = (pn: number) => playerHasMaterial(state, pn);
   const activePlayers = state.players.map((p) => p.playerNumber).filter(hasMaterial);
+  const realActionCache = new Map<number, boolean>();
+  const cachedHasRealAction = (pn: number): boolean => {
+    const cached = realActionCache.get(pn);
+    if (cached !== undefined) return cached;
+    const computed = hasRealAction(pn);
+    realActionCache.set(pn, computed);
+    return computed;
+  };
   updateLpsTracking(lps, {
     currentPlayer: state.currentPlayer,
     activePlayers,
-    hasRealAction: hasRealAction(state.currentPlayer),
+    hasRealAction: cachedHasRealAction(state.currentPlayer),
   });
   const result = evaluateLpsVictory({
     gameState: state,
     lps,
-    hasAnyRealAction: hasRealAction,
+    hasAnyRealAction: cachedHasRealAction,
     hasMaterial,
   });
   return result.isVictory ? result.winner : undefined;

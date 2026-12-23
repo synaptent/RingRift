@@ -113,12 +113,31 @@ function cloneBoard(board: BoardState): BoardState {
  * itself is already a disconnected region as reported by the canonical
  * detector.
  */
+function addPositionKeys(target: Set<string>, pos: Position, isHex: boolean): void {
+  target.add(positionToString(pos));
+  if (isHex) {
+    target.add(
+      typeof pos.z === 'number' ? `${pos.x},${pos.y}` : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`
+    );
+  }
+}
+
+function getHexAltKey(pos: Position): string {
+  return typeof pos.z === 'number'
+    ? `${pos.x},${pos.y}`
+    : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
+}
+
 export function canProcessTerritoryRegion(
   board: BoardState,
   region: Territory,
   ctx: TerritoryProcessingContext
 ): boolean {
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+  const regionKeySet = new Set<string>();
+  for (const p of region.spaces) {
+    addPositionKeys(regionKeySet, p, isHex);
+  }
   const eliminationContext = ctx.eliminationContext ?? 'territory';
 
   for (const [key, stack] of board.stacks.entries()) {
@@ -229,35 +248,56 @@ export function applyTerritoryRegion(
   ctx: TerritoryProcessingContext
 ): TerritoryProcessingOutcome {
   const nextBoard = cloneBoard(board);
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
 
   // 1. Determine border markers for this region using the shared helper.
   const borderMarkers = getBorderMarkerPositionsForRegion(board, region.spaces);
 
-  const regionKeySet = new Set(region.spaces.map((p) => positionToString(p)));
-
-  // 2. Eliminate all stacks inside the region *before* collapsing spaces.
-  //    All such eliminations are credited to ctx.player under §12.2.
-  let internalEliminations = 0;
-
-  for (const pos of region.spaces) {
-    const key = positionToString(pos);
-    const stack = nextBoard.stacks.get(key);
-    if (!stack) {
-      continue;
-    }
-
-    internalEliminations += stack.stackHeight;
-    nextBoard.stacks.delete(key);
+  const regionKeySet = new Set<string>();
+  for (const p of region.spaces) {
+    addPositionKeys(regionKeySet, p, isHex);
   }
 
-  // 3. Collapse all spaces in the region to ctx.player's colour.
+  // 2 & 3. Eliminate all stacks inside the region and collapse all region spaces
+  //        to ctx.player's colour without double-counting duplicates or already-collapsed cells.
+  let internalEliminations = 0;
+  let newlyCollapsedCount = 0;
+  const processedKeys = new Set<string>();
+
   for (const pos of region.spaces) {
     const key = positionToString(pos);
+    const altKey = isHex ? getHexAltKey(pos) : undefined;
+    if (processedKeys.has(key) || (altKey !== undefined && processedKeys.has(altKey))) {
+      continue;
+    }
+    processedKeys.add(key);
+    if (altKey !== undefined) {
+      processedKeys.add(altKey);
+    }
+
+    const stack =
+      nextBoard.stacks.get(key) ??
+      (altKey !== undefined ? nextBoard.stacks.get(altKey) : undefined);
+    if (stack) {
+      internalEliminations += stack.stackHeight;
+    }
+
     // Region spaces are interior by construction; they must not remain as
     // markers or stacks once collapsed.
     nextBoard.markers.delete(key);
     nextBoard.stacks.delete(key);
+    if (altKey !== undefined) {
+      nextBoard.markers.delete(altKey);
+      nextBoard.stacks.delete(altKey);
+    }
+
+    const wasCollapsed =
+      nextBoard.collapsedSpaces.has(key) ||
+      (altKey !== undefined && nextBoard.collapsedSpaces.has(altKey));
     nextBoard.collapsedSpaces.set(key, ctx.player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // 4. Collapse all border markers to ctx.player's colour. The shared border
@@ -265,19 +305,38 @@ export function applyTerritoryRegion(
   //    and markers at those positions as well.
   for (const pos of borderMarkers) {
     const key = positionToString(pos);
-    if (regionKeySet.has(key)) {
+    const altKey = isHex ? getHexAltKey(pos) : undefined;
+    if (
+      regionKeySet.has(key) ||
+      processedKeys.has(key) ||
+      (altKey !== undefined && (regionKeySet.has(altKey) || processedKeys.has(altKey)))
+    ) {
       // Should not happen, but skip rather than double-processing.
       continue;
+    }
+    processedKeys.add(key);
+    if (altKey !== undefined) {
+      processedKeys.add(altKey);
     }
 
     nextBoard.markers.delete(key);
     nextBoard.stacks.delete(key);
+    if (altKey !== undefined) {
+      nextBoard.markers.delete(altKey);
+      nextBoard.stacks.delete(altKey);
+    }
+
+    const wasCollapsed =
+      nextBoard.collapsedSpaces.has(key) ||
+      (altKey !== undefined && nextBoard.collapsedSpaces.has(altKey));
     nextBoard.collapsedSpaces.set(key, ctx.player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
-  // Territory gain is defined purely by new collapsed spaces for ctx.player:
-  // |region.spaces| + |borderMarkers|.
-  const territoryGain = region.spaces.length + borderMarkers.length;
+  // Territory gain is defined purely by newly collapsed spaces for ctx.player.
+  const territoryGain = newlyCollapsedCount;
 
   const territoryGainedByPlayer: { [player: number]: number } = {};
   if (territoryGain > 0) {
@@ -288,10 +347,8 @@ export function applyTerritoryRegion(
   const eliminatedRingsByPlayer: { [player: number]: number } = {};
   if (internalEliminations > 0) {
     eliminatedRingsByPlayer[ctx.player] = internalEliminations;
-
-    const updatedElims = { ...nextBoard.eliminatedRings };
-    updatedElims[ctx.player] = (updatedElims[ctx.player] || 0) + internalEliminations;
-    nextBoard.eliminatedRings = updatedElims;
+    nextBoard.eliminatedRings[ctx.player] =
+      (nextBoard.eliminatedRings[ctx.player] || 0) + internalEliminations;
   }
 
   return {

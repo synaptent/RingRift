@@ -17,9 +17,86 @@ Architecture Note (2025-12):
 """
 
 from app.board_manager import BoardManager
-from app.models import GameState, Move, MoveType
+from app.models import BoardState, BoardType, GameState, Move, MoveType
 from app.rules.core import get_effective_line_length
 from app.rules.interfaces import Generator
+
+_DEFAULT_FIND_ALL_LINES = BoardManager.find_all_lines
+_SQUARE_LINE_DIRS: tuple[tuple[int, int], ...] = (
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (1, -1),
+)
+_HEX_LINE_DIRS: tuple[tuple[int, int, int], ...] = (
+    (1, 0, -1),
+    (1, -1, 0),
+    (0, -1, 1),
+)
+
+
+def _has_candidate_player_line(
+    board: BoardState,
+    player: int,
+    required_len: int,
+) -> bool:
+    """Fast sound pre-filter: True iff player has >= required_len unblocked
+    markers forming at least one contiguous run in a canonical line direction.
+
+    When False, BoardManager.find_all_lines cannot contain any line for
+    `player`, allowing LineGenerator to skip full multi-player line detection.
+    """
+    markers = board.markers
+    if len(markers) < required_len:
+        return False
+
+    collapsed = board.collapsed_spaces
+    stacks = board.stacks
+
+    if board.type in (BoardType.HEXAGONAL, BoardType.HEX8):
+        coords_3d: set[tuple[int, int, int]] = set()
+        for key, marker in markers.items():
+            if marker.player == player and key not in collapsed and key not in stacks:
+                pos = marker.position
+                z = pos.z if pos.z is not None else -pos.x - pos.y
+                coords_3d.add((pos.x, pos.y, z))
+        if len(coords_3d) < required_len:
+            return False
+        for dx, dy, dz in _HEX_LINE_DIRS:
+            for x, y, z in coords_3d:
+                if (x - dx, y - dy, z - dz) in coords_3d:
+                    continue
+                run = 1
+                nx, ny, nz = x + dx, y + dy, z + dz
+                while (nx, ny, nz) in coords_3d:
+                    run += 1
+                    if run >= required_len:
+                        return True
+                    nx += dx
+                    ny += dy
+                    nz += dz
+        return False
+
+    coords_2d: set[tuple[int, int]] = set()
+    for key, marker in markers.items():
+        if marker.player == player and key not in collapsed and key not in stacks:
+            pos = marker.position
+            coords_2d.add((pos.x, pos.y))
+    if len(coords_2d) < required_len:
+        return False
+    for dx, dy in _SQUARE_LINE_DIRS:
+        for x, y in coords_2d:
+            if (x - dx, y - dy) in coords_2d:
+                continue
+            run = 1
+            nx, ny = x + dx, y + dy
+            while (nx, ny) in coords_2d:
+                run += 1
+                if run >= required_len:
+                    return True
+                nx += dx
+                ny += dy
+    return False
 
 
 class LineGenerator(Generator):
@@ -100,6 +177,13 @@ class LineGenerator(Generator):
         - If line_len > required_len: collapse-all + minimum-collapse variants
         """
         num_players = len(state.players)
+        required_len = get_effective_line_length(state.board.type, num_players)
+        if (
+            BoardManager.find_all_lines is _DEFAULT_FIND_ALL_LINES
+            and not _has_candidate_player_line(state.board, player, required_len)
+        ):
+            return []
+
         lines = BoardManager.find_all_lines(state.board, num_players)
         player_lines = [line for line in lines if line.player == player]
 
@@ -108,7 +192,6 @@ class LineGenerator(Generator):
             # a NO_LINE_ACTION_REQUIRED phase requirement.
             return []
 
-        required_len = get_effective_line_length(state.board.type, num_players)
         moves: list[Move] = []
         move_number = len(state.move_history) + 1
 

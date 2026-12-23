@@ -119,6 +119,12 @@ AI_TYPE_MINIMAX = "minimax"
 AI_TYPE_POLICY_ONLY = "policy_only"
 AI_TYPE_GUMBEL_MCTS = "gumbel_mcts"
 
+_NEURAL_CHECKPOINT_AI_TYPES = frozenset({
+    AI_TYPE_NEURAL_NETWORK,
+    AI_TYPE_POLICY_ONLY,
+    AI_TYPE_GUMBEL_MCTS,
+})
+
 SUPPORTED_AI_TYPES = [
     AI_TYPE_BASELINE_HEURISTIC,
     AI_TYPE_CMAES_HEURISTIC,
@@ -504,6 +510,7 @@ def create_ai(
             rngSeed=ai_rng_seed,
             nn_model_id=ckpt if ckpt else None,
             allow_fresh_weights=False,
+            num_players=max(2, min(4, num_players)),
         )
         ai = PolicyOnlyAI(player_num, config, board_type=board_type)
         if ckpt:
@@ -523,8 +530,9 @@ def create_ai(
             rngSeed=ai_rng_seed,
             nn_model_id=ckpt if ckpt else None,
             allow_fresh_weights=False,
+            num_players=max(2, min(4, num_players)),
         )
-        ai = GumbelMCTSAI(player_num, config)
+        ai = GumbelMCTSAI(player_num, config, board_type=board_type)
         if ckpt:
             print(f"GumbelMCTSAI loaded checkpoint: {ckpt}")
         return ai
@@ -753,9 +761,11 @@ def run_evaluation(
     Returns:
         EvaluationResults with all metrics
     """
-    # If checkpoint2 not specified, both players use checkpoint_path
-    p1_checkpoint = checkpoint_path
-    p2_checkpoint = checkpoint_path2 if checkpoint_path2 else checkpoint_path
+    # Only bind checkpoints to neural AI types; non-neural baselines (e.g.
+    # baseline_heuristic, random, minimax) should not inherit player1's path.
+    p1_checkpoint = checkpoint_path if player1_type in _NEURAL_CHECKPOINT_AI_TYPES else None
+    p2_raw_checkpoint = checkpoint_path2 if checkpoint_path2 else checkpoint_path
+    p2_checkpoint = p2_raw_checkpoint if player2_type in _NEURAL_CHECKPOINT_AI_TYPES else None
     start_time = time.time()
 
     p1_label = _format_ai_label(player1_type, p1_checkpoint)

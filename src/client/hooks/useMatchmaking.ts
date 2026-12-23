@@ -11,7 +11,7 @@
  * - Auto-navigate to game when match is found
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import type {
@@ -21,6 +21,8 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../../shared/types/websocket';
+import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { useAuth } from '../contexts/AuthContext';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
 /**
@@ -41,7 +43,7 @@ export interface MatchmakingState {
   matchedGameId: string | null;
   /** Error message from matchmaking attempt */
   error: string | null;
-  /** Whether the socket is currently connecting */
+  /** Waiting for the server to confirm the search, including socket setup. */
   isConnecting: boolean;
 }
 
@@ -62,6 +64,24 @@ export interface MatchmakingActions {
  */
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
+const JOIN_TIMEOUT_MS = 30_000;
+
+interface Search {
+  socket: Socket<ServerToClientEvents, ClientToServerEvents>;
+  deadline?: ReturnType<typeof setTimeout>;
+}
+
+const IDLE: MatchmakingState = {
+  inQueue: false,
+  estimatedWaitTime: null,
+  queuePosition: null,
+  searchCriteria: null,
+  matchFound: false,
+  matchedGameId: null,
+  error: null,
+  isConnecting: false,
+};
+
 /**
  * Hook for managing matchmaking queue state
  *
@@ -69,33 +89,38 @@ export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
  */
 export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
   const navigate = useNavigate();
-  const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
+  const searchRef = useRef<Search | null>(null);
 
-  const [state, setState] = useState<MatchmakingState>({
-    inQueue: false,
-    estimatedWaitTime: null,
-    queuePosition: null,
-    searchCriteria: null,
-    matchFound: false,
-    matchedGameId: null,
-    error: null,
-    isConnecting: false,
-  });
+  // Refreshing a token keeps the search. Returning to an earlier account
+  // starts a new session, even if the same socket instance is reused.
+  const userId = useAuth().user?.id;
+  const owner = useMemo(() => Symbol(userId), [userId]);
+  const activeOwner = useRef<symbol | null>(null);
+  const [{ owner: stateOwner, ...state }, setState] = useState({ ...IDLE, owner });
 
   // A socket owns one search. Keep it across status updates and invalidate
   // callbacks before disconnect, including during an unfinished handshake.
   const closeSearch = useCallback((leave: boolean) => {
-    const socket = socketRef.current;
-    socketRef.current = null;
-    if (!socket) return;
+    const search = searchRef.current;
+    searchRef.current = null;
+    if (!search) return;
+    const { socket, deadline } = search;
+    clearTimeout(deadline);
     if (leave && socket.connected) socket.emit('matchmaking:leave');
     socket.disconnect();
   }, []);
-  useEffect(() => () => closeSearch(true), [closeSearch]);
+  useLayoutEffect(() => {
+    activeOwner.current = owner;
+    setState((previous) => (previous.owner === owner ? previous : { ...IDLE, owner }));
+    return () => {
+      activeOwner.current = null;
+      closeSearch(true);
+    };
+  }, [owner, closeSearch]);
 
   const joinQueue = useCallback(
     (preferences: MatchmakingPreferences) => {
-      if (socketRef.current) return;
+      if (!userId || activeOwner.current !== owner || searchRef.current) return;
       setState((prev) => ({
         ...prev,
         isConnecting: true,
@@ -103,74 +128,96 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         matchFound: false,
         matchedGameId: null,
       }));
-      const token = localStorage.getItem('token');
-      const socket = io(getSocketBaseUrl(), {
-        path: '/socket.io',
-        transports: ['websocket', 'polling'],
-        auth: token ? { token } : undefined,
-        // A disconnect cancels the server ticket. Rejoining rated play
-        // requires a new explicit request.
-        reconnection: false,
-      }) as Socket<ServerToClientEvents, ClientToServerEvents>;
-      socketRef.current = socket;
-      const active = () => socketRef.current === socket;
-      const ended = (error: string | null) => {
-        if (!active()) return;
+      try {
+        const token = localStorage.getItem('token');
+        const socket = io(getSocketBaseUrl(), {
+          path: '/socket.io',
+          transports: ['websocket', 'polling'],
+          auth: token ? { token } : undefined,
+          // A disconnect cancels the server ticket. Rejoining rated play
+          // requires a new explicit request.
+          reconnection: false,
+        }) as Socket<ServerToClientEvents, ClientToServerEvents>;
+        const search: Search = { socket };
+        searchRef.current = search;
+        const active = () => activeOwner.current === owner && searchRef.current === search;
+        const ended = (error: string | null, leave = false) => {
+          if (!active()) return;
+          closeSearch(leave);
+          setState((prev) => ({
+            ...prev,
+            inQueue: false,
+            isConnecting: false,
+            estimatedWaitTime: null,
+            queuePosition: null,
+            searchCriteria: null,
+            error,
+          }));
+        };
+        // Transport connection precedes server-side queue admission. Keep
+        // other launches disabled until confirmation, then wait without a cap.
+        search.deadline = setTimeout(
+          () =>
+            ended('Could not confirm matchmaking. Check your games before searching again.', true),
+          JOIN_TIMEOUT_MS
+        );
+        socket.on('connect_error', (err) => ended(`Connection error: ${err.message}`));
+        socket.on('disconnect', () =>
+          ended('Disconnected. Start a new search to rejoin the queue.')
+        );
+        socket.on('matchmaking-status', (status: MatchmakingStatus) => {
+          if (!active()) return;
+          clearTimeout(search.deadline);
+          if (!status.inQueue) return ended('Search ended. You can start a new search.');
+          setState((prev) => ({
+            ...prev,
+            inQueue: true,
+            isConnecting: false,
+            estimatedWaitTime: status.estimatedWaitTime,
+            queuePosition: status.queuePosition,
+            searchCriteria: status.searchCriteria,
+            error: null,
+          }));
+        });
+        socket.on('match-found', (payload: MatchFoundPayload) => {
+          if (!active()) return;
+          const match = GameIdParamSchema.safeParse(payload);
+          if (!match.success) {
+            // A rated game may already exist. Never join another queue automatically.
+            return ended('Could not open the match. Check your games before searching again.');
+          }
+          const { gameId } = match.data;
+          closeSearch(false);
+          setState((prev) => ({
+            ...prev,
+            matchFound: true,
+            matchedGameId: gameId,
+            inQueue: false,
+            isConnecting: false,
+            estimatedWaitTime: null,
+            queuePosition: null,
+            searchCriteria: null,
+            error: null,
+          }));
+          if (autoNavigate) navigate(`/game/${gameId}`);
+        });
+        socket.on('error', (payload) => {
+          if (payload.event === 'matchmaking:join' || payload.event === 'matchmaking:leave')
+            ended(payload.message);
+        });
+        socket.emit('matchmaking:join', { preferences });
+      } catch {
+        // Storage and socket setup can fail before connect_error is registered.
+        // Discard any partial connection without retrying a rated search.
         closeSearch(false);
-        setState((prev) => ({
-          ...prev,
-          inQueue: false,
-          isConnecting: false,
-          estimatedWaitTime: null,
-          queuePosition: null,
-          searchCriteria: null,
-          error,
-        }));
-      };
-      socket.on('connect', () => {
-        if (active()) setState((prev) => ({ ...prev, isConnecting: false, error: null }));
-      });
-      socket.on('connect_error', (err) => ended(`Connection error: ${err.message}`));
-      socket.on('disconnect', () => ended('Disconnected. Start a new search to rejoin the queue.'));
-      socket.on('matchmaking-status', (status: MatchmakingStatus) => {
-        if (!active()) return;
-        if (!status.inQueue) return ended('Search ended. You can start a new search.');
-        setState((prev) => ({
-          ...prev,
-          inQueue: true,
-          isConnecting: false,
-          estimatedWaitTime: status.estimatedWaitTime,
-          queuePosition: status.queuePosition,
-          searchCriteria: status.searchCriteria,
-          error: null,
-        }));
-      });
-      socket.on('match-found', (payload: MatchFoundPayload) => {
-        if (!active()) return;
-        closeSearch(false);
-        setState((prev) => ({
-          ...prev,
-          matchFound: true,
-          matchedGameId: payload.gameId,
-          inQueue: false,
-          isConnecting: false,
-          estimatedWaitTime: null,
-          queuePosition: null,
-          searchCriteria: null,
-          error: null,
-        }));
-        if (autoNavigate) navigate(`/game/${payload.gameId}`);
-      });
-      socket.on('error', (payload) => {
-        if (payload.event === 'matchmaking:join' || payload.event === 'matchmaking:leave')
-          ended(payload.message);
-      });
-      socket.emit('matchmaking:join', { preferences });
+        setState({ ...IDLE, owner, error: 'Could not start matchmaking. Please try again.' });
+      }
     },
-    [autoNavigate, navigate, closeSearch]
+    [autoNavigate, navigate, closeSearch, userId, owner]
   );
 
   const leaveQueue = useCallback(() => {
+    if (activeOwner.current !== owner) return;
     closeSearch(true);
     setState((prev) => ({
       ...prev,
@@ -180,14 +227,15 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
       queuePosition: null,
       searchCriteria: null,
     }));
-  }, [closeSearch]);
+  }, [closeSearch, owner]);
 
   const clearError = useCallback(() => {
+    if (activeOwner.current !== owner) return;
     setState((prev) => ({ ...prev, error: null }));
-  }, []);
+  }, [owner]);
 
   return {
-    ...state,
+    ...(stateOwner === owner ? state : IDLE),
     joinQueue,
     leaveQueue,
     clearError,

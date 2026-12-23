@@ -1,6 +1,7 @@
 #!/bin/bash
 # Monitor for completed NPZ files, auto-start training, and validate with Elo
 # Usage: ./monitor_train_validate.sh
+set -euo pipefail
 
 TRAINING_DIR=/lambda/nfs/RingRift/selfplay_data/training
 OUTPUT_DIR=/lambda/nfs/RingRift/models/v4_large
@@ -9,7 +10,9 @@ LOG_DIR=/tmp/training_logs
 mkdir -p $OUTPUT_DIR $LOG_DIR
 
 cd ~/ringrift/ai-service
+set +u  # venv activate scripts may read unset variables
 source venv/bin/activate
+set -u
 
 declare -A CONFIGS=(
     ["sq8_2p"]="square8:2"
@@ -36,9 +39,9 @@ while true; do
         model_file="${OUTPUT_DIR}/${config}_v4_large.pth"
         
         # Skip if already started training
-        if [[ -n "${TRAINED[$config]}" ]]; then
+        if [[ -n "${TRAINED[$config]:-}" ]]; then
             # Check if training finished
-            if [[ -n "${TRAINING_PIDS[$config]}" ]]; then
+            if [[ -n "${TRAINING_PIDS[$config]:-}" ]]; then
                 if ! kill -0 "${TRAINING_PIDS[$config]}" 2>/dev/null; then
                     if [[ -f "$model_file" ]]; then
                         log "✅ Training COMPLETE for $config - model saved"
@@ -81,7 +84,7 @@ while true; do
     sleep 300
     log "--- Status check ---"
     for config in "${!TRAINED[@]}"; do
-        if [[ -n "${TRAINING_PIDS[$config]}" ]]; then
+        if [[ -n "${TRAINING_PIDS[$config]:-}" ]]; then
             if kill -0 "${TRAINING_PIDS[$config]}" 2>/dev/null; then
                 log "  $config: training (PID ${TRAINING_PIDS[$config]})"
             fi

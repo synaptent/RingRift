@@ -235,16 +235,17 @@ class MaterialEvaluator:
             Height advantage (my_height - max_opponent_height).
         """
         my_height = 0.0
-        max_opp_height = 0.0
-        
+        opp_heights: dict[int, float] = {}
+
         for stack in state.board.stacks.values():
             effective = self._effective_height(stack.stack_height)
             if stack.controlling_player == player_idx:
                 my_height += effective
             else:
-                # Track per-opponent, take max
-                max_opp_height = max(max_opp_height, effective)
-        
+                opp = stack.controlling_player
+                opp_heights[opp] = opp_heights.get(opp, 0.0) + effective
+
+        max_opp_height = max(opp_heights.values(), default=0.0)
         return my_height - max_opp_height
     
     def get_breakdown(

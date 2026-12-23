@@ -9,6 +9,8 @@ from app.models import GameState, Move
 from app.rules.capture_chain import apply_capture_py
 from app.rules.interfaces import Mutator
 
+_DEFAULT_APPLY_CAPTURE = apply_capture_py
+
 
 class CaptureMutator(Mutator):
     """Mutator that applies capture move semantics to game state.
@@ -30,12 +32,15 @@ class CaptureMutator(Mutator):
         board, players, and other GameState fields match the canonical
         GameEngine.apply_move outcome for the same move.
         """
-        # Work on a deep copy to avoid mutating the caller's state via the
-        # intermediate engine call. We then copy the resulting fields back
-        # onto the original state so that DefaultRulesEngine mutator-first
-        # orchestration can compare against GameEngine.apply_move.
-        working_state = state.model_copy(deep=True)
-        success, next_state, _ = apply_capture_py(working_state, move)
+        # apply_capture_py delegates to GameEngine.apply_move, which already
+        # treats its input state as immutable and returns a fresh GameState.
+        # Avoid a redundant full GameState.model_copy(deep=True) unless patched.
+        target_state = (
+            state
+            if apply_capture_py is _DEFAULT_APPLY_CAPTURE
+            else state.model_copy(deep=True)
+        )
+        success, next_state, _ = apply_capture_py(target_state, move)
         if not success or next_state is None:
             return
 

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { GameReview } from '../services/gameReview';
+import { useEffect, useRef, useState } from 'react';
+import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { Move, BoardType } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
@@ -7,6 +7,9 @@ import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+
+// Allow time for large recordings. A stalled read must still leave a way to retry.
+const REVIEW_TIMEOUT_MS = 30_000;
 
 function describeMove(move: Move, boardType: BoardType) {
   const name = formatMoveTypeLabel(move.type);
@@ -20,7 +23,7 @@ function describeMove(move: Move, boardType: BoardType) {
     .join(' → ');
   const count =
     move.type === 'place_ring' && (move.placementCount ?? 1) > 1 ? ' × ' + move.placementCount : '';
-  return prefix + name + count + ' · ' + path;
+  return path ? prefix + name + count + ' · ' + path : prefix + name + count;
 }
 
 export function GameReviewDialog({
@@ -29,7 +32,7 @@ export function GameReviewDialog({
   backLabel = 'Back to result',
   offline = false,
 }: {
-  load: () => Promise<GameReview>;
+  load: GameReviewLoader;
   onBack: () => void;
   backLabel?: string;
   offline?: boolean;
@@ -41,14 +44,21 @@ export function GameReviewDialog({
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     setError('');
     setReview(null);
     setStep(0);
-    void load().then(
-      (value) => {
+    const timer = window.setTimeout(() => {
+      current = false;
+      controller.abort();
+      setError('Checking the recorded game took too long. Please try again.');
+    }, REVIEW_TIMEOUT_MS);
+
+    async function checkRecording() {
+      try {
+        const value = await load(controller.signal);
         if (current) setReview(value);
-      },
-      (reason) => {
+      } catch (reason) {
         if (!current) return;
         const message = reason instanceof Error ? reason.message : '';
         setError(
@@ -60,10 +70,16 @@ export function GameReviewDialog({
               ? 'Could not read this browser save. The original is unchanged.'
               : 'Could not load this game. Check your connection and try again.'
         );
+      } finally {
+        window.clearTimeout(timer);
       }
-    );
+    }
+
+    void checkRecording();
     return () => {
       current = false;
+      controller.abort();
+      window.clearTimeout(timer);
     };
   }, [load, attempt, offline]);
   const board = review?.boardAt(step);

@@ -194,7 +194,7 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
    - **(b) Fallback-class recovery:** If no line-forming slide exists anywhere on the board for you, one of the following adjacent recovery actions is permitted:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack, sacrificing the marker to eliminate that stack's top ring (credited to you).
-3. **Skip option:** You may skip recovery entirely, preserving buried rings for later.
+3. **Skip option:** If a recovery slide is legal, you may skip recovery entirely, preserving buried rings for later. With no legal slide you record `no_movement_action` instead.
 4. **Line recovery (condition a):** If the line exceeds `lineLength`:
    - **Option 1:** Collapse all markers and pay self-elimination (one buried ring extraction).
    - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination.
@@ -204,7 +204,7 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
    - Stack height decreases by 1; control determined by new top ring.
 7. **Cascade processing (territory disconnection):** If the recovery slide (line or fallback) results in disconnected territory regions, process normally. Each territory's self-elimination cost requires extracting another buried ring from a stack **outside** that region. If no buried rings remain outside claimable regions, those territories cannot be claimed.
 
-Move types: `recovery_slide` (with `recoveryMode: 'line' | 'fallback' | 'stack_strike'`), `skip_recovery`.
+Move types: `recovery_slide` (with `recoveryMode: 'line' | 'fallback' | 'stack_strike'`), `skip_recovery` (only when a slide is legal; otherwise `no_movement_action`).
 
 ---
 
@@ -504,11 +504,11 @@ A **full round of turns** is one contiguous cycle of turns in player order in wh
 A player `P` wins by last-player-standing if all of the following hold:
 
 - There exists a sequence of **three consecutive full rounds** of turns such that:
-  - On each of `P`'s turns across those rounds, `P` has at least one legal real action available at the start of their action **and takes at least one such action**; and
+  - On each of `P`'s turns across those rounds, `P` has at least one legal real action available at the start of their action (taking it is not required); and
   - On every other player's turns in those same rounds, those players have **no** legal real action available at the start of their action (they may have only forced-elimination actions or no legal actions at all); and
-- After that first round completes, on the following round `P` remains the only player who has taken any legal real action.
-- After the second round completes, on the following round `P` remains the only player who has taken any legal real action.
-- After the third round completes, `P` is declared the winner by last-player-standing.
+- After that first round completes, on the following round `P` remains the only player who has any legal real action available.
+- After the second round completes, on the following round `P` remains the only player who has any legal real action available.
+- Victory is checked at the start of `P`'s next turn after the third round completes, once every other player has had a turn since `P` last acted: if `P` still has a real action available and no other player with material has one, `P` is declared the winner by last-player-standing.
 
 A player is **temporarily inactive** (has no real actions on their own turn, but remains in the game) when:
 
@@ -536,7 +536,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    1. **Most collapsed spaces** controlled.
    2. If tied, **most eliminated rings** (including rings converted from hand in step 1).
    3. If still tied, **most markers** on the board.
-   4. If still tied, the **last player to complete a valid turn action**.
+   4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
 ---
@@ -623,7 +623,7 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 1. **Ring-elimination victory (Section 7.1):** The player who reached `eliminatedRingsTotal ≥ victoryThreshold` is 1st.
 2. **Territory-control victory (Section 7.2):** The player who satisfied both territory conditions (minimum threshold AND dominance) is 1st.
 3. **Last-player-standing victory (Section 7.3):** The sole player with real actions for 3 consecutive rounds is 1st.
-4. **Stalemate (Section 7.4):** The player ranked highest by the tiebreaker cascade (§8.3) is 1st.
+4. **Stalemate (Section 7.4):** The winner under the Section 7.4 tie-breakers is 1st.
 
 ### 8.3 Ranking remaining players (2nd through Nth)
 
@@ -743,8 +743,8 @@ function computeFinalRanks(winner: PlayerId, players: PlayerRankingData[]): Map<
 
 - Game reaches stalemate (no player has any legal action).
 - All rings in hand are converted to eliminated rings.
-- Apply tiebreaker cascade to all players; highest-ranked player is the winner (1st).
-- Remaining players ranked by the same cascade.
+- The winner (1st) is decided by Section 7.4: territory, then eliminated rings, then markers, then the tied player who most recently completed a turn action. There is no shared first place and no seat-number tie-break.
+- Remaining players are ranked by the cascade in Section 8.3.
 
 ---
 

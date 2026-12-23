@@ -184,6 +184,14 @@ function createBasicGameState(overrides: Partial<GameState> = {}): GameState {
   };
 }
 
+// The interaction handlers have no timers: flush queued promise callbacks instead of sleeping on the
+// real clock. The AI-loop test below drives the loop's 0 ms setTimeout yield with fake timers.
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
+};
+
 describe('useSandboxInteractions', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -208,7 +216,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       // Single click should only update selection state; placement is
@@ -229,7 +237,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).not.toHaveBeenCalled();
@@ -389,10 +397,20 @@ describe('useSandboxInteractions', () => {
         />
       );
 
-      await act(async () => {
-        result!.maybeRunSandboxAiIfNeeded();
-        await new Promise((r) => setTimeout(r, 10));
-      });
+      // The AI loop yields with a 0 ms window.setTimeout before running the turn, so drive it
+      // with fake timers rather than a real sleep, and check the turn actually ran.
+      jest.useFakeTimers();
+      try {
+        await act(async () => {
+          result!.maybeRunSandboxAiIfNeeded();
+          await flushMicrotasks();
+          jest.advanceTimersByTime(10);
+          await flushMicrotasks();
+        });
+        expect(mockMaybeRunAITurn).toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 
@@ -430,7 +448,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellDoubleClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).not.toHaveBeenCalled();
@@ -451,7 +469,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellDoubleClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).toHaveBeenCalledWith({ x: 4, y: 4 }, 2);
@@ -472,7 +490,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellDoubleClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).toHaveBeenCalledTimes(1);
@@ -510,7 +528,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellDoubleClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).toHaveBeenCalledWith({ x: 4, y: 4 }, 1);
@@ -546,7 +564,7 @@ describe('useSandboxInteractions', () => {
 
       await act(async () => {
         result!.handleCellDoubleClick({ x: 4, y: 4 });
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockTryPlaceRings).not.toHaveBeenCalled();

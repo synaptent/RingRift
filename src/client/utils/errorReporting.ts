@@ -62,18 +62,27 @@ function normalizeError(error: unknown): NormalizedError {
     };
   }
 
-  try {
-    const serialized = JSON.stringify(error);
-    return {
-      name: 'Error',
-      message: serialized,
-    };
-  } catch {
-    return {
-      name: 'Error',
-      message: String(error),
-    };
+  // Unhandled rejections can contain the entire request or board. Read only
+  // own string data properties, without invoking getters or JSON serializers.
+  const kind = error === null ? 'null' : typeof error;
+  const fallback = `Non-Error rejection (${kind})`;
+  if (error === null || typeof error !== 'object') {
+    return { name: 'Error', message: fallback };
   }
+
+  function field(key: string, limit: number): string {
+    const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
+    return typeof value === 'string' ? value.slice(0, limit) : '';
+  }
+
+  // Match the receiver's name and message limits. Leave room for the message
+  // even if a producer uses a long code.
+  const code = field('code', 100);
+  const message = field('message', 500) || fallback;
+  return {
+    name: field('name', 200) || 'Error',
+    message: code ? `[${code}] ${message}`.slice(0, 500) : message,
+  };
 }
 
 function buildPayload(error: unknown, context?: ClientErrorContext): ClientErrorPayload {
@@ -82,8 +91,16 @@ function buildPayload(error: unknown, context?: ClientErrorContext): ClientError
   let url: string | undefined;
   let userAgent: string | undefined;
 
-  if (typeof window !== 'undefined') {
-    url = window.location?.href;
+  // Search and hash may contain account or replay data. Check the decoded
+  // route for invitation links, but keep ordinary paths in their encoded form.
+  if (typeof window !== 'undefined' && window.location) {
+    const { origin, pathname } = window.location;
+    try {
+      const invite = /\/(join|invite)\//i.exec(decodeURIComponent(pathname));
+      url = origin + (invite ? `/${invite[1].toLowerCase()}/:code` : pathname);
+    } catch {
+      // Omit an undecodable address without losing the report.
+    }
   }
 
   if (typeof navigator !== 'undefined') {
@@ -123,6 +140,8 @@ export async function reportClientError(
       headers: {
         'Content-Type': 'application/json',
       },
+      // A same-origin request would otherwise send the page URL again.
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify(payload),
       keepalive: true,
     }).catch((e: unknown) => {

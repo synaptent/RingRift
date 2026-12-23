@@ -194,6 +194,13 @@ export function movesLooselyMatch(a: Move, b: Move): boolean {
   return true;
 }
 
+const NO_ACTION_MOVE_TYPES: ReadonlySet<string> = new Set([
+  'no_line_action',
+  'no_territory_action',
+  'no_movement_action',
+  'no_placement_action',
+]);
+
 /**
  * Find a Move in `candidates` that loosely matches the `reference`
  * move according to movesLooselyMatch.
@@ -203,6 +210,13 @@ export function findMatchingBackendMove(reference: Move, candidates: Move[]): Mo
     if (movesLooselyMatch(reference, candidate)) {
       return candidate;
     }
+  }
+  // Replay-mode backends return no legal move when a no-action decision has
+  // nothing to act on (RULES_CANONICAL_SPEC.md ~339, 343-345: the host must not
+  // synthesize no-action moves during replay/trace). Accept the recorded
+  // no-action move itself, as PythonDifferentialReplay.test.ts does.
+  if (candidates.length === 0 && NO_ACTION_MOVE_TYPES.has(reference.type)) {
+    return reference;
   }
   return null;
 }

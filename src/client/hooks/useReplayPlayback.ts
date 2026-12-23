@@ -83,27 +83,16 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const [state, setState] = useState<ReplayPlaybackState>(INITIAL_STATE);
   const queryClient = useQueryClient();
   const service = getReplayService();
-  const playIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  // Only the most recent navigation can publish state, even for the same game or move.
+  const requestRef = useRef<{ kind: 'load' | 'seek' } | null>(null);
 
-  // Cleanup timeout on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-      }
+      mountedRef.current = false;
     };
   }, []);
-
-  // Stop playback when reaching the end
-  useEffect(() => {
-    if (state.isPlaying && state.currentMoveNumber >= state.totalMoves) {
-      setState((s) => ({ ...s, isPlaying: false }));
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
-    }
-  }, [state.isPlaying, state.currentMoveNumber, state.totalMoves]);
 
   /**
    * Fetch and cache state at a move number.
@@ -204,6 +193,9 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    */
   const loadGame = useCallback(
     async (gameId: string) => {
+      const request = { kind: 'load' } as const;
+      requestRef.current = request;
+      const isCurrent = () => mountedRef.current && requestRef.current === request;
       setState((s) => ({
         ...s,
         isLoading: true,
@@ -211,21 +203,18 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         isPlaying: false,
       }));
 
-      // Stop any existing playback
-      if (playIntervalRef.current) {
-        clearTimeout(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
-
       try {
         // Fetch game metadata
         const metadata = await service.getGame(gameId);
+        if (!isCurrent()) return;
 
         // Fetch initial state (move 0)
         const initialStateResponse = await service.getStateAtMove(gameId, 0);
+        if (!isCurrent()) return;
 
         // Fetch all moves
         const movesResponse = await fetchAllReplayMoves(service, gameId, metadata.totalMoves);
+        if (!isCurrent()) return;
 
         setState({
           gameId,
@@ -243,11 +232,14 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         // Prefetch adjacent states
         prefetchAdjacent(gameId, 0, metadata.totalMoves);
       } catch (err) {
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           isLoading: false,
           error: err instanceof Error ? err.message : 'Failed to load game',
         }));
+      } finally {
+        if (requestRef.current === request) requestRef.current = null;
       }
     },
     [service, prefetchAdjacent]
@@ -257,10 +249,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
    * Unload the current game.
    */
   const unloadGame = useCallback(() => {
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
+    requestRef.current = null;
     setState(INITIAL_STATE);
   }, []);
 
@@ -271,7 +260,11 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
   const jumpToMove = useCallback(
     async (moveNumber: number) => {
       const { gameId, totalMoves, isPlaying, playbackSpeed } = state;
-      if (!gameId) return;
+      // The previous game's controls can remain visible while its replacement loads.
+      if (!gameId || requestRef.current?.kind === 'load') return;
+      const request = { kind: 'seek' } as const;
+      requestRef.current = request;
+      const isCurrent = () => mountedRef.current && requestRef.current === request;
 
       // Clamp to valid range
       const targetMove = Math.max(0, Math.min(moveNumber, totalMoves));
@@ -285,6 +278,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
           ...s,
           currentMoveNumber: targetMove,
           currentState: cachedState,
+          error: null,
           isLoading: false,
         }));
 
@@ -301,10 +295,12 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
       try {
         const newState = await fetchState(gameId, targetMove);
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           currentMoveNumber: targetMove,
           currentState: newState,
+          error: null,
           isLoading: false,
         }));
 
@@ -314,9 +310,11 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
           speed: playbackSpeed,
         });
       } catch (err) {
+        if (!isCurrent()) return;
         setState((s) => ({
           ...s,
           isLoading: false,
+          isPlaying: false,
           error: err instanceof Error ? err.message : 'Failed to load state',
         }));
       }
@@ -356,99 +354,50 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
     await jumpToMove(state.totalMoves);
   }, [state.totalMoves, jumpToMove]);
 
-  /**
-   * Ref to track if we should continue playing.
-   * Using a ref so the play loop can check it synchronously.
-   */
-  const isPlayingRef = useRef(false);
+  const lastTickRef = useRef(0);
 
-  /**
-   * Ref to track current speed for the play loop.
-   */
-  const speedRef = useRef<PlaybackSpeed>(1);
-
-  // Keep refs in sync with state
-  useEffect(() => {
-    isPlayingRef.current = state.isPlaying;
-  }, [state.isPlaying]);
-
-  useEffect(() => {
-    speedRef.current = state.playbackSpeed;
-  }, [state.playbackSpeed]);
-
-  /**
-   * Start auto-play using a recursive setTimeout pattern.
-   * This is more reliable than setInterval because:
-   * 1. It waits for the async fetch to complete before scheduling next
-   * 2. It doesn't drift over time
-   * 3. It can cleanly stop mid-iteration
-   */
   const play = useCallback(() => {
-    if (state.currentMoveNumber >= state.totalMoves) {
-      return; // Already at end
+    if (state.currentMoveNumber >= state.totalMoves || requestRef.current?.kind === 'load') {
+      return;
     }
-
+    lastTickRef.current = performance.now();
     setState((s) => ({ ...s, isPlaying: true }));
-    isPlayingRef.current = true;
+  }, [state.currentMoveNumber, state.totalMoves]);
 
-    // Clear any existing timeout
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
-
-    // Recursive play loop
-    const playLoop = async () => {
-      // Check if we should still be playing
-      if (!isPlayingRef.current) {
-        return;
-      }
-
-      const startTime = performance.now();
-
-      // Step forward
-      await stepForward();
-
-      // Check again after async operation
-      if (!isPlayingRef.current) {
-        return;
-      }
-
-      // Get current state to check if we've reached the end
-      setState((current) => {
-        if (current.currentMoveNumber >= current.totalMoves) {
-          // Reached end, stop playing
-          isPlayingRef.current = false;
-          return { ...current, isPlaying: false };
-        }
-        return current;
-      });
-
-      // If still playing, schedule next iteration
-      if (isPlayingRef.current) {
-        const elapsed = performance.now() - startTime;
-        const targetDelay = Math.max(MIN_DELAY_MS, getDelayMs(speedRef.current));
-        const remainingDelay = Math.max(0, targetDelay - elapsed);
-
-        playIntervalRef.current = setTimeout(playLoop, remainingDelay);
-      }
-    };
-
-    // Start the first iteration after initial delay
-    playIntervalRef.current = setTimeout(playLoop, getDelayMs(state.playbackSpeed));
-  }, [state.currentMoveNumber, state.totalMoves, state.playbackSpeed, stepForward]);
-
-  /**
-   * Pause auto-play.
-   */
   const pause = useCallback(() => {
-    isPlayingRef.current = false;
     setState((s) => ({ ...s, isPlaying: false }));
-    if (playIntervalRef.current) {
-      clearTimeout(playIntervalRef.current);
-      playIntervalRef.current = null;
-    }
   }, []);
+
+  // Only the current position owns a timer. Pending moves never rearm it
+  // themselves, even if playback pauses and resumes during the request.
+  useEffect(() => {
+    if (!state.isPlaying) return;
+    if (state.currentMoveNumber >= state.totalMoves) {
+      pause();
+      return;
+    }
+    if (state.isLoading) return;
+
+    // Include the time spent fetching the move in the playback interval.
+    const elapsed = performance.now() - lastTickRef.current;
+    const delay = Math.max(MIN_DELAY_MS, getDelayMs(state.playbackSpeed));
+    const timer = setTimeout(
+      () => {
+        lastTickRef.current = performance.now();
+        void stepForward();
+      },
+      Math.max(0, delay - elapsed)
+    );
+    return () => clearTimeout(timer);
+  }, [
+    state.isPlaying,
+    state.isLoading,
+    state.currentMoveNumber,
+    state.totalMoves,
+    state.playbackSpeed,
+    stepForward,
+    pause,
+  ]);
 
   /**
    * Toggle play/pause.
@@ -463,11 +412,9 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
   /**
    * Set playback speed.
-   * The play loop automatically picks up the new speed via speedRef.
    */
   const setSpeed = useCallback((speed: PlaybackSpeed) => {
     setState((s) => ({ ...s, playbackSpeed: speed }));
-    // speedRef is updated via useEffect, play loop will use new speed on next iteration
   }, []);
 
   /**

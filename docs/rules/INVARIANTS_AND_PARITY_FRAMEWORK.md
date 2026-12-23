@@ -143,8 +143,8 @@ For any valid `GameState state` with `state.gameStatus == ACTIVE` and `state.cur
 
     - `PhaseMoves(state, P)` is the set of phase-local interactive moves currently available to P in `state.currentPhase`:
       - in `ring_placement`: placements and `skip_placement`;
-      - in `movement`: non-capture moves, overtaking captures, and (when recovery-eligible) `recovery_slide` / `skip_recovery`;
-      - in `capture` / `chain_capture`: overtaking capture segments/chains;
+      - in `movement`: non-capture moves, overtaking captures, and (when recovery-eligible) `recovery_slide`, plus `skip_recovery` only when a slide exists;
+      - in `capture` / `chain_capture`: overtaking capture segments/chains (from the landing; `skip_capture` alone is not an action);
       - in `line_processing`: `process_line` and `choose_line_option` decisions (legacy alias: `choose_line_reward`);
       - in `territory_processing`: `choose_territory_option` and `eliminate_rings_from_stack` decisions (legacy alias: `process_territory_region`).
 

@@ -55,20 +55,21 @@ class TerritoryValidator(Validator):
 
         # R075, R143–145. Validate the submitted decision against fresh
         # options before using any supplied cells or payment metadata.
+        # Match TerritoryGenerator._check_pending_elimination: payment is due
+        # only when the prior territory move actually carried region data.
         last = state.move_history[-1] if state.move_history else None
         payment_due = bool(
             last
             and last.player == move.player
             and last.type
             in (MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION)
+            and getattr(last, "disconnected_regions", None)
         )
         if payment_due != (move.type == MoveType.ELIMINATE_RINGS_FROM_STACK):
             return False
-        options = TerritoryGenerator().generate(state, move.player)
-        if move.type == MoveType.NO_TERRITORY_ACTION:
-            return not options
-        if move.type == MoveType.SKIP_TERRITORY_PROCESSING:
-            return any(m.type == move.type for m in options)
+
+        # Reject unsupported move types and structurally invalid CHOOSE_TERRITORY_OPTION
+        # moves BEFORE invoking TerritoryGenerator flood-fill.
         if move.type == MoveType.CHOOSE_TERRITORY_OPTION:
             if not move.disconnected_regions or len(move.disconnected_regions) != 1:
                 return False
@@ -80,6 +81,7 @@ class TerritoryValidator(Validator):
                 or move.to not in cells
             ):
                 return False
+            options = TerritoryGenerator().generate(state, move.player)
             # Flood-fill order can differ across the two engines.
             return any(
                 # Older hosts recorded beneficiary P rather than border B.
@@ -93,7 +95,13 @@ class TerritoryValidator(Validator):
                 if option.type == move.type
                 for candidate in option.disconnected_regions or ()
             )
+        if move.type == MoveType.NO_TERRITORY_ACTION:
+            return not TerritoryGenerator().generate(state, move.player)
+        if move.type == MoveType.SKIP_TERRITORY_PROCESSING:
+            options = TerritoryGenerator().generate(state, move.player)
+            return any(m.type == move.type for m in options)
         if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK:
+            options = TerritoryGenerator().generate(state, move.player)
             # Older Python hosts omitted the amount. The board determines
             # the price and any recorded amount must agree with it.
             return any(

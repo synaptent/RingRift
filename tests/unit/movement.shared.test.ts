@@ -57,9 +57,7 @@ function makeMovementView(boardType: BoardType, board: BoardState): MovementBoar
 // Classification: canonical shared movement helper tests for enumerateSimpleMoveTargetsFromStack
 // plus cross-host parity against sandbox and backend RuleEngine.
 
-// Skip parity tests with orchestrator adapter - these test internal cross-host consistency
-// which may differ with the orchestrator's unified processing flow.
-const skipParityWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
+// Previously skipped whenever ORCHESTRATOR_ADAPTER_ENABLED was true (it always is: src/server/config/env.ts); re-enabled because it passes on the orchestrator path.
 
 describe('enumerateSimpleMoveTargetsFromStack shared helper', () => {
   describe('edge cases', () => {
@@ -367,78 +365,75 @@ describe('enumerateSimpleMoveTargetsFromStack shared helper', () => {
     expect(sharedTargets).toEqual(backendTargets);
   });
 
-  (skipParityWithOrchestrator ? test.skip : test)(
-    'square8: opponent markers and blocking stacks handled consistently',
-    () => {
-      const boardType: BoardType = 'square8';
-      const board = createTestBoard(boardType);
-      const from = pos(1, 3);
-      const markerPos = pos(2, 3);
-      const blockPos = pos(3, 3);
-      const player = 1;
+  test('square8: opponent markers and blocking stacks handled consistently', () => {
+    const boardType: BoardType = 'square8';
+    const board = createTestBoard(boardType);
+    const from = pos(1, 3);
+    const markerPos = pos(2, 3);
+    const blockPos = pos(3, 3);
+    const player = 1;
 
-      // Attacker height 2, moving east. Path squares: (2,3) then (3,3).
-      addStack(board, from, player, 2);
-      // Opponent marker on the intermediate square: cannot land there, but the ray continues
-      // past it in search of further legal landings (RR-CANON-R091–R092).
-      addMarker(board, markerPos, 2);
-      // Blocking stack at (3,3): stacks block movement rays and cannot be used as landing
-      // cells for non-capture movement (RR-CANON-R091). The ray must stop here.
-      addStack(board, blockPos, 1, 1);
+    // Attacker height 2, moving east. Path squares: (2,3) then (3,3).
+    addStack(board, from, player, 2);
+    // Opponent marker on the intermediate square: cannot land there, but the ray continues
+    // past it in search of further legal landings (RR-CANON-R091–R092).
+    addMarker(board, markerPos, 2);
+    // Blocking stack at (3,3): stacks block movement rays and cannot be used as landing
+    // cells for non-capture movement (RR-CANON-R091). The ray must stop here.
+    addStack(board, blockPos, 1, 1);
 
-      const view = makeMovementView(boardType, board);
-      const fromKey = positionToString(from);
-      const markerKey = positionToString(markerPos);
-      const blockKey = positionToString(blockPos);
+    const view = makeMovementView(boardType, board);
+    const fromKey = positionToString(from);
+    const markerKey = positionToString(markerPos);
+    const blockKey = positionToString(blockPos);
 
-      const sharedTargets = enumerateSimpleMoveTargetsFromStack(boardType, from, player, view).map(
-        (t) => positionToString(t.to)
-      );
+    const sharedTargets = enumerateSimpleMoveTargetsFromStack(boardType, from, player, view).map(
+      (t) => positionToString(t.to)
+    );
 
-      const sandboxTargets = enumerateSimpleMovementLandings(
-        boardType,
-        board,
-        player,
-        (p: Position) => isValidPositionForBoard(boardType, board, p)
+    const sandboxTargets = enumerateSimpleMovementLandings(
+      boardType,
+      board,
+      player,
+      (p: Position) => isValidPositionForBoard(boardType, board, p)
+    )
+      .filter((m) => m.fromKey === fromKey)
+      .map((m) => positionToString(m.to));
+
+    const bm = new BoardManager(boardType);
+    const engine = new RuleEngine(bm as any, boardType as any);
+    const state = createTestGameState({
+      boardType,
+      board,
+      currentPlayer: player,
+      currentPhase: 'movement',
+    });
+
+    const backendTargets = engine
+      .getValidMoves(state)
+      .filter(
+        (m: Move) =>
+          (m.type === 'move_stack' || m.type === 'move_stack') &&
+          m.from &&
+          positionToString(m.from) === fromKey
       )
-        .filter((m) => m.fromKey === fromKey)
-        .map((m) => positionToString(m.to));
+      .map((m: Move) => positionToString(m.to as Position));
 
-      const bm = new BoardManager(boardType);
-      const engine = new RuleEngine(bm as any, boardType as any);
-      const state = createTestGameState({
-        boardType,
-        board,
-        currentPlayer: player,
-        currentPhase: 'movement',
-      });
+    // Marker cell must not be a landing target in any engine.
+    expect(sharedTargets).not.toContain(markerKey);
+    expect(sandboxTargets).not.toContain(markerKey);
+    expect(backendTargets).not.toContain(markerKey);
 
-      const backendTargets = engine
-        .getValidMoves(state)
-        .filter(
-          (m: Move) =>
-            (m.type === 'move_stack' || m.type === 'move_stack') &&
-            m.from &&
-            positionToString(m.from) === fromKey
-        )
-        .map((m: Move) => positionToString(m.to as Position));
+    // Blocking stack cell must also not be a landing target in any engine; stacks
+    // are hard obstacles for non-capture movement (RR-CANON-R091).
+    expect(sharedTargets).not.toContain(blockKey);
+    expect(sandboxTargets).not.toContain(blockKey);
+    expect(backendTargets).not.toContain(blockKey);
 
-      // Marker cell must not be a landing target in any engine.
-      expect(sharedTargets).not.toContain(markerKey);
-      expect(sandboxTargets).not.toContain(markerKey);
-      expect(backendTargets).not.toContain(markerKey);
-
-      // Blocking stack cell must also not be a landing target in any engine; stacks
-      // are hard obstacles for non-capture movement (RR-CANON-R091).
-      expect(sharedTargets).not.toContain(blockKey);
-      expect(sandboxTargets).not.toContain(blockKey);
-      expect(backendTargets).not.toContain(blockKey);
-
-      // Full parity check for this scenario.
-      expect(sharedTargets.sort()).toEqual(sandboxTargets.sort());
-      expect(sharedTargets.sort()).toEqual(backendTargets.sort());
-    }
-  );
+    // Full parity check for this scenario.
+    expect(sharedTargets.sort()).toEqual(sandboxTargets.sort());
+    expect(sharedTargets.sort()).toEqual(backendTargets.sort());
+  });
 
   test('hexagonal: shared vs sandbox vs RuleEngine on open board', () => {
     const boardType: BoardType = 'hexagonal';

@@ -129,7 +129,7 @@ def _benchmark_canonical_replay(
         state = initial_state
         start = time.perf_counter()
         for mv in moves:
-            state = GameEngine.apply_move(state, mv, trace_mode=True)
+            state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
         total += time.perf_counter() - start
     return total
 

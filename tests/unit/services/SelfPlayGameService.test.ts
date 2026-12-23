@@ -2,8 +2,10 @@ import * as path from 'path';
 import * as fs from 'fs';
 import Database from 'better-sqlite3';
 import { tmpdir } from 'os';
+import { gzipSync } from 'zlib';
 
 import { selfPlayFixture } from '../../utils/selfPlayDetail';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { verifiedSelfPlayRecord } from '../../../src/server/services/verifiedSelfPlayRecord';
 import {
   SelfPlayGameService,
@@ -207,6 +209,283 @@ describe('SelfPlayGameService', () => {
     service.closeAll();
   });
 
+  describe('archive discovery', () => {
+    let root: string;
+    let archive: string;
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(tmpdir(), 'selfplay-list-'));
+      const games = path.join(root, 'data', 'games');
+      fs.mkdirSync(games, { recursive: true });
+      archive = path.join(games, 'recordings.db');
+      fs.copyFileSync(testDbPath, archive);
+      const empty = new Database(path.join(games, 'empty.db'));
+      try {
+        empty.exec('CREATE TABLE games (created_at TEXT)');
+      } finally {
+        empty.close();
+      }
+      new Database(path.join(games, 'unrelated.db')).close();
+      fs.writeFileSync(path.join(games, 'broken.db'), 'not a database');
+    });
+
+    afterEach(() => {
+      service.closeAll();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it.each([
+      [
+        'move',
+        "UPDATE game_moves SET move_json = ? WHERE game_id = 'game-001' AND move_number = 2",
+        '{"broken":',
+      ],
+      [
+        'initial state',
+        "UPDATE game_initial_state SET initial_state_json = ? WHERE game_id = 'game-001'",
+        '{"board":',
+      ],
+      [
+        'initial state',
+        "UPDATE game_initial_state SET initial_state_json = ?, compressed = 1 WHERE game_id = 'game-001'",
+        gzipSync('{}').subarray(0, 5),
+      ],
+    ] as const)(
+      'reports unreadable %s data without losing the rest of the archive (case %#)',
+      (part, sql, data) => {
+        const db = new Database(archive);
+        try {
+          expect(db.prepare(sql).run(data).changes).toBe(1);
+        } finally {
+          db.close();
+        }
+
+        const failure = expect.objectContaining({
+          name: 'SelfPlayRecordDamagedError',
+          gameId: 'game-001',
+          part,
+        });
+        expect(() => service.getGame(archive, 'game-001')).toThrow(failure);
+        expect(() => service.getStateAtMove(archive, 'game-001', 1)).toThrow(failure);
+        expect(service.getGame(archive, 'game-002')?.gameId).toBe('game-002');
+      }
+    );
+
+    it('still opens an intact compressed recording', () => {
+      const db = new Database(archive);
+      try {
+        db.prepare(
+          "UPDATE game_initial_state SET initial_state_json = ?, compressed = 1 WHERE game_id = 'game-001'"
+        ).run(gzipSync(JSON.stringify({ boardType: 'square8' })));
+      } finally {
+        db.close();
+      }
+      expect(service.getGame(archive, 'game-001')?.initialState).toEqual({ boardType: 'square8' });
+    });
+
+    it('uses the recorded status even when completed_at is the last move time', () => {
+      const db = new Database(archive);
+      try {
+        db.exec(`
+          ALTER TABLE games ADD COLUMN game_status TEXT;
+          UPDATE games SET game_status = 'completed';
+          UPDATE games SET completed_at = NULL WHERE game_id = 'game-002';
+          UPDATE games SET game_status = 'active', completed_at = created_at WHERE game_id = 'game-003';
+          INSERT INTO games (game_id, board_type, num_players, winner, created_at, game_status)
+            VALUES ('p2', 'square8', 2, 2, '2026-01-01', 'completed'),
+                   ('waiting', 'square8', 2, NULL, '2026-01-01', 'waiting'),
+                   ('paused', 'square8', 2, NULL, '2026-01-01', 'paused'),
+                   ('abandoned', 'square8', 2, NULL, '2026-01-01', 'abandoned');
+        `);
+      } finally {
+        db.close();
+      }
+
+      const stats = service.getStats(archive);
+      expect(stats.byWinner).toEqual({ p1: 1, p2: 1, draw: 1, unfinished: 4 });
+      expect(stats.totalGames).toBe(7);
+    });
+
+    it('reports the same completion flags on list and detail without altering stored times', () => {
+      const db = new Database(archive);
+      try {
+        db.exec(`
+          ALTER TABLE games ADD COLUMN game_status TEXT;
+          UPDATE games SET game_status = 'completed', completed_at = NULL WHERE game_id = 'game-002';
+          UPDATE games SET game_status = 'active', completed_at = '2026-01-01' WHERE game_id = 'game-003';
+        `);
+      } finally {
+        db.close();
+      }
+      const games = service.listGames(archive);
+      for (const row of [
+        { gameId: 'game-001', completed: true },
+        { gameId: 'game-002', completed: true, completedAt: null },
+        { gameId: 'game-003', completed: false, completedAt: '2026-01-01' },
+      ]) {
+        expect(games.find((g) => g.gameId === row.gameId)).toMatchObject(row);
+        expect(service.getGame(archive, row.gameId)).toMatchObject(row);
+      }
+    });
+
+    it('keeps aggregate statistics available for old tables with no completion fields', () => {
+      const db = new Database(archive);
+      try {
+        db.exec('ALTER TABLE games DROP COLUMN completed_at');
+      } finally {
+        db.close();
+      }
+      expect(service.getStats(archive).byWinner).toEqual({ p1: 1, draw: 2 });
+      expect(service.listGames(archive)).toHaveLength(3);
+      expect(service.getGame(archive, 'game-003')).toMatchObject({
+        completed: null,
+        completedAt: null,
+      });
+      expect(service.getGame(archive, 'game-001')).toMatchObject({
+        completed: true,
+        completedAt: null,
+      });
+    });
+
+    describe('playback cache', () => {
+      function copies(count: number) {
+        return Array.from({ length: count }, (_, i) => {
+          const copy = path.join(path.dirname(archive), `game-${i}.db`);
+          fs.copyFileSync(archive, copy);
+          return copy;
+        });
+      }
+
+      it('bounds open playback readers and reopens evicted archives transparently', () => {
+        const paths = copies(20);
+        const games = service.listGames(archive);
+        const oldest = service['dbCache'].get(archive)?.db;
+        const readers = paths.map((file) => {
+          expect(service.getStats(file).totalGames).toBe(3);
+          return service['dbCache'].get(file)?.db;
+        });
+        expect(service['dbCache'].size).toBe(16);
+        expect(readers.filter((reader) => reader?.open)).toHaveLength(16);
+        expect(oldest?.open).toBe(false);
+        expect(service.listGames(archive)).toEqual(games);
+        expect(service['dbCache'].get(archive)?.db).not.toBe(oldest);
+        expect(service['dbCache'].size).toBe(16);
+        service.closeAll();
+        expect(readers.some((reader) => reader?.open)).toBe(false);
+        expect(service['dbCache'].size).toBe(0);
+      });
+
+      it('protects recently viewed recordings and ignores discovery for eviction order', () => {
+        const files = copies(16);
+        service.listGames(archive);
+        for (const file of files.slice(0, 15)) service.listGames(file);
+        const cache = service['dbCache'];
+        const hot = cache.get(archive)?.db;
+        const cold = cache.get(files[0])?.db;
+        expect(service.getGame(archive, 'game-002')?.gameId).toBe('game-002');
+        const order = [...cache.keys()];
+        expect(service.listDatabases(root)).toHaveLength(17);
+        expect([...cache.keys()]).toEqual(order);
+        service.listGames(files[15]);
+        expect(hot?.open).toBe(true);
+        expect(cold?.open).toBe(false);
+        expect(cache.size).toBe(16);
+      });
+    });
+
+    describe('archive replacement', () => {
+      function replace() {
+        const next = path.join(root, 'replacement.db');
+        fs.copyFileSync(testDbPath, next);
+        const db = new Database(next);
+        try {
+          db.exec(
+            "DELETE FROM games WHERE game_id = 'game-002'; UPDATE games SET game_id = 'new-game-003' WHERE game_id = 'game-003'"
+          );
+        } finally {
+          db.close();
+        }
+        fs.renameSync(next, archive);
+      }
+
+      it('reports new counts on discovery without pinning the replacement', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        expect(service.listDatabases(root)[0].gameCount).toBe(3);
+        replace();
+        expect(service.listDatabases(root)[0].gameCount).toBe(2);
+        expect(first?.open).toBe(false);
+        expect(service['dbCache'].size).toBe(0);
+      });
+
+      it('stops returning stale recordings when another file takes over the path', () => {
+        expect(service.getGame(archive, 'game-002')).not.toBeNull();
+        const first = service['dbCache'].get(archive)?.db;
+        replace();
+        expect(service.getGame(archive, 'game-002')).toBeNull();
+        expect(service.getGame(archive, 'new-game-003')?.gameId).toBe('new-game-003');
+        expect(service.listGames(archive).map((row) => row.gameId)).toEqual([
+          'new-game-003',
+          'game-001',
+        ]);
+        expect(service.getStats(archive).totalGames).toBe(2);
+        expect(first?.open).toBe(false);
+      });
+
+      it('evicts a removed archive on the next attempted read', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        fs.unlinkSync(archive);
+        expect(() => service.listGames(archive)).toThrow('Database not found');
+        expect(first?.open).toBe(false);
+        expect(service['dbCache'].has(archive)).toBe(false);
+      });
+
+      it('keeps the reader for an in-place update', () => {
+        service.listGames(archive);
+        const first = service['dbCache'].get(archive)?.db;
+        const writer = new Database(archive);
+        try {
+          writer.exec("DELETE FROM games WHERE game_id = 'game-002'");
+        } finally {
+          writer.close();
+        }
+        expect(service.listGames(archive)).toHaveLength(2);
+        expect(service['dbCache'].get(archive)?.db).toBe(first);
+        expect(first?.open).toBe(true);
+      });
+    });
+
+    it('releases readers after a match, an empty result or a query error', () => {
+      const prepare = jest.spyOn(Database.prototype, 'prepare');
+      try {
+        expect(service.listDatabases(root)).toEqual([
+          expect.objectContaining({ path: archive, gameCount: 3 }),
+        ]);
+        const readers = new Set(prepare.mock.contexts);
+        expect(readers.size).toBeGreaterThanOrEqual(3);
+        expect([...readers].filter((reader) => reader.open).map((reader) => reader.name)).toEqual(
+          []
+        );
+        expect(service['dbCache'].size).toBe(0);
+      } finally {
+        prepare.mockRestore();
+      }
+    });
+
+    it('leaves a reader already used by the player open across repeated scans', () => {
+      const games = service.listGames(archive);
+      const cached = service['dbCache'].get(archive)?.db;
+      expect(cached?.open).toBe(true);
+      expect(service.listDatabases(root)).toHaveLength(1);
+      expect(service.listDatabases(root)).toHaveLength(1);
+      expect(cached?.open).toBe(true);
+      expect(service.listGames(archive)).toEqual(games);
+      expect(service['dbCache'].get(archive)?.db).toBe(cached);
+      expect(service['dbCache'].size).toBe(1);
+    });
+  });
+
   describe('listGames', () => {
     it('lists all games from the database', () => {
       const games = service.listGames(testDbPath);
@@ -261,6 +540,46 @@ describe('SelfPlayGameService', () => {
       const offsetGames = service.listGames(testDbPath, { offset: 1, limit: 10 });
 
       expect(offsetGames).toHaveLength(allGames.length - 1);
+    });
+
+    it('keeps pages stable for equal creation times when a timestamp index is added', () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'selfplay-pages-'));
+      const archive = path.join(dir, 'games.db');
+      try {
+        fs.copyFileSync(testDbPath, archive);
+        const db = new Database(archive);
+        try {
+          const insert = db.prepare(`
+            INSERT INTO games (game_id, board_type, num_players, created_at)
+            SELECT ?, board_type, num_players, created_at FROM games WHERE game_id = 'game-001'
+          `);
+          for (const id of ['game-005', 'game-007', 'game-004', 'game-006']) insert.run(id);
+          const pages = () =>
+            [0, 3, 6].map((offset) =>
+              service.listGames(archive, { limit: 3, offset }).map((row) => row.gameId)
+            );
+          const before = pages();
+          service.closeAll();
+          db.exec('CREATE INDEX game_time ON games(created_at)');
+          const after = pages();
+          expect(after).toEqual(before);
+          expect(before).toEqual([
+            ['game-007', 'game-006', 'game-005'],
+            ['game-004', 'game-003', 'game-002'],
+            ['game-001'],
+          ]);
+        } finally {
+          db.close();
+        }
+      } finally {
+        service.closeAll();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns the remaining games for an offset without a limit', () => {
+      const all = service.listGames(testDbPath);
+      expect(service.listGames(testDbPath, { offset: 2 })).toEqual(all.slice(2));
     });
 
     it('combines multiple filters', () => {
@@ -353,7 +672,13 @@ describe('SelfPlayGameService', () => {
       expect(stats.byNumPlayers[2]).toBe(2);
       expect(stats.byNumPlayers[3]).toBe(1);
       expect(stats.byWinner['p1']).toBe(1);
-      expect(stats.byWinner['draw']).toBe(2);
+      expect(stats.byWinner['draw']).toBe(1);
+      expect(stats.byWinner['unfinished']).toBe(1);
+      expect(service.getGame(testDbPath, 'game-002')?.completed).toBe(true);
+      expect(service.getGame(testDbPath, 'game-003')?.completed).toBe(false);
+      expect(Object.values(stats.byWinner).reduce((total, count) => total + count, 0)).toBe(
+        stats.totalGames
+      );
       expect(typeof stats.avgMoves).toBe('number');
     });
   });
@@ -434,6 +759,30 @@ describe('strict self-play import and fixture curation', () => {
       expect(service.getStateAtMove('test', detail.gameId, detail.totalMoves)).toBeNull();
     }
   });
+  it('replays an active midgame suffix but rejects a false terminal result', () => {
+    const service = new SelfPlayGameService();
+    const read = jest.spyOn(service, 'getGame').mockReturnValue(detail);
+    const start = service.getStateAtMove('test', detail.gameId, 1);
+    if (!start) throw new Error('Missing fixture start');
+    const row = detail.moves[1];
+    const suffix = {
+      ...detail,
+      initialState: serializeGameState(start),
+      moves: [{ ...row, moveNumber: 1, move: { ...(row.move as object), moveNumber: 1 } }],
+      totalMoves: 1,
+      winner: null,
+      completed: false,
+    };
+    read.mockReturnValue(suffix);
+    const end = service.getStateAtMove('test', detail.gameId, 1);
+    expect(end?.gameStatus).toBe('active');
+    expect(end?.moveHistory).toHaveLength(1);
+    read.mockReturnValue({ ...suffix, completed: true, completedAt: null });
+    expect(service.getStateAtMove('test', detail.gameId, 1)).toBeNull();
+    read.mockReturnValue({ ...suffix, winner: 1 });
+    expect(service.getStateAtMove('test', detail.gameId, 1)).toBeNull();
+  });
+
   it.each([2, 3, 4])('round trips a real %ip trajectory through the self-play reader', (n) => {
     const { detail } = selfPlayFixture(n);
     const service = new SelfPlayGameService();

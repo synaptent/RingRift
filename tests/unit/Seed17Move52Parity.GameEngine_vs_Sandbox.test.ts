@@ -19,14 +19,10 @@ import { addMarker, addStack, addCollapsedSpace, pos } from '../utils/fixtures';
  * consequences. We assert that the resulting board summaries and
  * S-invariants match.
  *
- * NOTE: Skipped when ORCHESTRATOR_ADAPTER_ENABLED=true because this test
- * manipulates internal engine state directly, which is incompatible with
- * the orchestrator adapter's unified processing flow (intentional divergence).
+ * NOTE: Previously skipped whenever ORCHESTRATOR_ADAPTER_ENABLED was true (it always is: src/server/config/env.ts); re-enabled because it passes on the orchestrator path.
  */
 
-// Skip this test suite when orchestrator adapter is enabled - direct internal state manipulation
-const skipWithOrchestrator = process.env.ORCHESTRATOR_ADAPTER_ENABLED === 'true';
-const maybeDescribe = skipWithOrchestrator ? describe.skip : describe;
+const maybeDescribe = describe;
 
 maybeDescribe('Seed17 move 52 parity: GameEngine vs ClientSandboxEngine', () => {
   const boardType: BoardType = 'square8';

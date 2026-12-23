@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
@@ -9,8 +9,8 @@ import type {
 } from '../../../src/client/services/api';
 
 // Mock the game API so we can control the history payload returned to the panel
-const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string]>();
-const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string]>();
+const mockGetGameHistory = jest.fn<Promise<GameHistoryResponse>, [string, AbortSignal?]>();
+const mockGetGameDetails = jest.fn<Promise<GameDetailsResponse>, [string, AbortSignal?]>();
 
 jest.mock('../../../src/client/services/api', () => {
   const actual = jest.requireActual('../../../src/client/services/api');
@@ -18,8 +18,8 @@ jest.mock('../../../src/client/services/api', () => {
     ...actual,
     gameApi: {
       ...actual.gameApi,
-      getGameHistory: (gameId: string) => mockGetGameHistory(gameId),
-      getGameDetails: (gameId: string) => mockGetGameDetails(gameId),
+      getGameHistory: (...args: [string, AbortSignal?]) => mockGetGameHistory(...args),
+      getGameDetails: (...args: [string, AbortSignal?]) => mockGetGameDetails(...args),
     },
   };
 });
@@ -67,6 +67,120 @@ describe('GameHistoryPanel', () => {
       ...overrides,
     };
   }
+
+  describe('hosted action history', () => {
+    async function fixture() {
+      const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+      const { createTestGameState, addStack, pos } = await import('../../utils/fixtures');
+      const state = createTestGameState({ id: 'game-1', gameStatus: 'completed', winner: 1 });
+      addStack(state.board, pos(3, 3), 1, 1);
+      const placed = {
+        id: 'live-id',
+        type: 'place_ring' as const,
+        moveNumber: 1,
+        player: 1,
+        to: pos(3, 3),
+        placementCount: 1,
+        thinkTime: 500,
+        timestamp: new Date(0),
+      };
+      state.moveHistory = [placed];
+      mockGetGameHistory.mockResolvedValue({
+        gameId: state.id,
+        moves: [createMove()],
+        totalMoves: 1,
+        result: { winner: 1, reason: 'resignation' },
+      });
+      mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+      return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
+    }
+
+    describe('hosted review cancellation', () => {
+      it.each(['history', 'details'])(
+        'aborts the other read and preserves the %s error',
+        async (part) => {
+          const { load } = await fixture();
+          const failure = new Error('Recording unavailable');
+          if (part === 'history') {
+            mockGetGameHistory.mockRejectedValueOnce(failure);
+            mockGetGameDetails.mockReturnValueOnce(new Promise(() => {}));
+          } else {
+            mockGetGameDetails.mockRejectedValueOnce(failure);
+            mockGetGameHistory.mockReturnValueOnce(new Promise(() => {}));
+          }
+          await expect(load()).rejects.toBe(failure);
+          const signal = mockGetGameHistory.mock.calls[0][1];
+          expect(signal?.aborted).toBe(true);
+          expect(mockGetGameDetails.mock.calls[0][1] === signal).toBe(true);
+        }
+      );
+
+      it('releases stalled reads when the attempt is abandoned, then starts a fresh pair', async () => {
+        const { load } = await fixture();
+        const attempt = new AbortController();
+        mockGetGameHistory.mockReturnValueOnce(new Promise(() => {}));
+        mockGetGameDetails.mockReturnValueOnce(new Promise(() => {}));
+        const read = load(attempt.signal);
+        const first = mockGetGameHistory.mock.calls[0][1];
+        expect(first?.aborted).toBe(false);
+        expect(mockGetGameDetails.mock.calls[0][1] === first).toBe(true);
+        attempt.abort();
+        expect(first?.aborted).toBe(true);
+        await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+        expect((await load()).moves).toHaveLength(1);
+        expect(mockGetGameHistory.mock.calls[1][1] === first).toBe(false);
+      });
+
+      it('does not read a game after the caller has already cancelled', async () => {
+        const { load } = await fixture();
+        const parent = new AbortController();
+        parent.abort();
+        await expect(load(parent.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        expect(mockGetGameHistory).not.toHaveBeenCalled();
+        expect(mockGetGameDetails).not.toHaveBeenCalled();
+      });
+    });
+
+    it('accepts a regenerated ID, different timing and implicit single placement', async () => {
+      const { load } = await fixture();
+      const review = await load();
+      expect(review.moves).toHaveLength(1);
+      expect(review.moves[0]).toMatchObject({ player: 1, type: 'place_ring', to: { x: 3, y: 3 } });
+      expect(review.boardAt(1)?.stacks.get('3,3')?.rings).toEqual([1]);
+    });
+
+    it.each([
+      ['actor', { player: 2 }],
+      ['action', { type: 'skip_placement' as const }],
+      ['square', { to: { x: 4, y: 3 } }],
+      ['quantity', { placementCount: 2 }],
+      ['sequence', { moveNumber: 2 }],
+    ] as const)(
+      'rejects a different live %s even when winner and final board match',
+      async (_label, patch) => {
+        const { load, state, placed } = await fixture();
+        state.moveHistory = [{ ...placed, ...patch }];
+        await expect(load()).rejects.toThrow(/Cannot replay move 1/);
+      }
+    );
+
+    it('rejects a missing last action even when it would leave the board unchanged', async () => {
+      const { load, state, placed } = await fixture();
+      state.moveHistory.push({
+        ...placed,
+        id: 'live-2',
+        moveNumber: 2,
+        type: 'no_movement_action',
+      });
+      await expect(load()).rejects.toThrow(/recorded.*length/i);
+    });
+
+    it('rejects a recording for a different player count', async () => {
+      const { load } = await fixture();
+      mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1, maxPlayers: 3 }));
+      await expect(load()).rejects.toThrow(/recorded.*player count/i);
+    });
+  });
 
   it('verifies finished online replays against the host and keeps ring order', async () => {
     const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
@@ -293,6 +407,461 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('invalid history', () => {
+    const row = createMove({ playerName: 'Invalid page' });
+    const valid = { gameId: 'mine', moves: [createMove()], totalMoves: 1 };
+
+    it.each([
+      ['missing list', { moves: undefined }],
+      ['null list', { moves: null }],
+      ['non-array', { moves: {} }],
+      ['null row', { moves: [null] }],
+      ['non-object row', { moves: [3] }],
+      ['null data', { moves: [{ ...row, moveData: null }] }],
+      ['array data', { moves: [{ ...row, moveData: [] }] }],
+      ['bad coordinate', { moves: [{ ...row, moveData: { to: { x: 1, y: {} } } }] }],
+      ['inherited label', { moves: [{ ...row, moveType: '__proto__' }] }],
+      ['bad action', { moves: [{ ...row, moveType: {} }] }],
+      ['bad actor', { moves: [{ ...row, playerName: {} }] }],
+      ['partial list', { totalMoves: 2 }],
+      ['invalid result', { result: { reason: 'timeout', winner: {} } }],
+      ['invalid badge', { moves: [{ ...row, autoResolved: { reason: {} } }] }],
+    ] as const)(
+      'offers a fresh read for %s without publishing partial data',
+      async (_problem, patch) => {
+        const onError = jest.fn();
+        const invalid: unknown = {
+          ...valid,
+          moves: [row],
+          result: { reason: 'timeout', winner: 1 },
+          ...patch,
+        };
+        mockGetGameHistory
+          .mockReset()
+          .mockResolvedValueOnce(invalid as GameHistoryResponse)
+          .mockResolvedValueOnce(valid);
+        await act(async () => {
+          render(<GameHistoryPanel gameId="mine" onError={onError} />);
+        });
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(/move history is incomplete or invalid/i)).toBeVisible();
+        expect(screen.queryByText('Invalid page')).toBeNull();
+        expect(screen.queryByTestId('open-replay-button')).toBeNull();
+        expect(screen.queryByText(/Winner: P1/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByText('Player One')).toBeVisible();
+        expect(mockGetGameHistory.mock.calls).toEqual([
+          ['mine', expect.any(AbortSignal)],
+          ['mine', expect.any(AbortSignal)],
+        ]);
+        expect(onError).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('still displays an unfamiliar legacy action without optional coordinates', async () => {
+      mockGetGameHistory.mockReset().mockResolvedValueOnce({
+        ...valid,
+        moves: [createMove({ moveType: 'older_action', moveData: {} })],
+      });
+      render(<GameHistoryPanel gameId="mine" />);
+      expect(await screen.findByText('older action')).toBeVisible();
+    });
+  });
+
+  describe('history response identity', () => {
+    const foreign: GameHistoryResponse = {
+      gameId: 'other-game',
+      moves: [createMove({ playerName: 'Other room' })],
+      totalMoves: 1,
+      result: { reason: 'timeout', winner: 2 },
+    };
+    const own: GameHistoryResponse = { gameId: 'mine', moves: [createMove()], totalMoves: 1 };
+
+    beforeEach(() => {
+      mockGetGameHistory.mockReset();
+    });
+
+    it.each(['different', 'missing'])(
+      'rejects a %s game id before showing any details',
+      async (problem) => {
+        const onError = jest.fn();
+        const wrong = { ...foreign };
+        if (problem === 'missing') Reflect.deleteProperty(wrong, 'gameId');
+        mockGetGameHistory.mockResolvedValueOnce(wrong).mockResolvedValueOnce(own);
+        await act(async () => {
+          render(<GameHistoryPanel gameId="mine" onError={onError} />);
+        });
+        expect(screen.queryByText('Other room')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Winner: P2/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Result: Timeout/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/\(1 moves\)/)).not.toBeInTheDocument();
+        expect(screen.queryByTestId('open-replay-button')).not.toBeInTheDocument();
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(expect.any(Error));
+        expect(screen.getByText(/does not match this game/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+        await screen.findByText('Player One');
+        expect(mockGetGameHistory.mock.calls).toEqual([
+          ['mine', expect.any(AbortSignal)],
+          ['mine', expect.any(AbortSignal)],
+        ]);
+        expect(onError).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('never commits old rows under a new game id, even before passive effects reset', async () => {
+      mockGetGameHistory.mockResolvedValueOnce(foreign).mockResolvedValueOnce(own);
+      const frames: string[] = [];
+      function panel(id: string) {
+        return (
+          <React.Profiler
+            id={id}
+            onRender={(game) => {
+              if (game === 'mine') frames.push(document.body.textContent ?? '');
+            }}
+          >
+            <GameHistoryPanel gameId={id} />
+          </React.Profiler>
+        );
+      }
+      const view = render(panel('other-game'));
+      await screen.findByText('Other room');
+      view.rerender(panel('mine'));
+      await screen.findByText('Player One');
+      expect(frames.join(' ')).toContain('Player One');
+      expect(frames.join(' ')).not.toContain('Other room');
+    });
+
+    it('ignores an expired request without reporting a mismatch to the current room', async () => {
+      let finish!: (response: GameHistoryResponse) => void;
+      mockGetGameHistory
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+        )
+        .mockResolvedValueOnce(own);
+      const onError = jest.fn();
+      const view = render(<GameHistoryPanel gameId="old" onError={onError} />);
+      view.rerender(<GameHistoryPanel gameId="mine" onError={onError} />);
+      await screen.findByText('Player One');
+      await act(async () => finish(foreign));
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('history request lifetime', () => {
+    beforeEach(() => {
+      mockGetGameHistory.mockReset();
+      mockGetGameDetails.mockReset();
+    });
+
+    const history = (name = 'Player One'): GameHistoryResponse => ({
+      gameId: 'game-1',
+      moves: [createMove({ playerName: name })],
+      totalMoves: 1,
+    });
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: Error) => void;
+      const promise = new Promise<T>((yes, no) => {
+        resolve = yes;
+        reject = no;
+      });
+      return { promise, resolve, reject };
+    }
+
+    describe('refreshed recording identity', () => {
+      const timeline = (x = 3): GameHistoryResponse => ({
+        ...history(),
+        moves: [createMove({ moveData: { type: 'place_ring', player: 1, to: { x, y: 3 } } })],
+        result: { reason: 'resignation', winner: 1 },
+      });
+      const click = async (button: HTMLElement) => {
+        await act(async () => {
+          fireEvent.click(button);
+        });
+      };
+      const toggle = () => click(screen.getByRole('button', { name: /Move History/i }));
+      const play = () => click(screen.getByTestId('open-replay-button'));
+      async function open() {
+        mockGetGameHistory.mockResolvedValueOnce(timeline());
+        mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 1 }));
+        const view = render(<GameHistoryPanel gameId="game-1" />);
+        await playAfterLoad();
+        return view;
+      }
+      async function playAfterLoad() {
+        await click(await screen.findByTestId('open-replay-button'));
+        expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+      }
+      it.each(['open', 'hidden'])(
+        'retires the %s cached board when only the recorded destination changes',
+        async (mode) => {
+          await open();
+          const original = screen.getByTestId('move-history').textContent;
+          if (mode === 'hidden') await play();
+          await toggle();
+          mockGetGameHistory.mockResolvedValueOnce(timeline(4));
+          await toggle();
+          expect(screen.queryByTestId('backend-replay-panel')).toBeNull();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+          await play();
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+          expect(screen.getByTestId('move-history').textContent).not.toEqual(original);
+        }
+      );
+      it('discards old replay errors when the accepted list changes', async () => {
+        mockGetGameHistory.mockResolvedValueOnce(timeline()).mockResolvedValueOnce(timeline(4));
+        mockGetGameDetails.mockRejectedValueOnce(new Error('stale replay'));
+        render(<GameHistoryPanel gameId="game-1" />);
+        await click(await screen.findByTestId('open-replay-button'));
+        expect(screen.getByText(/stale replay/)).toBeVisible();
+        await toggle();
+        await toggle();
+        expect(screen.queryByText(/stale replay/)).toBeNull();
+        expect(screen.getByTestId('open-replay-button')).toHaveTextContent(/^Replay$/);
+      });
+      it('preserves a scrubbed position when the server sends an identical copy', async () => {
+        await open();
+        await click(screen.getByLabelText('Jump to start'));
+        await toggle();
+        mockGetGameHistory.mockResolvedValueOnce(timeline());
+        await toggle();
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+        expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+      });
+      it('does not reuse a previous room on a collapsed game change', async () => {
+        const view = await open();
+        await toggle();
+        view.rerender(<GameHistoryPanel gameId="other" />);
+        mockGetGameHistory.mockResolvedValueOnce({ ...timeline(), gameId: 'other' });
+        await toggle();
+        expect(screen.queryByTestId('backend-replay-panel')).toBeNull();
+        expect(screen.getByTestId('open-replay-button')).toHaveTextContent(/^Replay$/);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('sidebar recording requests', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      const finished = (): GameHistoryResponse => ({
+        ...history(),
+        result: { reason: 'resignation', winner: 1 },
+      });
+      const replayButton = () => screen.getByTestId('open-replay-button');
+
+      it('recovers stalled history on explicit Retry and ignores a late list', async () => {
+        const slow = deferred<GameHistoryResponse>();
+        const error = jest.fn();
+        mockGetGameHistory
+          .mockReturnValueOnce(slow.promise)
+          .mockResolvedValueOnce(history('Current'));
+        render(<GameHistoryPanel gameId="game-1" onError={error} />);
+        act(() => {
+          jest.advanceTimersByTime(14999);
+        });
+        expect(screen.getByText('Loading history...')).toBeVisible();
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+        });
+        expect(screen.getByText(/history.*timed out/i)).toBeVisible();
+        expect(mockGetGameHistory.mock.calls[0][1]?.aborted).toBe(true);
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+        expect(error).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        });
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          slow.resolve(history('Late'));
+        });
+        expect(screen.getByText('Current')).toBeVisible();
+        expect(screen.queryByText('Late')).toBeNull();
+      });
+
+      it('allows one explicit metadata retry without reloading the move list', async () => {
+        const error = jest.fn();
+        const slow = deferred<GameDetailsResponse>();
+        mockGetGameHistory.mockResolvedValue(finished());
+        mockGetGameDetails
+          .mockReturnValueOnce(slow.promise)
+          .mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+        await act(async () => {
+          render(<GameHistoryPanel gameId="game-1" onError={error} />);
+        });
+        fireEvent.click(replayButton());
+        expect(replayButton()).toBeDisabled();
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        await act(async () => {
+          jest.advanceTimersByTime(15000);
+        });
+        expect(screen.getByText(/replay.*timed out/i)).toBeVisible();
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+        expect(mockGetGameDetails.mock.calls[0][1]?.aborted).toBe(true);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+        });
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          slow.reject(new Error('late error'));
+        });
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/unavailable/i)).toBeNull();
+        expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
+      });
+
+      describe.each(['list', 'details'])('%s', (kind) => {
+        it.each(['room', 'revision', 'collapse', 'unmount'])(
+          'aborts silently on %s',
+          async (why) => {
+            const error = jest.fn();
+            const list = deferred<GameHistoryResponse>();
+            const details = deferred<GameDetailsResponse>();
+            if (kind === 'list') mockGetGameHistory.mockReturnValueOnce(list.promise);
+            else mockGetGameHistory.mockResolvedValueOnce(finished());
+            mockGetGameHistory.mockResolvedValue({
+              ...history('Fresh'),
+              gameId: why === 'room' ? 'other' : 'game-1',
+            });
+            mockGetGameDetails.mockReturnValueOnce(details.promise);
+            const page = render(<GameHistoryPanel gameId="game-1" onError={error} />);
+            if (kind === 'details')
+              fireEvent.click(await screen.findByTestId('open-replay-button'));
+            const signal = (kind === 'list' ? mockGetGameHistory : mockGetGameDetails).mock
+              .calls[0][1];
+            expect(signal?.aborted).toBe(false);
+            await act(async () => {
+              if (why === 'unmount') page.unmount();
+              else if (why === 'collapse')
+                fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+              else
+                page.rerender(
+                  <GameHistoryPanel
+                    gameId={why === 'room' ? 'other' : 'game-1'}
+                    historyRevision="changed"
+                    onError={error}
+                  />
+                );
+            });
+            expect(signal?.aborted).toBe(true);
+            await act(async () => {
+              if (why === 'collapse')
+                fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+              if (kind === 'list') list.resolve(history('Old'));
+              else details.reject(new Error('obsolete metadata'));
+              jest.advanceTimersByTime(16000);
+            });
+            expect(error).not.toHaveBeenCalled();
+            if (why !== 'unmount') expect(screen.getByText('Fresh')).toBeVisible();
+            expect(screen.queryByTestId('backend-replay-panel')).toBeNull();
+          }
+        );
+      });
+    });
+
+    it('does not refetch loaded rows on twenty unrelated host renders', async () => {
+      mockGetGameHistory.mockResolvedValue(history());
+      const panel = () => <GameHistoryPanel gameId="game-1" onError={() => undefined} />;
+      const view = render(panel());
+      await screen.findByText('Player One');
+      for (let i = 0; i < 20; i++) view.rerender(panel());
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Loading history...')).not.toBeInTheDocument();
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+    });
+
+    it('keeps the pending history read alive when the handler changes', async () => {
+      const read = deferred<GameHistoryResponse>();
+      mockGetGameHistory.mockReturnValue(read.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={jest.fn()} />);
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={jest.fn()} />);
+      await act(async () => read.resolve(history()));
+      expect(screen.getByText('Player One')).toBeInTheDocument();
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports failure to the latest handler without a duplicate fetch', async () => {
+      const read = deferred<GameHistoryResponse>();
+      const old = jest.fn();
+      const latest = jest.fn();
+      mockGetGameHistory.mockReturnValue(read.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={old} />);
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={latest} />);
+      const error = new Error('load failed');
+      await act(async () => read.reject(error));
+      expect(old).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledTimes(1);
+      expect(latest).toHaveBeenCalledWith(error);
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes for new moves and game end and ignores superseded replies', async () => {
+      const pending = deferred<GameHistoryResponse>();
+      mockGetGameHistory
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(history('Latest'))
+        .mockResolvedValueOnce({ ...history('Final'), result: { reason: 'timeout', winner: 2 } });
+      const panel = (revision: string) => (
+        <GameHistoryPanel gameId="game-1" historyRevision={revision} />
+      );
+      const view = render(panel('active-1'));
+      view.rerender(panel('active-2'));
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+      await screen.findByText('Latest');
+      await act(async () => pending.resolve(history('Stale')));
+      expect(screen.queryByText('Stale')).not.toBeInTheDocument();
+      view.rerender(panel('completed-2'));
+      await screen.findByText('Final');
+      expect(screen.getByTestId('open-replay-button')).toBeInTheDocument();
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps a collapsed view lazy through revisions and fetches once on opening', async () => {
+      mockGetGameHistory.mockResolvedValue(history());
+      const panel = (revision: string) => (
+        <GameHistoryPanel gameId="game-1" defaultCollapsed historyRevision={revision} />
+      );
+      const view = render(panel('1'));
+      view.rerender(panel('2'));
+      expect(mockGetGameHistory).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+      await screen.findByText('Player One');
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends replay metadata failures to the current handler', async () => {
+      const pending = deferred<GameDetailsResponse>();
+      const old = jest.fn();
+      const latest = jest.fn();
+      mockGetGameHistory.mockResolvedValue({
+        ...history(),
+        result: { reason: 'timeout', winner: 2 },
+      });
+      mockGetGameDetails.mockReturnValueOnce(pending.promise);
+      const view = render(<GameHistoryPanel gameId="game-1" onError={old} />);
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      view.rerender(<GameHistoryPanel gameId="game-1" onError={latest} />);
+      const error = new Error('metadata unavailable');
+      await act(async () => pending.reject(error));
+      expect(old).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledTimes(1);
+      expect(latest).toHaveBeenCalledWith(error);
+      expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('shows loading spinner and message while fetching history', async () => {
     // Return a promise that we resolve manually so we can observe the loading state.
     let resolveHistory: (value: GameHistoryResponse) => void;
@@ -379,8 +948,63 @@ describe('GameHistoryPanel', () => {
     fireEvent.click(headerButton);
 
     await waitFor(() => {
-      expect(mockGetGameHistory).toHaveBeenCalledWith('lazy-game');
+      expect(mockGetGameHistory).toHaveBeenCalledWith('lazy-game', expect.any(AbortSignal));
       expect(screen.getByText('Player One')).toBeInTheDocument();
+    });
+  });
+
+  describe('positionless account history', () => {
+    it.each([
+      ['no_placement_action', 'No placement action'],
+      ['no_movement_action', 'No movement action'],
+      ['no_line_action', 'No line action'],
+      ['no_territory_action', 'No territory action'],
+      ['skip_placement', 'Pass'],
+      ['skip_capture', 'End Capture'],
+      ['skip_recovery', 'Skip Recovery'],
+      ['skip_territory_processing', 'Skip Territory'],
+      ['swap_sides', 'Swap Sides'],
+    ])('describes %s without a false path', async (moveType, label) => {
+      const moveData = {
+        type: moveType,
+        player: 1,
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 0 },
+        moveNumber: 1,
+      };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'actions',
+        totalMoves: 1,
+        moves: [createMove({ moveType, moveData })],
+      });
+      render(<GameHistoryPanel gameId="actions" />);
+      const row = await screen.findByText('Player One');
+      expect(screen.queryByText(/from \(|to \(/)).not.toBeInTheDocument();
+      expect(screen.getByText(label)).toBeInTheDocument();
+      fireEvent.click(row);
+      expect(screen.getByText(/stored coordinates are placeholders/i)).toBeInTheDocument();
+      expect(screen.getByText(/"moveNumber": 1/)).toHaveTextContent('"from"');
+    });
+
+    it('keeps the path for movement and the stack for forced elimination', async () => {
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'positions',
+        totalMoves: 2,
+        moves: [
+          createMove({
+            moveType: 'move_stack',
+            moveData: { from: { x: 0, y: 0 }, to: { x: 4, y: 2 } },
+          }),
+          createMove({
+            moveNumber: 2,
+            moveType: 'forced_elimination',
+            moveData: { to: { x: 0, y: 0 } },
+          }),
+        ],
+      });
+      render(<GameHistoryPanel gameId="positions" />);
+      expect(await screen.findByText('from (0,0) → to (4,2)')).toBeInTheDocument();
+      expect(screen.getByText('to (0,0)')).toBeInTheDocument();
     });
   });
 
@@ -411,7 +1035,7 @@ describe('GameHistoryPanel', () => {
     });
   });
 
-  it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
+  async function openTwoMoveReplay() {
     const move1 = createMove({
       moveNumber: 1,
       moveData: {
@@ -473,7 +1097,7 @@ describe('GameHistoryPanel', () => {
 
     // Ensure we fetched game details to construct the GameRecord adapter
     await waitFor(() => {
-      expect(mockGetGameDetails).toHaveBeenCalledWith('replay-game');
+      expect(mockGetGameDetails).toHaveBeenCalledWith('replay-game', expect.any(AbortSignal));
     });
 
     // Backend replay panel and playback controls should be visible
@@ -487,7 +1111,26 @@ describe('GameHistoryPanel', () => {
 
     // Initial label should show that we are at the end of the game (move 2 / 2)
     expect(screen.getByText('Move 2 / 2')).toBeInTheDocument();
+  }
 
+  it('clears the opening highlight and follows steps back to the final action', async () => {
+    await openTwoMoveReplay();
+    const list = screen.getByTestId('move-history');
+    const rows = list.querySelectorAll('button');
+    const active = () => Array.from(list.querySelectorAll('[aria-current="true"]'));
+    expect(rows).toHaveLength(2);
+    expect(active()).toEqual([rows[1]]);
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+    expect(active()).toEqual([]);
+    fireEvent.click(screen.getByLabelText('Step forward'));
+    expect(active()).toEqual([rows[0]]);
+    fireEvent.click(screen.getByText('Return to Live'));
+    expect(active()).toEqual([rows[1]]);
+  });
+
+  it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
+    await openTwoMoveReplay();
     // Scrub back to an earlier move and verify the indicator updates
     const scrubber = screen.getByLabelText('Move scrubber') as HTMLInputElement;
     fireEvent.change(scrubber, { target: { value: '1' } });

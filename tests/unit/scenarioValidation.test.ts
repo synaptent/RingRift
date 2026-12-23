@@ -232,6 +232,7 @@ const check = (s: unknown, boardType: BoardType = 'square8', playerCount = 2) =>
   scenarioPositionError(s, boardType, playerCount);
 
 const OWN_MESSAGES = [
+  "The saved turn must start from the current player's stack.",
   'Board type or size does not match the scenario.',
   'Player numbers do not match the scenario.',
   'Invalid or overlapping board cells.',
@@ -260,6 +261,52 @@ function expectParserRefusal(got: string | undefined, path?: string): void {
 // ---------------------------------------------------------------------------
 
 describe('scenarioPositionError', () => {
+  describe.each([
+    {
+      state: square8Base(),
+      own: '2,3',
+      other: '5,4',
+      empty: '5,5',
+      invalid: '2, 3',
+      gap: { x: 5, y: 5 },
+    },
+    {
+      state: hex8Base(),
+      own: '1,-1,0',
+      other: '-2,1,1',
+      empty: '0,0,0',
+      invalid: '1, -1,0',
+      gap: { x: 0, y: 0, z: 0 },
+    },
+  ])('saved turn origins on $state.board.type', ({ state, own, other, empty, invalid, gap }) => {
+    const validate = (changes: Record<string, unknown>) =>
+      check({ ...state, ...changes }, state.board.type);
+    const chain = { currentPhase: 'chain_capture' };
+    const message = "The saved turn must start from the current player's stack.";
+    it.each([empty, other, invalid])('rejects an unusable movement origin %s', (key) => {
+      expect(validate({ mustMoveFromStackKey: key })).toBe(message);
+    });
+    it('requires a supplied chain origin to point to a controlled stack', () => {
+      for (const pos of [gap, state.board.stacks[other].position]) {
+        expect(validate({ ...chain, chainCapturePosition: pos })).toBe(message);
+      }
+    });
+    it('accepts absent and controlled origins for the current player', () => {
+      expect(validate({ mustMoveFromStackKey: own })).toBeUndefined();
+      expect(validate({ currentPlayer: 2, mustMoveFromStackKey: other })).toBeUndefined();
+      expect(validate(chain)).toBeUndefined();
+      expect(
+        validate({ ...chain, chainCapturePosition: state.board.stacks[own].position })
+      ).toBeUndefined();
+    });
+    it('ignores inactive constraints outside the corresponding live phase', () => {
+      const stale = { mustMoveFromStackKey: empty, chainCapturePosition: gap };
+      expect(validate({ ...stale, currentPhase: 'line_processing' })).toBeUndefined();
+      expect(validate({ ...stale, gameStatus: 'completed' })).toBeUndefined();
+      expect(validate({ ...chain, ...stale, gameStatus: 'completed' })).toBeUndefined();
+    });
+  });
+
   describe('accepted base states (positive controls)', () => {
     test.each<[string, Scenario, BoardType, number]>([
       ['square8 / 2 players', square8Base(2), 'square8', 2],

@@ -4,13 +4,23 @@ import { Link } from 'react-router-dom';
 const DISMISSED_KEY = 'ringrift:welcome-dismissed';
 
 export function WelcomeBanner() {
-  const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY) === '1');
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   if (dismissed) return null;
 
   const handleDismiss = () => {
-    localStorage.setItem(DISMISSED_KEY, '1');
     setDismissed(true);
+    try {
+      localStorage.setItem(DISMISSED_KEY, '1');
+    } catch {
+      // The banner stays dismissed for this visit even if storage is unavailable.
+    }
   };
 
   return (
@@ -50,7 +60,7 @@ export function WelcomeBanner() {
           number={2}
           title="Read the Rules"
           description="Quick overview of how to play"
-          to="/help/how-to-play"
+          to="/help"
         />
         <Step
           number={3}

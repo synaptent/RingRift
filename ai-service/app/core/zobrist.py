@@ -7,6 +7,22 @@ from __future__ import annotations
 
 import random
 import threading
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1024)
+def _feature_index(key: str, table_size: int) -> int:
+    """Compute a stable table index for a feature key.
+
+    We avoid Python's built-in ``hash()`` here because it is salted via
+    ``PYTHONHASHSEED`` and therefore not stable across processes. A small
+    64-bit FNV-1a style hash is sufficient and fully deterministic.
+    """
+    h = 1469598103934665603
+    for b in key.encode("utf-8"):
+        h ^= b
+        h = (h * 1099511628211) & ((1 << 64) - 1)
+    return h % table_size
 
 
 class ZobristHash:
@@ -65,18 +81,7 @@ class ZobristHash:
         ]
 
     def _index_for(self, key: str) -> int:
-        """Compute a stable table index for a feature key.
-
-        We avoid Python's built-in ``hash()`` here because it is salted via
-        ``PYTHONHASHSEED`` and therefore not stable across processes. A small
-        64‑bit FNV‑1a style hash is sufficient and fully deterministic.
-        """
-        # 64‑bit FNV‑1a parameters.
-        h = 1469598103934665603
-        for b in key.encode("utf-8"):
-            h ^= b
-            h = (h * 1099511628211) & ((1 << 64) - 1)
-        return h % self.table_size
+        return _feature_index(key, self.table_size)
 
     def get_stack_hash(
         self,

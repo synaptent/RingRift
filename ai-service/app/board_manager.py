@@ -12,6 +12,8 @@ code must be updated—never the other way around.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
+from itertools import count as count_from
 
 from .models import (
     BoardState,
@@ -76,6 +78,24 @@ def _get_position_keys_for_lookup(position: Position, board_type: BoardType) -> 
             keys.append(full_key)
 
     return keys
+
+
+@lru_cache(maxsize=1024)
+def _movement_rays(
+    board_type: BoardType, size: int, origin: Position
+) -> tuple[tuple[tuple[Position, str, str | None], ...], ...]:
+    """In-bounds cells in generator order. Only immutable geometry is cached."""
+    rays = []
+    for direction in BoardManager._get_all_directions(board_type):
+        ray = []
+        for distance in count_from(1):
+            pos = BoardManager._add_direction(origin, direction, distance)
+            if not BoardManager.is_valid_position(pos, board_type, size):
+                break
+            keys = _get_position_keys_for_lookup(pos, board_type)
+            ray.append((pos, keys[0], keys[1] if len(keys) > 1 else None))
+        rays.append(tuple(ray))
+    return tuple(rays)
 
 
 class BoardManager:

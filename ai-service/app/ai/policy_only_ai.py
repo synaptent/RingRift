@@ -90,13 +90,18 @@ class PolicyOnlyAI(BaseAI):
         super().__init__(player_number, config)
 
         self.board_type = board_type
-        self.temperature = config.policy_temperature or 1.0
+        self.temperature = (
+            1.0 if config.policy_temperature is None else float(config.policy_temperature)
+        )
 
         # Dec 2025 - Phase 3: NNUE policy support
         nnue_env = os.environ.get("RINGRIFT_POLICY_ONLY_USE_NNUE", "").lower() in (
             "1", "true", "yes", "on"
         )
-        self.use_nnue_policy: bool = getattr(config, 'use_nnue_policy', False) or nnue_env
+        # An explicit config value (True/False) wins over the env; the env only
+        # decides when the attribute is absent (it is not an AIConfig field).
+        explicit = getattr(config, "use_nnue_policy", None)
+        self.use_nnue_policy: bool = bool(explicit) if explicit is not None else nnue_env
         self.nnue_policy: "RingRiftNNUEWithPolicy | None" = None  # type: ignore
 
         # Log expected encoder configuration for debugging
@@ -207,31 +212,41 @@ class PolicyOnlyAI(BaseAI):
         try:
             import torch
             from .nnue import extract_features_from_gamestate
+            from .nnue_policy import encode_moves_for_policy
 
-            # Extract NNUE features
-            features = extract_features_from_gamestate(game_state)
-            features_tensor = torch.tensor(features, dtype=torch.float32).unsqueeze(0)
+            if not valid_moves:
+                return np.array([], dtype=np.float32)
 
-            # Forward pass through NNUE
+            # Extract NNUE features from the active player's perspective
+            features = extract_features_from_gamestate(game_state, self.player_number)
+            device = next(self.nnue_policy.parameters()).device
+            features_tensor = (
+                torch.as_tensor(features, dtype=torch.float32, device=device).unsqueeze(0)
+            )
+
+            board_type = getattr(game_state, "board_type", None) or game_state.board.type
+            board_size = getattr(game_state.board, "size", 8)
+            from_idx, to_idx, move_mask = encode_moves_for_policy(
+                valid_moves,
+                board_size=board_size,
+                board_type=board_type,
+                max_moves=len(valid_moves),
+                device=device,
+            )
+
+            # Forward pass through NNUE policy heads -> (value, from_logits, to_logits)
             with torch.no_grad():
-                _, policy = self.nnue_policy(features_tensor, return_policy=True)
+                move_logits = self.nnue_policy.score_moves(
+                    features_tensor,
+                    from_idx.unsqueeze(0),
+                    to_idx.unsqueeze(0),
+                    move_mask.unsqueeze(0),
+                )[0].detach().cpu().numpy()
 
-            if policy is None:
-                return np.ones(len(valid_moves))
-
-            policy_vec = policy[0].numpy()
-
-            # Map valid moves to policy indices
-            scores = []
-            for move in valid_moves:
-                idx = self._encode_move_for_nnue(move, game_state.board)
-                if idx is not None and 0 <= idx < len(policy_vec):
-                    score = float(policy_vec[idx])
-                else:
-                    score = 1e-8  # Small non-zero for unmapped moves
-                scores.append(score)
-
-            return np.array(scores, dtype=np.float32)
+            # Convert raw logits to strictly positive probabilities so downstream
+            # log-temperature sampling matches Full NN policy outputs.
+            probs = softmax(move_logits.astype(np.float64), temperature=1.0)
+            return probs.astype(np.float32)
 
         except (RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"PolicyOnlyAI: NNUE policy evaluation failed ({e})")
@@ -410,13 +425,28 @@ class PolicyOnlyAI(BaseAI):
         Returns:
             Value estimate from the neural network (or 0.0 if unavailable).
         """
+        if self.nnue_policy is not None and self.neural_net is None:
+            try:
+                from .nnue import extract_features_from_gamestate
+
+                features = extract_features_from_gamestate(game_state, self.player_number)
+                return float(self.nnue_policy.forward_single(features))
+            except (RuntimeError, ValueError, TypeError, AttributeError):
+                return 0.0
+
         if self.neural_net is None:
             return 0.0
 
         try:
             values, _ = self.neural_net.evaluate_batch([game_state])
-            return values[0] if values else 0.0
-        except (RuntimeError, TypeError, IndexError):
+            if values is None or len(values) == 0:
+                return 0.0
+            val = values[0]
+            if hasattr(val, "__len__") and not isinstance(val, (str, bytes)):
+                idx = self.player_number - 1
+                return float(val[idx]) if 0 <= idx < len(val) else 0.0
+            return float(val)
+        except (RuntimeError, TypeError, IndexError, ValueError):
             return 0.0
 
     def get_policy_distribution(
@@ -457,7 +487,10 @@ class PolicyOnlyAI(BaseAI):
             rng_seed: Optional new RNG seed.
         """
         super().reset_for_new_game(rng_seed=rng_seed)
-        # No additional state to reset for policy-only
+        if self.neural_net is not None and isinstance(
+            getattr(self.neural_net, "game_history", None), dict
+        ):
+            self.neural_net.game_history.clear()
 
     def __repr__(self) -> str:
         """String representation."""

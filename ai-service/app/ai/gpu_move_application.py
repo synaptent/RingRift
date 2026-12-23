@@ -100,7 +100,7 @@ def apply_capture_moves_vectorized(
     ring_under_cap_np = state.ring_under_cap.cpu().numpy()
     marker_owner_np = state.marker_owner.cpu().numpy()
     is_collapsed_np = state.is_collapsed.cpu().numpy()
-    buried_at_np = state.buried_at.cpu().numpy()
+    buried_at_np = state.buried_at.cpu().numpy().copy()  # Detached copy for CPU/MPS parity
 
     for g in game_indices_np:
         from_y = int(from_y_np[g])
@@ -256,6 +256,7 @@ def apply_capture_moves_vectorized(
             # ring_under_cap unchanged when cap is not fully captured
 
         # Track captured ring as "buried" for the ring's owner (when capturing an opponent).
+        added_buried_to_owner = 0
         if target_owner != 0 and target_owner != player:
             state.buried_rings[g, target_owner] += 1
             # December 2025: Track buried ring count at position for recovery extraction
@@ -265,6 +266,7 @@ def apply_capture_moves_vectorized(
             # captured ring goes UNDER the existing ring_under_cap (buried).
             if attacker_ring_under > 0:
                 state.buried_at[g, target_owner, to_y, to_x] += 1
+                added_buried_to_owner = target_owner
 
         # Move attacker to landing and apply net height change:
         # +1 captured ring (to bottom) - landing marker elimination cost.
@@ -286,9 +288,12 @@ def apply_capture_moves_vectorized(
             # Use ring_under_cap instead of hardcoded opponent for correct ordering.
             new_owner = attacker_ring_under if attacker_ring_under > 0 else (1 if player == 2 else 2)
             new_cap = buried_count
-            # The buried rings are now exposed - clear buried tracking for new owner
-            # Use numpy array
-            buried_count_at_pos = int(buried_at_np[g, new_owner, to_y, to_x])
+            # The buried rings are now exposed - clear buried tracking for new owner.
+            # Include any buried ring just recorded at (to_y, to_x) above so CPU and
+            # MPS/CUDA behave identically without relying on CPU-only numpy aliasing.
+            buried_count_at_pos = int(buried_at_np[g, new_owner, to_y, to_x]) + (
+                1 if added_buried_to_owner == new_owner else 0
+            )
             if buried_count_at_pos > 0:
                 state.buried_at[g, new_owner, to_y, to_x] = 0
                 state.buried_rings[g, new_owner] -= buried_count_at_pos
@@ -392,7 +397,7 @@ def apply_movement_moves_vectorized(
     ring_under_cap_np = state.ring_under_cap.cpu().numpy()
     marker_owner_np = state.marker_owner.cpu().numpy()
     is_collapsed_np = state.is_collapsed.cpu().numpy()
-    buried_at_np = state.buried_at.cpu().numpy()
+    buried_at_np = state.buried_at.cpu().numpy().copy()  # Detached copy for CPU/MPS parity
 
     for g in game_indices_np:
         from_y = int(from_y_np[g])
@@ -525,16 +530,6 @@ def apply_recovery_moves_vectorized(
 
     game_indices = torch.where(has_selection)[0]
 
-    # =========================================================================
-    # Phase 1 Optimization: Batch pre-extraction to numpy
-    # Pre-extract state arrays for efficient reads in loops
-    # =========================================================================
-    buried_at_np = state.buried_at.cpu().numpy()
-    stack_owner_np = state.stack_owner.cpu().numpy()
-    stack_height_np = state.stack_height.cpu().numpy()
-    cap_height_np = state.cap_height.cpu().numpy()
-    ring_stack_np = state.ring_stack.cpu().numpy()
-
     global_idx = moves.move_offsets[game_indices] + selected_local_idx[game_indices]
     global_idx = torch.clamp(global_idx, 0, max(0, moves.total_moves - 1))
 
@@ -548,19 +543,17 @@ def apply_recovery_moves_vectorized(
     # Record in history (7 columns: move_type, player, from_y, from_x, to_y, to_x, phase)
     # CANONICAL: Recovery slide is always in MOVEMENT phase (RR-CANON-R110-R115)
     move_idx = state.move_count[game_indices]
-    history_mask = move_idx < state.max_history_moves
-    if history_mask.any():
-        hist_games = game_indices[history_mask]
-        hist_move_idx = move_idx[history_mask].long()
+    hist_idx = torch.where(move_idx < state.max_history_moves)[0]
+    if hist_idx.numel() > 0:
+        hist_games = game_indices[hist_idx]
+        hist_move_idx = move_idx[hist_idx].long()
         hist_dtype = state.move_history.dtype
         state.move_history[hist_games, hist_move_idx, 0] = MoveType.RECOVERY_SLIDE
-        state.move_history[hist_games, hist_move_idx, 1] = players[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 2] = from_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 3] = from_x[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 4] = to_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 5] = to_x[history_mask].to(hist_dtype)
-        # Recovery slides are part of MOVEMENT phase per history_contract.py
-        # (recovery_slide is in movement phase allowed types, not a separate phase)
+        state.move_history[hist_games, hist_move_idx, 1] = players[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 2] = from_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 3] = from_x[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 4] = to_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 5] = to_x[hist_idx].to(hist_dtype)
         state.move_history[hist_games, hist_move_idx, 6] = GamePhase.MOVEMENT
 
     state.move_count[game_indices] += 1
@@ -633,17 +626,20 @@ def apply_recovery_moves_vectorized(
         # by finding who has buried rings at this position.
         needs_ownership_recalc = (new_cap == 0) & (new_height > 0)
         if needs_ownership_recalc.any():
-            # Use pre-extracted numpy arrays for efficient reads
-            recalc_indices = torch.where(needs_ownership_recalc)[0].cpu().numpy()
-            for i in recalc_indices:
+            # Extract fresh detached buried_at slice for recalc games only
+            recalc_indices_t = torch.where(needs_ownership_recalc)[0]
+            recalc_indices = recalc_indices_t.cpu().numpy()
+            recalc_games_t = ss_games[recalc_indices_t]
+            buried_at_recalc_np = state.buried_at[recalc_games_t].cpu().numpy().copy()
+            for r_idx, i in enumerate(recalc_indices):
                 g = int(ss_games_np[i])
                 y_pos = int(ss_to_y_np[i])
                 x_pos = int(ss_to_x_np[i])
 
-                # Find new owner: check buried_at for each player (use numpy)
+                # Find new owner: check buried_at for each player (use detached snapshot)
                 new_owner = 0
                 for p in range(1, state.num_players + 1):
-                    if buried_at_np[g, p, y_pos, x_pos] > 0:
+                    if buried_at_recalc_np[r_idx, p, y_pos, x_pos] > 0:
                         new_owner = p
                         break
 
@@ -653,7 +649,7 @@ def apply_recovery_moves_vectorized(
                     # Find if there are other players' rings buried under the new cap
                     new_ring_under = 0
                     for pp in range(1, state.num_players + 1):
-                        if pp != new_owner and buried_at_np[g, pp, y_pos, x_pos] > 0:
+                        if pp != new_owner and buried_at_recalc_np[r_idx, pp, y_pos, x_pos] > 0:
                             new_ring_under = pp
                             break
                     state.ring_under_cap[g, y_pos, x_pos] = new_ring_under
@@ -661,7 +657,7 @@ def apply_recovery_moves_vectorized(
                     new_owner_cap = compute_cap_from_ring_stack(state, g, y_pos, x_pos)
                     state.cap_height[g, y_pos, x_pos] = new_owner_cap
                     # Decrement the exposed buried ring count for new owner
-                    if buried_at_np[g, new_owner, y_pos, x_pos] > 0:
+                    if buried_at_recalc_np[r_idx, new_owner, y_pos, x_pos] > 0:
                         state.buried_at[g, new_owner, y_pos, x_pos] -= 1
                         state.buried_rings[g, new_owner] -= 1
 
@@ -689,15 +685,20 @@ def apply_recovery_moves_vectorized(
         state.rings_caused_eliminated.index_put_((hb_games, hb_players), pos_ones, accumulate=True)
 
         # December 2025 - Recovery fix: Also decrement the stack that contains the buried ring
-        # For each game with a buried ring, find the stack position and reduce its height
-        # Pre-extract game/player lists to numpy for efficient loop
+        # Extract fresh detached snapshots AFTER stack-strike mutations so CPU and MPS/CUDA
+        # see identical post-stack-strike state and cache updates never double-decrement state.
         hb_games_np = hb_games.cpu().numpy()
         hb_players_np = hb_players.cpu().numpy()
+        buried_at_np = state.buried_at[hb_games].cpu().numpy().copy()
+        stack_owner_np = state.stack_owner[hb_games].cpu().numpy().copy()
+        stack_height_np = state.stack_height[hb_games].cpu().numpy().copy()
+        cap_height_np = state.cap_height[hb_games].cpu().numpy().copy()
+        ring_stack_np = state.ring_stack[hb_games].cpu().numpy().copy()
         for i in range(len(hb_games_np)):
             g = int(hb_games_np[i])
             p = int(hb_players_np[i])
-            # Find a position where this player has a buried ring (use numpy)
-            buried_mask_np = buried_at_np[g, p] > 0  # (board_size, board_size)
+            # Find a position where this player has a buried ring (use detached snapshot)
+            buried_mask_np = buried_at_np[i, p] > 0  # (board_size, board_size)
             if buried_mask_np.any():
                 # Get first buried position using numpy
                 buried_indices = np.where(buried_mask_np)
@@ -705,13 +706,13 @@ def apply_recovery_moves_vectorized(
                     extraction_y = int(buried_indices[0][0])
                     extraction_x = int(buried_indices[1][0])
 
-                    # Decrement stack height at this position (use numpy for read)
-                    old_height = int(stack_height_np[g, extraction_y, extraction_x])
+                    # Decrement stack height at this position (use detached snapshot)
+                    old_height = int(stack_height_np[i, extraction_y, extraction_x])
                     if old_height > 0:
                         new_height = old_height - 1
                         state.stack_height[g, extraction_y, extraction_x] = new_height
-                        # Update numpy cache for subsequent reads
-                        stack_height_np[g, extraction_y, extraction_x] = new_height
+                        # Update detached numpy cache for subsequent reads
+                        stack_height_np[i, extraction_y, extraction_x] = new_height
 
                         # If stack is now empty, clear owner
                         if new_height == 0:
@@ -723,23 +724,15 @@ def apply_recovery_moves_vectorized(
                             # Clear all buried_at for this empty position
                             for pp in range(1, state.num_players + 1):
                                 state.buried_at[g, pp, extraction_y, extraction_x] = 0
-                                buried_at_np[g, pp, extraction_y, extraction_x] = 0
+                                buried_at_np[i, pp, extraction_y, extraction_x] = 0
                         else:
                             # December 2025 BUG FIX: Recalculate cap_height properly.
-                            # When a non-owner's buried ring is extracted, the cap may INCREASE
-                            # if all remaining buried rings belong to the owner (consecutive
-                            # owner rings from top now extend further down).
-                            #
-                            # Check if there are non-owner buried rings remaining AFTER
-                            # this extraction. Key insight: the extracting player may still
-                            # have MORE buried rings at this position (we only extracted one).
-                            # Check buried_at count > 0 to determine if player still has buried at this pos.
-                            owner = int(stack_owner_np[g, extraction_y, extraction_x])
+                            owner = int(stack_owner_np[i, extraction_y, extraction_x])
                             # Player still has buried at THIS position if count > 1 (we're about to decrement)
-                            player_still_has_buried_here = buried_at_np[g, p, extraction_y, extraction_x] > 1
+                            player_still_has_buried_here = buried_at_np[i, p, extraction_y, extraction_x] > 1
                             other_player_buried_remaining = False
                             for pp in range(1, state.num_players + 1):
-                                if pp != owner and pp != p and buried_at_np[g, pp, extraction_y, extraction_x] > 0:
+                                if pp != owner and pp != p and buried_at_np[i, pp, extraction_y, extraction_x] > 0:
                                     other_player_buried_remaining = True
                                     break
 
@@ -752,12 +745,11 @@ def apply_recovery_moves_vectorized(
                             # Calculate new cap_height FIRST (before decrementing buried_at)
                             if non_owner_buried_remaining:
                                 # Still have non-owner buried rings, cap stays same or decreases
-                                old_cap = int(cap_height_np[g, extraction_y, extraction_x])
+                                old_cap = int(cap_height_np[i, extraction_y, extraction_x])
                                 new_cap = min(old_cap, new_height)
                             elif owner == p:
                                 # Owner extracted from own stack, use conservative approach
-                                # (owner may still have more buried rings here)
-                                old_cap = int(cap_height_np[g, extraction_y, extraction_x])
+                                old_cap = int(cap_height_np[i, extraction_y, extraction_x])
                                 new_cap = min(old_cap, new_height)
                             else:
                                 # Non-owner extracted and no non-owner buried rings remaining
@@ -766,8 +758,6 @@ def apply_recovery_moves_vectorized(
                             state.cap_height[g, extraction_y, extraction_x] = new_cap
 
                             # December 2025: Update ring_under_cap after extraction
-                            # If no non-owner buried rings remaining, ring_under_cap = 0
-                            # Otherwise, find the next buried player
                             if not non_owner_buried_remaining:
                                 state.ring_under_cap[g, extraction_y, extraction_x] = 0
                             else:
@@ -776,7 +766,7 @@ def apply_recovery_moves_vectorized(
                                 for pp in range(1, state.num_players + 1):
                                     if pp != owner:
                                         # Check if this player still has buried rings after extraction
-                                        count = int(buried_at_np[g, pp, extraction_y, extraction_x])
+                                        count = int(buried_at_np[i, pp, extraction_y, extraction_x])
                                         if pp == p:
                                             count -= 1  # Account for the extraction we're about to do
                                         if count > 0:
@@ -788,7 +778,7 @@ def apply_recovery_moves_vectorized(
                             # Find the bottommost ring of extracting player and remove it
                             extraction_idx = -1
                             for ring_i in range(old_height):
-                                if int(ring_stack_np[g, extraction_y, extraction_x, ring_i]) == p:
+                                if int(ring_stack_np[i, extraction_y, extraction_x, ring_i]) == p:
                                     extraction_idx = ring_i
                                     break
                             if extraction_idx >= 0:
@@ -803,9 +793,9 @@ def apply_recovery_moves_vectorized(
                             state.cap_height[g, extraction_y, extraction_x] = computed_cap
 
                             # Decrement buried_at count for the extracted position.
-                            # Now properly tracks multiple buried rings at same location.
+                            # Update detached cache separately (no CPU aliasing double-decrement).
                             state.buried_at[g, p, extraction_y, extraction_x] -= 1
-                            buried_at_np[g, p, extraction_y, extraction_x] -= 1
+                            buried_at_np[i, p, extraction_y, extraction_x] -= 1
 
 
 def reset_capture_chain_batch(
@@ -916,21 +906,12 @@ def check_and_apply_forced_elimination_batch(
     # Check conditions: no real action AND player has stacks
     no_real_action = ~state.turn_had_real_action[game_indices]
 
-    # Check if current player has any stacks
-    # December 2025: Optimized with batch numpy extraction to reduce .item() calls
+    # Check if current player has any stacks completely on-device (avoids full
+    # stack_owner GPU→CPU round-trip on the common no-trigger path).
     players = state.current_player[game_indices].long()
-
-    # Batch pre-extract to numpy for efficient iteration
-    game_indices_np = game_indices.cpu().numpy()
-    players_np = players.cpu().numpy()
-    stack_owner_np = state.stack_owner.cpu().numpy()
-
-    has_stacks_np = np.zeros(len(game_indices), dtype=bool)
-    for i, g in enumerate(game_indices_np):
-        player = players_np[i]
-        player_stacks = (stack_owner_np[g] == player).sum()
-        has_stacks_np[i] = player_stacks > 0
-    has_stacks = torch.from_numpy(has_stacks_np).to(device=state.device)
+    has_stacks = (
+        state.stack_owner[game_indices] == players.view(-1, 1, 1)
+    ).flatten(1).any(dim=1)
 
     # Forced elimination triggers when: no real action AND has stacks
     triggers = no_real_action & has_stacks
@@ -944,18 +925,17 @@ def check_and_apply_forced_elimination_batch(
 
     # For each triggered game, find target stack and apply elimination
     # Per RR-CANON-R100: Select stack with smallest positive cap height, then first position
-    # December 2025: Optimized with batch numpy extraction to reduce .item() calls
     n_triggered = len(triggered_games)
     target_positions_y_np = np.full(n_triggered, -1, dtype=np.int32)
     target_positions_x_np = np.full(n_triggered, -1, dtype=np.int32)
     eliminated_counts_np = np.zeros(n_triggered, dtype=np.int32)
 
-    # Batch pre-extract to numpy for efficient iteration
+    # Batch pre-extract ONLY triggered games to numpy (not the full batch)
     triggered_games_np = triggered_games.cpu().numpy()
     triggered_players_np = triggered_players.cpu().numpy()
-    stack_owner_np = state.stack_owner.cpu().numpy()
-    cap_height_np = state.cap_height.cpu().numpy()
-    stack_height_np = state.stack_height.cpu().numpy()
+    stack_owner_np = state.stack_owner[triggered_games].cpu().numpy()
+    cap_height_np = state.cap_height[triggered_games].cpu().numpy()
+    stack_height_np = state.stack_height[triggered_games].cpu().numpy()
 
     # Track updates to apply in batch later
     cap_updates = []  # List of (g, y, x, new_cap)
@@ -963,15 +943,15 @@ def check_and_apply_forced_elimination_batch(
     owner_clears = []  # List of (g, y, x) to clear ownership
     elimination_updates = []  # List of (g, player, rings)
 
-    for i, (g, player) in enumerate(zip(triggered_games_np, triggered_players_np, strict=False)):
+    for i, (g, player) in enumerate(zip(triggered_games_np, triggered_players_np, strict=True)):
         # Find all stacks owned by this player using numpy
-        player_mask = stack_owner_np[g] == player
+        player_mask = stack_owner_np[i] == player
         if not player_mask.any():
             continue
 
         # Get positions and cap heights of player's stacks
         ys, xs = np.where(player_mask)
-        cap_heights = cap_height_np[g, ys, xs]
+        cap_heights = cap_height_np[i, ys, xs]
 
         # Select stack with smallest positive cap height (per RR-CANON-R100)
         # If all caps are 0, select first stack
@@ -994,7 +974,7 @@ def check_and_apply_forced_elimination_batch(
         target_idx = candidate_indices[0]
         target_y = ys[target_idx]
         target_x = xs[target_idx]
-        target_cap = int(cap_height_np[g, target_y, target_x])
+        target_cap = int(cap_height_np[i, target_y, target_x])
 
         # Per TS parity: eliminate max(1, cap_height) rings
         rings_to_eliminate = max(1, target_cap)
@@ -1004,8 +984,8 @@ def check_and_apply_forced_elimination_batch(
         eliminated_counts_np[i] = rings_to_eliminate
 
         # Compute new values
-        current_cap = int(cap_height_np[g, target_y, target_x])
-        current_height = int(stack_height_np[g, target_y, target_x])
+        current_cap = int(cap_height_np[i, target_y, target_x])
+        current_height = int(stack_height_np[i, target_y, target_x])
         new_cap = max(0, current_cap - rings_to_eliminate)
         new_height = max(0, current_height - rings_to_eliminate)
 
@@ -1326,21 +1306,20 @@ def apply_movement_moves_batch_vectorized(
     players = state.current_player[game_indices]
 
     # Record move history (7 columns: move_type, player, from_y, from_x, to_y, to_x, phase)
-    # CANONICAL: Movements are always recorded with MOVEMENT phase, regardless of
-    # current state phase. This ensures phase/move contract compliance.
+    # Compute integer indices ONCE instead of repeated boolean-mask gathers (each
+    # tensor[bool_mask] triggers a separate nonzero() sync on MPS).
     move_idx = state.move_count[game_indices]
-    history_mask = move_idx < state.max_history_moves
-    if history_mask.any():
-        hist_games = game_indices[history_mask]
-        hist_move_idx = move_idx[history_mask].long()
+    hist_idx = torch.where(move_idx < state.max_history_moves)[0]
+    if hist_idx.numel() > 0:
+        hist_games = game_indices[hist_idx]
+        hist_move_idx = move_idx[hist_idx].long()
         hist_dtype = state.move_history.dtype
-        state.move_history[hist_games, hist_move_idx, 0] = move_type[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 1] = players[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 2] = from_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 3] = from_x[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 4] = to_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 5] = to_x[history_mask].to(hist_dtype)
-        # Always use MOVEMENT phase for movement moves (canonical contract compliance)
+        state.move_history[hist_games, hist_move_idx, 0] = move_type[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 1] = players[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 2] = from_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 3] = from_x[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 4] = to_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 5] = to_x[hist_idx].to(hist_dtype)
         state.move_history[hist_games, hist_move_idx, 6] = GamePhase.MOVEMENT
 
     # Get moving stack info
@@ -1377,79 +1356,67 @@ def apply_movement_moves_batch_vectorized(
         players_exp = players.unsqueeze(1).expand(-1, board_size - 1)
         is_opponent_marker = (path_marker_owners != 0) & (path_marker_owners != players_exp) & valid_path
 
-        # Flip opponent markers
-        if is_opponent_marker.any():
-            flip_games = game_indices_exp[is_opponent_marker]
-            flip_y = path_y_safe[is_opponent_marker]
-            flip_x = path_x_safe[is_opponent_marker]
-            flip_players = players_exp[is_opponent_marker]
+        # Flip opponent markers (single nonzero() instead of 4 boolean-mask syncs)
+        opp_r, opp_c = is_opponent_marker.nonzero(as_tuple=True)
+        if opp_r.numel() > 0:
+            flip_games = game_indices_exp[opp_r, opp_c]
+            flip_y = path_y_safe[opp_r, opp_c]
+            flip_x = path_x_safe[opp_r, opp_c]
+            flip_players = players_exp[opp_r, opp_c]
             state.marker_owner[flip_games, flip_y, flip_x] = flip_players.to(state.marker_owner.dtype)
 
         # Find own markers to collapse to territory (per RR-CANON-R090)
         is_own_marker = (path_marker_owners == players_exp) & valid_path
-        if is_own_marker.any():
-            collapse_games = game_indices_exp[is_own_marker]
-            collapse_y = path_y_safe[is_own_marker]
-            collapse_x = path_x_safe[is_own_marker]
-            collapse_players = players_exp[is_own_marker]
+        own_r, own_c = is_own_marker.nonzero(as_tuple=True)
+        if own_r.numel() > 0:
+            collapse_games = game_indices_exp[own_r, own_c]
+            collapse_y = path_y_safe[own_r, own_c]
+            collapse_x = path_x_safe[own_r, own_c]
+            collapse_players = players_exp[own_r, own_c]
             # Remove marker and convert to territory
             state.marker_owner[collapse_games, collapse_y, collapse_x] = 0
             state.is_collapsed[collapse_games, collapse_y, collapse_x] = True
             state.territory_owner[collapse_games, collapse_y, collapse_x] = collapse_players.to(
                 state.territory_owner.dtype
             )
-            # Update territory count per player
-            # Use scatter_add to count collapsed markers per (game, player) pair
-            for g, p in zip(collapse_games.tolist(), collapse_players.tolist(), strict=False):
-                state.territory_count[g, p] += 1
+            # Update territory count per player completely on-device (zero GPU→CPU sync)
+            ones_t = torch.ones(
+                collapse_games.shape[0], dtype=state.territory_count.dtype, device=device
+            )
+            state.territory_count.index_put_(
+                (collapse_games, collapse_players.long()), ones_t, accumulate=True
+            )
 
-    # Handle landing on ANY marker (per RR-CANON-R091/R092)
-    # Landing on any marker (own or opponent) removes it and costs 1 ring (cap-elimination)
+    # Handle landing on ANY marker (per RR-CANON-R091/R092) completely branchless
+    # (zero .any()/nonzero() MPS syncs: writing 0 where already 0 and accumulating 0 are no-ops).
     dest_marker = state.marker_owner[game_indices, to_y, to_x]
-    landing_on_any_marker = dest_marker != 0
-    landing_ring_cost = landing_on_any_marker.int()
-
-    if landing_on_any_marker.any():
-        marker_games = game_indices[landing_on_any_marker]
-        marker_y = to_y[landing_on_any_marker]
-        marker_x = to_x[landing_on_any_marker]
-        marker_players = players[landing_on_any_marker]
-        # Remove the marker
-        state.marker_owner[marker_games, marker_y, marker_x] = 0
-        # Track eliminated rings from landing cost (cap-elimination)
-        # The moving player loses a ring from their cap
-        for g, p in zip(marker_games.tolist(), marker_players.tolist(), strict=False):
-            state.eliminated_rings[g, p] += 1
-            state.rings_caused_eliminated[g, p] += 1
+    landing_ring_cost = (dest_marker != 0).to(torch.int32)
+    state.marker_owner[game_indices, to_y, to_x] = 0
+    players_long = players.long()
+    state.eliminated_rings.index_put_(
+        (game_indices, players_long),
+        landing_ring_cost.to(state.eliminated_rings.dtype),
+        accumulate=True,
+    )
+    state.rings_caused_eliminated.index_put_(
+        (game_indices, players_long),
+        landing_ring_cost.to(state.rings_caused_eliminated.dtype),
+        accumulate=True,
+    )
 
     # Place departure marker at origin (per RR-CANON-R090)
     state.marker_owner[game_indices, from_y, from_x] = players.to(state.marker_owner.dtype)
 
-    # December 2025: Transfer ring_stack from origin to destination BEFORE clearing
-    # First copy the ring_stack, then handle landing cost
-    # =========================================================================
-    # Phase 1 Optimization: Batch pre-extraction to numpy for ring_stack transfer
-    # =========================================================================
-    game_indices_np = game_indices.cpu().numpy()
-    from_y_np = from_y.cpu().numpy()
-    from_x_np = from_x.cpu().numpy()
-    to_y_np = to_y.cpu().numpy()
-    to_x_np = to_x.cpu().numpy()
-    moving_height_np = moving_height.cpu().numpy()
-    landing_ring_cost_np = landing_ring_cost.cpu().numpy()
-
-    for i in range(n_games):
-        g = int(game_indices_np[i])
-        fy, fx = int(from_y_np[i]), int(from_x_np[i])
-        ty, tx = int(to_y_np[i]), int(to_x_np[i])
-        h = int(moving_height_np[i])
-        cost = int(landing_ring_cost_np[i])
-        # Copy ring_stack from origin to destination
-        state.ring_stack[g, ty, tx, :h] = state.ring_stack[g, fy, fx, :h]
-        state.ring_stack[g, ty, tx, h:] = 0  # Clear any remaining slots
-        # Handle landing cost - remove top ring
-        if cost > 0 and h > 0:
-            state.ring_stack[g, ty, tx, h - 1] = 0
+    # Transfer ring_stack from origin to destination completely on-device (zero GPU→CPU syncs):
+    # keep rings at depth < max(0, moving_height - landing_ring_cost) and zero remaining slots.
+    src_rings = state.ring_stack[game_indices, from_y, from_x]
+    depth_idx = torch.arange(src_rings.shape[1], device=device).view(1, -1)
+    keep_height = torch.clamp(moving_height.long() - landing_ring_cost.long(), min=0)
+    state.ring_stack[game_indices, to_y, to_x] = torch.where(
+        depth_idx < keep_height.unsqueeze(1),
+        src_rings,
+        torch.zeros_like(src_rings),
+    )
 
     # Clear origin stack
     state.stack_owner[game_indices, from_y, from_x] = 0
@@ -1473,123 +1440,73 @@ def apply_movement_moves_batch_vectorized(
     new_height = torch.clamp(moving_height - landing_ring_cost, min=0)
     new_cap_height = torch.clamp(moving_cap_height - landing_ring_cost, min=0)
 
-    # Handle stack elimination: if new_height is 0, clear the stack entirely
+    # Handle stack elimination & survival branchlessly (avoids 7+ boolean-mask MPS syncs)
     is_eliminated = new_height == 0
-    is_surviving = ~is_eliminated
+    final_owners = torch.where(is_eliminated, torch.zeros_like(players), players)
+    final_caps = torch.where(is_eliminated, torch.zeros_like(new_cap_height), new_cap_height)
+    final_ring_under_cap = torch.where(
+        is_eliminated, torch.zeros_like(moving_ring_under_cap), moving_ring_under_cap
+    )
 
-    # For surviving stacks, set the destination
-    if is_surviving.any():
-        surv_games = game_indices[is_surviving]
-        surv_to_y = to_y[is_surviving]
-        surv_to_x = to_x[is_surviving]
-        surv_players = players[is_surviving]
-        surv_height = new_height[is_surviving]
-        surv_cap = new_cap_height[is_surviving]
-        surv_ring_under_cap = moving_ring_under_cap[is_surviving]
+    needs_ownership_transfer = (new_cap_height == 0) & (new_height > 0)
+    transfer_idx = torch.where(needs_ownership_transfer)[0]
+    if transfer_idx.numel() > 0:
+        transfer_games = game_indices[transfer_idx]
+        transfer_y = to_y[transfer_idx]
+        transfer_x = to_x[transfer_idx]
+        transfer_ring_under_cap = moving_ring_under_cap[transfer_idx]
 
-        # December 2025 BUG FIX: When cap is eliminated but stack survives (buried rings),
-        # ownership must transfer to the buried ring owner. This happens when landing on
-        # a marker costs the moving player's entire cap (e.g., h=2 c=1 lands on marker,
-        # cap eliminated, only buried ring remains, ownership transfers to buried owner).
-        #
-        # CRITICAL FIX (2025-12-21): Use ring_under_cap to determine new owner instead of
-        # looping through buried_at by player number. The old loop incorrectly picked the
-        # first player (by number) with buried rings, not the player whose ring is actually
-        # on top of the buried rings.
-        needs_ownership_transfer = (surv_cap == 0) & (surv_height > 0)
-        final_owners = surv_players.clone()
-        final_caps = surv_cap.clone()
-        final_ring_under_cap = surv_ring_under_cap.clone()
+        transfer_games_np = transfer_games.cpu().numpy()
+        transfer_y_np = transfer_y.cpu().numpy()
+        transfer_x_np = transfer_x.cpu().numpy()
+        transfer_ring_under_cap_np = transfer_ring_under_cap.cpu().numpy()
+        new_height_np = new_height[transfer_idx].cpu().numpy()
+        transfer_idx_np = transfer_idx.cpu().numpy()
+        buried_at_np = state.buried_at[transfer_games].cpu().numpy().copy()
 
-        if needs_ownership_transfer.any():
-            transfer_mask = needs_ownership_transfer
-            transfer_games = surv_games[transfer_mask]
-            transfer_y = surv_to_y[transfer_mask]
-            transfer_x = surv_to_x[transfer_mask]
-            transfer_ring_under_cap = surv_ring_under_cap[transfer_mask]
+        for idx in range(len(transfer_games_np)):
+            g = int(transfer_games_np[idx])
+            y_pos = int(transfer_y_np[idx])
+            x_pos = int(transfer_x_np[idx])
+            new_owner = int(transfer_ring_under_cap_np[idx])
 
-            # Use ring_under_cap to get the correct new owner (the player whose ring
-            # was directly under the eliminated cap)
-            #
-            # December 2025: Use compute_cap_from_ring_stack for authoritative cap computation
-            # after ownership transfer. This replaces the old buried_at-based heuristic.
-            # =========================================================================
-            # Phase 1 Optimization: Batch pre-extraction to numpy for ownership transfer
-            # =========================================================================
-            transfer_games_np = transfer_games.cpu().numpy()
-            transfer_y_np = transfer_y.cpu().numpy()
-            transfer_x_np = transfer_x.cpu().numpy()
-            transfer_ring_under_cap_np = transfer_ring_under_cap.cpu().numpy()
-            surv_height_np = surv_height.cpu().numpy()
-            # Pre-compute all surv_idx values once
-            surv_idx_all = torch.where(transfer_mask)[0].cpu().numpy()
-            # Pre-extract buried_at for reads (will be updated during loop)
-            buried_at_np = state.buried_at.cpu().numpy()
+            if new_owner > 0:
+                slot = int(transfer_idx_np[idx])
+                final_owners[slot] = new_owner
 
-            for idx in range(len(transfer_games_np)):
-                g = int(transfer_games_np[idx])
-                y_pos = int(transfer_y_np[idx])
-                x_pos = int(transfer_x_np[idx])
-                new_owner = int(transfer_ring_under_cap_np[idx])
+                state.stack_owner[g, y_pos, x_pos] = new_owner
+                state.stack_height[g, y_pos, x_pos] = int(new_height_np[idx])
 
-                if new_owner > 0:
-                    surv_idx = surv_idx_all[idx]
-                    final_owners[surv_idx] = new_owner
+                new_cap = compute_cap_from_ring_stack(state, g, y_pos, x_pos)
+                final_caps[slot] = new_cap
 
-                    # Set stack_owner and stack_height first so compute_cap_from_ring_stack sees correct values
-                    state.stack_owner[g, y_pos, x_pos] = new_owner
-                    state.stack_height[g, y_pos, x_pos] = int(surv_height_np[surv_idx])
+                buried_count = int(buried_at_np[idx, new_owner, y_pos, x_pos])
+                state.buried_at[g, new_owner, y_pos, x_pos] = 0
+                buried_at_np[idx, new_owner, y_pos, x_pos] = 0
+                if buried_count > 0:
+                    state.buried_rings[g, new_owner] -= buried_count
 
-                    # December 2025: Use ring_stack for authoritative cap computation
-                    new_cap = compute_cap_from_ring_stack(state, g, y_pos, x_pos)
-                    final_caps[surv_idx] = new_cap
+                next_ring_under = 0
+                for p in range(1, state.num_players + 1):
+                    if buried_at_np[idx, p, y_pos, x_pos] > 0:
+                        next_ring_under = p
+                        break
+                final_ring_under_cap[slot] = next_ring_under
 
-                    # Clear buried_at for new_owner (all rings are now exposed as cap)
-                    buried_count = int(buried_at_np[g, new_owner, y_pos, x_pos])
-                    state.buried_at[g, new_owner, y_pos, x_pos] = 0
-                    buried_at_np[g, new_owner, y_pos, x_pos] = 0  # Update cache
-                    if buried_count > 0:
-                        state.buried_rings[g, new_owner] -= buried_count
+    state.stack_owner[game_indices, to_y, to_x] = final_owners.to(state.stack_owner.dtype)
+    state.stack_height[game_indices, to_y, to_x] = new_height.to(state.stack_height.dtype)
+    state.cap_height[game_indices, to_y, to_x] = final_caps.to(state.cap_height.dtype)
+    state.ring_under_cap[game_indices, to_y, to_x] = final_ring_under_cap.to(state.ring_under_cap.dtype)
 
-                    # Compute new ring_under_cap: find next player with buried rings at this position
-                    next_ring_under = 0
-                    for p in range(1, state.num_players + 1):
-                        if buried_at_np[g, p, y_pos, x_pos] > 0:
-                            # Note: this doesn't guarantee correct order for 3+ buried players,
-                            # but handles the common 2-player case correctly
-                            next_ring_under = p
-                            break
-                    final_ring_under_cap[surv_idx] = next_ring_under
-
-        state.stack_owner[surv_games, surv_to_y, surv_to_x] = final_owners.to(state.stack_owner.dtype)
-        state.stack_height[surv_games, surv_to_y, surv_to_x] = surv_height.to(state.stack_height.dtype)
-        state.cap_height[surv_games, surv_to_y, surv_to_x] = final_caps.to(state.cap_height.dtype)
-        state.ring_under_cap[surv_games, surv_to_y, surv_to_x] = final_ring_under_cap.to(state.ring_under_cap.dtype)
-
-    # For eliminated stacks, ensure destination remains empty
-    if is_eliminated.any():
-        elim_games = game_indices[is_eliminated]
-        elim_to_y = to_y[is_eliminated]
-        elim_to_x = to_x[is_eliminated]
-        state.stack_owner[elim_games, elim_to_y, elim_to_x] = 0
-        state.stack_height[elim_games, elim_to_y, elim_to_x] = 0
-        state.cap_height[elim_games, elim_to_y, elim_to_x] = 0
-        state.ring_under_cap[elim_games, elim_to_y, elim_to_x] = 0
-        # December 2025: Clear ring_stack for eliminated stacks
-        state.ring_stack[elim_games, elim_to_y, elim_to_x, :] = 0
-        # Also clear buried_at AND decrement buried_rings since the stack is gone
-        # BUG FIX 2025-12-20: buried_rings wasn't decremented when stacks were eliminated,
-        # causing divergence with CPU buried ring counting
+    # For eliminated stacks, clear buried_at and decrement buried_rings (ring_stack is already 0)
+    elim_idx = torch.where(is_eliminated)[0]
+    if elim_idx.numel() > 0:
+        elim_games = game_indices[elim_idx]
+        elim_to_y = to_y[elim_idx]
+        elim_to_x = to_x[elim_idx]
         for p in range(1, state.num_players + 1):
-            # Check which games had buried rings for player p at this position
             buried_counts = state.buried_at[elim_games, p, elim_to_y, elim_to_x]
-            has_buried = buried_counts > 0
-            if has_buried.any():
-                # Decrement buried_rings by the count at each position
-                games_with_buried = elim_games[has_buried]
-                counts_to_subtract = buried_counts[has_buried]
-                for g, c in zip(games_with_buried.tolist(), counts_to_subtract.tolist(), strict=False):
-                    state.buried_rings[g, p] -= c
+            state.buried_rings[elim_games, p] -= buried_counts.to(state.buried_rings.dtype)
             state.buried_at[elim_games, p, elim_to_y, elim_to_x] = 0
 
     # Clear must_move_from constraint after movement (RR-CANON-R090)
@@ -1712,49 +1629,50 @@ def apply_capture_moves_batch_vectorized(
     # Note: capture_target columns added December 2025 for canonical export parity
     move_idx = state.move_count[game_indices]
     history_mask = move_idx < state.max_history_moves
-    # Compute target positions BEFORE recording history (needed for columns 7, 8)
+    # Compute ray coordinates and target positions ONCE (reused for history,
+    # target lookup, and intermediate marker flipping).
     # NOTE: `to` is the LANDING position, not the target. We must scan the ray to find the target.
-    dy_hist = torch.sign(to_y - from_y)
-    dx_hist = torch.sign(to_x - from_x)
-    dist_hist = torch.maximum(torch.abs(to_y - from_y), torch.abs(to_x - from_x))
-    # Feb 2026: Use board_size upper bound to avoid GPU→CPU sync from .item()
+    dy = torch.sign(to_y - from_y)
+    dx = torch.sign(to_x - from_x)
+    dist = torch.maximum(torch.abs(to_y - from_y), torch.abs(to_x - from_x))
     if n_games > 0:
-        steps_hist = torch.arange(1, board_size, device=device).view(1, -1)
-        ray_y_hist = from_y.unsqueeze(1) + dy_hist.unsqueeze(1) * steps_hist
-        ray_x_hist = from_x.unsqueeze(1) + dx_hist.unsqueeze(1) * steps_hist
-        ray_y_safe_hist = torch.clamp(ray_y_hist, 0, board_size - 1).long()
-        ray_x_safe_hist = torch.clamp(ray_x_hist, 0, board_size - 1).long()
-        game_indices_exp_hist = game_indices.unsqueeze(1).expand(-1, board_size - 1)
-        ray_owners_hist = state.stack_owner[game_indices_exp_hist, ray_y_safe_hist, ray_x_safe_hist]
-        dist_exp_hist = dist_hist.unsqueeze(1).expand(-1, board_size - 1)
-        within_landing_hist = steps_hist < dist_exp_hist
-        ray_has_stack_hist = (ray_owners_hist != 0) & within_landing_hist
-        # BUG FIX 2025-12-25: argmax returns 0 when all elements are False,
-        # causing invalid target computation. Check if any target exists first.
-        has_valid_target_hist = ray_has_stack_hist.any(dim=1)
-        target_step_idx_hist = ray_has_stack_hist.to(torch.int32).argmax(dim=1)
-        # Compute target only for games with valid targets, use -1 sentinel otherwise
-        computed_target_y = from_y + dy_hist * (target_step_idx_hist + 1)
-        computed_target_x = from_x + dx_hist * (target_step_idx_hist + 1)
-        target_y_hist = torch.where(has_valid_target_hist, computed_target_y, torch.full_like(from_y, -1))
-        target_x_hist = torch.where(has_valid_target_hist, computed_target_x, torch.full_like(from_x, -1))
+        steps = torch.arange(1, board_size, device=device).view(1, -1)
+        ray_y = from_y.unsqueeze(1) + dy.unsqueeze(1) * steps
+        ray_x = from_x.unsqueeze(1) + dx.unsqueeze(1) * steps
+        ray_y_safe = torch.clamp(ray_y, 0, board_size - 1).long()
+        ray_x_safe = torch.clamp(ray_x, 0, board_size - 1).long()
+        game_indices_exp = game_indices.unsqueeze(1).expand(-1, board_size - 1)
+        ray_owners = state.stack_owner[game_indices_exp, ray_y_safe, ray_x_safe]
+        within_landing = steps < dist.unsqueeze(1)
+        ray_has_stack = (ray_owners != 0) & within_landing
+        has_valid_target = ray_has_stack.any(dim=1)
+        target_step_idx = ray_has_stack.to(torch.int32).argmax(dim=1)
+        computed_target_y = from_y + dy * (target_step_idx + 1)
+        computed_target_x = from_x + dx * (target_step_idx + 1)
+        target_y_hist = torch.where(has_valid_target, computed_target_y, torch.full_like(from_y, -1))
+        target_x_hist = torch.where(has_valid_target, computed_target_x, torch.full_like(from_x, -1))
+        target_y = torch.where(has_valid_target, computed_target_y, to_y)
+        target_x = torch.where(has_valid_target, computed_target_x, to_x)
     else:
         target_y_hist = to_y
         target_x_hist = to_x
-    if history_mask.any():
-        hist_games = game_indices[history_mask]
-        hist_move_idx = move_idx[history_mask].long()
+        target_y = to_y
+        target_x = to_x
+    hist_idx = torch.where(history_mask)[0]
+    if hist_idx.numel() > 0:
+        hist_games = game_indices[hist_idx]
+        hist_move_idx = move_idx[hist_idx].long()
         hist_dtype = state.move_history.dtype
-        state.move_history[hist_games, hist_move_idx, 0] = canonical_move_type[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 1] = players[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 2] = from_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 3] = from_x[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 4] = to_y[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 5] = to_x[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 6] = canonical_phase[history_mask].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 0] = canonical_move_type[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 1] = players[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 2] = from_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 3] = from_x[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 4] = to_y[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 5] = to_x[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 6] = canonical_phase[hist_idx].to(hist_dtype)
         # December 2025: Record capture target for canonical export
-        state.move_history[hist_games, hist_move_idx, 7] = target_y_hist[history_mask].to(hist_dtype)
-        state.move_history[hist_games, hist_move_idx, 8] = target_x_hist[history_mask].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 7] = target_y_hist[hist_idx].to(hist_dtype)
+        state.move_history[hist_games, hist_move_idx, 8] = target_x_hist[hist_idx].to(hist_dtype)
 
     # Update capture chain tracking
     state.in_capture_chain[game_indices] = True
@@ -1770,79 +1688,24 @@ def apply_capture_moves_batch_vectorized(
     attacker_cap_height = state.cap_height[game_indices, from_y, from_x]
     attacker_ring_under = state.ring_under_cap[game_indices, from_y, from_x]
 
-    # Compute direction and distance for path processing
-    # NOTE: `to` is the LANDING position, not the target. We must scan the ray to find the target.
-    dy = torch.sign(to_y - from_y)
-    dx = torch.sign(to_x - from_x)
-    dist = torch.maximum(torch.abs(to_y - from_y), torch.abs(to_x - from_x))
-
-    # Feb 2026: Use board_size upper bound to avoid GPU→CPU sync from .item()
-    # === BUGFIX 2025-12-17: Find actual target by scanning ray from->to ===
-    # Move generation stores landing position in `to`, but target is the first
-    # non-empty stack along the ray between from and landing.
-    if n_games > 0:
-        steps = torch.arange(1, board_size, device=device).view(1, -1)  # (1, board_size-1)
-        ray_y = from_y.unsqueeze(1) + dy.unsqueeze(1) * steps  # (n_games, board_size-1)
-        ray_x = from_x.unsqueeze(1) + dx.unsqueeze(1) * steps  # (n_games, board_size-1)
-
-        # Clamp for safe indexing
-        ray_y_safe = torch.clamp(ray_y, 0, board_size - 1).long()
-        ray_x_safe = torch.clamp(ray_x, 0, board_size - 1).long()
-
-        game_indices_exp = game_indices.unsqueeze(1).expand(-1, board_size - 1)
-        ray_owners = state.stack_owner[game_indices_exp, ray_y_safe, ray_x_safe]
-
-        # Steps within landing distance (exclusive of landing itself)
-        dist_exp = dist.unsqueeze(1).expand(-1, board_size - 1)
-        within_landing = steps < dist_exp
-
-        # Find first non-zero stack along ray before landing
-        ray_has_stack = (ray_owners != 0) & within_landing
-
-        # Get index of first target (argmax returns first True)
-        # BUG FIX 2025-12-25: Validate target exists before using argmax result
-        has_valid_target = ray_has_stack.any(dim=1)
-        target_step_idx = ray_has_stack.to(torch.int32).argmax(dim=1)  # (n_games,)
-
-        # Compute target positions (use landing as fallback if no target found)
-        computed_target_y = from_y + dy * (target_step_idx + 1)
-        computed_target_x = from_x + dx * (target_step_idx + 1)
-        target_y = torch.where(has_valid_target, computed_target_y, to_y)
-        target_x = torch.where(has_valid_target, computed_target_x, to_x)
-    else:
-        # Fallback: no distance, treat to as target
-        target_y = to_y
-        target_x = to_x
-
     # Get defender info from TARGET position (not landing)
     defender_owner = state.stack_owner[game_indices, target_y, target_x]
     defender_height = state.stack_height[game_indices, target_y, target_x]
     defender_cap_height = state.cap_height[game_indices, target_y, target_x]
     defender_ring_under = state.ring_under_cap[game_indices, target_y, target_x]
 
-    # Process markers along path (flip opposing markers)
-    # Feb 2026: Reuse steps from ray scanning above (board_size upper bound)
+    # Process markers along path (flip opposing markers) reusing the ray tensors above
     if n_games > 0:
-        # Note: 'steps' tensor already exists from ray scanning above
-        path_y = from_y.unsqueeze(1) + dy.unsqueeze(1) * steps
-        path_x = from_x.unsqueeze(1) + dx.unsqueeze(1) * steps
-
-        valid_path = steps < dist.unsqueeze(1)
-
-        path_y_safe = torch.clamp(path_y, 0, board_size - 1).long()
-        path_x_safe = torch.clamp(path_x, 0, board_size - 1).long()
-
-        game_indices_exp_markers = game_indices.unsqueeze(1).expand(-1, board_size - 1)
-        path_marker_owners = state.marker_owner[game_indices_exp_markers, path_y_safe, path_x_safe]
-
+        path_marker_owners = state.marker_owner[game_indices_exp, ray_y_safe, ray_x_safe]
         players_exp = players.unsqueeze(1).expand(-1, board_size - 1)
-        is_opponent_marker = (path_marker_owners != 0) & (path_marker_owners != players_exp) & valid_path
+        is_opponent_marker = (path_marker_owners != 0) & (path_marker_owners != players_exp) & within_landing
 
-        if is_opponent_marker.any():
-            flip_games = game_indices_exp_markers[is_opponent_marker]
-            flip_y = path_y_safe[is_opponent_marker]
-            flip_x = path_x_safe[is_opponent_marker]
-            flip_players = players_exp[is_opponent_marker]
+        opp_r, opp_c = is_opponent_marker.nonzero(as_tuple=True)
+        if opp_r.numel() > 0:
+            flip_games = game_indices_exp[opp_r, opp_c]
+            flip_y = ray_y_safe[opp_r, opp_c]
+            flip_x = ray_x_safe[opp_r, opp_c]
+            flip_players = players_exp[opp_r, opp_c]
             state.marker_owner[flip_games, flip_y, flip_x] = flip_players.to(state.marker_owner.dtype)
 
     # Note: Captured rings are BURIED, not ELIMINATED. They go under the attacker's stack
@@ -1927,71 +1790,52 @@ def apply_capture_moves_batch_vectorized(
     # Clear target marker
     state.marker_owner[game_indices, target_y, target_x] = 0
 
-    # Track captured ring as buried for target owner
-    target_owner_nonzero = defender_owner != 0
-    if target_owner_nonzero.any():
-        # Feb 2026: Use shape from boolean-indexed tensor to avoid GPU→CPU sync from .item()
-        tnz_game_indices = game_indices[target_owner_nonzero]
-        tnz_defender_owners = defender_owner[target_owner_nonzero].long()
+    # Track captured ring as buried for target owner (single nonzero() per mask)
+    tnz_idx = torch.where(defender_owner != 0)[0]
+    if tnz_idx.numel() > 0:
+        tnz_game_indices = game_indices[tnz_idx]
+        tnz_defender_owners = defender_owner[tnz_idx].long()
         state.buried_rings.index_put_(
             (tnz_game_indices, tnz_defender_owners),
-            torch.ones(tnz_game_indices.shape[0], dtype=state.buried_rings.dtype, device=device),
+            torch.ones(tnz_idx.shape[0], dtype=state.buried_rings.dtype, device=device),
             accumulate=True
         )
-        # Track buried ring count at landing (December 2025 - recovery fix)
-        # The captured ring goes under the attacker's stack at the landing position.
-        # BUG FIX (2025-12-22): Only add to buried_at if the attacker ALREADY HAS a
-        # ring_under_cap. When attacker_ring_under == 0, the captured ring BECOMES
-        # the new ring_under_cap (not buried). When attacker_ring_under > 0, the
-        # captured ring goes UNDER the existing ring_under_cap (buried).
-        attacker_has_ruc = attacker_ring_under > 0
-        should_bury = target_owner_nonzero & attacker_has_ruc
-        if should_bury.any():
-            tnz_games = game_indices[should_bury]
-            tnz_owners = defender_owner[should_bury].long()
-            tnz_to_y = to_y[should_bury]
-            tnz_to_x = to_x[should_bury]
+        should_bury_idx = torch.where((defender_owner != 0) & (attacker_ring_under > 0))[0]
+        if should_bury_idx.numel() > 0:
+            tnz_games = game_indices[should_bury_idx]
+            tnz_owners = defender_owner[should_bury_idx].long()
+            tnz_to_y = to_y[should_bury_idx]
+            tnz_to_x = to_x[should_bury_idx]
             state.buried_at[tnz_games, tnz_owners, tnz_to_y, tnz_to_x] += 1
 
-    # If target stack is eliminated, clear any buried_at at target position
-    # (those buried rings are also eliminated when the stack is destroyed)
-    # BUG FIX 2025-12-20: Also decrement buried_rings when stack is eliminated
-    if target_is_empty.any():
-        empty_games = game_indices[target_is_empty]
-        empty_target_y = target_y[target_is_empty]
-        empty_target_x = target_x[target_is_empty]
+    # If target stack is eliminated, clear any buried_at at target position and decrement buried_rings
+    empty_idx = torch.where(target_is_empty)[0]
+    if empty_idx.numel() > 0:
+        empty_games = game_indices[empty_idx]
+        empty_target_y = target_y[empty_idx]
+        empty_target_x = target_x[empty_idx]
         for p in range(1, state.num_players + 1):
-            # Check which games had buried rings for player p at this position
             buried_counts = state.buried_at[empty_games, p, empty_target_y, empty_target_x]
-            has_buried = buried_counts > 0
-            if has_buried.any():
-                games_with_buried = empty_games[has_buried]
-                counts_to_subtract = buried_counts[has_buried]
-                for g, c in zip(games_with_buried.tolist(), counts_to_subtract.tolist(), strict=False):
-                    state.buried_rings[g, p] -= c
+            state.buried_rings[empty_games, p] -= buried_counts.to(state.buried_rings.dtype)
             state.buried_at[empty_games, p, empty_target_y, empty_target_x] = 0
 
     # BUG FIX 2025-12-20: When ownership transfers due to cap capture, any previously
     # buried rings of the new owner are now exposed (they become the cap). Clear
     # buried_at and decrement buried_rings for these cases.
-    # This happens when: target_cap_fully_captured AND the new owner had buried rings here
-    #
-    # BUG FIX 2025-12-22: Also compute new ring_under_cap by finding which OTHER player
-    # has buried rings at this position. The OLD ring_under_cap became the new owner,
-    # so the NEW ring_under_cap is whoever is below them.
-    if target_cap_fully_captured.any():
-        cap_games = game_indices[target_cap_fully_captured]
-        cap_target_y = target_y[target_cap_fully_captured]
-        cap_target_x = target_x[target_cap_fully_captured]
-        cap_new_owners = new_target_owner[target_cap_fully_captured]
-        # =========================================================================
-        # Phase 1 Optimization: Batch pre-extraction to numpy for cap transfer
-        # =========================================================================
+    # Only run when the target stack survives (~target_is_empty); destroyed height-1
+    # targets have new_target_owner == 0 and need no GPU→CPU sync.
+    target_cap_transfer = target_cap_fully_captured & ~target_is_empty
+    if target_cap_transfer.any():
+        cap_games = game_indices[target_cap_transfer]
+        cap_target_y = target_y[target_cap_transfer]
+        cap_target_x = target_x[target_cap_transfer]
+        cap_new_owners = new_target_owner[target_cap_transfer]
         cap_games_np = cap_games.cpu().numpy()
         cap_target_y_np = cap_target_y.cpu().numpy()
         cap_target_x_np = cap_target_x.cpu().numpy()
         cap_new_owners_np = cap_new_owners.cpu().numpy()
-        buried_at_np = state.buried_at.cpu().numpy()
+        # Detached copy of cap_games only prevents CPU zero-copy double-decrement!
+        buried_at_np = state.buried_at[cap_games].cpu().numpy().copy()
 
         for i in range(len(cap_games_np)):
             g = int(cap_games_np[i])
@@ -2000,17 +1844,14 @@ def apply_capture_moves_batch_vectorized(
             new_owner = int(cap_new_owners_np[i])
             if new_owner > 0:  # Skip if no owner
                 # Check if the new owner had buried rings here (now exposed)
-                buried_count = int(buried_at_np[g, new_owner, y, x])
+                buried_count = int(buried_at_np[i, new_owner, y, x])
                 if buried_count > 0:
                     state.buried_at[g, new_owner, y, x] -= 1
                     state.buried_rings[g, new_owner] -= 1
-                    buried_at_np[g, new_owner, y, x] -= 1  # Update cache
+                    buried_at_np[i, new_owner, y, x] -= 1  # Update detached cache
 
                 # BUG FIX 2025-12-22: Compute new cap_height.
-                # The new cap = 1 (the exposed ring_under_cap) + any remaining buried
-                # rings of the new owner. After decrementing, buried_at[new_owner] is
-                # the count of ADDITIONAL buried rings that are also part of the cap.
-                remaining_buried = int(buried_at_np[g, new_owner, y, x])
+                remaining_buried = int(buried_at_np[i, new_owner, y, x])
                 new_cap = 1 + remaining_buried
                 state.cap_height[g, y, x] = new_cap
 
@@ -2019,16 +1860,15 @@ def apply_capture_moves_batch_vectorized(
                 if remaining_buried > 0:
                     state.buried_at[g, new_owner, y, x] = 0
                     state.buried_rings[g, new_owner] -= remaining_buried
-                    buried_at_np[g, new_owner, y, x] = 0  # Update cache
+                    buried_at_np[i, new_owner, y, x] = 0  # Update detached cache
 
                 # BUG FIX 2025-12-22: Compute new ring_under_cap by finding which player
                 # (other than new_owner) has buried rings at this position
                 new_ring_under = 0
                 for p in range(1, state.num_players + 1):
-                    if p != new_owner:
-                        if buried_at_np[g, p, y, x] > 0:
-                            new_ring_under = p
-                            break
+                    if p != new_owner and buried_at_np[i, p, y, x] > 0:
+                        new_ring_under = p
+                        break
                 state.ring_under_cap[g, y, x] = new_ring_under
 
     # === Clear ORIGIN ===
@@ -2059,18 +1899,18 @@ def apply_capture_moves_batch_vectorized(
         landing_marker
     )
 
-    # Track eliminated ring from landing marker cost
-    if landing_ring_cost.any():
-        state.eliminated_rings.index_put_(
-            (game_indices, players.long()),
-            landing_ring_cost.to(state.eliminated_rings.dtype),
-            accumulate=True
-        )
-        state.rings_caused_eliminated.index_put_(
-            (game_indices, players.long()),
-            landing_ring_cost.to(state.rings_caused_eliminated.dtype),
-            accumulate=True
-        )
+    # Track eliminated ring from landing marker cost completely branchlessly
+    players_long = players.long()
+    state.eliminated_rings.index_put_(
+        (game_indices, players_long),
+        landing_ring_cost.to(state.eliminated_rings.dtype),
+        accumulate=True,
+    )
+    state.rings_caused_eliminated.index_put_(
+        (game_indices, players_long),
+        landing_ring_cost.to(state.rings_caused_eliminated.dtype),
+        accumulate=True,
+    )
 
     # Attacker gains captured ring (+1) minus landing marker cost
     # December 2025: BUG FIX - When landing marker eliminates the attacker's entire cap,
@@ -2168,19 +2008,21 @@ def apply_capture_moves_batch_vectorized(
         )
     )
 
-    state.stack_owner[game_indices, to_y, to_x] = new_owner.to(state.stack_owner.dtype)
-    state.stack_height[game_indices, to_y, to_x] = new_height.to(state.stack_height.dtype)
-    state.cap_height[game_indices, to_y, to_x] = new_cap_height.to(state.cap_height.dtype)
-    state.ring_under_cap[game_indices, to_y, to_x] = new_ring_under.to(state.ring_under_cap.dtype)
-
-    # Handle complete stack elimination (RR-CANON-R022)
-    # When landing cost eliminates entire stack (new_height == 0), clear ownership
+    # Handle complete stack elimination (RR-CANON-R022) completely branchlessly
     is_eliminated = new_height == 0
-    if is_eliminated.any():
-        state.stack_owner[game_indices[is_eliminated], to_y[is_eliminated], to_x[is_eliminated]] = 0
-        state.cap_height[game_indices[is_eliminated], to_y[is_eliminated], to_x[is_eliminated]] = 0
-        state.stack_height[game_indices[is_eliminated], to_y[is_eliminated], to_x[is_eliminated]] = 0
-        state.ring_under_cap[game_indices[is_eliminated], to_y[is_eliminated], to_x[is_eliminated]] = 0
+    zero_owner = torch.zeros_like(new_owner)
+    zero_cap = torch.zeros_like(new_cap_height)
+    zero_ruc = torch.zeros_like(new_ring_under)
+    state.stack_owner[game_indices, to_y, to_x] = torch.where(
+        is_eliminated, zero_owner, new_owner
+    ).to(state.stack_owner.dtype)
+    state.stack_height[game_indices, to_y, to_x] = new_height.to(state.stack_height.dtype)
+    state.cap_height[game_indices, to_y, to_x] = torch.where(
+        is_eliminated, zero_cap, new_cap_height
+    ).to(state.cap_height.dtype)
+    state.ring_under_cap[game_indices, to_y, to_x] = torch.where(
+        is_eliminated, zero_ruc, new_ring_under
+    ).to(state.ring_under_cap.dtype)
 
     # December 2025: When cap is eliminated with buried rings, those rings are now
     # exposed (they became the cap). Clear buried_at and decrement buried_rings.
@@ -2197,14 +2039,14 @@ def apply_capture_moves_batch_vectorized(
         elim_to_y_np = elim_to_y.cpu().numpy()
         elim_to_x_np = elim_to_x.cpu().numpy()
         elim_opponent_np = elim_opponent.cpu().numpy()
-        buried_at_np = state.buried_at.cpu().numpy()
+        buried_at_np = state.buried_at[elim_games].cpu().numpy().copy()
 
         for i in range(len(elim_games_np)):
             g = int(elim_games_np[i])
             y = int(elim_to_y_np[i])
             x = int(elim_to_x_np[i])
             opp = int(elim_opponent_np[i])
-            buried_count = int(buried_at_np[g, opp, y, x])
+            buried_count = int(buried_at_np[i, opp, y, x])
             if buried_count > 0:
                 state.buried_at[g, opp, y, x] = 0  # Clear all buried rings at this position
                 state.buried_rings[g, opp] -= buried_count  # Decrement by full count

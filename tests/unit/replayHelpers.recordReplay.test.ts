@@ -11,7 +11,11 @@ import { readStoredMove } from '../../src/shared/replay/storedMove';
  * MoveRecords and checks the board and ring counts against Python's.
  */
 import { digest } from '../utils/pythonBoardDigest';
-import { reconstructStateAtMove } from '../../src/shared/engine/replayHelpers';
+import {
+  reconstructStateAtMove,
+  reconstructStateAtMoveWithOptions,
+} from '../../src/shared/engine/replayHelpers';
+import type { GameState } from '../../src/shared/types/game';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { deadPlacementGame, games, toRecord } from '../utils/differentialRecords';
 
@@ -22,16 +26,34 @@ describe('reconstructStateAtMove replays recorded games', () => {
       const record = toRecord(game);
       const n = game.moves.length;
       const checkpoints = [...new Set([n, 1, n >> 1, n - 1, 4].filter((k) => k > 0))];
-      for (const k of checkpoints) {
-        const state = reconstructStateAtMove(record, k);
-        expect(state.moveHistory).toHaveLength(k);
-        expect([
+      // One pass: onBeforeMove(state, i) sees the position after i moves, so it
+      // gives every checkpoint k < n. The final state (k = n) is the return
+      // value, which also runs the end-of-record checks. Options match the
+      // public reconstructStateAtMove. Snapshot at capture time.
+      const snapshot = (state: GameState) => ({
+        length: state.moveHistory.length,
+        tuple: [
           state.currentPlayer,
           state.currentPhase,
           state.gameStatus,
           state.winner ?? null,
           digest(state),
-        ]).toEqual(game.states[k - 1]);
+        ],
+      });
+      const wanted = new Set(checkpoints.filter((k) => k < n));
+      const captured = new Map<number, ReturnType<typeof snapshot>>();
+      const final = reconstructStateAtMoveWithOptions(record, n, {
+        skipAutoLineProcessing: true,
+        skipSingleTerritoryAutoProcess: true,
+        onBeforeMove: (state, i) => {
+          if (wanted.has(i)) captured.set(i, snapshot(state));
+        },
+      });
+      captured.set(n, snapshot(final));
+      for (const k of checkpoints) {
+        const got = captured.get(k)!;
+        expect(got.length).toBe(k);
+        expect(got.tuple).toEqual(game.states[k - 1]);
       }
     },
     120_000

@@ -527,7 +527,7 @@ def _compute_gpu_selfplay_value_targets(
     final_state = initial_state
     for move_idx, move in enumerate(moves):
         try:
-            final_state = GameEngine.apply_move(final_state, move, trace_mode=True)
+            final_state = GameEngine.apply_move(final_state, move, trace_mode=True, recorded_replay=True)
         except (ValueError, RuntimeError, KeyError, IndexError, AttributeError) as exc:
             logger.warning(
                 "GPU selfplay rank-aware replay failed; using winner-only value targets",
@@ -693,7 +693,7 @@ def _process_gpu_selfplay_record(
                     history_frames.pop(0)
                 # GPU selfplay JSONL has complete bookkeeping moves - apply directly
                 # trace_mode=True handles any phase coercion needed
-                current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
             except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
                 break  # Stop on error
             continue
@@ -704,7 +704,7 @@ def _process_gpu_selfplay_record(
                 history_frames.append(base_features)
                 if len(history_frames) > history_length + 1:
                     history_frames.pop(0)
-                current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
             except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
                 break
             continue
@@ -726,7 +726,7 @@ def _process_gpu_selfplay_record(
                 history_frames.append(base_features)
                 if len(history_frames) > history_length + 1:
                     history_frames.pop(0)
-                current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
                 continue
 
             # Value from perspective of current player
@@ -807,7 +807,7 @@ def _process_gpu_selfplay_record(
                 history_frames.pop(0)
 
             # Apply move for next iteration (trace_mode for GPU selfplay format)
-            current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+            current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
 
         except Exception as e:
             # Stop on error - state may be desynced
@@ -1671,7 +1671,7 @@ def process_jsonl_file(
                 moves_succeeded = 0
                 for move in moves:
                     try:
-                        final_state = GameEngine.apply_move(final_state, move, trace_mode=gpu_selfplay_mode)
+                        final_state = GameEngine.apply_move(final_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
                         moves_succeeded += 1
                     except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
                         # Stop at first error - state is now desynced
@@ -1700,7 +1700,7 @@ def process_jsonl_file(
                         history_frames.append(base_features)
                         if len(history_frames) > history_length + 1:
                             history_frames.pop(0)
-                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode)
+                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
                         continue
 
                     if not _should_train_on_move(move_dict):
@@ -1708,7 +1708,7 @@ def process_jsonl_file(
                         history_frames.append(base_features)
                         if len(history_frames) > history_length + 1:
                             history_frames.pop(0)
-                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode)
+                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
                         continue
 
                     # Encode state with history
@@ -1726,7 +1726,7 @@ def process_jsonl_file(
                     action_idx = encode_move_for_board(move, current_state.board)
                     if action_idx == INVALID_MOVE_INDEX:
                         # Skip invalid moves
-                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode)
+                        current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
                         continue
 
                     # Value from perspective of current player
@@ -1800,7 +1800,7 @@ def process_jsonl_file(
                     stats.positions_extracted += 1
 
                     # Apply move for next iteration
-                    current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode)
+                    current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
 
                 games_in_file += 1
                 stats.games_processed += 1

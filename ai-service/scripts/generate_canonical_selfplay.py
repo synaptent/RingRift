@@ -532,7 +532,7 @@ def _run_canonical_history_check(
         moves = db.get_moves(gid)
         for move_idx, mv in enumerate(moves):
             try:
-                state = GameEngine.apply_move(state, mv, trace_mode=True)
+                state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
             except Exception as exc:
                 issues_by_game[gid] = [
                     {

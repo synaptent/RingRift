@@ -53,7 +53,12 @@ const mockGetGame = jest.fn();
 const mockGetStateAtMove = jest.fn();
 const mockGetStats = jest.fn();
 
+const mockDamagedError = jest.requireActual<
+  typeof import('../../src/server/services/SelfPlayGameService')
+>('../../src/server/services/SelfPlayGameService').SelfPlayRecordDamagedError;
+
 jest.mock('../../src/server/services/SelfPlayGameService', () => ({
+  SelfPlayRecordDamagedError: mockDamagedError,
   getSelfPlayGameService: () => ({
     listDatabases: mockListDatabases,
     listGames: mockListGames,
@@ -217,6 +222,26 @@ describe('Selfplay HTTP routes', () => {
       expect(res.body.error).toBe('Failed to list games');
     });
   });
+
+  it.each([
+    ['game', '', mockGetGame],
+    ['state', '/state', mockGetStateAtMove],
+  ] as const)(
+    'distinguishes a damaged %s recording from a server failure',
+    async (_, suffix, read) => {
+      read.mockImplementationOnce(() => {
+        throw new mockDamagedError('game-1', 'move');
+      });
+      const res = await request(createTestApp())
+        .get('/api/selfplay/games/game-1' + suffix)
+        .query({ db: TEST_DB_PATH, move: '5' })
+        .expect(422);
+      expect(res.body).toEqual({
+        success: false,
+        error: 'This recording is damaged and cannot be opened.',
+      });
+    }
+  );
 
   describe('GET /api/selfplay/games/:gameId', () => {
     it('returns game details', async () => {

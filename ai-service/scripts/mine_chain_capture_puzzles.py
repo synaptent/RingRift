@@ -167,7 +167,7 @@ def mine_game(
                     }
                     found += 1
         try:
-            state = GameEngine.apply_move(state, recorded_move, trace_mode=True)
+            state = GameEngine.apply_move(state, recorded_move, trace_mode=True, recorded_replay=True)
         except Exception as exc:  # pragma: no cover - malformed history
             logger.warning(
                 "Replay diverged in game %s at ply %d: %s",

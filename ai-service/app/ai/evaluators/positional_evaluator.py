@@ -421,25 +421,66 @@ class PositionalEvaluator:
 
         Made symmetric by computing (my_closure - max_opponent_closure) to
         ensure P1+P2 evaluations sum to 0.
-
-        Args:
-            state: Current game state.
-            player_idx: Player number.
-
-        Returns:
-            Territory closure score (symmetric).
         """
-        my_closure = self._compute_closure_score_for_player(state, player_idx)
+        markers_dict = state.board.markers
+        if not markers_dict:
+            return 0.0
 
-        # Compute max opponent closure for symmetric evaluation
-        opp_closures = [
-            self._compute_closure_score_for_player(state, p.player_number)
-            for p in state.players
-            if p.player_number != player_idx
-        ]
-        max_opp_closure = max(opp_closures) if opp_closures else 0.0
+        # Group marker coordinates by player in a single pass (keeping only the
+        # first 10 coordinates per player for pairwise distance + total count).
+        coords_by_player: dict[int, list[tuple[int, int, int | None]]] = {}
+        counts_by_player: dict[int, int] = {}
+        for m in markers_dict.values():
+            p = m.player
+            cnt = counts_by_player.get(p, 0) + 1
+            counts_by_player[p] = cnt
+            if cnt <= 10:
+                pos = m.position
+                lst = coords_by_player.get(p)
+                if lst is None:
+                    coords_by_player[p] = [(pos.x, pos.y, pos.z)]
+                else:
+                    lst.append((pos.x, pos.y, pos.z))
 
-        # Symmetric: advantage over best opponent
+        def _closure_from_coords(p_num: int) -> float:
+            pts = coords_by_player.get(p_num)
+            if not pts:
+                return 0.0
+            n = len(pts)
+            if n < 2:
+                return 0.0
+            total_dist = 0.0
+            count = 0
+            for i in range(n - 1):
+                x1, y1, z1 = pts[i]
+                if z1 is not None:
+                    for j in range(i + 1, n):
+                        x2, y2, z2 = pts[j]
+                        d = abs(x1 - x2) + abs(y1 - y2)
+                        if z2 is not None:
+                            d += abs(z1 - z2)
+                        total_dist += d
+                        count += 1
+                else:
+                    for j in range(i + 1, n):
+                        x2, y2, _z2 = pts[j]
+                        total_dist += abs(x1 - x2) + abs(y1 - y2)
+                        count += 1
+            avg_dist = total_dist / count
+            return 10.0 / max(1.0, avg_dist) + counts_by_player[p_num] * 0.5
+
+        my_closure = _closure_from_coords(player_idx)
+        has_opp = False
+        max_opp_closure = 0.0
+        for p in state.players:
+            pn = p.player_number
+            if pn == player_idx:
+                continue
+            val = _closure_from_coords(pn)
+            if not has_opp or val > max_opp_closure:
+                max_opp_closure = val
+                has_opp = True
+
         advantage = my_closure - max_opp_closure
         return advantage * self.weights.territory_closure
 
@@ -513,25 +554,87 @@ class PositionalEvaluator:
 
         Made symmetric by computing (my_safety - max_opponent_safety) to ensure
         P1+P2 evaluations sum to 0.
-
-        Args:
-            state: Current game state.
-            player_idx: Player number.
-
-        Returns:
-            Territory safety score (symmetric).
         """
-        my_safety = self._compute_safety_score_for_player(state, player_idx)
+        board = state.board
+        markers_dict = board.markers
+        stacks_dict = board.stacks
+        if not markers_dict or not stacks_dict:
+            return 0.0
 
-        # Compute max opponent safety for symmetric evaluation
-        opp_safeties = [
-            self._compute_safety_score_for_player(state, p.player_number)
-            for p in state.players
-            if p.player_number != player_idx
+        # Single-pass grouping of marker and stack coordinates by owner
+        markers_by_player: dict[int, list[tuple[int, int, int | None]]] = {}
+        for m in markers_dict.values():
+            pos = m.position
+            lst = markers_by_player.get(m.player)
+            if lst is None:
+                markers_by_player[m.player] = [(pos.x, pos.y, pos.z)]
+            else:
+                lst.append((pos.x, pos.y, pos.z))
+
+        all_stacks: list[tuple[int, int, int, int | None]] = [
+            (s.controlling_player, s.position.x, s.position.y, s.position.z)
+            for s in stacks_dict.values()
         ]
-        max_opp_safety = max(opp_safeties) if opp_safeties else 0.0
 
-        # Symmetric: advantage over best opponent
+        def _safety_for_player(p_num: int) -> float:
+            p_markers = markers_by_player.get(p_num)
+            if not p_markers:
+                return 0.0
+            opp_stacks = [
+                (sx, sy, sz) for owner, sx, sy, sz in all_stacks if owner != p_num
+            ]
+            if not opp_stacks:
+                return 0.0
+            score = 0.0
+            for mx, my, mz in p_markers:
+                # Only distances <= 2 affect score; initialize bound to 3
+                min_dist = 3
+                if mz is not None:
+                    for sx, sy, sz in opp_stacks:
+                        dx = mx - sx
+                        if dx >= min_dist or dx <= -min_dist:
+                            continue
+                        adx = dx if dx >= 0 else -dx
+                        dy = my - sy
+                        ady = dy if dy >= 0 else -dy
+                        dist = adx + ady
+                        if dist >= min_dist:
+                            continue
+                        if sz is not None:
+                            dz = mz - sz
+                            dist += dz if dz >= 0 else -dz
+                        if dist < min_dist:
+                            min_dist = dist
+                            if dist == 0:
+                                break
+                else:
+                    for sx, sy, _sz in opp_stacks:
+                        dx = mx - sx
+                        if dx >= min_dist or dx <= -min_dist:
+                            continue
+                        adx = dx if dx >= 0 else -dx
+                        dy = my - sy
+                        dist = adx + (dy if dy >= 0 else -dy)
+                        if dist < min_dist:
+                            min_dist = dist
+                            if dist == 0:
+                                break
+                if min_dist <= 2:
+                    score -= 3.0 - min_dist
+            return score
+
+        my_safety = _safety_for_player(player_idx)
+        has_opp = False
+        max_opp_safety = 0.0
+        for p in state.players:
+            pn = p.player_number
+            if pn == player_idx:
+                continue
+            val = _safety_for_player(pn)
+            if not has_opp or val > max_opp_safety:
+                max_opp_safety = val
+                has_opp = True
+
         advantage = my_safety - max_opp_safety
         return advantage * self.weights.territory_safety
 

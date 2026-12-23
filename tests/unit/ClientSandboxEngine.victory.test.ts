@@ -179,9 +179,8 @@ describe('ClientSandboxEngine victory conditions (square19)', () => {
       p.eliminatedRings = 0;
     });
 
-    // With players [1,2] and currentPlayer = 1, the sandbox
-    // getLastActorFromState fallback will treat Player 2 as the
-    // last actor in absence of history.
+    // Player 2 made the latest turn action (RR-CANON-R173).
+    state.moveHistory = [{ type: 'place_ring', player: 2 } as any];
     state.currentPlayer = 1;
 
     engineAny.victoryResult = null;

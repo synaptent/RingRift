@@ -30,6 +30,22 @@ import { BOARD_CONFIGS, positionToString } from '../types/game';
  * (row-major / cube-lexicographic) order to make tests deterministic.
  ****************************************************************************/
 
+const HEX_DIRECTIONS: readonly { readonly x: number; readonly y: number; readonly z: number }[] = [
+  { x: 1, y: 0, z: -1 },
+  { x: 1, y: -1, z: 0 },
+  { x: 0, y: -1, z: 1 },
+  { x: -1, y: 0, z: 1 },
+  { x: -1, y: 1, z: 0 },
+  { x: 0, y: 1, z: -1 },
+];
+
+const VON_NEUMANN_DIRECTIONS: readonly { readonly x: number; readonly y: number }[] = [
+  { x: 0, y: 1 },
+  { x: 1, y: 0 },
+  { x: 0, y: -1 },
+  { x: -1, y: 0 },
+];
+
 export function getBorderMarkerPositionsForRegion(
   board: BoardState,
   regionSpaces: Position[]
@@ -38,16 +54,75 @@ export function getBorderMarkerPositionsForRegion(
     return [];
   }
 
-  const regionSet = new Set(regionSpaces.map((p) => positionToString(p)));
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+  const regionSet = new Set<string>();
+  for (const p of regionSpaces) {
+    if (isHex) {
+      const z = p.z ?? (-p.x - p.y || 0);
+      regionSet.add(`${p.x},${p.y},${z}`);
+    } else {
+      regionSet.add(positionToString(p));
+    }
+  }
+
   const territoryAdjacency: AdjacencyType = BOARD_CONFIGS[board.type].territoryAdjacency;
   const borderMarkers = new Map<string, Position>();
+  const size = board.size;
 
-  for (const space of regionSpaces) {
-    for (const neighbor of getTerritoryNeighbors(board, space, territoryAdjacency)) {
-      const key = positionToString(neighbor);
-      if (regionSet.has(key) || borderMarkers.has(key)) continue;
-      if (board.markers.has(key)) {
-        borderMarkers.set(key, neighbor);
+  if (territoryAdjacency === 'hexagonal') {
+    const radius = (size - 1) / 2;
+    for (const space of regionSpaces) {
+      const baseZ = space.z ?? (-space.x - space.y || 0);
+      for (let i = 0; i < HEX_DIRECTIONS.length; i++) {
+        const dir = HEX_DIRECTIONS[i];
+        const nx = space.x + dir.x;
+        const ny = space.y + dir.y;
+        const nz = baseZ + dir.z;
+        if (
+          Math.abs(nx) > radius ||
+          Math.abs(ny) > radius ||
+          Math.abs(nz) > radius ||
+          nx + ny + nz !== 0
+        ) {
+          continue;
+        }
+        const key = `${nx},${ny},${nz}`;
+        if (regionSet.has(key) || borderMarkers.has(key)) continue;
+        if (board.markers.has(key) || board.markers.has(`${nx},${ny}`)) {
+          borderMarkers.set(key, { x: nx, y: ny, z: nz });
+        }
+      }
+    }
+  } else if (territoryAdjacency === 'von_neumann') {
+    for (const space of regionSpaces) {
+      for (let i = 0; i < VON_NEUMANN_DIRECTIONS.length; i++) {
+        const dir = VON_NEUMANN_DIRECTIONS[i];
+        const nx = space.x + dir.x;
+        const ny = space.y + dir.y;
+        if (nx < 0 || nx >= size || ny < 0 || ny >= size) continue;
+        const key = `${nx},${ny}`;
+        if (regionSet.has(key) || borderMarkers.has(key)) continue;
+        if (board.markers.has(key)) {
+          borderMarkers.set(key, { x: nx, y: ny });
+        }
+      }
+    }
+  } else {
+    // Fallback: Moore adjacency on square boards (used only for any legacy
+    // callers that configure territoryAdjacency as 'moore').
+    for (const space of regionSpaces) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = space.x + dx;
+          const ny = space.y + dy;
+          if (nx < 0 || nx >= size || ny < 0 || ny >= size) continue;
+          const key = `${nx},${ny}`;
+          if (regionSet.has(key) || borderMarkers.has(key)) continue;
+          if (board.markers.has(key)) {
+            borderMarkers.set(key, { x: nx, y: ny });
+          }
+        }
       }
     }
   }
@@ -55,84 +130,6 @@ export function getBorderMarkerPositionsForRegion(
   const result = Array.from(borderMarkers.values());
   result.sort(comparePositionsStable);
   return result;
-}
-
-function getTerritoryNeighbors(
-  board: BoardState,
-  position: Position,
-  adjacencyType: AdjacencyType
-): Position[] {
-  const neighbors: Position[] = [];
-  const { x, y, z } = position;
-
-  if (adjacencyType === 'hexagonal') {
-    const directions = [
-      { x: 1, y: 0, z: -1 },
-      { x: 1, y: -1, z: 0 },
-      { x: 0, y: -1, z: 1 },
-      { x: -1, y: 0, z: 1 },
-      { x: -1, y: 1, z: 0 },
-      { x: 0, y: 1, z: -1 },
-    ];
-    for (const dir of directions) {
-      const neighbor: Position = {
-        x: x + dir.x,
-        y: y + dir.y,
-        z: (z ?? 0) + dir.z,
-      };
-      if (isValidPositionOnBoard(board, neighbor)) {
-        neighbors.push(neighbor);
-      }
-    }
-    return neighbors;
-  }
-
-  if (adjacencyType === 'von_neumann') {
-    const directions = [
-      { x: 0, y: 1 },
-      { x: 1, y: 0 },
-      { x: 0, y: -1 },
-      { x: -1, y: 0 },
-    ];
-    for (const dir of directions) {
-      const neighbor: Position = { x: x + dir.x, y: y + dir.y };
-      if (isValidPositionOnBoard(board, neighbor)) {
-        neighbors.push(neighbor);
-      }
-    }
-    return neighbors;
-  }
-
-  // Fallback: Moore adjacency on square boards (used only for any legacy
-  // callers that configure territoryAdjacency as 'moore').
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      if (dx === 0 && dy === 0) continue;
-      const neighbor: Position = { x: x + dx, y: y + dy };
-      if (isValidPositionOnBoard(board, neighbor)) {
-        neighbors.push(neighbor);
-      }
-    }
-  }
-
-  return neighbors;
-}
-
-function isValidPositionOnBoard(board: BoardState, position: Position): boolean {
-  const size = board.size;
-
-  if (board.type === 'hexagonal' || board.type === 'hex8') {
-    // boardSize is the bounding box (2*radius + 1)
-    const radius = (size - 1) / 2;
-    const q = position.x;
-    const r = position.y;
-    const s = position.z ?? -q - r;
-    return (
-      Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
-    );
-  }
-
-  return position.x >= 0 && position.x < size && position.y >= 0 && position.y < size;
 }
 
 function comparePositionsStable(a: Position, b: Position): number {

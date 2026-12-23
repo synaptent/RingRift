@@ -222,7 +222,9 @@ you may skip placement and take recovery instead:
    - **(b) Fallback-class recovery:** If no line-forming slide exists, one of the following adjacent recovery actions is permitted:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack; your marker is removed and the stack's top ring is eliminated and credited to you.
-3. **Skip option:** You may skip recovery entirely to save your buried rings.
+3. **Skip option:** You may skip recovery entirely to save your buried rings,
+   but only when at least one legal recovery slide exists. With no legal slide
+   there is nothing to skip: you record "no movement" instead.
 4. **Line recovery (a):** Overlength lines follow standard Option 1 / Option 2 semantics:
    - **Option 1:** Collapse all markers; pay one buried ring extraction.
    - **Option 2:** Collapse exactly `lineLength` markers of your choice; pay nothing.
@@ -398,25 +400,34 @@ Player P wins by Last Player Standing if all of the following hold:
 
 1. **Round 1:** Over one complete round of turns (each non‑eliminated
    player taking exactly one turn in order):
-   - On P's turn in that round, P has **at least one real action** available
-     and **takes at least one such action**.
+   - On P's turn in that round, P has **at least one real action** available.
    - On every other player's turns that round, those players have **no real
      actions** at the start of their turn (they may have only forced
      eliminations or no actions at all).
 
 2. **Round 2:** After the first round completes (including all
    post-movement processing), on the following round:
-   - P remains the **only player** who has taken any legal real action and
-     takes at least one such action on their turn.
+   - P remains the **only player** who has any legal real action available
+     at the start of their turn.
 
 3. **Round 3:** After the second round completes (including all
    post-movement processing), on the following round:
-   - P remains the **only player** who has taken any legal real action and
-     takes at least one such action on their turn.
+   - P remains the **only player** who has any legal real action available
+     at the start of their turn.
 
-4. **Victory declared:** After the third round completes (including all
-   post-movement processing), P is declared the winner by Last Player
-   Standing. This applies regardless of relative territory or rings eliminated.
+4. **Victory declared:** Victory is checked at the start of P's next turn
+   after the third round completes (including all post-movement processing),
+   once every other player has had a turn since P last acted. If P still has
+   a real action available and no other player with material has one, P is
+   declared the winner by Last Player Standing. This applies regardless of
+   relative territory or rings eliminated. Checking at P's next turn, not at
+   the end of the round, gives every other player a turn after P's final
+   action, so an opponent whom that action re-enabled can show it.
+
+A real action counts when it is **available**, whether or not P takes it:
+LPS asks who can still play. For example, a recovery-eligible player who
+could place but chooses to skip placement and recover still counts as able
+to play.
 
 #### 5.3.3 Temporarily inactive players and recovery
 
@@ -472,7 +483,9 @@ When this happens:
    2. If tied: most eliminated rings (including hand‑to‑eliminated
       conversion).
    3. If still tied: most markers on the board.
-   4. If still tied: last player to complete a valid turn action.
+   4. If still tied: the tied player who most recently completed a turn action
+      (placement, movement, capture, recovery slide, line or territory
+      processing, or ring elimination; no-action moves and skips do not count).
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.

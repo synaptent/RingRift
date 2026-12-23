@@ -232,7 +232,7 @@ def _open_db_with_retry(
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.db import GameReplayDB
-from app.models import AIConfig, BoardType, GameState, Move, Position
+from app.models import AIConfig, BoardType, GameState, GameStatus, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.data_quality import embed_checksums_in_save_kwargs
 from app.training.mcts_labeling import build_move_key
@@ -418,6 +418,8 @@ from app.training.export_cache import get_export_cache
 from app.training.export_core import (
     compute_multi_player_values,
     encode_state_with_history,
+    merge_policy_targets,
+    resolve_multiplayer_outcome,
     value_from_final_ranking,
     value_from_final_winner,
 )
@@ -982,7 +984,9 @@ def export_replay_dataset_multi(
     games_skipped = 0
     games_deduplicated = 0
     games_skipped_recovery = 0
-    games_partial = 0  # Games where replay failed but samples were extracted using DB winner
+    games_winner_mismatch = 0  # Games whose replay disagrees with the stored winner
+    games_partial = 0  # 2p games where replay failed but samples were extracted using DB winner
+    unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
     soft_target_misses = 0  # Moves with move_probs where no keys could be matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
@@ -1383,11 +1387,20 @@ def export_replay_dataset_multi(
 
             current_state = initial_state
             replay_succeeded = True
+            stopped_by: str | None = None  # Why the replay ended before the last recorded move
             move_probs_key_map: dict[int, dict[str, int]] = {}  # move_index -> {key: policy_idx}
             for move_index, move in enumerate(moves):
                 if max_safe_move_index is not None and move_index > max_safe_move_index:
+                    stopped_by = "parity_cutoff"
                     break
-                if max_move_index is not None and move_index > max_move_index:
+                past_sample_limit = max_move_index is not None and move_index > max_move_index
+                if num_players_in_game > 2:
+                    # The game is over under the current rules; the remaining moves
+                    # were recorded under older ones. Without that, keep replaying
+                    # past the sample limit: the ranking needs the real finish.
+                    if current_state.game_status == GameStatus.COMPLETED:
+                        break
+                elif past_sample_limit:
                     break
 
                 # state_before is the state BEFORE this move is applied
@@ -1396,11 +1409,15 @@ def export_replay_dataset_multi(
                 # Apply move to get next state (for next iteration)
                 try:
                     # Use trace_mode=True for canonical replay behavior
-                    current_state = GameEngine.apply_move(current_state, move, trace_mode=True)
+                    current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
                 except Exception as e:
                     logger.debug(f"Skipping game {game_id} at move {move_index}: {e}")
                     replay_succeeded = False
+                    stopped_by = "illegal_move"
                     break
+
+                if past_sample_limit:
+                    continue
 
                 # Skip if not sampling this move
                 if sample_every > 1 and (move_index % sample_every) != 0:
@@ -1504,9 +1521,9 @@ def export_replay_dataset_multi(
                 ))
 
             # Handle partial games (December 2025 fix)
-            # Key insight: If replay fails but we collected samples AND have winner from DB,
-            # we can still use those samples for training. This fixes the hex8_4p export
-            # issue where chain capture FSM mismatches caused all games to be skipped.
+            # If a 2p replay fails but we collected samples AND have a winner from the DB,
+            # we can still use those samples: the winner alone fixes both values. 3p/4p
+            # values rank the losers too, so those games need a replayed result.
             if not game_samples:
                 games_skipped += 1
                 continue
@@ -1514,23 +1531,53 @@ def export_replay_dataset_multi(
             # Now we have final_state = current_state from incremental replay
             final_state = current_state
 
-            # Determine winner: prefer replayed final_state, fallback to database winner
-            effective_winner = getattr(final_state, 'winner', None)
+            if num_players_in_game > 2:
+                final_state, skip_reason = resolve_multiplayer_outcome(
+                    final_state, db_winner, num_players_in_game, stopped_by=stopped_by
+                )
+                if skip_reason is not None:
+                    games_skipped += 1
+                    unusable_games[skip_reason] += 1
+                    continue
+                db_winner = final_state.winner
+
+            # Determine winner: reject games where replayed winner conflicts with DB winner
+            # (e.g. historical ruleset drift causing early completion for another seat)
+            replayed_winner = getattr(final_state, 'winner', None)
+            if (
+                replayed_winner is not None
+                and replayed_winner != 0
+                and db_winner is not None
+                and db_winner != 0
+                and replayed_winner != db_winner
+            ):
+                logger.warning(
+                    f"Game {game_id}: Replayed winner {replayed_winner} disagrees with DB winner "
+                    f"{db_winner} (ruleset drift); skipping to avoid poisoned value targets"
+                )
+                games_skipped += 1
+                games_winner_mismatch += 1
+                continue
+
+            effective_winner = replayed_winner
             if effective_winner is None or effective_winner == 0:
                 effective_winner = db_winner
 
-            # Skip games without a valid winner - these produce value=0 which corrupts training
-            if effective_winner is None or effective_winner == 0:
+            # Skip games without a winner in 1..N - these corrupt the value targets
+            if effective_winner not in range(1, num_players_in_game + 1):
                 games_skipped += 1
                 continue
 
-            # For partial games, patch the winner into final_state for value computation
-            if not replay_succeeded and effective_winner is not None:
-                # Create a mock final state with the correct winner for value computation
-                # This allows value_from_final_winner/ranking to work correctly
-                final_state = type(final_state)(
-                    **{**final_state.__dict__, 'winner': effective_winner}
-                )
+            # Patch effective_winner into final_state whenever replay left winner unset
+            # (both partial replays and completed replays of DB-adjudicated/bounded games)
+            if getattr(final_state, 'winner', None) != effective_winner:
+                if hasattr(final_state, "model_copy"):
+                    final_state = final_state.model_copy(update={'winner': effective_winner})
+                else:
+                    final_state = type(final_state)(
+                        **{**final_state.__dict__, 'winner': effective_winner}
+                    )
+            if not replay_succeeded:
                 games_partial += 1
                 logger.debug(
                     f"Game {game_id}: Partial replay ({len(game_samples)} samples) "
@@ -1589,8 +1636,9 @@ def export_replay_dataset_multi(
                         total = sum(soft_values)
                         if total > 0:
                             soft_values = [v / total for v in soft_values]
-                        policy_indices_list.append(np.array(soft_indices, dtype=np.int32))
-                        policy_values_list.append(np.array(soft_values, dtype=np.float32))
+                        slot_indices, slot_values = merge_policy_targets(soft_indices, soft_values)
+                        policy_indices_list.append(slot_indices)
+                        policy_values_list.append(slot_values)
                         soft_target_hits += 1
                     else:
                         # Fallback to 1-hot if no keys matched
@@ -1666,6 +1714,9 @@ def export_replay_dataset_multi(
         if max_samples is not None and len(features_list) >= max_samples:
             print(f"  Reached max_samples limit ({max_samples})")
             break
+
+    if unusable_games:
+        print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
 
     if not features_list:
         print(f"No samples generated from {len(db_paths)} database(s) "
@@ -1961,7 +2012,6 @@ def export_replay_dataset_multi(
             pass
 
     # Log engine mode distribution for sample weighting visibility
-    from collections import Counter
     mode_counts = Counter(engine_modes_list)
     total_samples = len(engine_modes_list)
     gumbel_count = mode_counts.get("gumbel_mcts", 0) + mode_counts.get("mcts", 0)
@@ -1971,6 +2021,8 @@ def export_replay_dataset_multi(
           f"({games_deduplicated} deduplicated, {games_partial} partial) into {output_path}")
     if games_partial > 0:
         print(f"  Partial games: {games_partial} games had replay errors but samples extracted using DB winner")
+    if games_winner_mismatch > 0:
+        print(f"  Winner mismatch: {games_winner_mismatch} games skipped because the replay disagrees with the stored winner")
     print(f"Engine modes: {dict(mode_counts)} | Gumbel/MCTS: {gumbel_pct:.1f}% (3x weight in training)")
     if soft_target_hits > 0 or soft_target_misses > 0:
         total_soft = soft_target_hits + soft_target_misses

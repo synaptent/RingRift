@@ -717,3 +717,181 @@ class TestBRSAISimulation:
             score = ai._simulate_brs_rounds(mock_state, remaining_rounds=2)
 
         assert score == -50.0
+
+
+class TestMaxNAndBRSCorrectnessRegressions:
+    """Targeted regression tests for MaxNAI and BRSAI search/eval correctness."""
+
+    def test_maxn_search_does_not_cache_time_aborted_partial_result(self):
+        """Time-aborted partial searches must never poison the transposition table."""
+        from app.ai.maxn_ai import MaxNAI
+
+        ai = MaxNAI(player_number=1, config=AIConfig(difficulty=5))
+        ai._num_players = 3
+        ai.start_time = 100.0
+        ai.time_limit = 1.0
+        ai.nodes_visited = 0
+        ai._time_aborted = False
+
+        mock_state = MagicMock()
+        mock_state.is_game_over.return_value = False
+        mock_state.zobrist_hash = 987654321
+        mock_state.current_player = 1
+        mock_state.current_phase = "movement"
+        mock_state.must_move_from_stack_key = None
+        mock_state.move_history = []
+        mock_state.rules_options = None
+        mock_state.to_immutable.return_value = MagicMock()
+
+        move1, move2 = MagicMock(), MagicMock()
+        ai.rules_engine = MagicMock()
+        ai.rules_engine.get_valid_moves.return_value = [move1, move2]
+
+        # First move runs within budget; before second move, time expires.
+        times = iter([100.1, 100.2, 102.0])
+        with (
+            patch("app.ai.maxn_ai.time.time", side_effect=lambda: next(times, 102.0)),
+            patch.object(ai, "_evaluate_all_players", return_value={1: 5.0, 2: -2.0, 3: -3.0}),
+        ):
+            ai._maxn_search(mock_state, depth=1)
+
+        assert ai._time_aborted is True
+        assert len(ai.transposition_table) == 0
+
+    def test_brsai_select_move_detects_board_type_from_real_gamestate(self):
+        """BRSAI.select_move must detect board_type from GameState (not nonexistent board.board_type)."""
+        from app.ai.maxn_ai import BRSAI
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=3)
+        ai = BRSAI(player_number=1, config=AIConfig(difficulty=4, think_time=10))
+        valid = ai.get_valid_moves(state)
+        assert len(valid) >= 2
+
+        with patch.object(ai, "_simulate_brs_rounds", return_value=1.0):
+            chosen = ai.select_move(state)
+
+        assert chosen is not None
+        assert ai._board_type == BoardType.SQUARE8
+        assert ai._num_players == 3
+
+    def test_brsai_scalar_nn_and_nnue_flip_perspective_when_not_current_player(self):
+        """Scalar NN/NNUE outputs are from state.current_player's perspective and must be converted to self.player_number."""
+        from app.ai.maxn_ai import BRSAI
+
+        ai = BRSAI(player_number=1, config=AIConfig(difficulty=5, use_neural_net=True))
+        ai._num_players = 3
+        ai._board_type = BoardType.SQUARE8
+        ai._nn_initialized = True
+
+        # Case A: scalar _neural_net when current_player == 2 (opponent) vs 1 (self)
+        mock_nn = MagicMock()
+        mock_nn.evaluate_batch.return_value = ([0.8], None)
+        ai._neural_net = mock_nn
+        ai._nnue_evaluator = None
+        ai._multi_player_nnue = None
+
+        opp_state = MagicMock()
+        opp_state.current_player = 2
+        opp_state.to_immutable.return_value = MagicMock()
+        assert ai._evaluate_for_me_nn(opp_state) == pytest.approx(-40.0)
+
+        self_state = MagicMock()
+        self_state.current_player = 1
+        self_state.to_immutable.return_value = MagicMock()
+        assert ai._evaluate_for_me_nn(self_state) == pytest.approx(80.0)
+
+        # Case B: scalar _nnue_evaluator when current_player == 2 (opponent) vs 1 (self)
+        ai._neural_net = None
+        mock_nnue = MagicMock()
+        mock_nnue.evaluate.return_value = 0.8
+        ai._nnue_evaluator = mock_nnue
+
+        assert ai._evaluate_for_me_nn(opp_state) == pytest.approx(-40.0)
+        assert ai._evaluate_for_me_nn(self_state) == pytest.approx(80.0)
+
+    def test_maxn_detect_board_config_maps_hex8_size_9(self):
+        """MaxNAI._detect_board_config must map BoardType.HEX8 to size 9 (not fallback 8)."""
+        from app.ai.maxn_ai import MaxNAI
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=3)
+        ai = MaxNAI(player_number=1, config=AIConfig(difficulty=5))
+        ai._detect_board_config(state)
+
+        assert ai._board_type == BoardType.HEX8
+        assert ai._board_size == 9
+        assert ai._num_players == 3
+
+    def test_maxn_and_brs_restore_player_number_on_eval_exception(self):
+        """Exceptions during opponent-perspective eval must not corrupt self.player_number."""
+        import time
+
+        from app.ai.maxn_ai import BRSAI, MaxNAI
+
+        maxn_ai = MaxNAI(player_number=1, config=AIConfig(difficulty=5))
+        maxn_ai._num_players = 3
+        mock_state = MagicMock()
+        mock_state.is_game_over.return_value = False
+        mock_state.to_immutable.return_value = MagicMock()
+
+        def boom_on_p2(_imm):
+            if maxn_ai.player_number == 2:
+                raise RuntimeError("boom")
+            return 0.0
+
+        with (
+            patch.object(maxn_ai, "evaluate_position", side_effect=boom_on_p2),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            maxn_ai._evaluate_all_players_cpu(mock_state)
+        assert maxn_ai.player_number == 1
+
+        brs_ai = BRSAI(player_number=1, config=AIConfig(difficulty=5))
+        brs_ai._num_players = 3
+        brs_ai.start_time = time.time()
+        brs_ai.time_limit = 10.0
+        brs_state = MagicMock()
+        brs_state.is_game_over.return_value = False
+        brs_state.current_player = 2
+        brs_state.to_immutable.return_value = MagicMock()
+        brs_ai.rules_engine = MagicMock()
+        brs_ai.rules_engine.get_valid_moves.return_value = [MagicMock(), MagicMock()]
+
+        with (
+            patch.object(brs_ai, "_evaluate_for_me", side_effect=RuntimeError("brs boom")),
+            pytest.raises(RuntimeError, match="brs boom"),
+        ):
+            brs_ai._simulate_brs_rounds(brs_state, remaining_rounds=1)
+        assert brs_ai.player_number == 1
+        assert brs_state.unmake_move.call_count == 1
+
+    def test_maxn_and_brs_order_lowercase_move_type_strings(self):
+        """Move ordering samplers must recognize canonical lowercase MoveType value strings."""
+        from app.ai.maxn_ai import BRSAI, MaxNAI
+
+        moves = [
+            {"type": "skip_placement"},
+            {"type": "place_ring"},
+            {"type": "move_stack"},
+            {"type": "overtaking_capture"},
+            {"type": "continue_capture_segment"},
+        ]
+
+        maxn_ai = MaxNAI(player_number=1, config=AIConfig(difficulty=5))
+        ordered_maxn = maxn_ai._order_moves_for_branching(moves, limit=4)
+        assert [m["type"] for m in ordered_maxn[:2]] == [
+            "overtaking_capture",
+            "continue_capture_segment",
+        ]
+        assert ordered_maxn[2]["type"] == "move_stack"
+        assert ordered_maxn[3]["type"] == "place_ring"
+
+        brs_ai = BRSAI(player_number=1, config=AIConfig(difficulty=5))
+        ordered_brs = brs_ai._order_moves_for_sampling(moves, MagicMock(), limit=4)
+        assert [m["type"] for m in ordered_brs[:2]] == [
+            "overtaking_capture",
+            "continue_capture_segment",
+        ]
+        assert ordered_brs[2]["type"] == "move_stack"
+        assert ordered_brs[3]["type"] == "place_ring"

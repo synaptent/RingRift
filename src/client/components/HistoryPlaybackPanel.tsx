@@ -6,7 +6,8 @@
  * this works with locally-loaded games that have a move history.
  */
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useState, type ChangeEvent } from 'react';
+import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 
 export interface HistoryPlaybackPanelProps {
   /** Total number of moves in the history */
@@ -49,7 +50,7 @@ export function HistoryPlaybackPanel({
 }: HistoryPlaybackPanelProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
-  const playIntervalRef = useRef<number | null>(null);
+  const hasNext = currentMoveIndex < totalMoves;
 
   // Stop playback when we reach the end
   useEffect(() => {
@@ -58,29 +59,24 @@ export function HistoryPlaybackPanel({
     }
   }, [isPlaying, currentMoveIndex, totalMoves]);
 
-  // Handle auto-play
+  // Parents may supply a fresh handler on every render. Use the latest
+  // handler without restarting the delay until the displayed move changes.
+  const advance = useEffectEvent((index: number) => onMoveIndexChange(index));
   useEffect(() => {
-    if (visible && hasSnapshots && isPlaying && isViewingHistory) {
-      const intervalMs = 1000 / playbackSpeed;
-      playIntervalRef.current = window.setInterval(() => {
-        onMoveIndexChange(currentMoveIndex + 1);
-      }, intervalMs);
-    }
+    if (!visible || !hasSnapshots || !isPlaying || !isViewingHistory || !hasNext) return;
 
-    return () => {
-      if (playIntervalRef.current !== null) {
-        window.clearInterval(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
-    };
+    // Each displayed move gets one request, even if the parent takes
+    // longer than a playback interval to show the next snapshot.
+    const timer = window.setTimeout(() => advance(currentMoveIndex + 1), 1000 / playbackSpeed);
+    return () => window.clearTimeout(timer);
   }, [
     visible,
     hasSnapshots,
     isPlaying,
     isViewingHistory,
+    hasNext,
     currentMoveIndex,
     playbackSpeed,
-    onMoveIndexChange,
   ]);
 
   // Stop playback when exiting history view
@@ -109,7 +105,10 @@ export function HistoryPlaybackPanel({
   }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handlePlayPause = useCallback(() => {
-    if (reviewOnly && currentMoveIndex === totalMoves) {
+    if (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory) {
+      return;
+    }
+    if (reviewOnly && currentMoveIndex >= totalMoves) {
       onMoveIndexChange(0);
     } else if (!isViewingHistory) {
       onEnterHistoryView();
@@ -144,13 +143,17 @@ export function HistoryPlaybackPanel({
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
-      const newIndex = parseInt(e.target.value, 10);
+      const parsed = Number.parseInt(e.target.value, 10);
+      if (!Number.isFinite(parsed)) {
+        return;
+      }
+      const newIndex = Math.max(0, Math.min(totalMoves, parsed));
       if (!isViewingHistory) {
         onEnterHistoryView();
       }
       onMoveIndexChange(newIndex);
     },
-    [isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+    [totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
   );
 
   // Keyboard shortcuts
@@ -158,17 +161,7 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      // A hidden sidebar timeline must never steal keys from a modal.
-      if (!reviewOnly && document.querySelector('[aria-modal="true"]')) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.isContentEditable
-      )
-        return;
-      if (e.key === ' ' && target?.tagName === 'BUTTON') return;
+      if (!shouldHandlePlaybackKey(e, reviewOnly ? 'review' : 'sidebar')) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -216,7 +209,7 @@ export function HistoryPlaybackPanel({
     onExitHistoryView,
   ]);
 
-  if (!visible || totalMoves === 0) {
+  if (!visible || !Number.isFinite(totalMoves) || totalMoves <= 0) {
     return null;
   }
 

@@ -5,6 +5,7 @@ Tests heuristic position evaluation with 45 weights per RR-CANON rules.
 
 from dataclasses import dataclass
 
+import pytest
 import torch
 
 from app.ai.gpu_heuristic import evaluate_positions_batch
@@ -832,3 +833,91 @@ class TestSymmetricEvaluation:
         p1_adv_a = scores_a[0, 1].item() - scores_a[0, 2].item()
         p2_adv_b = scores_b[0, 2].item() - scores_b[0, 1].item()
         assert abs(p1_adv_a - p2_adv_b) < 1.0
+
+
+class TestGPUHeuristicCorrectnessRegressions:
+    """Regression tests for gpu_heuristic scoring bugs."""
+
+    @staticmethod
+    def _zero_weights(**overrides: float) -> dict[str, float]:
+        keys = [
+            "WEIGHT_STACK_CONTROL", "WEIGHT_STACK_HEIGHT", "WEIGHT_CAP_HEIGHT",
+            "WEIGHT_TERRITORY", "WEIGHT_RINGS_IN_HAND", "WEIGHT_CENTER_CONTROL",
+            "WEIGHT_ADJACENCY", "WEIGHT_OPPONENT_THREAT", "WEIGHT_MOBILITY",
+            "WEIGHT_ELIMINATED_RINGS", "WEIGHT_VULNERABILITY", "WEIGHT_TWO_IN_ROW",
+            "WEIGHT_THREE_IN_ROW", "WEIGHT_FOUR_IN_ROW", "WEIGHT_LINE_POTENTIAL",
+            "WEIGHT_VICTORY_PROXIMITY", "WEIGHT_RINGS_PROXIMITY_FACTOR",
+            "WEIGHT_TERRITORY_PROXIMITY_FACTOR", "WEIGHT_CONNECTED_NEIGHBOR",
+            "WEIGHT_GAP_POTENTIAL", "WEIGHT_MARKER_COUNT", "WEIGHT_OVERTAKE_POTENTIAL",
+            "WEIGHT_TERRITORY_CLOSURE", "WEIGHT_LINE_CONNECTIVITY",
+            "WEIGHT_TERRITORY_SAFETY", "WEIGHT_STACK_MOBILITY",
+            "WEIGHT_OPPONENT_VICTORY_THREAT", "WEIGHT_FORCED_ELIMINATION_RISK",
+            "WEIGHT_LPS_ACTION_ADVANTAGE", "WEIGHT_MULTI_LEADER_THREAT",
+            "WEIGHT_NO_STACKS_PENALTY", "WEIGHT_SINGLE_STACK_PENALTY",
+            "WEIGHT_STACK_DIVERSITY_BONUS", "WEIGHT_BLOCKED_STACK_PENALTY",
+            "WEIGHT_VICTORY_THRESHOLD_BONUS", "defensive_weight",
+            "WEIGHT_RECOVERY_POTENTIAL", "WEIGHT_RECOVERY_ELIGIBILITY",
+            "WEIGHT_BURIED_RING_VALUE",
+        ]
+        w = dict.fromkeys(keys, 0.0)
+        w.update(overrides)
+        return w
+
+    def test_stack_height_uses_player_rings_not_all_players_sum(self):
+        """WEIGHT_STACK_HEIGHT must compare player's own rings vs opponent avg, not all players' sum."""
+        device = torch.device("cpu")
+        weights = self._zero_weights(WEIGHT_STACK_HEIGHT=10.0)
+
+        # Symmetric: P1 has 5 rings, P2 has 5 rings -> both must score 0.0
+        sym = MockBatchGameState(batch_size=1, board_size=8, device=device)
+        sym.place_stack(0, 2, 2, owner=1, height=5)
+        sym.place_stack(0, 5, 5, owner=2, height=5)
+        sym_scores = evaluate_positions_batch(sym, weights)
+        assert sym_scores[0, 1].item() == pytest.approx(0.0, abs=1e-4)
+        assert sym_scores[0, 2].item() == pytest.approx(0.0, abs=1e-4)
+
+        # Asymmetric: P1 has 0 rings, P2 has 6 rings -> P1=-60, P2=+60
+        asym = MockBatchGameState(batch_size=1, board_size=8, device=device)
+        asym.place_stack(0, 5, 5, owner=2, height=6)
+        asym_scores = evaluate_positions_batch(asym, weights)
+        assert asym_scores[0, 1].item() == pytest.approx(-60.0, abs=1e-4)
+        assert asym_scores[0, 2].item() == pytest.approx(60.0, abs=1e-4)
+
+    def test_lps_advantage_is_batch_independent(self):
+        """Evaluating Game 0 solo vs batched with unrelated Game 1 must give identical scores."""
+        device = torch.device("cpu")
+        weights = self._zero_weights(WEIGHT_LPS_ACTION_ADVANTAGE=10.0)
+
+        solo = MockBatchGameState(batch_size=1, board_size=8, device=device)
+        solo.place_stack(0, 3, 3, owner=1, height=2)
+        solo.place_stack(0, 5, 5, owner=2, height=1)
+
+        batched = MockBatchGameState(batch_size=2, board_size=8, device=device)
+        batched.place_stack(0, 3, 3, owner=1, height=2)
+        batched.place_stack(0, 5, 5, owner=2, height=1)
+        # Unrelated game 1 with lots of stacks for P1
+        for x in range(6):
+            batched.place_stack(1, 0, x, owner=1, height=1)
+        batched.territory_count[1, 1] = 20
+
+        solo_scores = evaluate_positions_batch(solo, weights)
+        batched_scores = evaluate_positions_batch(batched, weights)
+
+        assert torch.allclose(solo_scores[0], batched_scores[0], atol=1e-5), (
+            f"Batch leak in lps_advantage: solo={solo_scores[0].tolist()} "
+            f"vs batched={batched_scores[0].tolist()}"
+        )
+
+    def test_hexagonal_25_uses_canonical_victory_thresholds(self):
+        """Canonical radius-12 HEXAGONAL (board_size=25) must not fall back to SQUARE8 thresholds."""
+        device = torch.device("cpu")
+        weights = self._zero_weights(WEIGHT_VICTORY_THRESHOLD_BONUS=1000.0)
+
+        # 16 eliminated rings is >80% of SQUARE8 (18) but only 16.7% of HEXAGONAL (96).
+        state = MockBatchGameState(batch_size=1, board_size=25, device=device)
+        state.eliminated_rings[0, 1] = 16
+        scores = evaluate_positions_batch(state, weights)
+
+        assert scores[0, 1].item() == pytest.approx(0.0, abs=1e-4), (
+            f"HEXAGONAL (board_size=25) erroneously triggered near_victory bonus: {scores[0, 1].item()}"
+        )

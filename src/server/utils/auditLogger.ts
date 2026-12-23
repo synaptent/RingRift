@@ -150,11 +150,8 @@ function extractClientInfo(
 ): Pick<AuditLogEntry, 'ip' | 'userAgent' | 'method' | 'path'> {
   if (!req) return {};
 
-  const forwardedFor = req.headers?.['x-forwarded-for'];
-  const ip =
-    (typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]?.trim() : undefined) ||
-    req.ip ||
-    'unknown';
+  // req.ip already applies the trust proxy setting. The raw header can be forged.
+  const ip = req.ip || 'unknown';
 
   const userAgent = req.headers?.['user-agent'];
 

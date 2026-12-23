@@ -148,7 +148,12 @@ class NNUEMCTSAdapter:
         """Get the appropriate action encoder for the board type."""
         from app.ai.neural_net import get_action_encoder
 
-        return get_action_encoder(self.board_type)
+        encoder = get_action_encoder(self.board_type)
+        if encoder is None:
+            from app.ai.canonical_move_encoding import get_encoder_for_board
+
+            encoder = get_encoder_for_board(self.board_type)
+        return encoder
 
     @property
     def device(self) -> torch.device:
@@ -228,7 +233,7 @@ class NNUEMCTSAdapter:
                     player_idx = (value_head or state.current_player) - 1
                     values.append(float(values_tensor[i, player_idx].item()))
             else:
-                values = values_tensor.squeeze(-1).cpu().numpy().tolist()
+                values = [float(v) for v in values_tensor.reshape(-1).cpu().numpy().tolist()]
 
         return values
 
@@ -263,9 +268,10 @@ class NNUEMCTSAdapter:
         for batch_idx, (state, parent_value) in enumerate(
             zip(states, parent_values, strict=False)
         ):
-            legal_moves = GameEngine.get_legal_moves(state)
+            legal_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not legal_moves:
                 continue
+            mover_head = value_head or state.current_player
 
             # Batch evaluate all child positions
             if self.config.batch_child_eval and len(legal_moves) > 1:
@@ -287,7 +293,7 @@ class NNUEMCTSAdapter:
                         continue
 
                 if child_states:
-                    child_values = self._evaluate_values(child_states, value_head)
+                    child_values = self._evaluate_values(child_states, mover_head)
 
                     for child_idx, move_idx in move_indices:
                         # Compute logit: better moves get higher logits
@@ -301,7 +307,7 @@ class NNUEMCTSAdapter:
                 for move in legal_moves:
                     try:
                         child_state = GameEngine.apply_move(state, move)
-                        child_values = self._evaluate_values([child_state], value_head)
+                        child_values = self._evaluate_values([child_state], mover_head)
                         child_value = child_values[0]
 
                         idx = self._action_encoder.encode_move(move, state.board)
@@ -343,7 +349,7 @@ class NNUEMCTSAdapter:
         values, policies = self.evaluate_batch([game_state])
         parent_value = values[0] if values else 0.0
 
-        legal_moves = GameEngine.get_legal_moves(game_state)
+        legal_moves = GameEngine.get_valid_moves(game_state, game_state.current_player)
         move_logits = {}
 
         for move in legal_moves:
@@ -351,10 +357,10 @@ class NNUEMCTSAdapter:
             if idx != INVALID_MOVE_INDEX and 0 <= idx < len(policies[0]):
                 move_logits[move] = float(policies[0, idx])
             else:
-                # Fallback: evaluate move directly
+                # Fallback: evaluate move directly from mover's perspective
                 try:
                     child_state = GameEngine.apply_move(game_state, move)
-                    child_values = self._evaluate_values([child_state])
+                    child_values = self._evaluate_values([child_state], game_state.current_player)
                     advantage = child_values[0] - parent_value
                     move_logits[move] = advantage / self.config.temperature
                 except (ValueError, RuntimeError):
@@ -427,7 +433,12 @@ class NNUEWithPolicyAdapter:
         """Get the appropriate action encoder for the board type."""
         from app.ai.neural_net import get_action_encoder
 
-        return get_action_encoder(self.board_type)
+        encoder = get_action_encoder(self.board_type)
+        if encoder is None:
+            from app.ai.canonical_move_encoding import get_encoder_for_board
+
+            encoder = get_encoder_for_board(self.board_type)
+        return encoder
 
     @property
     def device(self) -> torch.device:
@@ -475,7 +486,7 @@ class NNUEWithPolicyAdapter:
             value, from_logits, to_logits = self.nnue.forward(x, return_policy=True)
 
             # Extract values
-            values = value.squeeze(-1).cpu().numpy().tolist()
+            values = [float(v) for v in value.reshape(-1).cpu().numpy().tolist()]
 
             # Convert from/to logits to move-level policy
             from_np = from_logits.cpu().numpy()  # (batch, H*W)
@@ -485,7 +496,7 @@ class NNUEWithPolicyAdapter:
         policies = np.full((batch_size, policy_size), MIN_LOGIT)
 
         for batch_idx, state in enumerate(states):
-            legal_moves = GameEngine.get_legal_moves(state)
+            legal_moves = GameEngine.get_valid_moves(state, state.current_player)
 
             for move in legal_moves:
                 # Get from/to positions
@@ -529,14 +540,11 @@ class NNUEWithPolicyAdapter:
         return None
 
     def _position_to_index(self, pos: Position) -> int:
-        """Convert a position to a flattened index.
+        """Convert a position to a flattened index for the policy head."""
+        if hasattr(pos, "x") and hasattr(pos, "y"):
+            from app.ai.nnue_policy import pos_to_flat_index
 
-        Args:
-            pos: Position with row/col
-
-        Returns:
-            Flattened index for the board
-        """
+            return pos_to_flat_index(pos, self.board_size, self.board_type)
         if hasattr(pos, "row") and hasattr(pos, "col"):
             return pos.row * self.board_size + pos.col
         return -1
@@ -550,7 +558,7 @@ class NNUEWithPolicyAdapter:
         from app.game_engine import GameEngine
 
         _, policies = self.evaluate_batch([game_state])
-        legal_moves = GameEngine.get_legal_moves(game_state)
+        legal_moves = GameEngine.get_valid_moves(game_state, game_state.current_player)
 
         move_logits = {}
         for move in legal_moves:

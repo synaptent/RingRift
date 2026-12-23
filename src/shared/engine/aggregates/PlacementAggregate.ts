@@ -400,6 +400,15 @@ export function validateSkipPlacement(
     };
   }
 
+  // R075: skip_placement needs at least one legal placement to decline.
+  if (enumeratePlacementOptions(state, action.playerId).length === 0) {
+    return {
+      valid: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
+    };
+  }
+
   const boardView: MovementBoardView = {
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
@@ -557,6 +566,70 @@ export function enumeratePlacementOptions(state: GameState, player: number): Pla
 }
 
 /**
+ * True when `enumeratePlacementOptions(state, player)` would return at least
+ * one option. Uses the same setup, iteration order and per-cell validity test
+ * as the enumerator but stops at the first valid (cell, count).
+ */
+export function hasAnyPlacementOption(state: GameState, player: number): boolean {
+  const playerObj = state.players.find((p) => p.playerNumber === player);
+  if (!playerObj) return false;
+
+  if (playerObj.ringsInHand <= 0) return false;
+
+  const boardType = state.board.type;
+  const boardConfig = BOARD_CONFIGS[boardType];
+  const board = state.board;
+  const ringsPerPlayerCap = state.rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
+
+  const ctx: PlacementContext = {
+    boardType,
+    player,
+    ringsInHand: playerObj.ringsInHand,
+    ringsPerPlayerCap,
+    ringsOnBoard: computeRingsOnBoardForPlayer(board, player),
+  };
+
+  const remainingByCap = ctx.ringsPerPlayerCap - (ctx.ringsOnBoard ?? 0);
+  const maxAvailableGlobal = Math.min(remainingByCap, ctx.ringsInHand);
+  ctx.maxAvailableGlobal = maxAvailableGlobal;
+
+  if (maxAvailableGlobal <= 0) return false;
+
+  const size = board.size;
+
+  const cellHasOption = (pos: Position): boolean => {
+    const stack = board.stacks.get(positionToString(pos));
+    const perCellCap = stack && stack.rings.length > 0 ? 1 : 3;
+    const maxCount = Math.min(perCellCap, maxAvailableGlobal);
+    for (let count = 1; count <= maxCount; count++) {
+      if (validatePlacementOnBoard(board, pos, count, ctx).valid) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const radius = (size - 1) / 2;
+    for (let q = -radius; q <= radius; q++) {
+      const r1 = Math.max(-radius, -q - radius);
+      const r2 = Math.min(radius, -q + radius);
+      for (let r = r1; r <= r2; r++) {
+        if (cellHasOption({ x: q, y: r, z: -q - r })) return true;
+      }
+    }
+  } else {
+    for (let x = 0; x < size; x++) {
+      for (let y = 0; y < size; y++) {
+        if (cellHasOption({ x, y })) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Enumerate all cells where some placement (1-3 rings) is legal for a player.
  */
 export function enumeratePlacementPositions(state: GameState, player: number): Position[] {
@@ -564,11 +637,34 @@ export function enumeratePlacementPositions(state: GameState, player: number): P
 }
 
 /**
+ * Replay-only compatibility (RR-CANON-R075, user decision 21 Dec 2026).
+ *
+ * Records made before R075 was tightened wrote `skip_placement` where the
+ * player held rings but had no legal placement; the canonical record is now
+ * `no_placement_action`. Both are board-neutral and advance to movement for
+ * the same player, so replay paths accept the old record and apply it exactly
+ * like `no_placement_action`. Live play must not use this: there the skip is
+ * refused by evaluateSkipPlacementEligibility.
+ */
+export function isLegacyBlockedSkipPlacement(state: GameState, move: Move): boolean {
+  if (move.type !== 'skip_placement' || state.currentPhase !== 'ring_placement') return false;
+  if (move.player !== state.currentPlayer) return false;
+  const player = state.players.find((p) => p.playerNumber === move.player);
+  if (!player || player.ringsInHand <= 0) return false;
+  if (enumeratePlacementOptions(state, move.player).length > 0) return false;
+  // Only a skip the pre-R075 rules accepted (a stack with a legal move or
+  // capture, or recovery eligibility). Mirrors Python _is_legacy_blocked_skip.
+  return evaluateSkipPlacementEligibility(state, move.player, { requireLegalPlacement: false })
+    .eligible;
+}
+
+/**
  * Evaluate whether skip placement is legal for the specified player.
  */
 export function evaluateSkipPlacementEligibility(
   state: GameState,
-  player: number
+  player: number,
+  options?: { requireLegalPlacement?: boolean }
 ): SkipPlacementEligibilityResult {
   // Phase check
   if (state.currentPhase !== 'ring_placement') {
@@ -605,6 +701,20 @@ export function evaluateSkipPlacementEligibility(
       eligible: false,
       reason: 'Cannot skip placement with no rings in hand',
       code: 'NO_RINGS_IN_HAND',
+    };
+  }
+
+  // R075: skip_placement records a declined choice, so at least one legal
+  // placement must exist. With rings in hand but no legal placement the only
+  // legal record is no_placement_action.
+  if (
+    (options?.requireLegalPlacement ?? true) &&
+    enumeratePlacementOptions(state, player).length === 0
+  ) {
+    return {
+      eligible: false,
+      reason: 'Cannot skip placement when no legal placement exists; use no_placement_action',
+      code: 'NO_LEGAL_PLACEMENT',
     };
   }
 

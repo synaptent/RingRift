@@ -5,11 +5,13 @@ import {
   hasAnyLegalMoveOrCaptureFromOnBoard,
   computeProgressSnapshot,
 } from './core';
+import { hasAnyPlacementOption } from './aggregates/PlacementAggregate';
+import { isEligibleForRecovery } from './playerStateHelpers';
+import { hasAnyRecoveryMove } from './aggregates/RecoveryAggregate';
 import {
-  enumeratePlacementPositions,
-  evaluateSkipPlacementEligibility,
-  SkipPlacementEligibilityResult,
-} from './aggregates/PlacementAggregate';
+  enumerateAllCaptureMoves,
+  getChainCaptureContinuationInfo,
+} from './aggregates/CaptureAggregate';
 import { enumerateProcessLineMoves } from './aggregates/LineAggregate';
 import {
   enumerateProcessTerritoryRegionMoves,
@@ -125,8 +127,7 @@ export function hasGlobalPlacementAction(state: GameState, player: number): bool
   if (!playerState || playerState.ringsInHand <= 0) {
     return false;
   }
-  const positions = enumeratePlacementPositions(state, player);
-  return positions.length > 0;
+  return hasAnyPlacementOption(state, player);
 }
 
 /**
@@ -201,15 +202,39 @@ export function hasAnyGlobalMovementOrCapture(state: GameState, player: number):
 }
 
 /**
+ * The overtaking captures offered in the capture phase (R070 section 4.3,
+ * R200): only captures from the last move's landing, never from other
+ * stacks. Shared by getValidMoves and the ANM check so they cannot drift.
+ */
+export function enumerateCapturePhaseCaptures(state: GameState, player: number): Move[] {
+  const lastMove =
+    state.moveHistory.length > 0 ? state.moveHistory[state.moveHistory.length - 1] : null;
+  const attackerPos = lastMove?.to;
+  if (!attackerPos) {
+    return [];
+  }
+  const attackerKey = positionToString(attackerPos);
+  return enumerateAllCaptureMoves(state, player).filter(
+    (m) => m.from && positionToString(m.from) === attackerKey
+  );
+}
+
+/**
  * True when the **active** player has at least one phase-local interactive
  * move in the current phase (R200, R204):
  *
  * - ring_placement:
  *   - place_ring anywhere that validatePlacementOnBoard accepts, or
- *   - skip_placement when the aggregate reports it as legal.
- * - movement / capture / chain_capture:
+ *   - when no placement is legal (or no rings in hand), a movement/capture
+ *     reachable after no_placement_action (or recovery when eligible).
+ * - movement:
  *   - at least one legal non-capturing move or overtaking capture from any
- *     controlled stack.
+ *     controlled stack, or (when recovery-eligible) a legal recovery_slide.
+ * - capture:
+ *   - at least one legal overtaking capture from the last move's landing
+ *     (R200). skip_capture alone does not count.
+ * - chain_capture:
+ *   - at least one legal continuation from the chain position.
  * - line_processing:
  *   - at least one process_line or choose_line_option decision.
  * - territory_processing:
@@ -243,17 +268,35 @@ export function hasPhaseLocalInteractiveMove(state: GameState, player: number): 
       if (hasGlobalPlacementAction(state, player)) {
         return true;
       }
-      const eligibility: SkipPlacementEligibilityResult = evaluateSkipPlacementEligibility(
-        state,
-        player
-      );
-      return eligibility.eligible;
+
+      // Rings in hand but no legal placement: the player records
+      // no_placement_action (R075) and then moves, so judge the position like
+      // ringsInHand === 0. A recovery-eligible player (no stacks) still reaches
+      // recovery in movement, so that also counts as an action.
+      return hasAnyGlobalMovementOrCapture(state, player) || isEligibleForRecovery(state, player);
     }
 
-    case 'movement':
-    case 'capture':
+    case 'movement': {
+      // RR-CANON-R200: in movement a recovery-eligible player's legal
+      // recovery_slide counts, matching Python's global_actions.py.
+      return hasAnyGlobalMovementOrCapture(state, player) || hasAnyRecoveryMove(state, player);
+    }
+
+    case 'capture': {
+      // R200: only a legal overtaking capture from the landing counts, the same
+      // set getValidMoves offers. skip_capture alone is not an action.
+      return enumerateCapturePhaseCaptures(state, player).length > 0;
+    }
+
     case 'chain_capture': {
-      return hasAnyGlobalMovementOrCapture(state, player);
+      // R200: only a legal continuation from the chain position counts, the same
+      // set getValidMoves offers (chainCapturePosition, else the last move's landing).
+      const chainPos =
+        state.chainCapturePosition ?? state.moveHistory[state.moveHistory.length - 1]?.to;
+      if (!chainPos) {
+        return false;
+      }
+      return getChainCaptureContinuationInfo(state, player, chainPos).mustContinue;
     }
 
     case 'line_processing': {

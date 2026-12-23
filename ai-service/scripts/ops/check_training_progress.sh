@@ -1,6 +1,7 @@
 #!/bin/bash
 # Check training data generation progress across cluster
 # Usage: ./check_training_progress.sh
+set -euo pipefail
 
 SSH_KEY="$HOME/.ssh/id_ed25519"
 TARGET=10000
@@ -57,10 +58,10 @@ do
 
     result=$(timeout 8 ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o BatchMode=yes \
         -p "$port" -i "$SSH_KEY" "$user_host" \
-        "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader 2>/dev/null | head -1" 2>/dev/null)
+        "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader 2>/dev/null | head -1" 2>/dev/null) || true
     procs=$(timeout 8 ssh -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o BatchMode=yes \
         -p "$port" -i "$SSH_KEY" "$user_host" \
-        "ps aux | grep 'selfplay.py' | grep -v grep | wc -l" 2>/dev/null)
+        "ps aux | grep 'selfplay.py' | grep -v grep | wc -l" 2>/dev/null) || true
 
     printf "%-20s GPU: %4s  Selfplay: %s\n" "$name" "${result:-?}%" "${procs:-?} procs"
 done

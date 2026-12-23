@@ -184,7 +184,8 @@ rounds, you win by Last Player Standing.
 
 If nobody can do anything at all anymore, the game ends in a structured
 stalemate. Territory breaks the tie first, then eliminated rings, then markers,
-then the last player to complete a valid action.
+then whichever tied player most recently completed a turn action (no-action
+bookkeeping moves and skips do not count).
 
 ## 7. Why The Game Feels Different
 

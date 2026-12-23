@@ -26,47 +26,59 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Reset form when dialog opens
+  const [pendingExport, setPendingExport] = useState<LoadableScenario | null>(null);
+
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
       setName('');
       setDescription('');
       setExportToFile(false);
       setError(null);
+      setPendingExport(null);
     }
   }, [isOpen]);
 
-  const handleSave = async () => {
-    if (!gameState) {
-      setError('No game state available to save');
-      return;
-    }
-
-    if (!name.trim()) {
-      setError('Please enter a name for the saved state');
-      return;
-    }
-
-    setSaving(true);
-    setError(null);
-
-    try {
-      const scenario = saveCurrentGameState(gameState, {
-        name: name.trim(),
-        description: description.trim() || undefined,
-      });
-
-      if (exportToFile) {
-        exportScenarioToFile(scenario);
+  const handleSave = () => {
+    let scenario = pendingExport;
+    if (!scenario) {
+      if (!gameState) {
+        setError('No game state available to save');
+        return;
+      }
+      if (!name.trim()) {
+        setError('Please enter a name for the saved state');
+        return;
       }
 
+      setSaving(true);
+      setError(null);
+      try {
+        scenario = saveCurrentGameState(gameState, {
+          name: name.trim(),
+          description: description.trim() || undefined,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to save game state');
+        return;
+      } finally {
+        setSaving(false);
+      }
       onSaved?.(scenario);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save game state');
-    } finally {
-      setSaving(false);
     }
+
+    if (exportToFile) {
+      try {
+        exportScenarioToFile(scenario);
+      } catch {
+        // Saving generated a new ID. Only retry the download of that exact snapshot.
+        setPendingExport(scenario);
+        setError(
+          'Game state saved locally. JSON export failed. Retry the export or close this dialog.'
+        );
+        return;
+      }
+    }
+    onClose();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -102,7 +114,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
             onChange={(e) => setName(e.target.value)}
             placeholder="My saved game"
             className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
-            disabled={saving}
+            disabled={saving || !!pendingExport}
           />
         </div>
 
@@ -117,7 +129,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
             placeholder="Describe this game state..."
             rows={3}
             className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white placeholder-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
-            disabled={saving}
+            disabled={saving || !!pendingExport}
           />
         </div>
 
@@ -127,7 +139,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
             checked={exportToFile}
             onChange={(e) => setExportToFile(e.target.checked)}
             className="rounded border-slate-600 bg-slate-800 text-emerald-500 focus:ring-emerald-500 focus:ring-offset-0"
-            disabled={saving}
+            disabled={saving || !!pendingExport}
           />
           Also export as JSON file
         </label>
@@ -136,10 +148,10 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
 
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
-            Cancel
+            {pendingExport ? 'Close' : 'Cancel'}
           </Button>
           <Button type="submit" disabled={saving || !name.trim()}>
-            {saving ? 'Saving...' : 'Save'}
+            {pendingExport ? 'Retry export' : saving ? 'Saving...' : 'Save'}
           </Button>
         </div>
       </form>

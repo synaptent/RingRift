@@ -23,6 +23,89 @@ if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
 
 
+def _sample_from_segment_probs(
+    probs: torch.Tensor,
+    game_idx: torch.Tensor,
+    moves: BatchMoves,
+    active_mask: torch.Tensor,
+    selected: torch.Tensor,
+) -> torch.Tensor:
+    """Segment-wise multinomial sampling from per-game probability distributions.
+
+    Fixes negative-index wraparound when leading games have 0 moves
+    (game_starts[g] == 0) and guards against float32 cumsum cancellation
+    dropping valid moves in large batches.
+    """
+    device = probs.device
+    batch_size = active_mask.shape[0]
+
+    # Check if already sorted (common case: moves generated game-by-game)
+    is_sorted = bool((game_idx[1:] >= game_idx[:-1]).all().item()) if moves.total_moves > 1 else True
+
+    if is_sorted:
+        sorted_indices = torch.arange(moves.total_moves, device=device)
+        sorted_game_idx = game_idx
+        sorted_probs = probs
+    else:
+        sorted_indices = torch.argsort(game_idx)
+        sorted_game_idx = game_idx[sorted_indices]
+        sorted_probs = probs[sorted_indices]
+
+    cumsum_probs = torch.cumsum(sorted_probs, dim=0)
+
+    game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
+    if batch_size > 1:
+        game_starts[1:] = torch.searchsorted(
+            sorted_game_idx, torch.arange(1, batch_size, device=device)
+        )
+
+    # Guard game_starts[1:] == 0 so we never index cumsum_probs[-1] (wraparound bug
+    # when game 0 or any prefix of games has 0 moves).
+    cumsum_at_start = torch.zeros(batch_size, dtype=cumsum_probs.dtype, device=device)
+    if batch_size > 1:
+        prev_idx = game_starts[1:] - 1
+        has_prefix = prev_idx >= 0
+        cumsum_at_start[1:] = torch.where(
+            has_prefix,
+            cumsum_probs[prev_idx.clamp(min=0)],
+            torch.zeros(batch_size - 1, dtype=cumsum_probs.dtype, device=device),
+        )
+
+    per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
+
+    rand_vals = torch.rand(batch_size, device=device)
+    exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
+
+    large_val = moves.total_moves + 1
+    indices_or_large = torch.where(
+        exceeds_rand,
+        torch.arange(moves.total_moves, device=device, dtype=torch.float32),
+        torch.full((moves.total_moves,), float(large_val), device=device),
+    )
+
+    # Use float32 for scatter_reduce_ compatibility on MPS backend
+    first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
+    first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
+    first_exceed = first_exceed_f.long()
+
+    has_moves = moves.moves_per_game > 0
+    # Fallback to the last move of the game if float32 cumsum cancellation left
+    # per_game_cumsum slightly below rand_vals on a valid active game.
+    last_move_idx = (game_starts + moves.moves_per_game.long() - 1).clamp(0, moves.total_moves - 1)
+    first_exceed = torch.where(
+        has_moves & active_mask & (first_exceed >= large_val),
+        last_move_idx,
+        first_exceed,
+    )
+    valid_selection = has_moves & active_mask & (first_exceed < large_val)
+
+    original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
+    local_idx = original_indices - moves.move_offsets
+
+    selected[valid_selection] = local_idx[valid_selection]
+    return selected
+
+
 def select_moves_vectorized(
     moves: BatchMoves,
     active_mask: torch.Tensor,
@@ -92,81 +175,10 @@ def select_moves_vectorized(
     # Compute probabilities (exp / sum)
     probs = exp_scores / (sum_per_game[game_idx] + 1e-10)
 
-    # Sample from each game's probability distribution
-    # Strategy: cumsum within each game, compare to uniform random
-    # This is a vectorized segment-wise multinomial
-
-    # Compute cumsum per game using segment operations
-    # Check if already sorted (common case: moves generated game-by-game)
-    is_sorted = (game_idx[1:] >= game_idx[:-1]).all() if moves.total_moves > 1 else True
-
-    if is_sorted:
-        # Fast path: moves already sorted by game_idx
-        sorted_indices = torch.arange(moves.total_moves, device=device)
-        sorted_game_idx = game_idx
-        sorted_probs = probs
-    else:
-        # Need to sort
-        sorted_indices = torch.argsort(game_idx)
-        sorted_game_idx = game_idx[sorted_indices]
-        sorted_probs = probs[sorted_indices]
-
-    # Cumsum all probs
-    cumsum_probs = torch.cumsum(sorted_probs, dim=0)
-
-    # Subtract cumsum at game boundaries to get per-game cumsum
-    # Find where games change
-    game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
-    game_starts[1:] = torch.searchsorted(sorted_game_idx, torch.arange(1, batch_size, device=device))
-
-    # Get cumsum value at start of each game
-    cumsum_at_start = torch.zeros(batch_size, device=device)
-    cumsum_at_start[1:] = cumsum_probs[game_starts[1:] - 1]
-
-    # Per-game cumsum = global cumsum - cumsum at game start
-    per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
-
-    # Generate one random value per game
-    rand_vals = torch.rand(batch_size, device=device)
-
-    # For each move, check if this is the first move where cumsum > rand
-    # Mask: rand < cumsum (this move or later could be selected)
-    exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
-
-    # Find first exceeding index per game
-    # Set non-exceeding to large value, then take min per game
-    large_val = moves.total_moves + 1
-    indices_or_large = torch.where(
-        exceeds_rand,
-        torch.arange(moves.total_moves, device=device, dtype=torch.float32),
-        torch.full((moves.total_moves,), float(large_val), device=device)
-    )
-
-    # Get min index per game (first exceeding)
-    # Use float32 for scatter_reduce_ compatibility on MPS backend
-    first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
-    first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
-    first_exceed = first_exceed_f.long()
-
-    # Convert global sorted index to local index within game
-    # local_idx = global_sorted_idx - game_start
-    has_moves = moves.moves_per_game > 0
-    valid_selection = has_moves & active_mask & (first_exceed < large_val)
-
-    # Map sorted indices back to original indices
-    original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-
-    # Compute local index: original_idx - move_offset for that game
-    local_idx = original_indices - moves.move_offsets
-
-    selected[valid_selection] = local_idx[valid_selection]
-
+    # Sample from each game's probability distribution via segment-wise multinomial
     # NOTE: Do NOT clamp to 0 here! Games with no valid selection should keep -1.
     # The apply functions check for valid indices >= 0.
-    # Bug fixed 2025-12-20: clamping -1 to 0 caused movements to be recorded
-    # for games that should only have captures (or vice versa).
-
-    return selected
+    return _sample_from_segment_probs(probs, game_idx, moves, active_mask, selected)
 
 
 # Key mappings from full profile format to simplified keys
@@ -327,24 +339,20 @@ def select_moves_heuristic(
     adjacency_score = adjacent_count * adjacency_weight_per_move
 
     # === Feature 4: Line potential (simplified) ===
-    # Check for 2+ in a row potential at destination
-    # Check horizontal and vertical lines
-    # Index by game_idx to get the board for each move's game
-    own_stacks = (state.stack_owner[game_idx] == current_players.view(-1, 1, 1))
+    # Compute own_stacks at batch granularity (batch_size, H+2, W+2) instead of
+    # materializing a (total_moves, H+2, W+2) board per move — bit-identical and
+    # ~100x smaller on large batches/boards.
+    own_stacks = state.stack_owner == state.current_player.view(-1, 1, 1)
     own_stacks_padded = torch.nn.functional.pad(own_stacks.float(), (1, 1, 1, 1), value=0)
 
-    # own_stacks_padded has shape (num_moves, board+2, board+2) - one board per move
-    # Use move indices to index the first dimension
-    move_idx = torch.arange(moves.total_moves, device=device)
-
     # Horizontal line: check left and right neighbors
-    h_left = own_stacks_padded[move_idx, to_y + 1, to_x]
-    h_right = own_stacks_padded[move_idx, to_y + 1, to_x + 2]
+    h_left = own_stacks_padded[game_idx, to_y + 1, to_x]
+    h_right = own_stacks_padded[game_idx, to_y + 1, to_x + 2]
     h_line = h_left + h_right
 
     # Vertical line: check up and down neighbors
-    v_up = own_stacks_padded[move_idx, to_y, to_x + 1]
-    v_down = own_stacks_padded[move_idx, to_y + 2, to_x + 1]
+    v_up = own_stacks_padded[game_idx, to_y, to_x + 1]
+    v_down = own_stacks_padded[game_idx, to_y + 2, to_x + 1]
     v_line = v_up + v_down
 
     line_score = (h_line + v_line) * line_weight_per_move
@@ -365,54 +373,7 @@ def select_moves_heuristic(
 
     probs = exp_scores / (sum_per_game[game_idx] + 1e-10)
 
-    # Segment-wise multinomial sampling
-    is_sorted = (game_idx[1:] >= game_idx[:-1]).all() if moves.total_moves > 1 else True
-
-    if is_sorted:
-        sorted_indices = torch.arange(moves.total_moves, device=device)
-        sorted_game_idx = game_idx
-        sorted_probs = probs
-    else:
-        sorted_indices = torch.argsort(game_idx)
-        sorted_game_idx = game_idx[sorted_indices]
-        sorted_probs = probs[sorted_indices]
-
-    cumsum_probs = torch.cumsum(sorted_probs, dim=0)
-
-    game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
-    game_starts[1:] = torch.searchsorted(sorted_game_idx, torch.arange(1, batch_size, device=device))
-
-    cumsum_at_start = torch.zeros(batch_size, device=device)
-    cumsum_at_start[1:] = cumsum_probs[game_starts[1:] - 1]
-
-    per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
-
-    rand_vals = torch.rand(batch_size, device=device)
-    exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
-
-    large_val = moves.total_moves + 1
-    indices_or_large = torch.where(
-        exceeds_rand,
-        torch.arange(moves.total_moves, device=device, dtype=torch.float32),
-        torch.full((moves.total_moves,), float(large_val), device=device)
-    )
-
-    first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
-    first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
-    first_exceed = first_exceed_f.long()
-
-    has_moves = moves.moves_per_game > 0
-    valid_selection = has_moves & active_mask & (first_exceed < large_val)
-
-    original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-    local_idx = original_indices - moves.move_offsets
-
-    selected[valid_selection] = local_idx[valid_selection]
-
-    # NOTE: Do NOT clamp to 0 here! Games with no valid selection should keep -1.
-    # Bug fixed 2025-12-20: see select_moves_vectorized for details.
-
-    return selected
+    return _sample_from_segment_probs(probs, game_idx, moves, active_mask, selected)
 
 
 class PolicyData:
@@ -460,27 +421,42 @@ class PolicyData:
         - selected_idx: index of selected move in candidates list
         """
         # Find moves belonging to this game
-        mask = self.game_idx == game_idx
-        if not mask.any():
+        indices = (self.game_idx == game_idx).nonzero(as_tuple=True)[0]
+        if indices.numel() == 0:
             return {"candidates": [], "selected_idx": -1}
 
-        # Get indices for this game's moves
-        indices = mask.nonzero(as_tuple=True)[0]
-        offset = self.move_offsets[game_idx].item()
-
-        candidates = []
-        for i, global_idx in enumerate(indices.tolist()):
-            candidates.append({
-                "move_type": int(self.move_type[global_idx].item()),
-                "from_y": int(self.from_y[global_idx].item()),
-                "from_x": int(self.from_x[global_idx].item()),
-                "to_y": int(self.to_y[global_idx].item()),
-                "to_x": int(self.to_x[global_idx].item()),
-                "score": float(self.scores[global_idx].item()),
-                "probability": float(self.probabilities[global_idx].item()),
-            })
-
+        # Batch-transfer all move attributes for this game in minimal device syncs
+        int_cols = torch.stack(
+            (
+                self.move_type[indices].to(torch.int32),
+                self.from_y[indices].to(torch.int32),
+                self.from_x[indices].to(torch.int32),
+                self.to_y[indices].to(torch.int32),
+                self.to_x[indices].to(torch.int32),
+            ),
+            dim=1,
+        ).cpu().tolist()
+        float_cols = torch.stack(
+            (
+                self.scores[indices].float(),
+                self.probabilities[indices].float(),
+            ),
+            dim=1,
+        ).cpu().tolist()
         selected_idx = int(self.selected_local_idx[game_idx].item())
+
+        candidates = [
+            {
+                "move_type": row_i[0],
+                "from_y": row_i[1],
+                "from_x": row_i[2],
+                "to_y": row_i[3],
+                "to_x": row_i[4],
+                "score": row_f[0],
+                "probability": row_f[1],
+            }
+            for row_i, row_f in zip(int_cols, float_cols, strict=True)
+        ]
 
         return {
             "candidates": candidates,
@@ -493,12 +469,62 @@ class PolicyData:
         Returns list of dicts (one per game), None for inactive games.
         """
         batch_size = active_mask.shape[0]
-        result = []
+        active_list = active_mask.cpu().tolist()
+        if self.game_idx.numel() == 0:
+            return [
+                {"candidates": [], "selected_idx": -1} if active_list[g] else None
+                for g in range(batch_size)
+            ]
+
+        # Single batched CPU transfer across the whole batch
+        game_idx_list = self.game_idx.cpu().tolist()
+        int_cols = torch.stack(
+            (
+                self.move_type.to(torch.int32),
+                self.from_y.to(torch.int32),
+                self.from_x.to(torch.int32),
+                self.to_y.to(torch.int32),
+                self.to_x.to(torch.int32),
+            ),
+            dim=1,
+        ).cpu().tolist()
+        float_cols = torch.stack(
+            (
+                self.scores.float(),
+                self.probabilities.float(),
+            ),
+            dim=1,
+        ).cpu().tolist()
+        selected_list = self.selected_local_idx.cpu().tolist()
+
+        per_game_candidates: list[list[dict] | None] = [
+            [] if active_list[g] else None for g in range(batch_size)
+        ]
+        for g, row_i, row_f in zip(game_idx_list, int_cols, float_cols, strict=True):
+            bucket = per_game_candidates[g]
+            if bucket is not None:
+                bucket.append({
+                    "move_type": row_i[0],
+                    "from_y": row_i[1],
+                    "from_x": row_i[2],
+                    "to_y": row_i[3],
+                    "to_x": row_i[4],
+                    "score": row_f[0],
+                    "probability": row_f[1],
+                })
+
+        result: list[dict | None] = []
         for g in range(batch_size):
-            if active_mask[g]:
-                result.append(self.extract_for_game(g))
-            else:
+            bucket = per_game_candidates[g]
+            if bucket is None:
                 result.append(None)
+            elif not bucket:
+                result.append({"candidates": [], "selected_idx": -1})
+            else:
+                result.append({
+                    "candidates": bucket,
+                    "selected_idx": int(selected_list[g]),
+                })
         return result
 
 
@@ -638,17 +664,17 @@ def select_moves_heuristic_with_policy(
     adjacency_score = adjacent_count * adjacency_weight_per_move
 
     # === Feature 4: Line potential ===
-    own_stacks = (state.stack_owner[game_idx] == current_players.view(-1, 1, 1))
+    # Compute own_stacks at batch granularity (batch_size, H+2, W+2) instead of
+    # materializing a (total_moves, H+2, W+2) tensor per move.
+    own_stacks = state.stack_owner == state.current_player.view(-1, 1, 1)
     own_stacks_padded = torch.nn.functional.pad(own_stacks.float(), (1, 1, 1, 1), value=0)
 
-    move_idx = torch.arange(moves.total_moves, device=device)
-
-    h_left = own_stacks_padded[move_idx, to_y + 1, to_x]
-    h_right = own_stacks_padded[move_idx, to_y + 1, to_x + 2]
+    h_left = own_stacks_padded[game_idx, to_y + 1, to_x]
+    h_right = own_stacks_padded[game_idx, to_y + 1, to_x + 2]
     h_line = h_left + h_right
 
-    v_up = own_stacks_padded[move_idx, to_y, to_x + 1]
-    v_down = own_stacks_padded[move_idx, to_y + 2, to_x + 1]
+    v_up = own_stacks_padded[game_idx, to_y, to_x + 1]
+    v_down = own_stacks_padded[game_idx, to_y + 2, to_x + 1]
     v_line = v_up + v_down
 
     line_score = (h_line + v_line) * line_weight_per_move
@@ -672,49 +698,7 @@ def select_moves_heuristic_with_policy(
 
     probs = exp_scores / (sum_per_game[game_idx] + 1e-10)
 
-    # Segment-wise multinomial sampling
-    is_sorted = (game_idx[1:] >= game_idx[:-1]).all() if moves.total_moves > 1 else True
-
-    if is_sorted:
-        sorted_indices = torch.arange(moves.total_moves, device=device)
-        sorted_game_idx = game_idx
-        sorted_probs = probs
-    else:
-        sorted_indices = torch.argsort(game_idx)
-        sorted_game_idx = game_idx[sorted_indices]
-        sorted_probs = probs[sorted_indices]
-
-    cumsum_probs = torch.cumsum(sorted_probs, dim=0)
-
-    game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
-    game_starts[1:] = torch.searchsorted(sorted_game_idx, torch.arange(1, batch_size, device=device))
-
-    cumsum_at_start = torch.zeros(batch_size, device=device)
-    cumsum_at_start[1:] = cumsum_probs[game_starts[1:] - 1]
-
-    per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
-
-    rand_vals = torch.rand(batch_size, device=device)
-    exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
-
-    large_val = moves.total_moves + 1
-    indices_or_large = torch.where(
-        exceeds_rand,
-        torch.arange(moves.total_moves, device=device, dtype=torch.float32),
-        torch.full((moves.total_moves,), float(large_val), device=device)
-    )
-
-    first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
-    first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
-    first_exceed = first_exceed_f.long()
-
-    has_moves = moves.moves_per_game > 0
-    valid_selection = has_moves & active_mask & (first_exceed < large_val)
-
-    original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-    local_idx = original_indices - moves.move_offsets
-
-    selected[valid_selection] = local_idx[valid_selection]
+    selected = _sample_from_segment_probs(probs, game_idx, moves, active_mask, selected)
 
     # Create PolicyData with all move information
     policy_data = PolicyData(

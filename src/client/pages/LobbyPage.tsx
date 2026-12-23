@@ -363,7 +363,12 @@ function SortControls({
   return (
     <div className="flex items-center gap-2">
       <span className="text-sm text-slate-400">Sort by:</span>
-      <Select value={sortBy} onChange={(e) => onSortChange(e.target.value as SortOption)} size="sm">
+      <Select
+        value={sortBy}
+        onChange={(e) => onSortChange(e.target.value as SortOption)}
+        size="sm"
+        aria-label="Sort games by"
+      >
         <option value="created">Newest First</option>
         <option value="players">Most Players</option>
         <option value="board_type">Board Type</option>
@@ -800,7 +805,15 @@ export default function LobbyPage() {
       {/* Matchmaking error */}
       {matchmakingError && <InlineAlert variant="error">{matchmakingError}</InlineAlert>}
 
-      {queueBusy && !matchFound && (
+      {connectingToQueue && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
+          <p role="status">Waiting for matchmaking confirmation…</p>
+          <Button type="button" variant="ghost" size="sm" onClick={leaveQueue}>
+            Cancel search
+          </Button>
+        </div>
+      )}
+      {inQueue && !matchFound && (
         <p className="text-sm text-slate-300">Cancel the search to start a different game.</p>
       )}
       {isSubmitting && (

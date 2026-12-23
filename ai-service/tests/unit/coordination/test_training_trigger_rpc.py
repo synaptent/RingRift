@@ -213,29 +213,31 @@ class TestTrainingTriggerDaemonAPI:
     @pytest.mark.asyncio
     async def test_get_training_decision_conditions_met(self, daemon):
         """Test get_training_decision() when all conditions are met."""
-        daemon._training_states["hex8_2p"] = ConfigTrainingState(
-            config_key="hex8_2p",
-            board_type="hex8",
-            num_players=2,
-            training_in_progress=False,
-            training_intensity="normal",
-            last_npz_update=time.time(),  # Fresh data
-            npz_sample_count=10000,  # Above threshold
-            last_training_time=0,  # No cooldown
-            last_elo=1600.0,
-            elo_velocity=0.5,
-            elo_velocity_trend="accelerating",
-        )
+        # Pin the local game count: count_games_for_config reads this host's game DBs.
+        with patch("app.utils.game_discovery.count_games_for_config", return_value=10000):
+            daemon._training_states["hex8_2p"] = ConfigTrainingState(
+                config_key="hex8_2p",
+                board_type="hex8",
+                num_players=2,
+                training_in_progress=False,
+                training_intensity="normal",
+                last_npz_update=time.time(),  # Fresh data
+                npz_sample_count=10000,  # Above threshold
+                last_training_time=0,  # No cooldown
+                last_elo=1600.0,
+                elo_velocity=0.5,
+                elo_velocity_trend="accelerating",
+            )
 
-        decision = await daemon.get_training_decision("hex8_2p")
+            decision = await daemon.get_training_decision("hex8_2p")
 
-        assert decision.config_key == "hex8_2p"
-        assert decision.can_trigger is True
-        assert decision.reason == "all conditions met"
-        assert decision.sample_count == 10000
-        assert decision.current_elo == 1600.0
-        assert decision.elo_velocity == 0.5
-        assert decision.elo_velocity_trend == "accelerating"
+            assert decision.config_key == "hex8_2p"
+            assert decision.can_trigger is True
+            assert decision.reason == "all conditions met"
+            assert decision.sample_count == 10000
+            assert decision.current_elo == 1600.0
+            assert decision.elo_velocity == 0.5
+            assert decision.elo_velocity_trend == "accelerating"
 
     @pytest.mark.asyncio
     async def test_get_training_decision_includes_data_age(self, daemon):

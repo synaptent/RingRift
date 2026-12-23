@@ -28,13 +28,11 @@ Usage:
 from __future__ import annotations
 
 import logging
+import os
 import time
+import uuid
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from typing import Optional, Type
 
 logger = logging.getLogger(__name__)
 
@@ -72,53 +70,80 @@ class DatabaseWriteLock:
         self.lock_path = self.db_path.parent / f"{self.db_path.name}{LOCK_EXTENSION}"
         self.stale_timeout = stale_timeout
         self._acquired = False
+        self._token = f"{os.getpid()}:{uuid.uuid4().hex}"
 
-    def __enter__(self) -> "DatabaseWriteLock":
+    def __enter__(self) -> DatabaseWriteLock:
         """Acquire the write lock."""
         self._acquire()
         return self
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc_val: Optional[BaseException],
-        exc_tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
     ) -> bool:
         """Release the write lock."""
         self._release()
         return False  # Don't suppress exceptions
 
     def _acquire(self) -> None:
-        """Create the lock file with current timestamp."""
+        """Create the lock file atomically with timestamp and ownership token."""
         try:
-            # Clean up stale lock if exists
+            # Check existing lock before creating: reclaim only if stale,
+            # never clobber an active lock held by another writer/outer scope.
             if self.lock_path.exists():
-                lock_age = time.time() - self.lock_path.stat().st_mtime
+                try:
+                    lock_age = time.time() - self.lock_path.stat().st_mtime
+                except FileNotFoundError:
+                    lock_age = self.stale_timeout + 1.0
                 if lock_age > self.stale_timeout:
                     logger.warning(
                         f"Removing stale write lock: {self.lock_path} "
                         f"(age: {lock_age:.0f}s, timeout: {self.stale_timeout}s)"
                     )
                     self.lock_path.unlink(missing_ok=True)
+                else:
+                    logger.debug(
+                        f"Write lock already active ({lock_age:.0f}s old); "
+                        f"preserving existing holder lock: {self.lock_path}"
+                    )
+                    self._acquired = False
+                    return
 
-            # Create lock file with timestamp
-            self.lock_path.write_text(str(time.time()))
-            self._acquired = True
-            logger.debug(f"Acquired write lock: {self.lock_path}")
+            # Atomically create lock file with timestamp + ownership token
+            try:
+                with open(self.lock_path, "x", encoding="utf-8") as f:
+                    f.write(f"{time.time()}\n{self._token}\n")
+                self._acquired = True
+                logger.debug(f"Acquired write lock: {self.lock_path}")
+            except FileExistsError:
+                logger.debug(f"Concurrent writer created lock first: {self.lock_path}")
+                self._acquired = False
         except OSError as e:
             logger.error(f"Failed to acquire write lock {self.lock_path}: {e}")
             # Don't raise - allow write to proceed without lock
             # Better to have potential sync issues than block writes
 
     def _release(self) -> None:
-        """Remove the lock file."""
+        """Remove the lock file only if still owned by this lock instance."""
         if not self._acquired:
             return
 
         try:
-            self.lock_path.unlink(missing_ok=True)
+            try:
+                contents = self.lock_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                self._acquired = False
+                return
+            if self._token in contents:
+                self.lock_path.unlink(missing_ok=True)
+                logger.debug(f"Released write lock: {self.lock_path}")
+            else:
+                logger.debug(
+                    f"Skipping unlock for {self.lock_path}; lock is now owned by another holder"
+                )
             self._acquired = False
-            logger.debug(f"Released write lock: {self.lock_path}")
         except OSError as e:
             logger.error(f"Failed to release write lock {self.lock_path}: {e}")
 

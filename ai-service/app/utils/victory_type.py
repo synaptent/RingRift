@@ -15,18 +15,21 @@ Stalemate Tiebreakers:
 - territory: Most collapsed spaces
 - eliminated_rings: Most eliminated rings
 - markers: Most markers on board
-- last_actor: Last player to complete a valid turn action
+- last_actor: Tied player who most recently completed a turn action
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 __all__ = [
     "STALEMATE_TIEBREAKERS",
+    "STALEMATE_TURN_ACTIONS",
     "VICTORY_TYPES",
     "derive_stalemate_tiebreaker",
     "derive_victory_type",
+    "get_last_turn_actor",
     "is_valid_victory_type",
     "normalize_victory_type",
     "validate_stalemate_tiebreaker",
@@ -34,24 +37,51 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
-    from app.models import GameState
+    from app.models import GameState, Move
+
+
+# Turn actions for the RR-CANON-R173 final tie-break: the RR-CANON-R074 turn
+# actions plus recovery_slide. Bookkeeping no_*_action moves, skips, swap_sides,
+# departures, resignations and timeouts are not turn actions.
+# Mirrors STALEMATE_TURN_ACTIONS in VictoryAggregate.ts.
+STALEMATE_TURN_ACTIONS = frozenset({
+    "place_ring",
+    "move_stack",
+    "overtaking_capture",
+    "continue_capture_segment",
+    "recovery_slide",
+    "process_line",
+    "choose_line_option",
+    "choose_territory_option",
+    "process_territory_region",  # legacy alias of choose_territory_option
+    "eliminate_rings_from_stack",
+    "forced_elimination",
+})
+
+
+def get_last_turn_actor(move_history: list[Move], candidates: Iterable[int]) -> int | None:
+    """The player among ``candidates`` whose turn action is latest, if any."""
+    tied = set(candidates)
+    for move in reversed(move_history or []):
+        if move.player in tied and move.type.value in STALEMATE_TURN_ACTIONS:
+            return move.player
+    return None
 
 
 def derive_stalemate_tiebreaker(game_state: GameState) -> str:
     """Determine which tiebreaker resolved a stalemate victory.
 
-    The tiebreaker ladder per game_engine.py is:
+    The RR-CANON-R173 ladder, each step comparing only the players still tied:
     1. Most collapsed spaces (territory) -> "territory"
     2. Most eliminated rings -> "eliminated_rings"
     3. Most markers -> "markers"
-    4. Last player to complete a valid turn action -> "last_actor"
+    4. Tied player who most recently completed a turn action -> "last_actor"
 
     Args:
         game_state: The final GameState after game completion
 
     Returns:
-        The tiebreaker that determined the winner (the first one
-        where the winner has a unique maximum).
+        The step that left the winner as the only tied player.
     """
     winner = game_state.winner
     if winner is None:
@@ -78,36 +108,30 @@ def derive_stalemate_tiebreaker(game_state: GameState) -> str:
             if m.player == pid:
                 markers += 1
 
-        # Last actor (1 if this player made the last move, 0 otherwise)
-        last_actor = 0
-        if game_state.move_history and game_state.move_history[-1].player == pid:
-            last_actor = 1
-
         scores[pid] = {
             "collapsed": collapsed,
             "eliminated": eliminated,
             "markers": markers,
-            "last_actor": last_actor,
         }
 
-    winner_scores = scores[winner]
+    from app.rules.recorded_departure import departed_seats
 
-    # Check each tiebreaker in order - the winner has the highest value
-    # A tiebreaker "determines" the winner if winner has strictly higher than all others
-    def winner_has_unique_max(key: str) -> bool:
-        winner_val = winner_scores[key]
-        return all(not (pid != winner and s[key] >= winner_val) for pid, s in scores.items())
+    departures = departed_seats(game_state)
+    tied = [pid for pid in scores if pid not in departures]
+    for key, name in (
+        ("collapsed", "territory"),
+        ("eliminated", "eliminated_rings"),
+        ("markers", "markers"),
+    ):
+        best = max((scores[pid][key] for pid in tied), default=0)
+        tied = [pid for pid in tied if scores[pid][key] == best]
+        if tied == [winner]:
+            return name
 
-    if winner_has_unique_max("collapsed"):
-        return "territory"
-    if winner_has_unique_max("eliminated"):
-        return "eliminated_rings"
-    if winner_has_unique_max("markers"):
-        return "markers"
-    if winner_has_unique_max("last_actor"):
+    if winner in tied and get_last_turn_actor(game_state.move_history, tied) == winner:
         return "last_actor"
 
-    # Fallback - couldn't determine (shouldn't happen)
+    # The recorded winner does not follow from the ladder.
     return "unknown"
 
 

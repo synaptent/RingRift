@@ -17,6 +17,8 @@ Vast.ai instances are ephemeral GPU resources that require careful lifecycle man
 
 ### vast_p2p_sync.py (Primary Integration Script)
 
+**Removed:** `scripts/vast_p2p_sync.py` no longer exists; the commands below are historical.
+
 Synchronizes Vast.ai instances with the P2P network.
 
 ```bash

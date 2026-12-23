@@ -5,7 +5,7 @@
  * in "Learn the Basics" tutorial mode.
  */
 
-import React, { useState, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TutorialHint } from '../../hooks/useTutorialHints';
 
 export interface TutorialHintBannerProps {
@@ -29,28 +29,30 @@ export interface TutorialHintBannerProps {
  * - "Don't show" disables all future hints
  * - Smooth exit animation when dismissing
  */
-export function TutorialHintBanner({
-  hint,
-  onDismiss,
-  onLearnMore,
-  onDisableHints,
-}: TutorialHintBannerProps) {
+export function TutorialHintBanner(props: TutorialHintBannerProps) {
+  return <PhaseHint key={props.hint.phase} {...props} />;
+}
+
+function PhaseHint({ hint, onDismiss, onLearnMore, onDisableHints }: TutorialHintBannerProps) {
   const [isDismissing, setIsDismissing] = useState(false);
+  const pending = useRef<(() => void) | null>(null);
 
-  const handleDismiss = useCallback(() => {
-    setIsDismissing(true);
-    // Wait for exit animation to complete before calling onDismiss
-    setTimeout(() => {
-      onDismiss();
-    }, 250);
-  }, [onDismiss]);
+  // A phase change can interrupt the exit animation. Honor the original click once.
+  useEffect(() => () => pending.current?.(), []);
 
-  const handleDisableHints = useCallback(() => {
+  function dismiss(action: () => void) {
+    if (pending.current) return;
     setIsDismissing(true);
-    setTimeout(() => {
-      onDisableHints();
-    }, 250);
-  }, [onDisableHints]);
+    const finish = () => {
+      pending.current = null;
+      action();
+    };
+    const timer = setTimeout(finish, 250);
+    pending.current = () => {
+      clearTimeout(timer);
+      finish();
+    };
+  }
 
   return (
     <div
@@ -84,7 +86,7 @@ export function TutorialHintBanner({
           {/* Actions */}
           <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-700/50">
             <button
-              onClick={handleDisableHints}
+              onClick={() => dismiss(onDisableHints)}
               disabled={isDismissing}
               className="text-xs text-slate-500 hover:text-slate-400 transition disabled:opacity-50"
             >
@@ -100,7 +102,7 @@ export function TutorialHintBanner({
                 Learn More
               </button>
               <button
-                onClick={handleDismiss}
+                onClick={() => dismiss(onDismiss)}
                 disabled={isDismissing}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition text-sm font-medium disabled:opacity-50"
               >

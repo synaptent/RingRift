@@ -80,7 +80,10 @@ type Props = {
   myPlayerNumber: number | undefined;
 };
 
-type StateFields = Pick<GameState, 'currentPhase' | 'currentPlayer' | 'gameStatus' | 'moveHistory'>;
+type StateFields = Pick<
+  GameState,
+  'id' | 'currentPhase' | 'currentPlayer' | 'gameStatus' | 'moveHistory'
+>;
 
 function makeMove(type: MoveType): Move {
   return {
@@ -94,12 +97,13 @@ function makeMove(type: MoveType): Move {
   };
 }
 
-// The hook reads only currentPhase, currentPlayer, gameStatus and moveHistory
+// The hook reads only id, currentPhase, currentPlayer, gameStatus and moveHistory
 // from the state. A full GameState needs a board, players and many fields that
-// play no part here, so the four fields are built as a typed Pick and widened
+// play no part here, so the fields are built as a typed Pick and widened
 // with a cast.
 function makeState(overrides: Partial<StateFields> = {}): GameState {
   const fields: StateFields = {
+    id: 'game-a',
     currentPhase: 'movement',
     currentPlayer: 1,
     gameStatus: 'active',
@@ -115,6 +119,7 @@ function makeState(overrides: Partial<StateFields> = {}): GameState {
 // that shape on purpose.
 function makeStateWithoutHistory(): GameState {
   const fields: Omit<StateFields, 'moveHistory'> = {
+    id: 'game-a',
     currentPhase: 'movement',
     currentPlayer: 1,
     gameStatus: 'active',
@@ -165,6 +170,56 @@ beforeEach(() => {
 });
 
 describe('useGameSoundEffects', () => {
+  describe('game identity', () => {
+    it('does not announce a change of phase or turn across different games', () => {
+      const { initialProps, rerender } = setup();
+      const next = makeState({ id: 'game-b', currentPhase: 'capture', currentPlayer: 2 });
+      rerender({ ...initialProps, gameState: next });
+      expect(mockCallLog).toStrictEqual([]);
+
+      rerender({ ...initialProps, gameState: makeState({ id: next.id }) });
+      rerender({ ...initialProps, gameState: next });
+      expect(mockCallLog).toStrictEqual([['phase'], ['phase'], ['turn']]);
+    });
+
+    it('tracks the new game even when only its id and moves changed', () => {
+      const { initialProps, rerender } = setup({
+        gameState: makeState({ moveHistory: [makeMove('place_ring')] }),
+      });
+      const next = makeState({ id: 'game-b', moveHistory: [makeMove('move_stack')] });
+      rerender({ ...initialProps, gameState: next });
+      rerender({
+        ...initialProps,
+        gameState: { ...next, currentPhase: 'capture', currentPlayer: 2 },
+      });
+      expect(mockCallLog).toStrictEqual([
+        ['move', 'place_ring', false],
+        ['move', 'move_stack', false],
+        ['phase'],
+        ['turn'],
+      ]);
+    });
+
+    it('plays one result per finished game even with the same winner', () => {
+      const { initialProps, rerender } = setup({
+        gameState: makeState({ gameStatus: 'completed' }),
+        victoryState: makeResult('ring_elimination', 2),
+      });
+      const next = makeState({ id: 'game-b', gameStatus: 'completed' });
+      rerender({ ...initialProps, gameState: next });
+      rerender({ ...initialProps, gameState: null });
+      rerender({
+        ...initialProps,
+        gameState: next,
+        victoryState: makeResult('ring_elimination', 2),
+      });
+      expect(mockCallLog).toStrictEqual([
+        ['end', 'victory'],
+        ['end', 'victory'],
+      ]);
+    });
+  });
+
   describe('phase change sound', () => {
     it('plays nothing on first mount with a state', () => {
       setup();

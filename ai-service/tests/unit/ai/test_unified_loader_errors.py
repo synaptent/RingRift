@@ -691,3 +691,81 @@ class TestCachingBehavior:
             assert len(loader._cache) == 0
         finally:
             temp_path.unlink()
+
+
+class TestUnifiedLoaderHardeningRegressions:
+    """Regression tests for cache validation bypass, zero max_cache_size, and metadata None/hex8."""
+
+    def test_cache_hit_still_enforces_expected_architecture(self, tmp_path):
+        from app.ai.unified_loader import ArchitectureMismatchError
+
+        state = {
+            "conv1.weight": torch.randn(96, 56, 3, 3),
+            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
+            "policy_fc2.weight": torch.randn(7000, 384),
+            "value_fc2.weight": torch.randn(2, 128),
+        }
+        ckpt = tmp_path / "cached_v2.pth"
+        torch.save({"model_state_dict": state}, ckpt)
+
+        UnifiedModelLoader.clear_cache()
+        try:
+            loader = UnifiedModelLoader(device="cpu", cache_enabled=True)
+            loaded = loader.load(ckpt, board_type=BoardType.SQUARE8)
+            assert loaded.architecture == ModelArchitecture.CNN_V2
+
+            with pytest.raises(ArchitectureMismatchError):
+                loader.load(
+                    ckpt,
+                    board_type=BoardType.SQUARE8,
+                    expected_architecture=ModelArchitecture.CNN_V4,
+                )
+        finally:
+            UnifiedModelLoader.clear_cache()
+
+    def test_max_cache_size_zero_does_not_raise_stop_iteration(self, tmp_path):
+        state = {
+            "conv1.weight": torch.randn(96, 56, 3, 3),
+            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
+            "policy_fc2.weight": torch.randn(7000, 384),
+            "value_fc2.weight": torch.randn(2, 128),
+        }
+        ckpt = tmp_path / "zero_cache.pth"
+        torch.save({"model_state_dict": state}, ckpt)
+
+        UnifiedModelLoader.clear_cache()
+        try:
+            loader = UnifiedModelLoader(device="cpu", cache_enabled=True, max_cache_size=0)
+            loaded = loader.load(ckpt, board_type=BoardType.SQUARE8)
+            assert loaded.model is not None
+            assert len(loader._cache) == 0
+        finally:
+            UnifiedModelLoader.clear_cache()
+
+    def test_metadata_with_none_config_and_hex_board_sizes(self):
+        state = {
+            "conv1.weight": torch.randn(96, 56, 3, 3),
+            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
+        }
+        # None nested config must not raise AttributeError/TypeError
+        arch = detect_architecture(state, metadata={"config": None})
+        assert arch == ModelArchitecture.CNN_V2
+
+        cfg_none = infer_config_from_checkpoint(state, arch, metadata={"config": None})
+        assert cfg_none.architecture == ModelArchitecture.CNN_V2
+
+        cfg_hex8 = infer_config_from_checkpoint(
+            state,
+            ModelArchitecture.HEX_V2,
+            metadata={"config": {"board_size": 9, "policy_size": None}},
+        )
+        assert cfg_hex8.board_type == BoardType.HEX8
+        assert cfg_hex8.hex_radius == 4
+
+        cfg_hex25 = infer_config_from_checkpoint(
+            state,
+            ModelArchitecture.HEX_V2,
+            metadata={"config": {"board_size": 25}},
+        )
+        assert cfg_hex25.board_type == BoardType.HEXAGONAL
+        assert cfg_hex25.hex_radius == 12

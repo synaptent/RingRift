@@ -1776,6 +1776,11 @@ async def _get_ai_move(
             use_gpu_tree=use_gpu_tree,
             gpu_tree_eval_mode=eval_mode,
             num_players=len(request.game_state.players),
+            turn_tactics=(
+                True
+                if ladder_config is not None and ladder_config.turn_tactics
+                else None
+            ),
             **({"gumbel_simulation_budget": gumbel_budget} if gumbel_budget is not None else {}),
         )
         ensemble_applied = False
@@ -3051,6 +3056,11 @@ _probe_lock = threading.Lock()
 _probe_cache: dict[tuple, tuple[float, bool]] = {}
 
 
+# Long enough for a small server to finish the first full search depth, and well
+# inside the browser's 20-second limit on the start check.
+PROBE_THINK_MS = 2000
+
+
 def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
     from .ai.mcts_tree import _move_key
     from .training.initial_state import create_initial_state
@@ -3068,7 +3078,7 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
         try:
             nnue = tier.ai_type == AIType.MINIMAX
             config = AIConfig(
-                difficulty=tier.difficulty, randomness=0, think_time=200, rngSeed=1,
+                difficulty=tier.difficulty, randomness=0, think_time=PROBE_THINK_MS, rngSeed=1,
                 heuristic_profile_id=tier.heuristic_profile_id,
                 nn_model_id=tier.model_id if nnue else str(path.resolve()),
                 use_neural_net=True, allow_fresh_weights=False, num_players=tier.num_players,

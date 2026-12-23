@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
+import { getPlayerColors } from '../adapters/gameViewModels';
+import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
@@ -15,6 +17,15 @@ import {
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 
+const ringNames: Record<ColorVisionMode, readonly [string, string]> = {
+  normal: ['green', 'blue'],
+  deuteranopia: ['blue', 'orange'],
+  protanopia: ['blue', 'orange'],
+  tritanopia: ['pink', 'cyan'],
+};
+
+const PUZZLE_LOAD_TIMEOUT_MS = 8_000;
+
 const button =
   'min-h-11 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-emerald-300';
 
@@ -27,16 +38,27 @@ export default function ChainPuzzlePage() {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const controller = new AbortController();
+    // One deadline covers the response and its body. Show Retry even if
+    // the reader never rejects after being aborted.
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      setFailed(true);
+    }, PUZZLE_LOAD_TIMEOUT_MS);
     fetch('/puzzles/hex8_2p_chain_capture.json', { signal: controller.signal })
       .then(async (response) => {
+        if (controller.signal.aborted) return;
         if (!response.ok) throw Error('Missing puzzle file');
-        const entries = readPuzzleBank(await response.json());
-        if (!controller.signal.aborted) setBank(entries);
+        const data: unknown = await response.json();
+        if (!controller.signal.aborted) setBank(readPuzzleBank(data));
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
-      });
-    return () => controller.abort();
+      })
+      .finally(() => window.clearTimeout(deadline));
+    return () => {
+      window.clearTimeout(deadline);
+      controller.abort();
+    };
   }, [attempt]);
   const id = params.get('id');
   const index = id === null ? 0 : bank.findIndex((p) => p.id === id);
@@ -47,10 +69,17 @@ export default function ChainPuzzlePage() {
     if (previous.current === id) return;
     previous.current = id;
     heading.current?.focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
   }, [id]);
-  const open = (i: number) => setParams({ id: bank[i].id });
-  const next = () => open((index + 1) % bank.length);
+  const open = (i: number) => {
+    const target = bank[i];
+    if (target) setParams({ id: target.id });
+  };
+  const next = () => {
+    if (bank.length > 0) open((index + 1) % bank.length);
+  };
   return (
     <main className="mx-auto max-w-5xl px-3 py-4 text-slate-100">
       <div className="mb-3 flex items-center justify-between text-sm text-slate-300">
@@ -126,10 +155,22 @@ function Challenge({
   initial: GameState;
   next: () => void;
 }) {
+  const { colorVisionMode } = useAccessibility();
+  const player = initial.currentPlayer;
+  const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
+  const name = (ringNames[colorVisionMode] ?? ringNames.normal)[player - 1];
   const [state, setState] = useState(initial);
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
-  const nextButton = useRef<HTMLButtonElement>(null);
+  const resultAction = useRef<HTMLButtonElement>(null);
+  const focusRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafRef.current);
+      }
+    };
+  }, []);
   const [selected, select] = useState<Position>();
   const [hint, setHint] = useState<Move>();
   const [revealed, reveal] = useState(false);
@@ -138,6 +179,7 @@ function Challenge({
   const taken = state.moveHistory.length;
   const goal = puzzle.solution.score;
   const finished = taken > 0 && state.currentPhase !== 'chain_capture';
+  const solved = finished && taken === goal;
   const targets = moves.filter((m) => sameCell(m.from, selected)).map((m) => m.to);
   const pos = (p: Position) => formatPosition(p, { boardType: state.boardType });
 
@@ -158,7 +200,13 @@ function Challenge({
   }
   function choose(cell: Position) {
     attempt(cell);
-    requestAnimationFrame(() => (prompt.current ?? nextButton.current)?.focus());
+    if (focusRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      (prompt.current ?? resultAction.current)?.focus();
+    });
   }
   function play(move: Move) {
     const after = takeSegment(state, move);
@@ -218,11 +266,12 @@ function Challenge({
         <div>
           <p className="text-base">
             Play as{' '}
-            <strong
-              className={puzzle.state.currentPlayer === 1 ? 'text-emerald-300' : 'text-sky-300'}
-            >
-              Player {puzzle.state.currentPlayer} (
-              {puzzle.state.currentPlayer === 1 ? 'green' : 'blue'})
+            <strong>
+              <span
+                aria-hidden="true"
+                className={`mr-1 inline-block h-3 w-3 rounded-full border ${ring} ${ringBorder}`}
+              />
+              Player {player} ({name})
             </strong>
             . Capture {goal} rings in one turn.
           </p>
@@ -248,7 +297,8 @@ function Challenge({
                       .filter((m) => sameCell(m.from, selected))
                       .map((m) => (
                         <button
-                          key={pos(m.to)}
+                          type="button"
+                          key={`${pos(m.to)}-${m.captureTarget ? pos(m.captureTarget) : ''}-${m.id ?? ''}`}
                           aria-label={
                             'Land on ' +
                             pos(m.to) +
@@ -297,7 +347,11 @@ function Challenge({
               Hint
             </button>
           )}
-          <button className={button} onClick={reset}>
+          <button
+            ref={finished && !solved ? resultAction : null}
+            className={button}
+            onClick={reset}
+          >
             Restart
           </button>
           <button className={button} aria-expanded={revealed} onClick={() => reveal(!revealed)}>
@@ -318,7 +372,7 @@ function Challenge({
           </ol>
         )}
         <button
-          ref={nextButton}
+          ref={solved ? resultAction : null}
           onClick={next}
           className="min-h-11 w-full rounded-lg bg-emerald-300 px-4 py-2 font-semibold text-slate-950 hover:bg-emerald-200"
         >

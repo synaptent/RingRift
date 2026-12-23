@@ -161,3 +161,118 @@ def test_network_root_priors_are_seeded_on_square8():
 
     assert len(root.policy_map) == len(moves)
     assert str(root.untried_moves[0]) == str(moves[favourite])
+
+
+class TestMCTSAICorrectnessRegressions:
+    """Regression tests for MCTSAI config, NNUE policy, global features, and tree-state bugs."""
+
+    def test_root_noise_fraction_zero_is_preserved(self):
+        """Explicit root_noise_fraction=0.0 must not be overwritten to 0.25."""
+        cfg = AIConfig(
+            difficulty=7,
+            think_time=10,
+            randomness=0.0,
+            rngSeed=1,
+            use_neural_net=False,
+            root_noise_fraction=0.0,
+        )
+        ai = MCTSAI(1, cfg)
+        assert ai.root_noise_fraction == 0.0
+
+    def test_compute_nnue_policy_zero_temperature_is_greedy_without_div0(self):
+        """policy_temperature <= 0 must not raise ZeroDivisionError."""
+        import torch
+
+        state = _state()
+        ai = _l7_ai(state.current_player)
+        ai.policy_temperature = 0.0
+        ai.prior_uniform_mix = 0.0
+        all_moves = ai.rules_engine.get_valid_moves(state, state.current_player)
+        seen_to = set()
+        moves = []
+        for m in all_moves:
+            key = (m.to.x, m.to.y) if m.to else None
+            if key not in seen_to:
+                seen_to.add(key)
+                moves.append(m)
+            if len(moves) == 3:
+                break
+
+        class _FakePolicyModel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, features, return_policy=True):
+                logits = torch.arange(64, dtype=torch.float32).unsqueeze(0)
+                return torch.zeros((1, 1)), logits, logits
+
+        ai.nnue_policy_model = _FakePolicyModel()
+        priors = ai._compute_nnue_policy(moves, state)
+        assert len(priors) == len(moves)
+        assert sum(priors.values()) == pytest.approx(1.0, abs=1e-5)
+        assert max(priors.values()) == pytest.approx(1.0, abs=1e-5)
+
+    def test_extract_global_features_reads_player_rings_and_normalizes_current_player(self):
+        """_extract_global_features must read state.players[*].rings_in_hand and normalize player to [0,1]."""
+        state = _state(plies=1)  # player 2 to move in 2p game
+        ai = _l7_ai(1)
+        feats = ai._extract_global_features(state)
+        assert feats[0] == pytest.approx(state.players[0].rings_in_hand / 10.0)
+        assert feats[1] == pytest.approx(state.players[1].rings_in_hand / 10.0)
+        assert 0.0 <= feats[16] <= 1.0
+        expected_cp = (state.current_player - 1) / (len(state.players) - 1)
+        assert feats[16] == pytest.approx(expected_cp)
+
+    def test_select_best_move_incremental_returns_current_legal_move_object(self):
+        """_select_best_move_incremental must return the current legal move, not a stale reused move."""
+        from app.ai.mcts_tree import MCTSNodeLite
+
+        state = _state()
+        ai = _l7_ai(state.current_player)
+        legal_moves = ai.rules_engine.get_valid_moves(state, state.current_player)[:2]
+        stale_move = legal_moves[0].model_copy(update={"id": "stale-from-previous-turn"})
+
+        root = MCTSNodeLite()
+        child = MCTSNodeLite(move=stale_move, parent=root)
+        child.visits = 10
+        root.children = [child]
+
+        selected, policy = ai._select_best_move_incremental(root, legal_moves, state)
+        assert selected is legal_moves[0]
+        assert str(legal_moves[0]) in policy
+
+    def test_single_move_bypass_clears_stale_training_root_and_increments_move_count(self, monkeypatch):
+        """Forced single-move bypass must not expose prior turn's _training_root or skip move_count."""
+        state = _state()
+        ai = _l7_ai(state.current_player)
+        moves = ai.rules_engine.get_valid_moves(state, state.current_player)
+        stale_root = MCTSNode(state)
+        stale_child = MCTSNode(state, move=moves[-1], parent=stale_root)
+        stale_child.visits = 5
+        stale_root.children = [stale_child]
+        ai._training_root = stale_root
+        before_count = ai.move_count
+
+        monkeypatch.setattr(ai, "get_valid_moves", lambda gs: [moves[0]])
+        chosen, policy = ai.select_move_and_policy(state)
+        assert chosen is moves[0]
+        assert policy == {str(moves[0]): 1.0}
+        assert ai.move_count == before_count + 1
+        assert ai.get_visit_distribution() == ([], [])
+
+    def test_select_best_move_empty_valid_children_clears_stale_last_root(self):
+        """Falling back when no tree children match valid_moves must discard stale last_root."""
+        from app.ai.mcts_tree import MCTSNodeLite
+
+        state = _state()
+        ai = _l7_ai(state.current_player)
+        legal_moves = ai.rules_engine.get_valid_moves(state, state.current_player)[:2]
+
+        ai.last_root = MCTSNode(state)
+        ai._select_best_move_legacy(MCTSNode(state), legal_moves, state)
+        assert ai.last_root is None
+
+        ai.last_root_lite = MCTSNodeLite()
+        ai._select_best_move_incremental(MCTSNodeLite(), legal_moves, state)
+        assert ai.last_root_lite is None

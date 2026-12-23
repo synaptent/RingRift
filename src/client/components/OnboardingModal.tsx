@@ -151,7 +151,9 @@ function VictoryStep({ onVictoryConceptClick }: StepProps) {
             <div>
               <div className="font-semibold text-slate-100">{concept.title}</div>
               <div className="text-sm text-slate-400">
-                {VICTORY_SHORT_DESCRIPTIONS[concept.id] ?? concept.body}
+                {Object.prototype.hasOwnProperty.call(VICTORY_SHORT_DESCRIPTIONS, concept.id)
+                  ? VICTORY_SHORT_DESCRIPTIONS[concept.id]
+                  : concept.body}
               </div>
             </div>
           </button>
@@ -251,7 +253,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
     } else if (!isOpen && prev && openedAtRef.current != null) {
       const openedAt = openedAtRef.current;
       openedAtRef.current = null;
-      const msSinceOpen = Date.now() - openedAt;
+      const msSinceOpen = Math.max(0, Date.now() - openedAt);
       const boardType = ONBOARDING_BOARD_TYPE;
       const numPlayers = ONBOARDING_NUM_PLAYERS;
       const helpSessionId = helpSessionIdRef.current ?? newHelpSessionId();
@@ -283,7 +285,19 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
+      if (!isOpen || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+
+      if (e.key === 'Enter') {
+        // Do not hijack Enter when focus is on an interactive control (button/link/input);
+        // otherwise pressing Enter on Skip/Back/Next double-fires or overrides the button.
+        const target = e.target;
+        if (
+          target instanceof HTMLElement &&
+          target.closest('button, a, input, select, textarea, [role="button"]')
+        ) {
+          return;
+        }
+      }
 
       if (e.key === 'ArrowRight' || e.key === 'Enter') {
         if (isLastStep) {

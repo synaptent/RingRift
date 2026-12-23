@@ -1,5 +1,5 @@
+import { storedKey } from '../positionKeys';
 import { GameState, MoveStackAction, ValidationResult } from '../types';
-import { positionToString } from '../../types/game';
 import { getPathPositions, calculateDistance, getMovementDirectionsForBoardType } from '../core';
 import { isValidPosition } from './utils';
 
@@ -22,11 +22,9 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
     return { valid: false, reason: 'Position off board', code: 'INVALID_POSITION' };
   }
 
-  const fromKey = positionToString(action.from);
-  const toKey = positionToString(action.to);
-
-  // 4. Stack Ownership
-  const stack = state.board.stacks.get(fromKey);
+  const isHex = state.board.type === 'hexagonal' || state.board.type === 'hex8';
+  const { stacks, markers, collapsedSpaces, type } = state.board;
+  const stack = stacks.get(storedKey(stacks, action.from, type));
   if (!stack) {
     return { valid: false, reason: 'No stack at starting position', code: 'NO_STACK' };
   }
@@ -35,14 +33,24 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 5. Collapsed Space Check
-  if (state.board.collapsedSpaces.has(toKey)) {
+  if (collapsedSpaces.has(storedKey(collapsedSpaces, action.to, type))) {
     return { valid: false, reason: 'Cannot move to collapsed space', code: 'COLLAPSED_SPACE' };
   }
 
   // 6. Direction Check
   const dx = action.to.x - action.from.x;
   const dy = action.to.y - action.from.y;
-  const dz = (action.to.z || 0) - (action.from.z || 0);
+  const fromZ = isHex
+    ? typeof action.from.z === 'number'
+      ? action.from.z
+      : -action.from.x - action.from.y
+    : 0;
+  const toZ = isHex
+    ? typeof action.to.z === 'number'
+      ? action.to.z
+      : -action.to.x - action.to.y
+    : 0;
+  const dz = isHex ? toZ - fromZ : 0;
 
   const directions = getMovementDirectionsForBoardType(state.board.type);
   let validDirection = false;
@@ -77,7 +85,7 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 7. Minimum Distance Check
-  const distance = calculateDistance(state.board.type, action.from, action.to);
+  const distance = calculateDistance(type, action.from, action.to);
   if (distance < stack.stackHeight) {
     return {
       valid: false,
@@ -88,27 +96,23 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
 
   // 8. Path Check (excluding start and end)
   const path = getPathPositions(action.from, action.to);
-  // Remove start and end
-  const innerPath = path.slice(1, -1);
 
-  for (const pos of innerPath) {
-    const key = positionToString(pos);
-
-    // Cannot pass through collapsed spaces
-    if (state.board.collapsedSpaces.has(key)) {
+  for (let i = 1; i < path.length - 1; i++) {
+    const stepPos = path[i];
+    if (collapsedSpaces.has(storedKey(collapsedSpaces, stepPos, type))) {
       return { valid: false, reason: 'Path blocked by collapsed space', code: 'PATH_BLOCKED' };
     }
 
     // Cannot pass through other stacks (unless capturing, which is a different action)
-    const pathStack = state.board.stacks.get(key);
+    const pathStack = stacks.get(storedKey(stacks, stepPos, type));
     if (pathStack && pathStack.stackHeight > 0) {
       return { valid: false, reason: 'Path blocked by stack', code: 'PATH_BLOCKED' };
     }
   }
 
   // 9. Landing Check
-  const landingStack = state.board.stacks.get(toKey);
-  const landingMarker = state.board.markers.get(toKey);
+  const landingStack = stacks.get(storedKey(stacks, action.to, type));
+  const landingMarker = markers.get(storedKey(markers, action.to, type));
 
   // Can land on empty space
   if (!landingStack && !landingMarker) {

@@ -217,3 +217,113 @@ class TestSwapMultiplayer:
         p2_moves = GameEngine.get_valid_moves(state, 2)
         swap_moves = [m for m in p2_moves if m.type == MoveType.SWAP_SIDES]
         assert len(swap_moves) == 0, "Swap should not be offered in multiplayer"
+
+
+class TestSwapEvaluatorHexGeometry:
+    """Regression tests for SwapEvaluator geometry on HEX8 and HEXAGONAL boards."""
+
+    @staticmethod
+    def _make_hex_swap_state(board_type, pos: Position):
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=board_type, num_players=2)
+        state.rules_options = {"swapRuleEnabled": True}
+        state.current_player = 2
+        key = pos.to_key()
+        state.board.stacks[key] = RingStack(
+            position=pos,
+            rings=[1],
+            stackHeight=1,
+            capHeight=1,
+            controllingPlayer=1,
+        )
+        return state
+
+    def test_hex8_origin_is_center_not_corner_and_beats_hex_corners(self):
+        """(0,0,0) on HEX8 is the exact center, never a corner, and must score far above a hex corner."""
+        from app.ai.swap_evaluation import SwapEvaluator
+        from app.models import BoardType
+
+        evaluator = SwapEvaluator()
+        origin = Position(x=0, y=0, z=0)
+        hex_corner = Position(x=4, y=-4, z=0)
+
+        center_state = self._make_hex_swap_state(BoardType.HEX8, origin)
+        corner_state = self._make_hex_swap_state(BoardType.HEX8, hex_corner)
+
+        assert not evaluator.is_corner_position(origin, center_state)
+        assert not evaluator.is_edge_position(origin, center_state)
+        assert evaluator.is_corner_position(hex_corner, corner_state)
+        assert not evaluator.is_edge_position(hex_corner, corner_state)
+
+        center_score = evaluator.evaluate_swap_with_classifier(center_state)
+        corner_score = evaluator.evaluate_swap_with_classifier(corner_state)
+        # Center should have strength 0.95*20 + height 2 = 21.0 (NOT penalized -8.0 to 13.0!)
+        assert center_score == pytest.approx(21.0, abs=1e-4)
+        # Corner should have strength 0.15*20 - corner_penalty 8 + height 2 = -3.0
+        assert corner_score == pytest.approx(-3.0, abs=1e-4)
+        assert center_score > corner_score + 20.0
+
+    def test_hex8_perimeter_edges_vs_central_axes(self):
+        """On HEX8, central-axis cells like (0,1,-1) are NOT edges; perimeter cells like (-4,1,3) ARE edges."""
+        from app.ai.swap_evaluation import SwapEvaluator
+        from app.models import BoardType
+
+        evaluator = SwapEvaluator()
+        central_axis = Position(x=0, y=1, z=-1)
+        perimeter_edge = Position(x=-4, y=1, z=3)
+        state = self._make_hex_swap_state(BoardType.HEX8, central_axis)
+
+        assert not evaluator.is_edge_position(central_axis, state)
+        assert evaluator.is_edge_position(perimeter_edge, state)
+        assert not evaluator.is_corner_position(perimeter_edge, state)
+        assert evaluator.compute_opening_strength(perimeter_edge, state) == pytest.approx(0.35)
+
+    def test_hexagonal_origin_is_center_and_radius12_vertex_is_corner(self):
+        """On canonical radius-12 HEXAGONAL, (0,0,0) is center and (-12,12,0) is a corner."""
+        from app.ai.swap_evaluation import SwapEvaluator
+        from app.models import BoardType
+
+        evaluator = SwapEvaluator()
+        origin = Position(x=0, y=0, z=0)
+        vertex = Position(x=-12, y=12, z=0)
+        edge = Position(x=-12, y=5, z=7)
+        state = self._make_hex_swap_state(BoardType.HEXAGONAL, origin)
+
+        assert not evaluator.is_corner_position(origin, state)
+        assert not evaluator.is_edge_position(origin, state)
+        assert evaluator.is_corner_position(vertex, state)
+        assert evaluator.is_edge_position(edge, state)
+
+    def test_hex_2d_position_without_z_still_matches_center(self):
+        """A hex Position with z=None should still resolve its canonical 3D key against center_positions."""
+        from app.ai.swap_evaluation import SwapEvaluator
+        from app.models import BoardType
+
+        evaluator = SwapEvaluator()
+        pos_2d = Position(x=0, y=0)  # z=None
+        state = self._make_hex_swap_state(BoardType.HEX8, pos_2d)
+
+        assert evaluator.compute_opening_strength(pos_2d, state) == pytest.approx(0.95)
+        assert evaluator.evaluate_swap_opening_bonus(state) >= 15.0
+
+    def test_every_hex_cell_matches_independent_neighbour_count(self):
+        from app.ai.swap_evaluation import SwapEvaluator
+        from app.models import BoardType
+
+        evaluator = SwapEvaluator()
+        offsets = ((1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1))
+        for board_type, radius in [(BoardType.HEX8, 4), (BoardType.HEXAGONAL, 12)]:
+            state = self._make_hex_swap_state(board_type, Position(x=0, y=0, z=0))
+            cells = {
+                (x, y)
+                for x in range(-radius, radius + 1)
+                for y in range(max(-radius, -radius - x), min(radius, radius - x) + 1)
+            }
+            assert len(cells) == 1 + 3 * radius * (radius + 1)
+            for x, y in cells:
+                neighbours = sum((x + dx, y + dy) in cells for dx, dy in offsets)
+                for z in (None, -x - y):
+                    pos = Position(x=x, y=y, z=z)
+                    assert evaluator.is_corner_position(pos, state) == (neighbours == 3)
+                    assert evaluator.is_edge_position(pos, state) == (neighbours == 4)

@@ -34,8 +34,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.models import GamePhase, GameState, Move, MoveType
-from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 from app.rules.history_contract import ALWAYS_VALID_MOVE_TYPES, phase_move_contract
+from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 
 logger = logging.getLogger(__name__)
 
@@ -95,27 +95,44 @@ _PHASE_TO_CANONICAL: dict[GamePhase, str] = {
     GamePhase.FORCED_ELIMINATION: "forced_elimination",
 }
 
+_EMPTY_ALLOWED: frozenset[str] = frozenset()
+_PHASE_CONTRACT = phase_move_contract()
+_ALLOWED_MOVE_TYPES_BY_PHASE: dict[GamePhase, frozenset[str]] = {
+    phase: frozenset(_PHASE_CONTRACT.get(canonical, ())).union(ALWAYS_VALID_MOVE_TYPES)  # type: ignore[call-overload]
+    for phase, canonical in _PHASE_TO_CANONICAL.items()
+}
 
-def _get_allowed_move_types_for_phase(phase: GamePhase) -> set[str]:
-    """Get the set of allowed move types for a given phase."""
-    canonical_phase = _PHASE_TO_CANONICAL.get(phase)
-    if canonical_phase is None:
-        return set()
-
-    contract = phase_move_contract()
-    allowed = contract.get(canonical_phase, ())  # type: ignore[call-overload]
-    return set(allowed).union(ALWAYS_VALID_MOVE_TYPES)
-
-
-def _is_bookkeeping_move(move_type: MoveType) -> bool:
-    """Check if a move type is a forced bookkeeping move."""
-    return move_type in {
+_BOOKKEEPING_MOVE_TYPES: frozenset[MoveType] = frozenset(
+    {
         MoveType.NO_PLACEMENT_ACTION,
         MoveType.NO_MOVEMENT_ACTION,
         MoveType.NO_LINE_ACTION,
         MoveType.NO_TERRITORY_ACTION,
         MoveType.FORCED_ELIMINATION,
     }
+)
+
+_MOVEMENT_INTERACTIVE_TYPES: frozenset[MoveType] = frozenset(
+    {
+        MoveType.MOVE_STACK,
+        MoveType.OVERTAKING_CAPTURE,
+        MoveType.CONTINUE_CAPTURE_SEGMENT,
+        MoveType.RECOVERY_SLIDE,
+        MoveType.SKIP_RECOVERY,
+    }
+)
+
+_OK_RESULT = FSMValidationResult(ok=True)
+
+
+def _get_allowed_move_types_for_phase(phase: GamePhase) -> frozenset[str]:
+    """Get the set of allowed move types for a given phase."""
+    return _ALLOWED_MOVE_TYPES_BY_PHASE.get(phase, _EMPTY_ALLOWED)
+
+
+def _is_bookkeeping_move(move_type: MoveType) -> bool:
+    """Check if a move type is a forced bookkeeping move."""
+    return move_type in _BOOKKEEPING_MOVE_TYPES
 
 
 def validate_move_for_phase(
@@ -224,7 +241,24 @@ def validate_move_for_phase(
                     message="Cannot emit NO_MOVEMENT_ACTION when movement or capture is available.",
                 )
 
-    return FSMValidationResult(ok=True)
+    # R075 (21 Dec 2026): SKIP_RECOVERY declines a choice, so a legal recovery
+    # slide must exist. With no slide the player records NO_MOVEMENT_ACTION.
+    # Mirrors the SKIP_RECOVERY guard in TS TurnStateMachine.ts.
+    if move.type == MoveType.SKIP_RECOVERY and game_state is not None:
+        from app.rules.recovery import get_expanded_recovery_moves
+
+        if not any(
+            m.type == MoveType.RECOVERY_SLIDE
+            for m in get_expanded_recovery_moves(game_state, move.player)
+        ):
+            return FSMValidationResult(
+                ok=False,
+                code="CANNOT_SKIP_RECOVERY_WITHOUT_SLIDE",
+                message="Cannot emit SKIP_RECOVERY when no recovery slide exists; "
+                "record NO_MOVEMENT_ACTION instead.",
+            )
+
+    return _OK_RESULT
 
 
 class TurnFSM:
@@ -276,7 +310,7 @@ class TurnFSM:
         """
         if self.mode == "off":
             self.history.append((phase, move))
-            return FSMValidationResult(ok=True)
+            return _OK_RESULT
 
         result = validate_move_for_phase(phase, move, game_state)
 
@@ -328,9 +362,15 @@ class TurnFSM:
                 return MoveType.NO_PLACEMENT_ACTION
 
         elif phase == GamePhase.MOVEMENT:
-            has_moves = GameEngine._has_valid_movements(game_state, player)
-            has_captures = GameEngine._has_valid_captures(game_state, player)
-            if not has_moves and not has_captures:
+            # Mirror validate_move_for_phase: inspect the phase-local legal move
+            # surface (including RECOVERY_SLIDE / SKIP_RECOVERY and enforcing
+            # must_move_from_stack_key) rather than global _has_valid_* helpers.
+            valid_moves = GameEngine.get_valid_moves(game_state, player)
+            has_movement_like = any(
+                m.type in _MOVEMENT_INTERACTIVE_TYPES
+                for m in valid_moves
+            )
+            if not has_movement_like:
                 return MoveType.NO_MOVEMENT_ACTION
 
         elif phase == GamePhase.LINE_PROCESSING:
@@ -645,12 +685,14 @@ def compute_fsm_orchestration(
             MoveType.CHOOSE_TERRITORY_OPTION,
             MoveType.ELIMINATE_RINGS_FROM_STACK,
         ):
-            # Per legacy parity: non-processable territory decisions are a no-op
-            # and must NOT end the phase. Stay in TERRITORY_PROCESSING so hosts
-            # can emit NO_TERRITORY_ACTION when no processable regions exist.
-            # Check if this move actually processed territory (collapsed a space).
-            did_process = _did_process_territory_region(game_state, last_move)
-            if not did_process:
+            # Per legacy parity: non-processable CHOOSE_TERRITORY_OPTION decisions
+            # are a no-op and must NOT end the phase. ELIMINATE_RINGS_FROM_STACK
+            # targets a stack outside the region rather than collapsing territory,
+            # so it must NOT be gated on _did_process_territory_region.
+            if (
+                move_type == MoveType.CHOOSE_TERRITORY_OPTION
+                and not _did_process_territory_region(game_state, last_move)
+            ):
                 # No territory was processed - stay in phase for NO_TERRITORY_ACTION
                 next_phase = GamePhase.TERRITORY_PROCESSING
             else:

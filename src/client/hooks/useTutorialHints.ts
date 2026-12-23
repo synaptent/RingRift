@@ -5,7 +5,7 @@
  * Triggers hints when entering new game phases for the first time.
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { GameState, GamePhase } from '../../shared/types/game';
 import type { TeachingTopic } from '../components/TeachingOverlay';
 
@@ -111,68 +111,30 @@ export function useTutorialHints({
   seenPhases,
   hintsEnabled,
 }: UseTutorialHintsOptions): UseTutorialHintsResult {
-  const [currentHint, setCurrentHint] = useState<TutorialHint | null>(null);
-  const [dismissedPhase, setDismissedPhase] = useState<GamePhase | null>(null);
-  const lastPhaseRef = useRef<GamePhase | null>(null);
+  const [dismissed, setDismissed] = useState<{ gameId: string; phase: GamePhase } | null>(null);
+  const gameId = gameState?.id;
+  const phase =
+    isLearnMode && hintsEnabled && gameState && !seenPhases.includes(gameState.currentPhase)
+      ? gameState.currentPhase
+      : null;
+  const isDismissed =
+    dismissed !== null && dismissed.gameId === gameId && dismissed.phase === phase;
 
-  // Track phase changes and trigger hints
+  // Local dismissal lasts for one visit. The caller persists completed hints in seenPhases.
   useEffect(() => {
-    if (!isLearnMode || !hintsEnabled || !gameState) {
-      setCurrentHint(null);
-      return;
-    }
+    if (dismissed && !isDismissed) setDismissed(null);
+  }, [dismissed, isDismissed]);
 
-    const currentPhase = gameState.currentPhase;
-
-    // Skip if same phase as before or already dismissed this phase
-    if (currentPhase === lastPhaseRef.current || currentPhase === dismissedPhase) {
-      return;
-    }
-
-    // Skip game_over phase
-    if (currentPhase === 'game_over') {
-      setCurrentHint(null);
-      return;
-    }
-
-    lastPhaseRef.current = currentPhase;
-
-    // Check if this phase has already been seen
-    if (seenPhases.includes(currentPhase)) {
-      setCurrentHint(null);
-      return;
-    }
-
-    // Get hint content for this phase
-    const hintContent = PHASE_HINTS[currentPhase];
-    const topic = PHASE_TO_TOPIC[currentPhase];
-
-    if (!hintContent || !topic) {
-      setCurrentHint(null);
-      return;
-    }
-
-    // Show the hint
-    setCurrentHint({
-      phase: currentPhase,
-      topic,
-      ...hintContent,
-    });
-  }, [gameState, isLearnMode, seenPhases, hintsEnabled, dismissedPhase]);
-
-  // Clear dismissed phase when phase changes
-  useEffect(() => {
-    if (gameState && gameState.currentPhase !== dismissedPhase) {
-      setDismissedPhase(null);
-    }
-  }, [gameState, dismissedPhase]);
+  const currentHint = useMemo<TutorialHint | null>(() => {
+    if (!phase || phase === 'game_over' || isDismissed) return null;
+    const content = PHASE_HINTS[phase];
+    const topic = PHASE_TO_TOPIC[phase];
+    return content && topic ? { phase, topic, ...content } : null;
+  }, [phase, isDismissed]);
 
   const dismissHint = useCallback(() => {
-    if (currentHint) {
-      setDismissedPhase(currentHint.phase);
-    }
-    setCurrentHint(null);
-  }, [currentHint]);
+    if (gameId !== undefined && currentHint) setDismissed({ gameId, phase: currentHint.phase });
+  }, [gameId, currentHint]);
 
   const getTeachingTopic = useCallback(() => {
     return currentHint?.topic ?? null;

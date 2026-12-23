@@ -109,8 +109,10 @@ export function useSandboxDiagnostics(gameState: GameState | null): UseSandboxDi
         await navigator.clipboard.writeText(payload);
         toast.success('Sandbox AI trace copied to clipboard');
       } else {
+        // The trace buffer is trimmed in place. Keep the console's expandable
+        // value in sync with what the clipboard would have received now.
         // eslint-disable-next-line no-console
-        console.log('Sandbox AI trace', trace);
+        console.log('Sandbox AI trace', JSON.parse(payload));
         toast.success('Sandbox AI trace logged to console (clipboard API unavailable).');
       }
     } catch (err) {
@@ -137,7 +139,7 @@ export function useSandboxDiagnostics(gameState: GameState | null): UseSandboxDi
         toast.success('Sandbox AI metadata copied to clipboard');
       } else {
         // eslint-disable-next-line no-console
-        console.log('Sandbox AI metadata', meta);
+        console.log('Sandbox AI metadata', JSON.parse(payload));
         toast.success('Sandbox AI metadata logged to console (clipboard API unavailable).');
       }
     } catch (err) {

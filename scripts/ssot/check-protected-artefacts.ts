@@ -20,7 +20,7 @@
  * Full validation happens in CI via the ssot-check job.
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 
 import { getAffectedCategories, type ProtectedCategory } from './protected-artefacts.config';
 
@@ -41,20 +41,14 @@ function parseArgs(): CheckOptions {
  * Get the list of files modified according to git.
  */
 function getModifiedFiles(staged: boolean): string[] {
-  try {
-    const command = staged
-      ? 'git diff --cached --name-only --diff-filter=ACMR'
-      : 'git diff --name-only --diff-filter=ACMR HEAD';
-
-    const output = execSync(command, { encoding: 'utf8' });
-    return output
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
-  } catch {
-    // Not in a git repo or git not available
-    return [];
-  }
+  // A rename can move a protected file out of scope. Report both paths as
+  // deletion/addition, and keep Git from quoting filenames or splitting on LF.
+  const output = execFileSync(
+    'git',
+    ['diff', '--name-only', '-z', '--no-renames', staged ? '--cached' : 'HEAD', '--'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  return output.split('\0').filter(Boolean);
 }
 
 /**
@@ -197,6 +191,8 @@ function main(): void {
 try {
   main();
 } catch (error) {
+  // The advisory hook redirects stderr and intentionally allows the commit.
+  process.stdout.write('Protected files were not checked. Could not run the Git check.\n');
   console.error('Error checking protected artefacts:', error);
   process.exitCode = 1;
 }

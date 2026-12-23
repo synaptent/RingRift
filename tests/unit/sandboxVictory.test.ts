@@ -143,7 +143,8 @@ describe('sandboxVictory', () => {
           createTestPlayer(1, { ringsInHand: 0, eliminatedRings: 0, territorySpaces: 0 }),
           createTestPlayer(2, { ringsInHand: 0, eliminatedRings: 0, territorySpaces: 0 }),
         ],
-        currentPlayer: 1, // Player 1's turn means player 2 was last actor
+        currentPlayer: 1,
+        moveHistory: [{ type: 'place_ring', player: 2 } as any],
         victoryThreshold: 100,
         territoryVictoryThreshold: 100,
       });
@@ -151,7 +152,7 @@ describe('sandboxVictory', () => {
       const result = checkSandboxVictory(state);
 
       expect(result).not.toBeNull();
-      // Last actor is the player before currentPlayer (player 2)
+      // Player 2 made the latest turn action
       expect(result!.winner).toBe(2);
       expect(result!.reason).toBe('last_player_standing');
     });
