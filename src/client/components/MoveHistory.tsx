@@ -90,6 +90,22 @@ function getMoveTypeSymbol(move: Move): string {
   }
 }
 
+function safeFormatPosition(
+  pos: Move['to'] | Move['from'] | Move['captureTarget'],
+  options: MoveNotationOptions
+): string {
+  if (
+    !pos ||
+    typeof pos.x !== 'number' ||
+    typeof pos.y !== 'number' ||
+    !Number.isFinite(pos.x) ||
+    !Number.isFinite(pos.y)
+  ) {
+    return '?';
+  }
+  return formatPosition(pos, options);
+}
+
 /**
  * Format a move into compact notation
  */
@@ -107,32 +123,32 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
   switch (canonicalType) {
     case 'place_ring': {
       const count = move.placementCount && move.placementCount > 1 ? `×${move.placementCount}` : '';
-      const pos = formatPosition(move.to, options);
+      const pos = safeFormatPosition(move.to, options);
       return `${typeSymbol}${pos}${count}`;
     }
     case 'move_stack': {
       if (move.from) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
       if (move.from && move.captureTarget) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.captureTarget, options)}→${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}`;
       }
       if (move.from) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'recovery_slide': {
       // Recovery: ↻ a3→b3 or ↻ a3→b3 (min) for Option 2
       if (move.from) {
         const optionSuffix = move.recoveryOption === 2 ? ' (min)' : '';
-        return `${typeSymbol}${formatPosition(move.from, options)}→${formatPosition(move.to, options)}${optionSuffix}`;
+        return `${typeSymbol}${safeFormatPosition(move.from, options)}→${safeFormatPosition(move.to, options)}${optionSuffix}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'process_line':
     case 'choose_line_option':
@@ -141,7 +157,11 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     case 'eliminate_rings_from_stack':
       return `${typeSymbol} Territory`;
     default:
-      return formatMove(move, options);
+      try {
+        return formatMove(move, options);
+      } catch {
+        return `${typeSymbol} ${move.type}`;
+      }
   }
 }
 
@@ -173,7 +193,15 @@ function MoveItem({
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`
     : formatMoveCompact(move, notationOptions);
-  const description = action ? `P${move.player}: ${action}` : formatMove(move, notationOptions);
+  const description = action
+    ? `P${move.player}: ${action}`
+    : (() => {
+        try {
+          return formatMove(move, notationOptions);
+        } catch {
+          return `P${move.player}: ${notation}`;
+        }
+      })();
 
   // Get player indicator color class
   const playerColorClass = (() => {
@@ -276,7 +304,7 @@ export function MoveHistory({
       const isBelowViewport = elementRect.bottom > containerRect.bottom;
 
       // Only scroll within the container, don't affect page scroll
-      if (isAboveViewport || isBelowViewport) {
+      if ((isAboveViewport || isBelowViewport) && typeof container.scrollTo === 'function') {
         const scrollTop = element.offsetTop - container.offsetTop;
         container.scrollTo({
           top: Math.max(0, scrollTop - container.clientHeight / 2 + element.clientHeight / 2),
@@ -349,8 +377,12 @@ export function MoveHistoryFromEntries({
   maxHeight = 'max-h-48',
   className = '',
 }: MoveHistoryFromEntriesProps) {
-  // Extract moves from entries
-  const moves = entries.map((entry) => entry.action);
+  // Extract moves from entries safely
+  const moves = Array.isArray(entries)
+    ? entries
+        .filter((entry): entry is GameHistoryEntry => Boolean(entry?.action))
+        .map((entry) => entry.action)
+    : [];
 
   return (
     <MoveHistory
