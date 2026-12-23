@@ -233,9 +233,11 @@ class FreezeDebuggerClass {
     try {
       const stored = localStorage.getItem(LOCALSTORAGE_HISTORY_KEY);
       if (stored) {
-        const history = JSON.parse(stored) as FreezeDebugHistory;
-        console.log(`📜 Found ${history.states.length} states in history`);
-        return history.states;
+        const history = JSON.parse(stored) as Partial<FreezeDebugHistory> | null;
+        if (history && Array.isArray(history.states)) {
+          console.log(`📜 Found ${history.states.length} states in history`);
+          return history.states;
+        }
       }
     } catch (err) {
       console.error('Error reading history:', err);
@@ -255,11 +257,15 @@ class FreezeDebuggerClass {
 
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `freeze-state-${state.boardType}-turn${state.turnNumber}-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      const safeBoardType = String(state.boardType).replace(/[^a-zA-Z0-9_-]/g, '_');
+      a.download = `freeze-state-${safeBoardType}-turn${state.turnNumber}-${Date.now()}.json`;
+      a.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
     console.log('State exported to file');
   }
 
@@ -275,11 +281,14 @@ class FreezeDebuggerClass {
 
     const blob = new Blob([JSON.stringify(history, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `freeze-history-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `freeze-history-${Date.now()}.json`;
+      a.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
     console.log(`Exported ${history.length} states to file`);
   }
 
@@ -287,16 +296,24 @@ class FreezeDebuggerClass {
    * Clear all stored debug data
    */
   clearData(): void {
-    localStorage.removeItem(LOCALSTORAGE_KEY);
-    localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
+    try {
+      localStorage.removeItem(LOCALSTORAGE_KEY);
+      localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
+    } catch {
+      // Optional storage may be unavailable or restricted.
+    }
     this.history = [];
     this.historyBackupIncomplete = false;
     this.unsavedState = null;
 
     // Clear IndexedDB
     if (this.db) {
-      const tx = this.db.transaction([INDEXEDDB_STORE], 'readwrite');
-      tx.objectStore(INDEXEDDB_STORE).clear();
+      try {
+        const tx = this.db.transaction([INDEXEDDB_STORE], 'readwrite');
+        tx.objectStore(INDEXEDDB_STORE).clear();
+      } catch {
+        // Ignore IndexedDB errors if connection is closing/closed.
+      }
     }
 
     console.log('Freeze debug data cleared');
