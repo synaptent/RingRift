@@ -161,7 +161,8 @@ def _load_single_npz(
             quality_scores = arrays.get("quality_score")
 
             # Get game IDs for deduplication if requested
-            game_ids = arrays.get("game_id") if need_game_ids else None
+            # (exporters write "game_ids"; older files use "game_id")
+            game_ids = arrays.get("game_ids", arrays.get("game_id")) if need_game_ids else None
 
             # Get sample count from features or values
             if "features" in arrays:
@@ -532,13 +533,12 @@ def combine_npz_files(
             include_mask &= (quality_scores >= config.min_quality_score)
 
         # Deduplicate (must be sequential to track seen_game_ids)
+        # A game has one row per sampled move: drop it only if an earlier file
+        # already supplied it, never against its own rows.
         if game_ids is not None:
-            for i, gid in enumerate(game_ids):
-                gid_str = str(gid)
-                if gid_str in seen_game_ids:
-                    include_mask[i] = False
-                else:
-                    seen_game_ids.add(gid_str)
+            row_ids = [str(gid) for gid in game_ids]
+            include_mask &= np.array([gid not in seen_game_ids for gid in row_ids], dtype=bool)
+            seen_game_ids.update(row_ids)
 
         # Count exclusions
         n_excluded = n_samples - np.sum(include_mask)
