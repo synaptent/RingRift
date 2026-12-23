@@ -1802,17 +1802,25 @@ describe('Stack-strike recovery (v1)', () => {
         m.to.y === 3
     );
     expect(options.map((m) => m.recoveryOption).sort()).toEqual([1, 2, 2]);
+    const column = [1, 2, 3, 4, 5].map((y) => posStr(3, y));
+    const freeChoices = options
+      .filter((m) => m.recoveryOption === 2)
+      .map((m) => (m.collapsePositions ?? []).map(positionToString).sort());
+    expect(freeChoices.sort()).toEqual([column.slice(0, 4), column.slice(1)]);
     for (const m of options) {
       const after = processTurn(state, m, {
         skipAutoLineProcessing: true,
         skipSingleTerritoryAutoProcess: true,
       }).nextState;
-      const column = [1, 2, 3, 4, 5].map((y) => posStr(3, y));
       const chosen =
         m.recoveryOption === 2 ? (m.collapsePositions ?? []).map(positionToString) : column;
       expect([...after.board.collapsedSpaces.keys()].sort()).toEqual([...chosen].sort());
       for (const x of [1, 2, 4]) expect(after.board.markers.has(posStr(x, 3))).toBe(true);
       expect(after.totalRingsEliminated).toBe(m.recoveryOption === 1 ? 1 : 0);
+      // Only the paid choice spends the buried ring (stored top first).
+      expect(after.board.stacks.get(posStr(7, 7))?.rings).toEqual(
+        m.recoveryOption === 1 ? [2] : [2, 1]
+      );
     }
   });
 
