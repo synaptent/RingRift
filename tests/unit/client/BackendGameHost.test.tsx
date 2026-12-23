@@ -825,7 +825,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       reason: 'territory_control',
       finalScore: {
         ringsEliminated: {},
-        territorySpaces: {},
+        territorySpaces: { 1: 40, 2: 3 },
         ringsRemaining: {},
       },
     };
@@ -840,19 +840,16 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockVictoryState = victory;
     rerender(<BackendGameHost gameId="game-123" />);
     expect(guide()).not.toHaveTextContent(claim);
-    expect(guide()).toHaveTextContent('Game over');
+    const why = 'You claimed 40 spaces of territory';
+    expect(screen.getByRole('dialog')).toHaveTextContent(`You won${why}`);
 
-    // Victory modal should be open (Return to Lobby button visible)
-    expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
-
-    // Close modal; host should keep a game-over banner instead
-    fireEvent.click(screen.getByText('Close'));
-
-    expect(screen.queryByText('Return to Lobby')).not.toBeInTheDocument();
-    // Text comes from getGameOverBannerText; assert the specific banner text for clarity.
-    expect(guide()).toHaveTextContent('Territory dominance achieved.');
+    // Back at the board, the page still says who won and why.
+    fireEvent.click(screen.getByText('See the board'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(guide()).toHaveTextContent('You won');
+    expect(guide()).toHaveTextContent(why);
     fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
-    expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent(why);
   });
 
   it('shows fallback feedback and enables another attempt only after the send fails', () => {
@@ -916,9 +913,9 @@ describe('BackendGameHost (React host behaviour)', () => {
         finished(false);
         if (pending) offer();
         render(<BackendGameHost gameId="game-123" />);
-        expect(screen.getByRole('dialog')).toHaveTextContent(/last player standing/i);
+        expect(screen.getByRole('dialog')).toHaveTextContent('Alice won');
         expect(
-          screen.queryAllByText(/Play Again\?|wants a rematch|^Accept$|^Decline$/i)
+          screen.queryAllByText(/Ask for a rematch|wants a rematch|^Accept$|^Decline$/i)
         ).toHaveLength(0);
       }
     );
@@ -941,7 +938,7 @@ describe('BackendGameHost (React host behaviour)', () => {
         offer(requesterId);
         const view = render(<BackendGameHost gameId="game-123" />);
         if (requesterId === 'user-1') {
-          expect(screen.getByRole('dialog')).toHaveTextContent('Waiting for opponent');
+          expect(screen.getByRole('dialog')).toHaveTextContent('Waiting for an answer');
         } else {
           fireEvent.click(screen.getByText('Decline'));
           expect(mockDeclineRematch).toHaveBeenCalledWith('offer');
@@ -951,7 +948,7 @@ describe('BackendGameHost (React host behaviour)', () => {
         view.rerender(<BackendGameHost gameId="game-123" />);
         const result = screen.getByRole('dialog');
         expect(result).not.toHaveTextContent(/opponent declined/i);
-        expect(result).toHaveTextContent('Rematch declined');
+        expect(result).toHaveTextContent('The rematch was declined.');
         expect(screen.queryByRole('button', { name: 'Decline' })).not.toBeInTheDocument();
         expect(mockNavigate).not.toHaveBeenCalled();
       }
@@ -959,7 +956,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     it('keeps the request and response actions and redirect for seated players', () => {
       finished(true);
       const view = render(<BackendGameHost gameId="game-123" />);
-      fireEvent.click(screen.getByText('Play Again?'));
+      fireEvent.click(screen.getByText('Ask for a rematch'));
       expect(mockRequestRematch).toHaveBeenCalledTimes(1);
       offer();
       view.rerender(<BackendGameHost gameId="game-123" />);
@@ -987,27 +984,6 @@ describe('BackendGameHost (React host behaviour)', () => {
       'aria-live',
       'assertive'
     );
-  });
-
-  it('displays last-player-standing victories clearly in VictoryModal', () => {
-    const lpsResult: GameResult = {
-      winner: 1,
-      reason: 'last_player_standing',
-      finalScore: {
-        ringsEliminated: {},
-        territorySpaces: {},
-        ringsRemaining: {},
-      },
-    };
-
-    setBackendHostState({ phase: 'movement', victoryState: lpsResult });
-
-    render(<BackendGameHost gameId="game-123" />);
-
-    // The VictoryModal should be open and display "Last Player Standing" victory type.
-    // This ensures the victory reason is clearly communicated to users.
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toHaveTextContent(/last player standing/i);
   });
 
   describe('room history', () => {

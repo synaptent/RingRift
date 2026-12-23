@@ -42,7 +42,6 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
-import { getGameOverBannerText } from '../utils/gameCopy';
 import {
   buildGameEndExplanationFromEngineView,
   type GameEndEngineView,
@@ -836,9 +835,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   const victoryViewModel = toVictoryViewModel(victoryState, gameState.players, gameState, {
     currentUserId: user?.id,
-    isDismissed: isVictoryModalDismissed,
     colorVisionMode,
-    gameEndExplanation,
   });
 
   const territorySkip =
@@ -1066,7 +1063,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 playing
                   ? null
                   : {
-                      text: victoryState ? getGameOverBannerText(victoryState.reason) : '',
+                      title: victoryViewModel?.title ?? 'Game over',
+                      text: victoryViewModel?.description ?? '',
                       onShow:
                         victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
                     }

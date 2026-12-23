@@ -77,3 +77,21 @@
   background: color-mix(in srgb, var(--tone) var(--fill), transparent);
   content: '';
 }
+
+/* The winner's rings land on the result, one after another. */
+.result-ring-drop {
+  animation: result-ring-drop 380ms cubic-bezier(0.3, 0.7, 0.4, 1.25) both;
+}
+
+@keyframes result-ring-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-46px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .result-ring-drop {
+    animation: none;
+  }
+}

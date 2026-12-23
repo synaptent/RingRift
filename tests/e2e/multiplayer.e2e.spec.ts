@@ -355,22 +355,14 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Both players see game end state', async () => {
-          // Wait for game to process and show result
-          await setup!.player1.page.waitForTimeout(3000);
-
-          // Check for victory/defeat indicators on both screens
-          const p1GameEnd = setup!.player1.page.locator('text=/victory|defeat|game.*over|winner/i');
-          const p2GameEnd = setup!.player2.page.locator(
-            'text=/victory|defeat|game.*over|eliminated/i'
-          );
-
-          await expect
-            .poll(
-              async () =>
-                (await p1GameEnd.first().isVisible()) && (await p2GameEnd.first().isVisible()),
-              { timeout: 20_000 }
-            )
-            .toBe(true);
+          for (const [player, title] of [
+            [setup!.player1, 'You won'],
+            [setup!.player2, 'You lost'],
+          ] as const) {
+            await expect(player.page.getByRole('heading', { name: title })).toBeVisible({
+              timeout: 20_000,
+            });
+          }
         });
       } finally {
         if (setup) {
@@ -426,7 +418,7 @@ test.describe('Multiplayer Game E2E', () => {
           expect(currentIdP1).toBe(originalGameId);
           expect(currentIdP2).toBe(originalGameId);
 
-          await setup!.player1.page.getByRole('button', { name: /Play Again/i }).click();
+          await setup!.player1.page.getByRole('button', { name: 'Ask for a rematch' }).click();
         });
 
         await test.step('Player 2 sees rematch offer and accepts', async () => {
@@ -482,7 +474,7 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Player 1 returns to lobby', async () => {
-          await setup!.player1.page.getByRole('button', { name: /Return to Lobby/i }).click();
+          await setup!.player1.page.getByRole('button', { name: 'Back to lobby' }).click();
           await setup!.player1.page.waitForURL('**/lobby', { timeout: 20_000 });
 
           await expect(
@@ -688,7 +680,7 @@ test.describe('Multiplayer Game E2E', () => {
 
         await test.step('Verify Player 1 sees victory', async () => {
           // P1 should see victory text (they won)
-          const victoryText = setup!.player1.page.locator('text=/victory|winner|you.*win/i');
+          const victoryText = setup!.player1.page.getByRole('heading', { name: 'You won' });
           await expect(victoryText.first()).toBeVisible({ timeout: 15_000 });
         });
 

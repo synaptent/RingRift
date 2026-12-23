@@ -75,7 +75,7 @@ This section defines the canonical labels and one‑liners used by:
 
 - [`VictoryConditionsPanel`](../../src/client/components/GameHUD.tsx)
 - HUD summary rows in [`GameHUD.GameHUDFromViewModel()`](../../src/client/components/GameHUD.tsx)
-- Victory messaging in [`VictoryModal`](../../src/client/components/VictoryModal.tsx) and [`toVictoryViewModel()`](../../src/client/adapters/gameViewModels.ts)
+- Victory messaging in [`VictoryModal`](../../src/client/components/VictoryModal.tsx) and [`describeGameResult()`](../../src/client/utils/gameResultText.ts)
 
 ### 3.1 Ring Elimination
 
@@ -277,12 +277,8 @@ This section ties each text block in this spec to its implementation surface.
   - [`RingStats`](../../src/client/components/GameHUD.tsx) elimination label.
   - [`RingStatsFromVM`](../../src/client/components/GameHUD.tsx) elimination label.
   - [`CompactScoreSummary`](../../src/client/components/GameHUD.tsx) "Rings Eliminated" label.
-- `victory_modal.ring_elimination.description` → [`getVictoryMessage()`](../../src/client/adapters/gameViewModels.ts) branch for `ring_elimination`.
-- `victory_modal.territory.description` → [`getVictoryMessage()`](../../src/client/adapters/gameViewModels.ts) branch for `territory_control`.
-- `victory_modal.lps.description` → [`getVictoryMessage()`](../../src/client/adapters/gameViewModels.ts) branch for `last_player_standing`.
-- `victory_modal.structural_stalemate.description` → [`getVictoryMessage()`](../../src/client/adapters/gameViewModels.ts) branch for `game_completed`.
-- `victory_modal.table.rings_eliminated.header` → [`FinalStatsTable`](../../src/client/components/VictoryModal.tsx) elimination column header.
-- `hud.game_over.structural_stalemate.banner` → [`getGameOverBannerText()`](../../src/client/utils/gameCopy.ts) branch for `game_completed`.
+- Result title and reason, in the end-of-game dialog and beside the board → [`describeGameResult()`](../../src/client/utils/gameResultText.ts), one branch per ending.
+- End-of-game score table (`"Rings out"`, `"Territory"`) → [`FinalScores`](../../src/client/components/VictoryModal.tsx).
 
 ### 9.2 Teaching & onboarding surfaces
 
@@ -445,18 +441,13 @@ HUD banner (when the game ends by plateau / structural stalemate):
 - **Body**
   `"No legal placements, movements, captures, or forced eliminations remain for any player. The game ends by structural stalemate and the winner is chosen by the tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) Who made the last real action."`
 
-Game‑over banner (host‑level banner after dismissing VictoryModal):
+The result dialog and the text beside the board come from [`describeGameResult()`](../../src/client/utils/gameResultText.ts):
 
-- **Game over banner copy**
-  - [`getGameOverBannerText()`](../../src/client/utils/gameCopy.ts) for `reason: 'game_completed'`:
-  - `"Game over – structural stalemate. Winner decided by tiebreak ladder: territory spaces, eliminated rings (including rings in hand), markers, then last real action."`
+- **Title:** `"You won"`, `"You lost"`, or `"<name> won"` for watchers and shared screens.
+- **Reason, decided on territory:** `"Nobody could play on, so the most territory wins. <winner> claimed <n> spaces."`
+- **Reason, territory level:** `"Nobody could play on and territory was level. Rings out come next, then markers, then whoever moved last."`
 
-VictoryModal description:
-
-- [`getVictoryMessage()`](../../src/client/adapters/gameViewModels.ts) when `reason === 'game_completed'`:
-  - Title: `"🧱 Structural Stalemate"`
-  - Description:
-    `"No players had any legal placements, movements, captures, or forced eliminations left. The board reached a structural stalemate and the winner was chosen by the tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) Who made the last real action."`
+A blocked game can carry the engine reason `territory_control`, `ring_elimination` or `last_player_standing`. Say that a target was reached only when the final score reached it. The full tiebreak ladder stays behind `"What happened?"`.
 
 ### 10.4 TeachingOverlay topics for weird states
 

@@ -37,7 +37,7 @@ export interface BackendTurnGuideProps {
   isMyTurn: boolean;
   isConnected: boolean;
   /** Set once the game has ended. */
-  result: { text: string; onShow: (() => void) | undefined } | null;
+  result: { title: string; text: string; onShow: (() => void) | undefined } | null;
   validMoves: readonly Move[];
   pendingChoice: PlayerChoice | null;
   onChoose: (choice: PlayerChoice, option: PlayerChoice['options'][number]) => void;
@@ -119,7 +119,7 @@ export function BackendTurnGuide({
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
   const guide = ((): TurnGuide => {
-    if (result) return { title: 'Game over', text: result.text, topic: null };
+    if (result) return { title: result.title, text: result.text, topic: null };
     if (!isConnected) {
       return {
         title: isPlaying ? 'Moves are paused' : 'The picture is paused',

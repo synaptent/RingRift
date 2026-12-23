@@ -100,7 +100,6 @@ import {
   logSandboxScenarioLoaded,
   logSandboxScenarioCompleted,
 } from '../sandbox/sandboxRulesUxTelemetry';
-import { getGameOverBannerText } from '../utils/gameCopy';
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useGameLaunch, type LaunchStage } from '../hooks/useGameLaunch';
@@ -1290,11 +1289,6 @@ export const SandboxGameHost: React.FC = () => {
   // Move animations - auto-detects moves from game state changes
   const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState);
 
-  const sandboxGameOverBannerText =
-    sandboxVictoryResult && isSandboxVictoryModalDismissed && sandboxVictoryResult.reason
-      ? getGameOverBannerText(sandboxVictoryResult.reason)
-      : null;
-
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
   const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
@@ -1899,9 +1893,8 @@ export const SandboxGameHost: React.FC = () => {
         sandboxGameState ?? undefined,
         {
           currentUserId: user?.id,
-          isDismissed: isSandboxVictoryModalDismissed,
+          you: humanSeat,
           colorVisionMode,
-          gameEndExplanation: sandboxGameEndExplanation,
         }
       )
     : null;
@@ -2111,7 +2104,11 @@ export const SandboxGameHost: React.FC = () => {
       return (
         <TurnGuidePanel
           phase={phase}
-          guide={{ title: 'Game over', text: sandboxGameOverBannerText ?? '', topic: null }}
+          guide={{
+            title: sandboxVictoryViewModel?.title ?? 'Game over',
+            text: sandboxVictoryViewModel?.description ?? '',
+            topic: null,
+          }}
           actions={<Button onClick={() => void lifecycleActions.rematch()}>Play again</Button>}
         />
       );

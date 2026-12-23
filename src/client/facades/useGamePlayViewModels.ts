@@ -298,13 +298,11 @@ export function useGamePlayViewModels(
       currentUserId: facade.currentUserId,
       isDismissed: isVictoryModalDismissed,
       colorVisionMode,
-      gameEndExplanation: facade.gameEndExplanation,
     });
   }, [
     facade?.gameState,
     facade?.victoryState,
     facade?.currentUserId,
-    facade?.gameEndExplanation,
     isVictoryModalDismissed,
     colorVisionMode,
   ]);

@@ -142,7 +142,7 @@ test.describe('Resignation E2E Tests', () => {
     await expect(victoryModal).toBeVisible({ timeout: 10_000 });
 
     // Should indicate resignation as the reason
-    await expect(victoryModal.getByText(/resignation/i).first()).toBeVisible();
+    await expect(victoryModal.getByText('You resigned.')).toBeVisible();
   });
 
   test('game remains playable if resignation is cancelled', async ({ page }) => {

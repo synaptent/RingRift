@@ -572,14 +572,10 @@ export async function getGameOutcome(
   const modal = page.locator('[data-testid="victory-modal"], .victory-modal').first();
   if (!(await modal.isVisible().catch(() => false))) return null;
 
-  const title = modal.getByRole('heading', { level: 1 });
-  const titleText = (await title.textContent()) ?? '';
-  if (/draw|tie/i.test(titleText)) return 'draw';
-
-  const titleClasses = (await title.getAttribute('class')) ?? '';
-  if (titleClasses.includes('text-green-400')) return 'victory';
-  if (titleClasses.includes('text-red-400')) return 'defeat';
-  return null;
+  const title = await modal.getByRole('heading', { level: 1 }).textContent();
+  if (title === 'You won') return 'victory';
+  if (title === 'You lost') return 'defeat';
+  return title === 'A draw' ? 'draw' : null;
 }
 
 // ============================================================================
