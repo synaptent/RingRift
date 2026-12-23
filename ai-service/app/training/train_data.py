@@ -8,12 +8,13 @@ December 2025: Extracted from train.py to improve modularity (Wave 4).
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import logging
+import math
 import os
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -23,7 +24,7 @@ from torch.utils.data import DataLoader, WeightedRandomSampler, random_split
 from app.utils.parallel_defaults import get_dataloader_workers
 
 if TYPE_CHECKING:
-    from app.training.train_config import BoardType, FullTrainingConfig
+    from app.training.train_config import FullTrainingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ AUTO_STREAMING_THRESHOLD_BYTES = int(
 def _try_import_streaming_loader():
     """Lazy import StreamingDataLoader."""
     try:
-        from app.training.streaming_data_loader import StreamingDataLoader
+        from app.training.data_loader import StreamingDataLoader
         return StreamingDataLoader
     except ImportError:
         return None
@@ -49,7 +50,7 @@ def _try_import_streaming_loader():
 def _try_import_weighted_streaming_loader():
     """Lazy import WeightedStreamingDataLoader."""
     try:
-        from app.training.streaming_data_loader import WeightedStreamingDataLoader
+        from app.training.data_loader import WeightedStreamingDataLoader
         return WeightedStreamingDataLoader
     except ImportError:
         return None
@@ -58,7 +59,7 @@ def _try_import_weighted_streaming_loader():
 def _try_import_dataset():
     """Lazy import RingRiftDataset."""
     try:
-        from app.training.dataset import RingRiftDataset
+        from app.training.datasets import RingRiftDataset
         return RingRiftDataset
     except ImportError:
         return None
@@ -67,7 +68,7 @@ def _try_import_dataset():
 def _try_import_weighted_dataset():
     """Lazy import WeightedRingRiftDataset."""
     try:
-        from app.training.dataset import WeightedRingRiftDataset
+        from app.training.datasets import WeightedRingRiftDataset
         return WeightedRingRiftDataset
     except ImportError:
         return None
@@ -85,7 +86,7 @@ def _try_import_data_catalog():
 def _try_import_safe_npz():
     """Lazy import safe_load_npz."""
     try:
-        from app.utils.npz_utils import safe_load_npz
+        from app.utils.numpy_utils import safe_load_npz
         return safe_load_npz
     except ImportError:
         return None
@@ -94,7 +95,7 @@ def _try_import_safe_npz():
 def _try_import_distributed():
     """Lazy import distributed utilities."""
     try:
-        from app.training.distributed_utils import (
+        from app.training.distributed import (
             get_distributed_sampler,
             get_rank,
             get_world_size,
@@ -125,6 +126,29 @@ class DataLoaderConfig:
     min_quality_score: float = 0.0
     seed: int = 42
     policy_size: int = 64
+
+    def __post_init__(self) -> None:
+        if isinstance(self.batch_size, bool) or not isinstance(self.batch_size, int) or self.batch_size < 1:
+            raise ValueError(f"batch_size must be an int >= 1, got {self.batch_size!r}")
+        if (
+            isinstance(self.val_split, bool)
+            or not isinstance(self.val_split, (int, float))
+            or not math.isfinite(float(self.val_split))
+            or not (0.0 <= float(self.val_split) < 1.0)
+        ):
+            raise ValueError(f"val_split must be finite and in [0.0, 1.0), got {self.val_split!r}")
+        self.val_split = float(self.val_split)
+        if isinstance(self.num_workers, bool) or not isinstance(self.num_workers, int) or self.num_workers < 0:
+            raise ValueError(f"num_workers must be an int >= 0, got {self.num_workers!r}")
+        if (
+            isinstance(self.min_quality_score, bool)
+            or not isinstance(self.min_quality_score, (int, float))
+            or not math.isfinite(float(self.min_quality_score))
+        ):
+            raise ValueError(f"min_quality_score must be finite, got {self.min_quality_score!r}")
+        self.min_quality_score = float(self.min_quality_score)
+        if isinstance(self.policy_size, bool) or not isinstance(self.policy_size, int) or self.policy_size < 1:
+            raise ValueError(f"policy_size must be an int >= 1, got {self.policy_size!r}")
 
     @classmethod
     def from_config(cls, config: FullTrainingConfig) -> DataLoaderConfig:
@@ -330,10 +354,8 @@ def extract_dataset_metadata(npz_path: str) -> DatasetMetadata:
                 ("board_type", "board_type"),
             ]:
                 if field_name in d:
-                    try:
+                    with contextlib.suppress(ValueError, TypeError, AttributeError):
                         setattr(metadata, attr_name, str(np.asarray(d[field_name]).item()))
-                    except (ValueError, TypeError, AttributeError):
-                        pass
 
             # Integer metadata fields
             for field_name, attr_name in [
@@ -343,10 +365,8 @@ def extract_dataset_metadata(npz_path: str) -> DatasetMetadata:
                 ("in_channels", "in_channels_from_metadata"),
             ]:
                 if field_name in d:
-                    try:
+                    with contextlib.suppress(ValueError, TypeError, AttributeError):
                         setattr(metadata, attr_name, int(np.asarray(d[field_name]).item()))
-                    except (ValueError, TypeError, AttributeError):
-                        pass
 
     except (OSError, KeyError, ValueError) as exc:
         logger.warning(f"Failed to read dataset metadata from {npz_path}: {exc}")
@@ -434,8 +454,10 @@ def validate_dataset_metadata(
             expected_encoder = "square"
 
         # Cross-validate in_channels from metadata against actual feature shape
-        if metadata.in_channels_from_metadata is not None:
-            if metadata.in_channels_from_metadata != metadata.in_channels:
+        if (
+            metadata.in_channels_from_metadata is not None
+            and metadata.in_channels_from_metadata != metadata.in_channels
+        ):
                 raise ValueError(
                     "========================================\n"
                     "DATA INTEGRITY ERROR - METADATA MISMATCH\n"
@@ -577,18 +599,24 @@ def load_quality_weights(
             if "quality_score" not in npz_data:
                 return None
 
-            quality_scores = np.array(npz_data["quality_score"])
+            quality_scores = np.array(npz_data["quality_score"], dtype=np.float32)
+            # Sanitize non-finite and negative quality scores to 0.0
+            valid_scores = np.where(
+                np.isfinite(quality_scores) & (quality_scores > 0.0),
+                quality_scores,
+                0.0,
+            ).astype(np.float32)
 
             if min_quality_score > 0.0:
-                quality_mask = quality_scores >= min_quality_score
-                num_filtered = np.sum(~quality_mask)
+                quality_mask = valid_scores >= min_quality_score
+                num_filtered = int(np.sum(~quality_mask))
                 logger.info(
                     f"Quality filtering: {num_filtered} samples below threshold "
                     f"({min_quality_score:.2f}) will be weighted to 0"
                 )
-                weights = np.where(quality_mask, quality_scores, 0.0)
+                weights = np.where(quality_mask, valid_scores, 0.0).astype(np.float32)
             else:
-                weights = quality_scores
+                weights = valid_scores
 
             nonzero = weights[weights > 0]
             if len(nonzero) > 0:
@@ -615,7 +643,13 @@ def get_num_loader_workers(use_streaming: bool = False) -> int:
     """
     env_workers = os.environ.get("RINGRIFT_DATALOADER_WORKERS")
     if env_workers is not None:
-        return int(env_workers)
+        try:
+            parsed = int(env_workers)
+            if parsed >= 0:
+                return parsed
+            logger.warning(f"Ignoring negative RINGRIFT_DATALOADER_WORKERS={env_workers!r}")
+        except ValueError:
+            logger.warning(f"Ignoring invalid RINGRIFT_DATALOADER_WORKERS={env_workers!r}")
 
     if sys.platform == "darwin":
         return 0  # macOS: mmap incompatible with multiprocessing
@@ -767,11 +801,13 @@ def create_memory_loaders(
     if len(full_dataset) == 0:
         raise ValueError(f"Training dataset at {data_path} is empty")
 
-    # Split into train/val
-    train_size = int((1.0 - config.val_split) * len(full_dataset))
-    val_size = len(full_dataset) - train_size
+    # Split into train/val deterministically using config.seed
+    total_len = len(full_dataset)
+    train_size = max(1, int((1.0 - config.val_split) * total_len))
+    val_size = total_len - train_size
+    split_generator = torch.Generator().manual_seed(int(config.seed))
     train_dataset, val_dataset = random_split(
-        full_dataset, [train_size, val_size]
+        full_dataset, [train_size, val_size], generator=split_generator
     )
 
     num_workers = get_num_loader_workers(use_streaming=False)
@@ -819,15 +855,32 @@ def create_memory_loaders(
         else:
             train_weights_np = np.ones(len(train_dataset), dtype=np.float32)
 
-        # Apply ELO weights multiplicatively
+        # Apply ELO weights multiplicatively (when lengths align)
         if elo_weights is not None:
-            elo_weights_subset = elo_weights[subset_indices].astype(np.float32)
-            train_weights_np = train_weights_np * elo_weights_subset
+            if len(elo_weights) > int(subset_indices.max()):
+                elo_weights_subset = elo_weights[subset_indices].astype(np.float32)
+                train_weights_np = train_weights_np * elo_weights_subset
+            else:
+                logger.warning(
+                    f"Skipping ELO weights: length {len(elo_weights)} < required {int(subset_indices.max()) + 1}"
+                )
 
-        # Apply quality weights multiplicatively
+        # Apply quality weights multiplicatively (when lengths align)
         if quality_weights is not None:
-            quality_weights_subset = quality_weights[subset_indices].astype(np.float32)
-            train_weights_np = train_weights_np * quality_weights_subset
+            if len(quality_weights) > int(subset_indices.max()):
+                quality_weights_subset = quality_weights[subset_indices].astype(np.float32)
+                train_weights_np = train_weights_np * quality_weights_subset
+            else:
+                logger.warning(
+                    f"Skipping quality weights: length {len(quality_weights)} < required {int(subset_indices.max()) + 1}"
+                )
+
+        # Sanitize NaN/Inf/negative combined weights before WeightedRandomSampler
+        train_weights_np = np.where(
+            np.isfinite(train_weights_np) & (train_weights_np > 0.0),
+            train_weights_np,
+            0.0,
+        ).astype(np.float32)
 
         # Log combined weights
         weight_sources = []
@@ -845,19 +898,27 @@ def create_memory_loaders(
                 f"{len(nonzero)}/{len(train_weights_np)} samples with weight > 0, "
                 f"range [{nonzero.min():.3f}, {nonzero.max():.3f}]"
             )
-
-        train_weights = torch.from_numpy(train_weights_np)
-        train_sampler = WeightedRandomSampler(
-            weights=train_weights,
-            num_samples=len(train_dataset),
-            replacement=True,
-        )
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            shuffle=False,
-            sampler=train_sampler,
-        )
+            train_weights = torch.from_numpy(train_weights_np)
+            train_sampler = WeightedRandomSampler(
+                weights=train_weights,
+                num_samples=len(train_dataset),
+                replacement=True,
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=config.batch_size,
+                shuffle=False,
+                sampler=train_sampler,
+            )
+        else:
+            logger.warning(
+                "All combined sample weights are <= 0; falling back to uniform shuffling."
+            )
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=config.batch_size,
+                shuffle=True,
+            )
     else:
         train_loader = DataLoader(
             train_dataset,
@@ -879,25 +940,19 @@ def create_memory_loaders(
 # =============================================================================
 
 __all__ = [
-    # Configuration
+    'AUTO_STREAMING_THRESHOLD_BYTES',
     'DataLoaderConfig',
     'DataLoaderResult',
     'DatasetMetadata',
-    # Path collection
     'collect_data_paths',
-    'get_total_data_size',
-    'should_use_streaming',
-    # Metadata
+    'create_memory_loaders',
+    'create_streaming_loaders',
     'extract_dataset_metadata',
-    'validate_dataset_metadata',
-    # Weights
+    'get_num_loader_workers',
     'get_sample_count',
+    'get_total_data_size',
     'load_elo_weights',
     'load_quality_weights',
-    # Loaders
-    'create_streaming_loaders',
-    'create_memory_loaders',
-    'get_num_loader_workers',
-    # Constants
-    'AUTO_STREAMING_THRESHOLD_BYTES',
+    'should_use_streaming',
+    'validate_dataset_metadata',
 ]
