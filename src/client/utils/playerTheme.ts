@@ -217,8 +217,15 @@ function clampPlayerIndex(playerIndex: number): 0 | 1 | 2 | 3 {
   return index as 0 | 1 | 2 | 3;
 }
 
+function resolveColorVisionMode(mode: ColorVisionMode): ColorVisionMode {
+  return typeof mode === 'string' &&
+    Object.prototype.hasOwnProperty.call(PLAYER_COLOR_PALETTES, mode)
+    ? mode
+    : 'normal';
+}
+
 export function getPlayerColorHex(playerIndex: number, mode: ColorVisionMode): string {
-  const palette = PLAYER_COLOR_PALETTES[mode] ?? PLAYER_COLOR_PALETTES.normal;
+  const palette = PLAYER_COLOR_PALETTES[resolveColorVisionMode(mode)];
   return palette[clampPlayerIndex(playerIndex)];
 }
 
@@ -227,7 +234,7 @@ export function getPlayerColorClass(
   mode: ColorVisionMode,
   type: keyof (typeof PLAYER_COLOR_CLASSES)['normal']
 ): string {
-  const palette = PLAYER_COLOR_CLASSES[mode] ?? PLAYER_COLOR_CLASSES.normal;
+  const palette = PLAYER_COLOR_CLASSES[resolveColorVisionMode(mode)];
   return palette[type][clampPlayerIndex(playerIndex)];
 }
 
@@ -242,8 +249,9 @@ export function getPlayerTheme(
   if (safePlayer < 1 || safePlayer > 4) {
     return DEFAULT_PLAYER_THEME;
   }
+  const safeMode = resolveColorVisionMode(mode);
   return (
-    PLAYER_THEMES[mode]?.[safePlayer] ?? PLAYER_THEMES.normal[safePlayer] ?? DEFAULT_PLAYER_THEME
+    PLAYER_THEMES[safeMode][safePlayer] ?? PLAYER_THEMES.normal[safePlayer] ?? DEFAULT_PLAYER_THEME
   );
 }
 

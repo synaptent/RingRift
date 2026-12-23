@@ -50,6 +50,93 @@ from .constants import (
 )
 
 
+def _validate_player_idx(player_idx: int, num_players: int) -> None:
+    """Validate 0-based player index for single-sample inference."""
+    if not isinstance(player_idx, int) or isinstance(player_idx, bool) or not (0 <= player_idx < num_players):
+        raise ValueError(f"player_idx must be in [0, {num_players - 1}], got {player_idx!r}")
+
+
+def _build_square_policy_indices(
+    board_size: int,
+    num_ring_counts: int,
+    num_directions: int,
+    max_dist: int,
+    num_line_dirs: int,
+    territory_size_buckets: int,
+    territory_max_players: int,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    int,
+    int,
+    int,
+    int,
+    int,
+    int,
+]:
+    """Vectorized construction of square-board spatial-to-flat policy index buffers."""
+    H, W = board_size, board_size
+    if board_size == 8:
+        movement_base = SQUARE8_MOVEMENT_BASE
+        line_form_base = SQUARE8_LINE_FORM_BASE
+        territory_claim_base = SQUARE8_TERRITORY_CLAIM_BASE
+        territory_choice_base = SQUARE8_TERRITORY_CHOICE_BASE
+        skip_placement_idx = SQUARE8_SKIP_PLACEMENT_IDX
+        swap_sides_idx = SQUARE8_SWAP_SIDES_IDX
+        skip_recovery_idx = SQUARE8_SKIP_RECOVERY_IDX
+        line_choice_base = SQUARE8_LINE_CHOICE_BASE
+        extra_special_base = SQUARE8_EXTRA_SPECIAL_BASE
+        extra_special_span = SQUARE8_EXTRA_SPECIAL_SPAN
+    else:
+        movement_base = SQUARE19_MOVEMENT_BASE
+        line_form_base = SQUARE19_LINE_FORM_BASE
+        territory_claim_base = SQUARE19_TERRITORY_CLAIM_BASE
+        territory_choice_base = SQUARE19_TERRITORY_CHOICE_BASE
+        skip_placement_idx = SQUARE19_SKIP_PLACEMENT_IDX
+        swap_sides_idx = SQUARE19_SWAP_SIDES_IDX
+        skip_recovery_idx = SQUARE19_SKIP_RECOVERY_IDX
+        line_choice_base = SQUARE19_LINE_CHOICE_BASE
+        extra_special_base = SQUARE19_EXTRA_SPECIAL_BASE
+        extra_special_span = SQUARE19_EXTRA_SPECIAL_SPAN
+
+    ys = torch.arange(H, dtype=torch.long).view(1, H, 1)
+    xs = torch.arange(W, dtype=torch.long).view(1, 1, W)
+    cells = ys * W + xs  # [1, H, W]
+
+    rs = torch.arange(num_ring_counts, dtype=torch.long).view(num_ring_counts, 1, 1)
+    placement_idx = cells * num_ring_counts + rs
+
+    movement_channels = num_directions * max_dist
+    m_ch = torch.arange(movement_channels, dtype=torch.long).view(movement_channels, 1, 1)
+    movement_idx = movement_base + cells * movement_channels + m_ch
+
+    lds = torch.arange(num_line_dirs, dtype=torch.long).view(num_line_dirs, 1, 1)
+    line_form_idx = line_form_base + cells * num_line_dirs + lds
+
+    territory_claim_idx = territory_claim_base + cells
+
+    tc_channels = territory_size_buckets * territory_max_players
+    tc_ch = torch.arange(tc_channels, dtype=torch.long).view(tc_channels, 1, 1)
+    territory_choice_idx = territory_choice_base + cells * tc_channels + tc_ch
+
+    return (
+        placement_idx,
+        movement_idx,
+        line_form_idx,
+        territory_claim_idx,
+        territory_choice_idx,
+        skip_placement_idx,
+        swap_sides_idx,
+        skip_recovery_idx,
+        line_choice_base,
+        extra_special_base,
+        extra_special_span,
+    )
+
+
 class RingRiftCNN_v2(nn.Module):
     """
     High-capacity CNN for 19x19 square boards (96GB memory target).
@@ -213,12 +300,19 @@ class RingRiftCNN_v2(nn.Module):
         Returns:
             Tuple of (value for player, policy logits)
         """
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 class RingRiftCNN_v2_Lite(nn.Module):
@@ -366,12 +460,19 @@ class RingRiftCNN_v2_Lite(nn.Module):
         self, feature: np.ndarray, globals_vec: np.ndarray, player_idx: int = 0
     ) -> tuple[float, np.ndarray]:
         """Convenience method for single-sample inference."""
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 class RingRiftCNN_v3(nn.Module):
@@ -499,93 +600,32 @@ class RingRiftCNN_v3(nn.Module):
 
     def _register_policy_indices(self, board_size: int) -> None:
         """Pre-compute index tensors for scattering spatial logits into flat policy."""
-        H, W = board_size, board_size
-
-        if board_size == 8:
-            movement_base = SQUARE8_MOVEMENT_BASE
-            line_form_base = SQUARE8_LINE_FORM_BASE
-            territory_claim_base = SQUARE8_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE8_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE8
-        else:
-            movement_base = SQUARE19_MOVEMENT_BASE
-            line_form_base = SQUARE19_LINE_FORM_BASE
-            territory_claim_base = SQUARE19_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE19_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE19
-
-        # Placement indices: [3, H, W] → flat index
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * 3 + x * 3 + r
+        (
+            placement_idx,
+            movement_idx,
+            line_form_idx,
+            territory_claim_idx,
+            territory_choice_idx,
+            self.skip_placement_idx,
+            self.swap_sides_idx,
+            self.skip_recovery_idx,
+            self.line_choice_base,
+            self.extra_special_base,
+            self.extra_special_span,
+        ) = _build_square_policy_indices(
+            board_size=board_size,
+            num_ring_counts=self.num_ring_counts,
+            num_directions=self.num_directions,
+            max_dist=self.max_distance,
+            num_line_dirs=self.num_line_dirs,
+            territory_size_buckets=self.territory_size_buckets,
+            territory_max_players=self.territory_max_players,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        # Movement indices: [movement_channels, H, W] → flat index
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(max_dist):
-                        channel = d * max_dist + dist_minus_1
-                        flat_idx = (
-                            movement_base
-                            + y * W * self.num_directions * max_dist
-                            + x * self.num_directions * max_dist
-                            + d * max_dist
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
-
-        # Line formation indices: [4, H, W] → flat index
-        line_form_idx = torch.zeros(self.num_line_dirs, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for ld in range(self.num_line_dirs):
-                    line_form_idx[ld, y, x] = line_form_base + y * W * self.num_line_dirs + x * self.num_line_dirs + ld
         self.register_buffer("line_form_idx", line_form_idx)
-
-        # Territory claim indices: [1, H, W] → flat index
-        territory_claim_idx = torch.zeros(1, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                territory_claim_idx[0, y, x] = territory_claim_base + y * W + x
         self.register_buffer("territory_claim_idx", territory_claim_idx)
-
-        # Territory choice indices: [32, H, W] → flat index
-        territory_choice_idx = torch.zeros(self.territory_choice_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for size_bucket in range(self.territory_size_buckets):
-                    for player_idx in range(self.territory_max_players):
-                        channel = size_bucket * self.territory_max_players + player_idx
-                        flat_idx = (
-                            territory_choice_base
-                            + y * W * self.territory_choice_channels
-                            + x * self.territory_choice_channels
-                            + size_bucket * self.territory_max_players
-                            + player_idx
-                        )
-                        territory_choice_idx[channel, y, x] = flat_idx
         self.register_buffer("territory_choice_idx", territory_choice_idx)
-
-        # Store special action indices
-        if board_size == 8:
-            self.skip_placement_idx = SQUARE8_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE8_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE8_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE8_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE8_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE8_EXTRA_SPECIAL_SPAN
-        else:
-            self.skip_placement_idx = SQUARE19_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE19_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE19_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE19_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE19_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE19_EXTRA_SPECIAL_SPAN
 
     def _scatter_policy_logits(
         self,
@@ -603,24 +643,24 @@ class RingRiftCNN_v3(nn.Module):
 
         policy = torch.full((B, self.policy_size), -1e4, device=device, dtype=dtype)
 
-        placement_flat = placement_logits.view(B, -1)
-        placement_idx_flat = self.placement_idx.view(-1).expand(B, -1)
+        placement_flat = placement_logits.reshape(B, -1)
+        placement_idx_flat = self.placement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, placement_idx_flat, placement_flat)
 
-        movement_flat = movement_logits.view(B, -1)
-        movement_idx_flat = self.movement_idx.view(-1).expand(B, -1)
+        movement_flat = movement_logits.reshape(B, -1)
+        movement_idx_flat = self.movement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, movement_idx_flat, movement_flat)
 
-        line_form_flat = line_form_logits.view(B, -1)
-        line_form_idx_flat = self.line_form_idx.view(-1).expand(B, -1)
+        line_form_flat = line_form_logits.reshape(B, -1)
+        line_form_idx_flat = self.line_form_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, line_form_idx_flat, line_form_flat)
 
-        territory_claim_flat = territory_claim_logits.view(B, -1)
-        territory_claim_idx_flat = self.territory_claim_idx.view(-1).expand(B, -1)
+        territory_claim_flat = territory_claim_logits.reshape(B, -1)
+        territory_claim_idx_flat = self.territory_claim_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_claim_idx_flat, territory_claim_flat)
 
-        territory_choice_flat = territory_choice_logits.view(B, -1)
-        territory_choice_idx_flat = self.territory_choice_idx.view(-1).expand(B, -1)
+        territory_choice_flat = territory_choice_logits.reshape(B, -1)
+        territory_choice_idx_flat = self.territory_choice_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_choice_idx_flat, territory_choice_flat)
 
         policy[:, self.skip_placement_idx] = special_logits[:, 0]
@@ -651,6 +691,11 @@ class RingRiftCNN_v3(nn.Module):
                 f"  This indicates encoder/model version mismatch.\n"
                 f"  Check that data was exported with matching encoder version."
             )
+        if x.shape[2:] != (self.board_size, self.board_size):
+            raise RuntimeError(
+                f"Spatial size mismatch in {self.__class__.__name__}.forward(): "
+                f"input has {(x.shape[2], x.shape[3])}, model expects {(self.board_size, self.board_size)}"
+            )
 
         out = self.relu(self.bn1(self.conv1(x)))
         for block in self.res_blocks:
@@ -677,8 +722,7 @@ class RingRiftCNN_v3(nn.Module):
         territory_claim_logits = self.territory_claim_conv(out)
         territory_choice_logits = self.territory_choice_conv(out)
 
-        special_input = torch.cat([v_pooled, globals], dim=1)
-        special_logits = self.special_fc(special_input)
+        special_logits = self.special_fc(v_cat)
 
         policy_logits = self._scatter_policy_logits(
             placement_logits,
@@ -698,12 +742,19 @@ class RingRiftCNN_v3(nn.Module):
         self, feature: np.ndarray, globals_vec: np.ndarray, player_idx: int = 0
     ) -> tuple[float, np.ndarray, np.ndarray]:
         """Convenience method for single-sample inference."""
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p, rank_dist = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p, rank_dist = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 class RingRiftCNN_v3_Lite(nn.Module):
@@ -800,87 +851,32 @@ class RingRiftCNN_v3_Lite(nn.Module):
 
     def _register_policy_indices(self, board_size: int) -> None:
         """Pre-compute index tensors for policy assembly."""
-        H, W = board_size, board_size
-
-        if board_size == 8:
-            movement_base = SQUARE8_MOVEMENT_BASE
-            line_form_base = SQUARE8_LINE_FORM_BASE
-            territory_claim_base = SQUARE8_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE8_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE8
-        else:
-            movement_base = SQUARE19_MOVEMENT_BASE
-            line_form_base = SQUARE19_LINE_FORM_BASE
-            territory_claim_base = SQUARE19_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE19_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE19
-
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * 3 + x * 3 + r
+        (
+            placement_idx,
+            movement_idx,
+            line_form_idx,
+            territory_claim_idx,
+            territory_choice_idx,
+            self.skip_placement_idx,
+            self.swap_sides_idx,
+            self.skip_recovery_idx,
+            self.line_choice_base,
+            self.extra_special_base,
+            self.extra_special_span,
+        ) = _build_square_policy_indices(
+            board_size=board_size,
+            num_ring_counts=self.num_ring_counts,
+            num_directions=self.num_directions,
+            max_dist=self.max_distance,
+            num_line_dirs=self.num_line_dirs,
+            territory_size_buckets=self.territory_size_buckets,
+            territory_max_players=self.territory_max_players,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(max_dist):
-                        channel = d * max_dist + dist_minus_1
-                        flat_idx = (
-                            movement_base
-                            + y * W * self.num_directions * max_dist
-                            + x * self.num_directions * max_dist
-                            + d * max_dist
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
-
-        line_form_idx = torch.zeros(self.num_line_dirs, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for ld in range(self.num_line_dirs):
-                    line_form_idx[ld, y, x] = line_form_base + y * W * self.num_line_dirs + x * self.num_line_dirs + ld
         self.register_buffer("line_form_idx", line_form_idx)
-
-        territory_claim_idx = torch.zeros(1, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                territory_claim_idx[0, y, x] = territory_claim_base + y * W + x
         self.register_buffer("territory_claim_idx", territory_claim_idx)
-
-        territory_choice_idx = torch.zeros(self.territory_choice_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for size_bucket in range(self.territory_size_buckets):
-                    for player_idx in range(self.territory_max_players):
-                        channel = size_bucket * self.territory_max_players + player_idx
-                        flat_idx = (
-                            territory_choice_base
-                            + y * W * self.territory_choice_channels
-                            + x * self.territory_choice_channels
-                            + size_bucket * self.territory_max_players
-                            + player_idx
-                        )
-                        territory_choice_idx[channel, y, x] = flat_idx
         self.register_buffer("territory_choice_idx", territory_choice_idx)
-
-        if board_size == 8:
-            self.skip_placement_idx = SQUARE8_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE8_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE8_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE8_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE8_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE8_EXTRA_SPECIAL_SPAN
-        else:
-            self.skip_placement_idx = SQUARE19_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE19_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE19_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE19_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE19_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE19_EXTRA_SPECIAL_SPAN
 
     def _scatter_policy_logits(
         self,
@@ -898,24 +894,24 @@ class RingRiftCNN_v3_Lite(nn.Module):
 
         policy = torch.full((B, self.policy_size), -1e4, device=device, dtype=dtype)
 
-        placement_flat = placement_logits.view(B, -1)
-        placement_idx_flat = self.placement_idx.view(-1).expand(B, -1)
+        placement_flat = placement_logits.reshape(B, -1)
+        placement_idx_flat = self.placement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, placement_idx_flat, placement_flat)
 
-        movement_flat = movement_logits.view(B, -1)
-        movement_idx_flat = self.movement_idx.view(-1).expand(B, -1)
+        movement_flat = movement_logits.reshape(B, -1)
+        movement_idx_flat = self.movement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, movement_idx_flat, movement_flat)
 
-        line_form_flat = line_form_logits.view(B, -1)
-        line_form_idx_flat = self.line_form_idx.view(-1).expand(B, -1)
+        line_form_flat = line_form_logits.reshape(B, -1)
+        line_form_idx_flat = self.line_form_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, line_form_idx_flat, line_form_flat)
 
-        territory_claim_flat = territory_claim_logits.view(B, -1)
-        territory_claim_idx_flat = self.territory_claim_idx.view(-1).expand(B, -1)
+        territory_claim_flat = territory_claim_logits.reshape(B, -1)
+        territory_claim_idx_flat = self.territory_claim_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_claim_idx_flat, territory_claim_flat)
 
-        territory_choice_flat = territory_choice_logits.view(B, -1)
-        territory_choice_idx_flat = self.territory_choice_idx.view(-1).expand(B, -1)
+        territory_choice_flat = territory_choice_logits.reshape(B, -1)
+        territory_choice_idx_flat = self.territory_choice_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_choice_idx_flat, territory_choice_flat)
 
         policy[:, self.skip_placement_idx] = special_logits[:, 0]
@@ -946,6 +942,11 @@ class RingRiftCNN_v3_Lite(nn.Module):
                 f"  This indicates encoder/model version mismatch.\n"
                 f"  Check that data was exported with matching encoder version."
             )
+        if x.shape[2:] != (self.board_size, self.board_size):
+            raise RuntimeError(
+                f"Spatial size mismatch in {self.__class__.__name__}.forward(): "
+                f"input has {(x.shape[2], x.shape[3])}, model expects {(self.board_size, self.board_size)}"
+            )
 
         out = self.relu(self.bn1(self.conv1(x)))
         for block in self.res_blocks:
@@ -969,8 +970,7 @@ class RingRiftCNN_v3_Lite(nn.Module):
         territory_claim_logits = self.territory_claim_conv(out)
         territory_choice_logits = self.territory_choice_conv(out)
 
-        special_input = torch.cat([v_pooled, globals], dim=1)
-        special_logits = self.special_fc(special_input)
+        special_logits = self.special_fc(v_cat)
 
         policy_logits = self._scatter_policy_logits(
             placement_logits,
@@ -990,12 +990,19 @@ class RingRiftCNN_v3_Lite(nn.Module):
         self, feature: np.ndarray, globals_vec: np.ndarray, player_idx: int = 0
     ) -> tuple[float, np.ndarray, np.ndarray]:
         """Convenience method for single-sample inference."""
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p, rank_dist = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p, rank_dist = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 class RingRiftCNN_v4(nn.Module):
@@ -1121,87 +1128,32 @@ class RingRiftCNN_v4(nn.Module):
 
     def _register_policy_indices(self, board_size: int) -> None:
         """Pre-compute index tensors for scattering spatial logits into flat policy."""
-        H, W = board_size, board_size
-
-        if board_size == 8:
-            movement_base = SQUARE8_MOVEMENT_BASE
-            line_form_base = SQUARE8_LINE_FORM_BASE
-            territory_claim_base = SQUARE8_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE8_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE8
-        else:
-            movement_base = SQUARE19_MOVEMENT_BASE
-            line_form_base = SQUARE19_LINE_FORM_BASE
-            territory_claim_base = SQUARE19_TERRITORY_CLAIM_BASE
-            territory_choice_base = SQUARE19_TERRITORY_CHOICE_BASE
-            max_dist = MAX_DIST_SQUARE19
-
-        placement_idx = torch.zeros(self.num_ring_counts, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for r in range(self.num_ring_counts):
-                    placement_idx[r, y, x] = y * W * 3 + x * 3 + r
+        (
+            placement_idx,
+            movement_idx,
+            line_form_idx,
+            territory_claim_idx,
+            territory_choice_idx,
+            self.skip_placement_idx,
+            self.swap_sides_idx,
+            self.skip_recovery_idx,
+            self.line_choice_base,
+            self.extra_special_base,
+            self.extra_special_span,
+        ) = _build_square_policy_indices(
+            board_size=board_size,
+            num_ring_counts=self.num_ring_counts,
+            num_directions=self.num_directions,
+            max_dist=self.max_distance,
+            num_line_dirs=self.num_line_dirs,
+            territory_size_buckets=self.territory_size_buckets,
+            territory_max_players=self.territory_max_players,
+        )
         self.register_buffer("placement_idx", placement_idx)
-
-        movement_idx = torch.zeros(self.movement_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for d in range(self.num_directions):
-                    for dist_minus_1 in range(max_dist):
-                        channel = d * max_dist + dist_minus_1
-                        flat_idx = (
-                            movement_base
-                            + y * W * self.num_directions * max_dist
-                            + x * self.num_directions * max_dist
-                            + d * max_dist
-                            + dist_minus_1
-                        )
-                        movement_idx[channel, y, x] = flat_idx
         self.register_buffer("movement_idx", movement_idx)
-
-        line_form_idx = torch.zeros(self.num_line_dirs, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for ld in range(self.num_line_dirs):
-                    line_form_idx[ld, y, x] = line_form_base + y * W * self.num_line_dirs + x * self.num_line_dirs + ld
         self.register_buffer("line_form_idx", line_form_idx)
-
-        territory_claim_idx = torch.zeros(1, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                territory_claim_idx[0, y, x] = territory_claim_base + y * W + x
         self.register_buffer("territory_claim_idx", territory_claim_idx)
-
-        territory_choice_idx = torch.zeros(self.territory_choice_channels, H, W, dtype=torch.long)
-        for y in range(H):
-            for x in range(W):
-                for size_bucket in range(self.territory_size_buckets):
-                    for player_idx in range(self.territory_max_players):
-                        channel = size_bucket * self.territory_max_players + player_idx
-                        flat_idx = (
-                            territory_choice_base
-                            + y * W * self.territory_choice_channels
-                            + x * self.territory_choice_channels
-                            + size_bucket * self.territory_max_players
-                            + player_idx
-                        )
-                        territory_choice_idx[channel, y, x] = flat_idx
         self.register_buffer("territory_choice_idx", territory_choice_idx)
-
-        if board_size == 8:
-            self.skip_placement_idx = SQUARE8_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE8_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE8_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE8_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE8_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE8_EXTRA_SPECIAL_SPAN
-        else:
-            self.skip_placement_idx = SQUARE19_SKIP_PLACEMENT_IDX
-            self.swap_sides_idx = SQUARE19_SWAP_SIDES_IDX
-            self.skip_recovery_idx = SQUARE19_SKIP_RECOVERY_IDX
-            self.line_choice_base = SQUARE19_LINE_CHOICE_BASE
-            self.extra_special_base = SQUARE19_EXTRA_SPECIAL_BASE
-            self.extra_special_span = SQUARE19_EXTRA_SPECIAL_SPAN
 
     def _scatter_policy_logits(
         self,
@@ -1219,24 +1171,24 @@ class RingRiftCNN_v4(nn.Module):
 
         policy = torch.full((B, self.policy_size), -1e4, device=device, dtype=dtype)
 
-        placement_flat = placement_logits.view(B, -1)
-        placement_idx_flat = self.placement_idx.view(-1).expand(B, -1)
+        placement_flat = placement_logits.reshape(B, -1)
+        placement_idx_flat = self.placement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, placement_idx_flat, placement_flat)
 
-        movement_flat = movement_logits.view(B, -1)
-        movement_idx_flat = self.movement_idx.view(-1).expand(B, -1)
+        movement_flat = movement_logits.reshape(B, -1)
+        movement_idx_flat = self.movement_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, movement_idx_flat, movement_flat)
 
-        line_form_flat = line_form_logits.view(B, -1)
-        line_form_idx_flat = self.line_form_idx.view(-1).expand(B, -1)
+        line_form_flat = line_form_logits.reshape(B, -1)
+        line_form_idx_flat = self.line_form_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, line_form_idx_flat, line_form_flat)
 
-        territory_claim_flat = territory_claim_logits.view(B, -1)
-        territory_claim_idx_flat = self.territory_claim_idx.view(-1).expand(B, -1)
+        territory_claim_flat = territory_claim_logits.reshape(B, -1)
+        territory_claim_idx_flat = self.territory_claim_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_claim_idx_flat, territory_claim_flat)
 
-        territory_choice_flat = territory_choice_logits.view(B, -1)
-        territory_choice_idx_flat = self.territory_choice_idx.view(-1).expand(B, -1)
+        territory_choice_flat = territory_choice_logits.reshape(B, -1)
+        territory_choice_idx_flat = self.territory_choice_idx.reshape(-1).expand(B, -1)
         policy.scatter_(1, territory_choice_idx_flat, territory_choice_flat)
 
         policy[:, self.skip_placement_idx] = special_logits[:, 0]
@@ -1266,6 +1218,11 @@ class RingRiftCNN_v4(nn.Module):
                 f"  Model expects {self.in_channels} channels\n"
                 f"  This indicates encoder/model version mismatch.\n"
                 f"  Check that data was exported with matching encoder version."
+            )
+        if x.shape[2:] != (self.board_size, self.board_size):
+            raise RuntimeError(
+                f"Spatial size mismatch in {self.__class__.__name__}.forward(): "
+                f"input has {(x.shape[2], x.shape[3])}, model expects {(self.board_size, self.board_size)}"
             )
 
         out = self.relu(self.bn1(self.conv1(x)))
@@ -1297,8 +1254,7 @@ class RingRiftCNN_v4(nn.Module):
         territory_claim_logits = self.territory_claim_conv(out)
         territory_choice_logits = self.territory_choice_conv(out)
 
-        special_input = torch.cat([v_pooled, globals], dim=1)
-        special_logits = self.special_fc(special_input)
+        special_logits = self.special_fc(v_cat)
 
         policy_logits = self._scatter_policy_logits(
             placement_logits,
@@ -1318,12 +1274,19 @@ class RingRiftCNN_v4(nn.Module):
         self, feature: np.ndarray, globals_vec: np.ndarray, player_idx: int = 0
     ) -> tuple[float, np.ndarray, np.ndarray]:
         """Convenience method for single-sample inference."""
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p, rank_dist = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p, rank_dist = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 class RingRiftCNN_v3_Flat(nn.Module):
@@ -1481,12 +1444,19 @@ class RingRiftCNN_v3_Flat(nn.Module):
         self, feature: np.ndarray, globals_vec: np.ndarray, player_idx: int = 0
     ) -> tuple[float, np.ndarray, np.ndarray]:
         """Convenience method for single-sample inference."""
+        _validate_player_idx(player_idx, self.num_players)
+        was_training = self.training
         self.eval()
-        with torch.no_grad():
-            x = torch.from_numpy(feature[None, ...]).float().to(next(self.parameters()).device)
-            g = torch.from_numpy(globals_vec[None, ...]).float().to(next(self.parameters()).device)
-            v, p, rank_dist = self.forward(x, g)
-        return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        try:
+            with torch.no_grad():
+                device = next(self.parameters()).device
+                x = torch.from_numpy(feature[None, ...]).float().to(device)
+                g = torch.from_numpy(globals_vec[None, ...]).float().to(device)
+                v, p, rank_dist = self.forward(x, g)
+            return float(v[0, player_idx].item()), p.cpu().numpy()[0], rank_dist.cpu().numpy()[0]
+        finally:
+            if was_training:
+                self.train()
 
 
 # NOTE: RingRiftCNN_v5 (v5.0.0) was removed in Dec 2025 - it was dead code superseded by v5_heavy.

@@ -100,6 +100,7 @@ def create_batched_gumbel_mcts(
     simulation_budget: int = 800,
     neural_net: NeuralNetAI | None = None,
     player_number: int = 1,
+    device: str = "cpu",
 ) -> BatchedGumbelMCTS:
     """Factory function to create a BatchedGumbelMCTS instance.
 
@@ -111,6 +112,7 @@ def create_batched_gumbel_mcts(
         simulation_budget: Total simulations per action selection.
         neural_net: Neural network for evaluation.
         player_number: Player number this AI represents.
+        device: Tensor device for batch execution.
 
     Returns:
         Configured BatchedGumbelMCTS instance.
@@ -123,9 +125,10 @@ def create_batched_gumbel_mcts(
             "hex": BoardType.HEXAGONAL,
             "hexagonal": BoardType.HEXAGONAL,
         }
-        if board_type.lower() not in board_type_map:
+        normalized = board_type.strip().lower()
+        if normalized not in board_type_map:
             raise ValueError(f"Unknown board type {board_type!r}")
-        board_type = board_type_map[board_type.lower()]
+        board_type = board_type_map[normalized]
 
     return BatchedGumbelMCTS(
         board_type=board_type,
@@ -135,4 +138,5 @@ def create_batched_gumbel_mcts(
         num_sampled_actions=num_sampled_actions,
         simulation_budget=simulation_budget,
         player_number=player_number,
+        device=device,
     )

@@ -19,11 +19,13 @@ Usage:
 """
 from __future__ import annotations
 
-
+import contextlib
 import logging
+import math
 import multiprocessing as mp
 import os
 import random
+import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -39,7 +41,9 @@ logger = logging.getLogger(__name__)
 
 # Worker process global configuration (set by _init_worker)
 _worker_config: dict[str, Any] = {}
-# Worker process opening book (lazy-initialized)
+# Worker process opening books keyed by (board_type, num_players)
+_worker_opening_books: dict[tuple[str, int], Any] = {}
+# Backward compatibility handle pointing to most recently initialized book
 _worker_opening_book: Any = None
 
 
@@ -79,6 +83,46 @@ class ParallelSelfplayConfig:
     ebmo_online_learning: bool = False  # Enable EBMO online learning during games
     ebmo_online_lr: float = 1e-5  # Online learning rate (very low for stability)
     ebmo_online_buffer_size: int = 20  # Games to keep in rolling buffer
+
+    def __post_init__(self) -> None:
+        if isinstance(self.num_players, bool) or self.num_players < 2:
+            raise ValueError(f"num_players must be >= 2, got {self.num_players!r}")
+        if isinstance(self.max_players, bool) or self.max_players < self.num_players:
+            raise ValueError(
+                f"max_players ({self.max_players!r}) must be >= num_players ({self.num_players!r})"
+            )
+        if isinstance(self.max_moves, bool) or self.max_moves < 1:
+            raise ValueError(f"max_moves must be >= 1, got {self.max_moves!r}")
+        if isinstance(self.history_length, bool) or self.history_length < 0:
+            raise ValueError(f"history_length must be >= 0, got {self.history_length!r}")
+        if isinstance(self.gumbel_simulations, bool) or self.gumbel_simulations < 1:
+            raise ValueError(
+                f"gumbel_simulations must be >= 1, got {self.gumbel_simulations!r}"
+            )
+        if isinstance(self.gumbel_top_k, bool) or self.gumbel_top_k < 1:
+            raise ValueError(f"gumbel_top_k must be >= 1, got {self.gumbel_top_k!r}")
+        if not math.isfinite(self.temperature) or self.temperature < 0.0:
+            raise ValueError(f"temperature must be finite and >= 0, got {self.temperature!r}")
+        if not math.isfinite(self.opening_temperature) or self.opening_temperature < 0.0:
+            raise ValueError(
+                f"opening_temperature must be finite and >= 0, got {self.opening_temperature!r}"
+            )
+        if isinstance(self.move_temp_threshold, bool) or self.move_temp_threshold < 0:
+            raise ValueError(
+                f"move_temp_threshold must be >= 0, got {self.move_temp_threshold!r}"
+            )
+        if not math.isfinite(self.opening_book_prob) or not (0.0 <= self.opening_book_prob <= 1.0):
+            raise ValueError(
+                f"opening_book_prob must be in [0.0, 1.0], got {self.opening_book_prob!r}"
+            )
+        if not math.isfinite(self.ebmo_online_lr) or self.ebmo_online_lr <= 0.0:
+            raise ValueError(
+                f"ebmo_online_lr must be finite and > 0, got {self.ebmo_online_lr!r}"
+            )
+        if isinstance(self.ebmo_online_buffer_size, bool) or self.ebmo_online_buffer_size < 1:
+            raise ValueError(
+                f"ebmo_online_buffer_size must be >= 1, got {self.ebmo_online_buffer_size!r}"
+            )
 
 
 # Backward compatibility alias (December 2025)
@@ -133,31 +177,59 @@ def _worker_init(config_dict: dict) -> None:
         import torch
         torch.set_num_threads(1)
         if hasattr(torch, 'set_num_interop_threads'):
-            torch.set_num_interop_threads(1)
+            with contextlib.suppress(RuntimeError):
+                torch.set_num_interop_threads(1)
     except ImportError:
         pass  # PyTorch not available
 
+
 def _get_opening_book(board_type: str, num_players: int, min_openings: int):
-    """Get or initialize the worker's opening book (lazy initialization)."""
+    """Get or initialize the worker's opening book (lazy, per board/player config)."""
     global _worker_opening_book
 
-    if _worker_opening_book is None:
+    cache_key = (str(board_type), int(num_players))
+    if cache_key not in _worker_opening_books:
         try:
             from app.training.opening_book import get_opening_book
-            _worker_opening_book = get_opening_book(
+            book = get_opening_book(
                 board_type=board_type,
                 num_players=num_players,
                 auto_generate=True,
                 min_openings=min_openings,
             )
+            _worker_opening_books[cache_key] = book
+            _worker_opening_book = book
             logger.debug(
-                f"Initialized opening book with {len(_worker_opening_book.openings)} openings"
+                f"Initialized opening book with {len(book.openings)} openings"
             )
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"Failed to initialize opening book: {e}")
-            _worker_opening_book = False  # Mark as failed, don't retry
+            _worker_opening_books[cache_key] = False  # Mark as failed, don't retry
+            _worker_opening_book = False
 
-    return _worker_opening_book if _worker_opening_book else None
+    cached = _worker_opening_books[cache_key]
+    return cached if cached else None
+
+
+def _normalize_pos_key(pos: Any) -> Any:
+    """Normalize a Position object or coordinate dict to a comparable tuple."""
+    if pos is None:
+        return None
+    if isinstance(pos, dict):
+        if "x" in pos and "y" in pos:
+            return (pos["x"], pos["y"], pos.get("z"))
+        return pos
+    if hasattr(pos, "x") and hasattr(pos, "y"):
+        return (pos.x, pos.y, getattr(pos, "z", None))
+    if isinstance(pos, str):
+        # opening_book stores Position.to_key() strings: "x,y" or "x,y,z"
+        try:
+            parts = [int(p) for p in pos.split(",")]
+        except ValueError:
+            return pos
+        if len(parts) in (2, 3):
+            return (parts[0], parts[1], parts[2] if len(parts) == 3 else None)
+    return pos
 
 
 def _apply_opening_to_state(env, opening) -> tuple[Any, list[dict], int]:
@@ -178,19 +250,20 @@ def _apply_opening_to_state(env, opening) -> tuple[Any, list[dict], int]:
             break
 
         # Find matching move from legal moves
-        target_to = move_data.get("to")
-        target_from = move_data.get("from")
+        target_to = _normalize_pos_key(move_data.get("to"))
+        target_from = _normalize_pos_key(move_data.get("from"))
 
         matched_move = None
         for lm in legal_moves:
-            lm_to = getattr(lm, "to_position", None)
-            lm_from = getattr(lm, "from_position", None)
+            lm_to_raw = getattr(lm, "to", getattr(lm, "to_position", None))
+            lm_from_raw = getattr(lm, "from_pos", getattr(lm, "from_position", None))
+            lm_to = _normalize_pos_key(lm_to_raw)
+            lm_from = _normalize_pos_key(lm_from_raw)
 
             # Match by destination (and optionally source)
-            if lm_to == target_to:
-                if target_from is None or lm_from == target_from:
-                    matched_move = lm
-                    break
+            if lm_to == target_to and (target_from is None or lm_from == target_from):
+                matched_move = lm
+                break
 
         if matched_move is None:
             # Try to match any legal move if exact match fails
@@ -241,7 +314,7 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
         from app.ai.descent_ai import DescentAI
         from app.ai.mcts_ai import MCTSAI
         from app.ai.neural_net import encode_move_for_board
-        from app.ai.nnue import FEATURE_PLANES, GLOBAL_FEATURES, extract_features_from_gamestate, get_board_size
+        from app.ai.nnue import FEATURE_PLANES, extract_features_from_gamestate, get_board_size
         from app.models import AIConfig
         from app.training.env import RingRiftEnv
 
@@ -285,6 +358,8 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
                 # Enable GPU tree acceleration for 177x speedup when CUDA available
                 ai_config.use_gpu_tree = True
                 ai_config.gpu_tree_eval_mode = "hybrid"  # Balance speed and quality
+                ai_config.gumbel_simulation_budget = config.gumbel_simulations
+                ai_config.gumbel_num_sampled_actions = config.gumbel_top_k
                 ai_players[pn] = GumbelMCTSAI(
                     player_number=pn,
                     config=ai_config,
@@ -334,7 +409,6 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
         game_history = []
         state_history = []
         done = False
-        opening_used = None  # Track which opening was used (for stats)
 
         # Apply opening book if enabled
         move_count = 0
@@ -354,7 +428,9 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
                 if opening is not None:
                     state, _, moves_applied = _apply_opening_to_state(env, opening)
                     move_count = moves_applied
-                    opening_used = opening.opening_id
+                    status_str = str(getattr(state, "game_status", "")).lower()
+                    if getattr(state, "winner", None) is not None or "completed" in status_str:
+                        done = True
                     logger.debug(
                         f"Game {game_idx}: Applied {moves_applied} opening moves "
                         f"from {opening.opening_id}"
@@ -407,28 +483,40 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
 
             # Get move and value
             move = ai.select_move(state)
+            if move is None:
+                break
             root_value = 0.0
             if hasattr(ai, 'last_root_value'):
                 root_value = ai.last_root_value
 
             # Get policy distribution (soft targets for training)
-            policy_indices = []
-            policy_values = []
+            policy_by_idx: dict[int, float] = {}
             if config.engine == "gumbel" and hasattr(ai, 'get_visit_distribution'):
                 # Gumbel-MCTS: use visit-count-based soft policy targets
                 moves, probs = ai.get_visit_distribution()
                 for mv, prob in zip(moves, probs, strict=False):
+                    prob_f = float(prob)
+                    if not math.isfinite(prob_f) or prob_f <= 0.0:
+                        continue
                     idx = encode_move_for_board(mv, state.board)
                     if idx >= 0:  # Valid move encoding
-                        policy_indices.append(idx)
-                        policy_values.append(prob)
+                        policy_by_idx[idx] = policy_by_idx.get(idx, 0.0) + prob_f
             elif hasattr(ai, 'last_root_policy') and ai.last_root_policy:
                 # Standard MCTS/Descent: use last_root_policy
                 for mv, prob in ai.last_root_policy.items():
+                    prob_f = float(prob)
+                    if not math.isfinite(prob_f) or prob_f <= 0.0:
+                        continue
                     idx = encode_move_for_board(mv, state.board)
                     if idx >= 0:  # Valid move encoding
-                        policy_indices.append(idx)
-                        policy_values.append(prob)
+                        policy_by_idx[idx] = policy_by_idx.get(idx, 0.0) + prob_f
+
+            policy_indices = list(policy_by_idx.keys())
+            prob_sum = sum(policy_by_idx.values())
+            if prob_sum > 0.0:
+                policy_values = [val / prob_sum for val in policy_by_idx.values()]
+            else:
+                policy_values = []
 
             # Get feature planes using NNUE feature extraction
             # Extract 1D features (spatial + global) and split/reshape
@@ -438,19 +526,21 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
             spatial_size = num_channels * board_size * board_size
             # Split spatial features from global features before reshaping
             spatial_features = features_1d[:spatial_size]
-            nnue_globals = features_1d[spatial_size:]  # Last GLOBAL_FEATURES (20) values
             current_features = spatial_features.reshape(num_channels, board_size, board_size)
 
             # Build stacked features with history
-            hist_frames = list(state_history[-config.history_length:])
-            while len(hist_frames) < config.history_length:
-                hist_frames.insert(0, np.zeros_like(current_features))
-            stacked_features = np.concatenate([current_features, *hist_frames], axis=0)
+            if config.history_length > 0:
+                hist_frames = list(state_history[-config.history_length:])
+                while len(hist_frames) < config.history_length:
+                    hist_frames.insert(0, np.zeros_like(current_features))
+                stacked_features = np.concatenate([current_features, *hist_frames], axis=0)
 
-            # Update history
-            state_history.append(current_features.copy())
-            if len(state_history) > config.history_length:
-                state_history.pop(0)
+                # Update history
+                state_history.append(current_features.copy())
+                if len(state_history) > config.history_length:
+                    state_history.pop(0)
+            else:
+                stacked_features = current_features.copy()
 
             # Get globals
             globals_vec = _get_globals(state, current_player)
@@ -497,7 +587,7 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
                     try:
                         ai.end_game(winner)
                         logger.debug(f"Game {game_idx}: EBMO online learning updated")
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, OSError) as e:
                         logger.warning(f"Game {game_idx}: EBMO online learning failed: {e}")
 
         # Convert to arrays
@@ -512,14 +602,18 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
         pol_values = [s['policy_values'] for s in game_history]
         effective_temps = np.array([s['effective_temp'] for s in game_history], dtype=np.float32)
 
-        # Multi-player values if enabled
+        # Multi-player values if enabled (populate ALL active player slots)
         values_mp = None
         num_players_arr = None
         if config.multi_player_values:
             values_mp = np.zeros((num_samples, config.max_players), dtype=np.float32)
             num_players_arr = np.full(num_samples, config.num_players, dtype=np.int32)
-            for i, sample in enumerate(game_history):
-                values_mp[i, sample['player'] - 1] = sample['final_value']  # type: ignore[call-overload]
+            if winner is not None:
+                active_slots = min(config.num_players, config.max_players)
+                outcome_vec = np.full(active_slots, -1.0, dtype=np.float32)
+                if 1 <= int(winner) <= active_slots:
+                    outcome_vec[int(winner) - 1] = 1.0
+                values_mp[:, :active_slots] = outcome_vec
 
         # Auxiliary task targets (2025-12)
         # Game length: total moves in the game (same for all samples)
@@ -559,7 +653,7 @@ def _generate_single_game(args: tuple[int, int]) -> GameResult | None:
             outcomes=outcomes,
         )
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - worker process boundary
         logger.warning(f"Game {game_idx} failed: {e}")
         return None
 
@@ -611,6 +705,7 @@ def generate_dataset_parallel(
     use_temperature_decay: bool = False,
     opening_temperature: float = 1.5,
     move_temp_threshold: int = 30,
+    temperature_schedule: str = "linear",
     # Opening book parameters (prevents mode collapse)
     use_opening_book: bool | None = None,  # Default: check RINGRIFT_USE_OPENING_BOOK env
     opening_book_prob: float = 0.8,
@@ -655,13 +750,36 @@ def generate_dataset_parallel(
     Returns:
         Total number of samples generated
     """
+    if isinstance(num_games, bool) or not isinstance(num_games, int) or num_games < 0:
+        raise ValueError(f"num_games must be a non-negative integer, got {num_games!r}")
+
+    if num_workers is not None and (
+        isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 1
+    ):
+        raise ValueError(f"num_workers must be a positive integer or None, got {num_workers!r}")
+
+    if num_games == 0:
+        return 0
+
     if num_workers is None:
         # Cap default workers to prevent fork bomb on high-core systems (RunPod, Lambda, etc.)
         # Use RINGRIFT_PARALLEL_WORKERS env var to override if needed
-        max_default_workers = int(os.environ.get("RINGRIFT_MAX_DEFAULT_WORKERS", "16"))
+        try:
+            max_default_workers = max(
+                1, int(os.environ.get("RINGRIFT_MAX_DEFAULT_WORKERS", "16"))
+            )
+        except ValueError:
+            max_default_workers = 16
         raw_workers = os.environ.get("RINGRIFT_PARALLEL_WORKERS", "").strip()
         if raw_workers:
-            num_workers = max(1, int(raw_workers))
+            try:
+                parsed_workers = int(raw_workers)
+            except ValueError:
+                parsed_workers = 0
+            if parsed_workers >= 1:
+                num_workers = parsed_workers
+            else:
+                num_workers = min(max_default_workers, max(1, mp.cpu_count() - 1))
         else:
             num_workers = min(max_default_workers, max(1, mp.cpu_count() - 1))
 
@@ -677,7 +795,7 @@ def generate_dataset_parallel(
 
     logger.info(
         f"Starting parallel selfplay: {num_games} games with {num_workers} workers"
-        + (f" (opening book enabled)" if use_opening_book else "")
+        + (" (opening book enabled)" if use_opening_book else "")
     )
 
     # Prepare config (serializable)
@@ -700,6 +818,7 @@ def generate_dataset_parallel(
         use_temperature_decay=use_temperature_decay,
         move_temp_threshold=move_temp_threshold,
         opening_temperature=opening_temperature,
+        temperature_schedule=temperature_schedule,
         use_opening_book=use_opening_book,
         opening_book_prob=opening_book_prob,
         opening_book_min_openings=opening_book_min_openings,
@@ -720,6 +839,7 @@ def generate_dataset_parallel(
         'max_players': config.max_players,
         'graded_outcomes': config.graded_outcomes,
         'history_length': config.history_length,
+        'feature_version': config.feature_version,
         'gumbel_simulations': config.gumbel_simulations,
         'gumbel_top_k': config.gumbel_top_k,
         'gumbel_c_visit': config.gumbel_c_visit,
@@ -728,6 +848,7 @@ def generate_dataset_parallel(
         'use_temperature_decay': config.use_temperature_decay,
         'move_temp_threshold': config.move_temp_threshold,
         'opening_temperature': config.opening_temperature,
+        'temperature_schedule': config.temperature_schedule,
         'use_opening_book': config.use_opening_book,
         'opening_book_prob': config.opening_book_prob,
         'opening_book_min_openings': config.opening_book_min_openings,
@@ -761,7 +882,12 @@ def generate_dataset_parallel(
             "square19": 2.0, "hexagonal": 2.5,
         }
         player_multiplier = {2: 1.0, 3: 1.5, 4: 2.0}
-        board_type_str = config_dict.get("board_type", "square8")
+        raw_board_type = config_dict.get("board_type", "square8")
+        board_type_str = (
+            raw_board_type.value
+            if hasattr(raw_board_type, "value")
+            else str(raw_board_type)
+        ).lower()
         num_players = config_dict.get("num_players", 2)
         complexity = board_complexity.get(board_type_str, 1.0)
         player_mult = player_multiplier.get(num_players, 1.0)
@@ -799,7 +925,7 @@ def generate_dataset_parallel(
                         samples_so_far,
                     )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - isolate worker future failures
                 logger.warning(f"Game {game_idx} failed: {e}")
                 completed += 1
 
@@ -807,6 +933,9 @@ def generate_dataset_parallel(
     if not results:
         logger.error("No games completed successfully")
         return 0
+
+    # Sort deterministically by game_idx so seeded runs produce identical sample ordering
+    results.sort(key=lambda r: r.game_idx)
 
     total_samples = sum(r.num_samples for r in results)
     elapsed_total = time.time() - start_time
@@ -846,8 +975,10 @@ def generate_dataset_parallel(
     all_piece_counts = np.concatenate([r.piece_counts for r in results], axis=0)
     all_outcomes = np.concatenate([r.outcomes for r in results], axis=0)
 
-    # Save to file
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    # Save to file atomically
+    output_dir = os.path.dirname(output_file)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
 
     save_dict = {
         'features': all_features,
@@ -876,7 +1007,16 @@ def generate_dataset_parallel(
         save_dict['values_mp'] = all_values_mp
         save_dict['num_players'] = all_num_players
 
-    np.savez_compressed(output_file, **save_dict)
+    tmp_dir = output_dir if output_dir else "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".selfplay_", suffix=".npz", dir=tmp_dir)
+    os.close(fd)
+    try:
+        np.savez_compressed(tmp_path, **save_dict)
+        os.replace(tmp_path, output_file)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
     logger.info(f"Saved {total_samples} samples to {output_file}")
 
     return total_samples

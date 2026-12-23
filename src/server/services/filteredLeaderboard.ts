@@ -19,11 +19,16 @@ export async function filteredLeaderboard(
   { boardType, limit, offset }: Pick<LeaderboardQueryInput, 'boardType' | 'limit' | 'offset'>,
   since?: Date
 ) {
+  const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 1;
   const board =
     boardType && boardType !== 'all'
       ? Prisma.sql`AND g."boardType" = ${boardType}::"BoardType"`
       : Prisma.empty;
-  const period = since ? Prisma.sql`AND g."endedAt" >= ${since}` : Prisma.empty;
+  const period =
+    since instanceof Date && !Number.isNaN(since.getTime())
+      ? Prisma.sql`AND g."endedAt" >= ${since}`
+      : Prisma.empty;
   const rows = await db.$queryRaw<PageRow[]>(Prisma.sql`
     WITH stats AS (
       SELECT seat.id, count(*)::int AS "gamesPlayed",
@@ -40,7 +45,7 @@ export async function filteredLeaderboard(
       FROM stats s JOIN users u ON u.id = s.id
       WHERE u."isActive"
     ), page AS (
-      SELECT * FROM ranked ORDER BY rating DESC, id ASC LIMIT ${limit} OFFSET ${offset}
+      SELECT * FROM ranked ORDER BY rating DESC, id ASC LIMIT ${safeLimit} OFFSET ${safeOffset}
     )
     SELECT page.*, counts.total
     FROM (SELECT count(*)::int AS total FROM ranked) counts
@@ -57,8 +62,13 @@ export async function filteredLeaderboard(
       rating,
       gamesPlayed,
       gamesWon,
-      winRate: Math.round((gamesWon / gamesPlayed) * 10000) / 100,
-      rank: offset + index + 1,
+      winRate:
+        gamesPlayed > 0
+          ? Math.min(100, Math.max(0, Math.round((gamesWon / gamesPlayed) * 10000) / 100))
+          : 0,
+      rank: safeOffset + index + 1,
     }));
-  return { users, total: rows[0]?.total ?? 0 };
+  const rawTotal = rows[0]?.total ?? 0;
+  const parsedTotal = Number(rawTotal);
+  return { users, total: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : 0 };
 }

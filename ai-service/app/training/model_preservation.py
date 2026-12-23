@@ -43,14 +43,41 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import math
+import os
+import re
 import shutil
+import sqlite3
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_SAFE_BOARD_TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _validate_board_type(board_type: str) -> str:
+    """Validate board_type as a safe path component without traversal characters."""
+    if not isinstance(board_type, str) or not _SAFE_BOARD_TYPE_RE.match(board_type):
+        raise ValueError(
+            f"board_type must be a safe identifier (alphanumeric/underscore/hyphen), got {board_type!r}"
+        )
+    return board_type
 
 # Lazy imports to avoid circular dependencies
 _elo_service = None
@@ -92,6 +119,24 @@ class PreservationConfig:
     enabled: bool = True
     fallback_min_elo: float = 800.0  # Only used when <3 models exist for comparison
 
+    def __post_init__(self) -> None:
+        if isinstance(self.top_decile_min_count, bool) or self.top_decile_min_count <= 0:
+            raise ValueError(
+                f"top_decile_min_count must be > 0, got {self.top_decile_min_count!r}"
+            )
+        if isinstance(self.min_games_for_preservation, bool) or self.min_games_for_preservation < 0:
+            raise ValueError(
+                f"min_games_for_preservation must be >= 0, got {self.min_games_for_preservation!r}"
+            )
+        if isinstance(self.max_preserved_per_config, bool) or self.max_preserved_per_config <= 0:
+            raise ValueError(
+                f"max_preserved_per_config must be > 0, got {self.max_preserved_per_config!r}"
+            )
+        if not _is_finite_number(self.fallback_min_elo):
+            raise ValueError(
+                f"fallback_min_elo must be finite, got {self.fallback_min_elo!r}"
+            )
+
 
 @dataclass
 class PreservedModel:
@@ -118,10 +163,12 @@ class ModelPreservationService:
     matching the identity tracking in EloService.
     """
 
-    _instance: "ModelPreservationService | None" = None
+    _instance: ModelPreservationService | None = None
+    _singleton_lock = threading.Lock()
 
     def __init__(self, config: PreservationConfig | None = None):
         self.config = config or PreservationConfig()
+        self._lock = threading.RLock()
         self._preserved_models: list[PreservedModel] = []
         self._preservation_dir = Path(self.config.preservation_dir)
 
@@ -130,35 +177,56 @@ class ModelPreservationService:
             self._load_preserved_registry()
 
     @classmethod
-    def get_instance(cls, config: PreservationConfig | None = None) -> "ModelPreservationService":
+    def get_instance(cls, config: PreservationConfig | None = None) -> ModelPreservationService:
         """Get singleton instance."""
-        if cls._instance is None:
-            cls._instance = cls(config)
-        return cls._instance
+        with cls._singleton_lock:
+            if cls._instance is None:
+                cls._instance = cls(config)
+            return cls._instance
 
     @classmethod
     def reset_instance(cls) -> None:
         """Reset singleton (for testing)."""
-        cls._instance = None
+        with cls._singleton_lock:
+            cls._instance = None
 
     def _load_preserved_registry(self) -> None:
         """Load registry of preserved models from disk."""
         registry_path = self._preservation_dir / "registry.json"
-        if registry_path.exists():
-            import json
-            try:
-                with open(registry_path) as f:
-                    data = json.load(f)
-                self._preserved_models = [
-                    PreservedModel(**m) for m in data.get("preserved", [])
-                ]
-            except (json.JSONDecodeError, OSError) as e:
-                logger.warning(f"Could not load preservation registry: {e}")
+        if not registry_path.exists():
+            return
+
+        try:
+            with open(registry_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                logger.warning("Preservation registry root is not a JSON object; ignoring")
+                self._preserved_models = []
+                return
+
+            entries = data.get("preserved", [])
+            if not isinstance(entries, list):
+                logger.warning("Preservation registry 'preserved' field is not a list; ignoring")
+                self._preserved_models = []
+                return
+
+            loaded: list[PreservedModel] = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    logger.warning("Skipping non-dict entry in preservation registry")
+                    continue
+                try:
+                    loaded.append(PreservedModel(**entry))
+                except (TypeError, ValueError, KeyError) as entry_err:
+                    logger.warning(f"Skipping malformed preservation registry entry: {entry_err}")
+            self._preserved_models = loaded
+        except (json.JSONDecodeError, OSError, TypeError, ValueError, KeyError, AttributeError) as e:
+            logger.warning(f"Could not load preservation registry: {e}")
 
     def _save_preserved_registry(self) -> None:
-        """Save registry of preserved models to disk."""
-        import json
+        """Save registry of preserved models to disk atomically."""
         registry_path = self._preservation_dir / "registry.json"
+        self._preservation_dir.mkdir(parents=True, exist_ok=True)
         data = {
             "preserved": [
                 {
@@ -167,7 +235,7 @@ class ModelPreservationService:
                     "board_type": m.board_type,
                     "num_players": m.num_players,
                     "content_hash": m.content_hash,
-                    "elo_rating": m.elo_rating,
+                    "elo_rating": float(m.elo_rating) if _is_finite_number(m.elo_rating) else 0.0,
                     "games_played": m.games_played,
                     "preserved_at": m.preserved_at,
                     "participant_id": m.participant_id,
@@ -175,15 +243,26 @@ class ModelPreservationService:
                 for m in self._preserved_models
             ]
         }
-        with open(registry_path, "w") as f:
-            json.dump(data, f, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self._preservation_dir),
+            prefix=".registry.json.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp_path, registry_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def _compute_model_hash(self, model_path: Path) -> str | None:
         """Compute SHA256 hash of model file content.
 
         Uses the same algorithm as EloService for identity matching.
         """
-        if not model_path.exists():
+        if not model_path.is_file():
             return None
 
         try:
@@ -192,7 +271,7 @@ class ModelPreservationService:
                 for chunk in iter(lambda: f.read(8192), b""):
                     sha256.update(chunk)
             return sha256.hexdigest()
-        except (OSError, IOError) as e:
+        except OSError as e:
             logger.warning(f"Could not compute hash for {model_path}: {e}")
             return None
 
@@ -224,7 +303,15 @@ class ModelPreservationService:
                 return None, 0, participant_id
 
             return rating.rating, rating.games_played, participant_id
-        except Exception as e:
+        except (
+            RuntimeError,
+            OSError,
+            sqlite3.Error,
+            AttributeError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as e:
             logger.warning(f"Error looking up Elo for hash {content_hash[:16]}...: {e}")
             return None, 0, None
 
@@ -258,7 +345,11 @@ class ModelPreservationService:
                 ORDER BY rating DESC
             """, (board_type, num_players, self.config.min_games_for_preservation))
 
-            ratings = [row[0] for row in cursor.fetchall()]
+            ratings = [
+                float(row[0])
+                for row in cursor.fetchall()
+                if row and _is_finite_number(row[0])
+            ]
 
             if len(ratings) < 3:
                 logger.debug(
@@ -267,6 +358,7 @@ class ModelPreservationService:
                 )
                 return self.config.fallback_min_elo
 
+            ratings.sort(reverse=True)
             # Always use 50th percentile (top half) for top-50% protection
             half_idx = max(0, len(ratings) // 2)
             threshold = ratings[half_idx] if half_idx < len(ratings) else ratings[0]
@@ -277,7 +369,15 @@ class ModelPreservationService:
             )
             return threshold
 
-        except Exception as e:
+        except (
+            RuntimeError,
+            OSError,
+            sqlite3.Error,
+            AttributeError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as e:
             logger.warning(f"Error computing preservation threshold: {e}")
             return self.config.fallback_min_elo
 
@@ -289,9 +389,7 @@ class ModelPreservationService:
     ) -> bool:
         """Check if checkpoint should be preserved based on Elo rating.
 
-        Uses relative thresholds based on the distribution of existing models:
-        - If >10 models in top decile, preserves models in top 10%
-        - Otherwise, preserves models in top 25% (quartile)
+        Uses 50th-percentile relative threshold based on the distribution of existing models.
 
         Args:
             checkpoint_path: Path to the checkpoint file
@@ -304,7 +402,8 @@ class ModelPreservationService:
         if not self.config.enabled:
             return False
 
-        if not checkpoint_path.exists():
+        checkpoint_path = Path(checkpoint_path)
+        if not checkpoint_path.is_file():
             return False
 
         # Compute content hash
@@ -312,18 +411,24 @@ class ModelPreservationService:
         if content_hash is None:
             return False
 
-        # Check if already preserved
-        for m in self._preserved_models:
-            if m.content_hash == content_hash:
-                logger.debug(f"Model already preserved: {checkpoint_path.name}")
-                return False
+        # Check if already preserved for this config (and preserved file still exists)
+        with self._lock:
+            for m in self._preserved_models:
+                if (
+                    m.content_hash == content_hash
+                    and m.board_type == board_type
+                    and m.num_players == num_players
+                    and Path(m.preserved_path).is_file()
+                ):
+                    logger.debug(f"Model already preserved: {checkpoint_path.name}")
+                    return False
 
         # Look up Elo rating
-        elo_rating, games_played, participant_id = self._get_elo_for_hash(
+        elo_rating, games_played, _ = self._get_elo_for_hash(
             content_hash, board_type, num_players
         )
 
-        if elo_rating is None:
+        if not _is_finite_number(elo_rating):
             return False
 
         # Check minimum games threshold first
@@ -337,7 +442,7 @@ class ModelPreservationService:
         # Compute relative Elo threshold based on existing model distribution
         elo_threshold = self._get_preservation_threshold(board_type, num_players)
 
-        if elo_rating < elo_threshold:
+        if float(elo_rating) < elo_threshold:
             logger.debug(
                 f"Elo {elo_rating:.0f} below relative threshold {elo_threshold:.0f} "
                 f"for {checkpoint_path.name}"
@@ -369,7 +474,12 @@ class ModelPreservationService:
         if not self.config.enabled:
             return None
 
-        if not checkpoint_path.exists():
+        safe_board_type = _validate_board_type(board_type)
+        if isinstance(num_players, bool) or num_players <= 0:
+            raise ValueError(f"num_players must be > 0, got {num_players!r}")
+
+        checkpoint_path = Path(checkpoint_path)
+        if not checkpoint_path.is_file():
             logger.warning(f"Cannot preserve non-existent file: {checkpoint_path}")
             return None
 
@@ -378,50 +488,83 @@ class ModelPreservationService:
         if content_hash is None:
             return None
 
-        elo_rating, games_played, participant_id = self._get_elo_for_hash(
-            content_hash, board_type, num_players
-        )
+        with self._lock:
+            # Return existing preserved file if identical content_hash already preserved
+            for existing in self._preserved_models:
+                if (
+                    existing.content_hash == content_hash
+                    and existing.board_type == safe_board_type
+                    and existing.num_players == num_players
+                ):
+                    existing_path = Path(existing.preserved_path)
+                    if existing_path.is_file():
+                        return existing_path
 
-        # Generate preserved filename
-        config_key = f"{board_type}_{num_players}p"
-        timestamp = int(time.time())
-        elo_str = f"elo{int(elo_rating or 0)}"
-        preserved_name = f"preserved_{config_key}_{elo_str}_{timestamp}.pth"
+        elo_rating, games_played, participant_id = self._get_elo_for_hash(
+            content_hash, safe_board_type, num_players
+        )
+        effective_elo = float(elo_rating) if _is_finite_number(elo_rating) else 0.0
+
+        # Generate collision-resistant preserved filename containing short content hash
+        config_key = f"{safe_board_type}_{num_players}p"
+        now = time.time()
+        timestamp = int(now)
+        elo_str = f"elo{int(effective_elo)}"
+        preserved_name = f"preserved_{config_key}_{elo_str}_{timestamp}_{content_hash[:12]}.pth"
         preserved_path = self._preservation_dir / config_key / preserved_name
+
+        # Defense-in-depth containment check against path traversal
+        resolved_root = self._preservation_dir.resolve()
+        resolved_target = preserved_path.resolve()
+        if not resolved_target.is_relative_to(resolved_root):
+            raise ValueError(f"Preserved path escapes preservation_dir: {preserved_path}")
 
         # Create config subdirectory
         preserved_path.parent.mkdir(parents=True, exist_ok=True)
 
+        tmp_path: Path | None = None
         try:
-            # Copy file to preservation directory
-            shutil.copy2(checkpoint_path, preserved_path)
-
-            # Record preservation
-            record = PreservedModel(
-                original_path=str(checkpoint_path),
-                preserved_path=str(preserved_path),
-                board_type=board_type,
-                num_players=num_players,
-                content_hash=content_hash,
-                elo_rating=elo_rating or 0,
-                games_played=games_played,
-                preserved_at=time.time(),
-                participant_id=participant_id,
+            # Atomic copy via temp file in target directory
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(preserved_path.parent),
+                prefix=f".{preserved_name}.",
+                suffix=".tmp",
             )
-            self._preserved_models.append(record)
-            self._save_preserved_registry()
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            shutil.copy2(checkpoint_path, tmp_path)
+            os.replace(tmp_path, preserved_path)
+            tmp_path = None
 
-            logger.info(
-                f"Preserved high-Elo checkpoint: {checkpoint_path.name} -> {preserved_path} "
-                f"(Elo={elo_rating:.0f}, games={games_played})"
-            )
+            with self._lock:
+                # Record preservation
+                record = PreservedModel(
+                    original_path=str(checkpoint_path),
+                    preserved_path=str(preserved_path),
+                    board_type=safe_board_type,
+                    num_players=num_players,
+                    content_hash=content_hash,
+                    elo_rating=effective_elo,
+                    games_played=games_played,
+                    preserved_at=now,
+                    participant_id=participant_id,
+                )
+                self._preserved_models.append(record)
+                self._save_preserved_registry()
 
-            # Cleanup old preserved models if over limit
-            self._cleanup_preserved(board_type, num_players)
+                logger.info(
+                    f"Preserved high-Elo checkpoint: {checkpoint_path.name} -> {preserved_path} "
+                    f"(Elo={effective_elo:.0f}, games={games_played})"
+                )
+
+                # Cleanup old preserved models if over limit
+                self._cleanup_preserved(safe_board_type, num_players)
 
             return preserved_path
 
         except (OSError, shutil.Error) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             logger.error(f"Failed to preserve checkpoint {checkpoint_path}: {e}")
             return None
 
@@ -430,9 +573,7 @@ class ModelPreservationService:
 
         Keeps highest-Elo models, removes oldest by preservation time.
         """
-        config_key = f"{board_type}_{num_players}p"
-
-        # Get models for this config, sorted by Elo (highest first)
+        # Get models for this config, sorted by Elo (highest finite first)
         config_models = [
             m for m in self._preserved_models
             if m.board_type == board_type and m.num_players == num_players
@@ -441,8 +582,14 @@ class ModelPreservationService:
         if len(config_models) <= self.config.max_preserved_per_config:
             return
 
-        # Sort by Elo descending, then by preserved_at descending
-        config_models.sort(key=lambda m: (-m.elo_rating, -m.preserved_at))
+        # Sort by finite Elo descending, then by preserved_at descending (non-finite last)
+        config_models.sort(
+            key=lambda m: (
+                0 if _is_finite_number(m.elo_rating) else 1,
+                -float(m.elo_rating) if _is_finite_number(m.elo_rating) else 0.0,
+                -m.preserved_at,
+            )
+        )
 
         # Remove oldest/lowest-Elo models over the limit
         to_remove = config_models[self.config.max_preserved_per_config:]
@@ -473,7 +620,8 @@ class ModelPreservationService:
         Returns:
             List of PreservedModel records
         """
-        models = self._preserved_models
+        with self._lock:
+            models = list(self._preserved_models)
 
         if board_type is not None:
             models = [m for m in models if m.board_type == board_type]
@@ -500,7 +648,10 @@ class ModelPreservationService:
         models = self.get_preserved_models(board_type, num_players)
         if not models:
             return None
-        return max(models, key=lambda m: m.elo_rating)
+        finite_models = [m for m in models if _is_finite_number(m.elo_rating)]
+        if not finite_models:
+            return models[0]
+        return max(finite_models, key=lambda m: (float(m.elo_rating), m.preserved_at))
 
     def get_current_threshold(
         self,
@@ -522,7 +673,7 @@ class ModelPreservationService:
 
         elo_service = _get_elo_service()
         model_count = 0
-        percentile_used = "fallback"
+        percentile_used = "fixed" if not self.config.use_relative_threshold else "fallback"
 
         if elo_service is not None:
             try:
@@ -532,18 +683,22 @@ class ModelPreservationService:
                     WHERE board_type = ? AND num_players = ?
                     AND games_played >= ?
                 """, (board_type, num_players, self.config.min_games_for_preservation))
-                model_count = cursor.fetchone()[0]
+                row = cursor.fetchone()
+                model_count = int(row[0]) if row and row[0] is not None else 0
 
-                if model_count >= 3:
-                    decile_count = model_count // 10
-                    if decile_count > self.config.top_decile_min_count:
-                        percentile_used = "decile (90th)"
-                    elif model_count < 20:
-                        percentile_used = "half (50th)"
-                    else:
-                        percentile_used = "quartile (75th)"
-            except Exception:
-                pass
+                if self.config.use_relative_threshold and model_count >= 3:
+                    # Matches _get_preservation_threshold(), which uses the 50th percentile (top half)
+                    percentile_used = "half (50th)"
+            except (
+                RuntimeError,
+                OSError,
+                sqlite3.Error,
+                AttributeError,
+                ValueError,
+                TypeError,
+                KeyError,
+            ) as e:
+                logger.debug(f"Could not query model count for threshold info: {e}")
 
         return {
             "elo_threshold": threshold,

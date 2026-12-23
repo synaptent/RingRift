@@ -29,6 +29,7 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
+import { config } from '../config';
 import type { WebSocketServer } from '../websocket/server';
 
 // Module-level reference to the WebSocket server for session termination
@@ -462,19 +463,34 @@ router.get(
 
     const recentGames = recentGamesResult.data;
 
-    // Calculate win rate
-    const winRate = user.gamesPlayed > 0 ? (user.gamesWon / user.gamesPlayed) * 100 : 0;
+    // Calculate win rate (clamped to [0, 100] and non-negative losses)
+    const winRate =
+      user.gamesPlayed > 0
+        ? Math.min(100, Math.max(0, (user.gamesWon / user.gamesPlayed) * 100))
+        : 0;
+    const gamesLost = Math.max(0, user.gamesPlayed - user.gamesWon);
 
-    // Get rating history from database (last 30 entries)
-    const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
-
-    // Map to expected format (date/rating for charting)
-    const ratingHistory = ratingHistoryData.map((entry) => ({
-      date: entry.timestamp,
-      rating: entry.newRating,
-      change: entry.change,
-      gameId: entry.gameId,
-    }));
+    // Get rating history from database (last 30 entries); non-critical on failure
+    let ratingHistory: Array<{
+      date: Date;
+      rating: number;
+      change: number;
+      gameId: string | null;
+    }> = [];
+    try {
+      const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
+      ratingHistory = ratingHistoryData.map((entry) => ({
+        date: entry.timestamp,
+        rating: entry.newRating,
+        change: entry.change,
+        gameId: entry.gameId,
+      }));
+    } catch (historyError) {
+      httpLogger.warn(req, 'Rating history unavailable for user stats', {
+        userId,
+        error: historyError instanceof Error ? historyError.message : String(historyError),
+      });
+    }
 
     // If no history yet, include current rating as starting point
     if (ratingHistory.length === 0) {
@@ -485,7 +501,7 @@ router.get(
       rating: user.rating,
       gamesPlayed: user.gamesPlayed,
       gamesWon: user.gamesWon,
-      gamesLost: user.gamesPlayed - user.gamesWon,
+      gamesLost,
       winRate: Math.round(winRate * 100) / 100,
       recentGames,
       ratingHistory,
@@ -1416,13 +1432,28 @@ router.delete(
     // the transaction ensures that even if this call fails, the user cannot
     // establish new connections.
     if (wsServer) {
-      const terminatedCount = wsServer.terminateUserSessions(userId, 'Account deleted');
-      httpLogger.info(req, 'WebSocket sessions terminated for deleted user', {
-        event: 'user_delete_ws_termination',
-        userId,
-        terminatedCount,
-      });
+      try {
+        const terminatedCount = wsServer.terminateUserSessions(userId, 'Account deleted');
+        httpLogger.info(req, 'WebSocket sessions terminated for deleted user', {
+          event: 'user_delete_ws_termination',
+          userId,
+          terminatedCount,
+        });
+      } catch (wsError) {
+        httpLogger.warn(req, 'Failed to terminate WebSocket sessions for deleted user', {
+          event: 'user_delete_ws_termination_failed',
+          userId,
+          error: wsError instanceof Error ? wsError.message : String(wsError),
+        });
+      }
     }
+
+    res.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: config.isProduction,
+      sameSite: config.isProduction ? 'strict' : 'lax',
+      path: '/api/auth',
+    });
 
     httpLogger.info(req, 'User account deleted (soft-delete)', {
       event: 'user_delete',
@@ -1683,7 +1714,7 @@ router.get(
       // Determine user's result in this game
       let result: 'win' | 'loss' | 'draw' | 'in_progress' | 'abandoned' = 'in_progress';
       if (game.status === 'completed' || game.status === 'finished') {
-        if (game.winnerId === null) {
+        if (game.winnerId == null) {
           result = 'draw';
         } else if (game.winnerId === userId) {
           result = 'win';
@@ -1728,10 +1759,12 @@ router.get(
       };
     });
 
-    // Calculate statistics
-    const losses = user.gamesPlayed - user.gamesWon;
+    // Calculate statistics (clamped to valid bounds)
+    const losses = Math.max(0, user.gamesPlayed - user.gamesWon);
     const winRate =
-      user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0;
+      user.gamesPlayed > 0
+        ? Math.min(100, Math.max(0, Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100))
+        : 0;
 
     // Build export data structure
     const exportData = {
@@ -1766,11 +1799,12 @@ router.get(
       },
     };
 
-    // Set headers for file download
+    // Set headers for file download (sanitize userId to prevent header injection)
+    const safeFilenameId = userId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'user';
     res.setHeader('Content-Type', 'application/json');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="ringrift-data-export-${userId}.json"`
+      `attachment; filename="ringrift-data-export-${safeFilenameId}.json"`
     );
 
     httpLogger.info(req, 'User data exported', {

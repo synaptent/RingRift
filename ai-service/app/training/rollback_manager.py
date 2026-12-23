@@ -26,11 +26,15 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import os
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -113,16 +117,30 @@ class RollbackManager:
                 with open(self.history_path) as f:
                     data = json.load(f)
                     self._history = [RollbackEvent.from_dict(e) for e in data]
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to load rollback history: {e}")
 
     def _save_history(self):
-        """Save rollback history to disk."""
+        """Save rollback history to disk atomically."""
         try:
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.history_path, 'w') as f:
-                json.dump([e.to_dict() for e in self._history], f, indent=2)
-        except Exception as e:
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    dir=self.history_path.parent,
+                    prefix=".rollback_history_",
+                    suffix=".tmp",
+                    delete=False,
+                ) as f:
+                    tmp_path = f.name
+                    json.dump([e.to_dict() for e in self._history], f, indent=2)
+                os.replace(tmp_path, self.history_path)
+            finally:
+                if tmp_path is not None and os.path.exists(tmp_path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_path)
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to save rollback history: {e}")
 
     def set_baseline(self, model_id: str, metrics: dict[str, Any]):
@@ -154,27 +172,39 @@ class RollbackManager:
             return False, "No baseline set"
 
         # Need minimum games to evaluate
-        current_games = current_metrics.get("games_played", 0)
-        baseline_games = baseline.get("games_played", 0)
+        raw_current_games = current_metrics.get("games_played", 0)
+        raw_baseline_games = baseline.get("games_played", 0)
+        current_games = raw_current_games if raw_current_games is not None else 0
+        baseline_games = raw_baseline_games if raw_baseline_games is not None else 0
         games_since_baseline = current_games - baseline_games
 
         if games_since_baseline < self.thresholds.min_games_for_evaluation:
             return False, f"Insufficient games ({games_since_baseline})"
 
-        # Check Elo drop
+        # Check Elo drop (use `is not None` + finite check so 0.0 is not skipped)
         baseline_elo = baseline.get("elo")
         current_elo = current_metrics.get("elo")
 
-        if baseline_elo and current_elo:
+        if (
+            baseline_elo is not None
+            and current_elo is not None
+            and math.isfinite(baseline_elo)
+            and math.isfinite(current_elo)
+        ):
             elo_drop = baseline_elo - current_elo
             if elo_drop >= self.thresholds.elo_drop_threshold:
                 return True, f"Elo dropped by {elo_drop:.0f} (threshold: {self.thresholds.elo_drop_threshold})"
 
-        # Check win rate drop
+        # Check win rate drop (use `is not None` + finite check so 0.0 collapse is detected)
         baseline_wr = baseline.get("win_rate")
         current_wr = current_metrics.get("win_rate")
 
-        if baseline_wr and current_wr:
+        if (
+            baseline_wr is not None
+            and current_wr is not None
+            and math.isfinite(baseline_wr)
+            and math.isfinite(current_wr)
+        ):
             wr_drop = baseline_wr - current_wr
             if wr_drop >= self.thresholds.win_rate_drop_threshold:
                 return True, f"Win rate dropped by {wr_drop:.1%} (threshold: {self.thresholds.win_rate_drop_threshold:.1%})"
@@ -196,17 +226,25 @@ class RollbackManager:
         Returns:
             Tuple of (should_rollback, reason)
         """
-        # Get current production model
+        from app.training.model_registry import ModelStage
+
+        # Get current production model (supporting multi-model production registries)
         prod_model = self.registry.get_production_model()
-        if not prod_model or prod_model.model_id != model_id:
-            return False, "Model not in production"
+        prod_metrics: dict[str, Any] | None = None
+        if prod_model and prod_model.model_id == model_id:
+            prod_metrics = prod_model.metrics.to_dict() if prod_model.metrics else {}
+        else:
+            all_prod = self.registry.list_models(stage=ModelStage.PRODUCTION)
+            prod_match = next((m for m in all_prod if m.get("model_id") == model_id), None)
+            if not prod_match:
+                return False, "Model not in production"
+            prod_metrics = prod_match.get("metrics", {}) or {}
 
         # Get current metrics
         if current_metrics is None:
-            current_metrics = prod_model.metrics.to_dict() if prod_model.metrics else {}
+            current_metrics = prod_metrics
 
         # Check for rollback candidates (archived versions)
-        from app.training.model_registry import ModelStage
         archived = self.registry.list_models(stage=ModelStage.ARCHIVED)
         candidates = [m for m in archived if m["model_id"] == model_id]
 
@@ -292,7 +330,7 @@ class RollbackManager:
             from_metrics = prod_model.metrics.to_dict() if prod_model.metrics else {}
 
         # Find rollback target
-        if to_version:
+        if to_version is not None:
             target = self.registry.get_model(model_id, to_version)
             if not target:
                 result["error"] = f"Version {to_version} not found"
@@ -311,14 +349,21 @@ class RollbackManager:
         target_version = target_dict["version"]
         target_metrics = target_dict.get("metrics", {})
 
+        if target_version == from_version:
+            result["error"] = f"Version {target_version} is already in production"
+            return result
+
         logger.info(
             f"Rolling back {model_id} from v{from_version} to v{target_version}: {reason}"
         )
 
         try:
             # Execute rollback through registry promotions
-            # First: restore archived model to development
             target_model = self.registry.get_model(model_id, target_version)
+            if target_model is None:
+                raise ValueError(f"Version {target_version} not found")
+
+            # First: restore archived model to development
             if target_model.stage == ModelStage.ARCHIVED:
                 self.registry.promote(
                     model_id,
@@ -328,14 +373,15 @@ class RollbackManager:
                     promoted_by="rollback_manager",
                 )
 
-            # Then: move through staging
-            self.registry.promote(
-                model_id,
-                target_version,
-                ModelStage.STAGING,
-                reason="Rollback: staging for production",
-                promoted_by="rollback_manager",
-            )
+            # Then: move through staging if not already staged
+            if target_model.stage != ModelStage.STAGING:
+                self.registry.promote(
+                    model_id,
+                    target_version,
+                    ModelStage.STAGING,
+                    reason="Rollback: staging for production",
+                    promoted_by="rollback_manager",
+                )
 
             # Finally: promote to production (archives current prod)
             self.registry.promote(
@@ -376,7 +422,7 @@ class RollbackManager:
 
             logger.info(f"Rollback successful: {model_id} v{from_version} -> v{target_version}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             error_msg = str(e)
             logger.error(f"Rollback failed: {error_msg}")
 
@@ -403,7 +449,7 @@ class RollbackManager:
         model_id: str,
         reason: str = "Manual rollback",
         to_version: int | None = None,
-    ) -> "RollbackResult":
+    ) -> RollbackResult:
         """Alias for rollback_model() that returns a structured result.
 
         Session 17.45 (Jan 27, 2026): Added for compatibility with
@@ -448,12 +494,29 @@ class RollbackManager:
         limit: int = 20,
     ) -> list[RollbackEvent]:
         """Get rollback history, optionally filtered by model."""
+        if limit <= 0:
+            return []
         history = self._history
         if model_id:
             history = [e for e in history if e.model_id == model_id]
 
         # Return most recent first
         return sorted(history, key=lambda e: e.timestamp, reverse=True)[:limit]
+
+    @staticmethod
+    def _is_within_last_24h(timestamp: str, now_naive: datetime, now_utc: datetime) -> bool:
+        """Safely check whether an ISO timestamp falls within the last 24 hours."""
+        if not isinstance(timestamp, str) or not timestamp:
+            return False
+        try:
+            parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if parsed.tzinfo is not None:
+            delta_s = (now_utc - parsed.astimezone(timezone.utc)).total_seconds()
+        else:
+            delta_s = (now_naive - parsed).total_seconds()
+        return delta_s < 86400
 
     def get_rollback_stats(self) -> dict[str, Any]:
         """Get statistics about rollbacks."""
@@ -466,9 +529,12 @@ class RollbackManager:
             trigger = event.triggered_by
             by_trigger[trigger] = by_trigger.get(trigger, 0) + 1
 
+        now_naive = datetime.now()
+        now_utc = datetime.now(timezone.utc)
         recent_24h = sum(
-            1 for e in self._history
-            if (datetime.now() - datetime.fromisoformat(e.timestamp)).total_seconds() < 86400
+            1
+            for e in self._history
+            if self._is_within_last_24h(e.timestamp, now_naive, now_utc)
         )
 
         return {
@@ -618,7 +684,13 @@ class AutoRollbackHandler:
 
         elif severity == RegressionSeverity.MODERATE:
             # Check if elo_drop > 30 (significant regression requiring rollback)
-            elo_drop = event.elo_drop if hasattr(event, 'elo_drop') else 0
+            raw_drop = getattr(event, "elo_drop", 0.0)
+            try:
+                elo_drop = float(raw_drop) if raw_drop is not None else 0.0
+            except (TypeError, ValueError):
+                elo_drop = 0.0
+            if not math.isfinite(elo_drop):
+                elo_drop = 0.0
             if elo_drop > 30:
                 logger.warning(
                     f"[AutoRollbackHandler] MODERATE regression with elo_drop={elo_drop:.1f} > 30 - "
@@ -665,7 +737,7 @@ class AutoRollbackHandler:
             self._event_subscribed = True
             logger.info("[AutoRollbackHandler] Subscribed to regression and Elo events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoRollbackHandler] Failed to subscribe to events: {e}")
             return False
 
@@ -684,6 +756,7 @@ class AutoRollbackHandler:
             bus.unsubscribe(DataEventType.REGRESSION_DETECTED, self._on_regression_event)
             bus.unsubscribe(DataEventType.REGRESSION_SEVERE, self._on_regression_event)
             bus.unsubscribe(DataEventType.REGRESSION_CRITICAL, self._on_regression_event)
+            bus.unsubscribe(DataEventType.ELO_SIGNIFICANT_CHANGE, self._on_elo_significant_change)
             self._event_subscribed = False
         except (ImportError, AttributeError, TypeError):
             pass
@@ -768,7 +841,8 @@ class AutoRollbackHandler:
                 config_key = parts[0] if parts else model_id
 
             # Calculate boost based on severity
-            boost_factor = self._get_exploration_boost_factor(severity)
+            severity_key = self._normalize_severity(severity)
+            boost_factor = self._get_exploration_boost_factor(severity_key)
             base_target = payload.get("current_target", 1000)
             new_target = int(base_target * boost_factor)
 
@@ -783,7 +857,7 @@ class AutoRollbackHandler:
             coro = emit_selfplay_target_updated(
                 config_key=config_key,
                 target_games=new_target,
-                reason=f"regression_recovery_{severity}",
+                reason=f"regression_recovery_{severity_key}",
                 priority=1,  # High priority for regression recovery
                 source="rollback_manager.py",
                 exploration_boost=boost_factor,
@@ -798,25 +872,36 @@ class AutoRollbackHandler:
 
         except ImportError:
             logger.debug("[AutoRollbackHandler] data_events not available, skipping selfplay emission")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoRollbackHandler] Failed to emit regression recovery selfplay: {e}")
 
-    def _get_exploration_boost_factor(self, severity: str) -> float:
+    @staticmethod
+    def _normalize_severity(severity: Any) -> str:
+        """Normalize a RegressionSeverity enum or string to lowercase string."""
+        if hasattr(severity, "value") and isinstance(severity.value, str):
+            return severity.value.lower()
+        if hasattr(severity, "name") and isinstance(severity.name, str):
+            return severity.name.lower()
+        return str(severity).lower()
+
+    def _get_exploration_boost_factor(self, severity: Any) -> float:
         """Get exploration boost factor based on regression severity.
 
         Args:
-            severity: One of 'critical', 'major', 'moderate', 'minor'
+            severity: RegressionSeverity enum or one of 'critical', 'severe',
+                'major', 'moderate', 'minor'
 
         Returns:
             Boost factor for selfplay target and exploration temperature
         """
         severity_boosts = {
             "critical": 2.0,  # Double selfplay, max exploration
+            "severe": 1.75,
             "major": 1.75,
             "moderate": 1.5,
             "minor": 1.25,
         }
-        return severity_boosts.get(severity, 1.5)
+        return severity_boosts.get(self._normalize_severity(severity), 1.5)
 
     def _on_elo_significant_change(self, event) -> None:
         """Handle ELO_SIGNIFICANT_CHANGE event for early regression detection (December 2025).
@@ -826,9 +911,13 @@ class AutoRollbackHandler:
         """
         payload = event.payload if hasattr(event, 'payload') else {}
         model_id = payload.get("model_id", "")
-        elo_delta = payload.get("elo_delta", 0.0)
+        raw_delta = payload.get("elo_delta", 0.0)
+        try:
+            elo_delta = float(raw_delta) if raw_delta is not None else 0.0
+        except (TypeError, ValueError):
+            elo_delta = 0.0
 
-        if not model_id:
+        if not model_id or not math.isfinite(elo_delta):
             return
 
         # Only react to significant drops (>50 Elo loss)
@@ -874,7 +963,7 @@ class AutoRollbackHandler:
                 )
                 return False
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoRollbackHandler] Rollback exception for {model_id}: {e}")
             return False
 
@@ -922,7 +1011,7 @@ class AutoRollbackHandler:
                           f"(v{result.get('from_version')} → v{result.get('to_version')})",
                 context="auto_rollback_handler",
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[AutoRollbackHandler] Failed to emit rollback event: {e}")
 
     def approve_pending_rollback(self, model_id: str) -> dict[str, Any]:
@@ -1107,7 +1196,7 @@ class QualityRollbackWatcher:
             True if subscription succeeded
         """
         try:
-            from app.coordination.event_router import get_event_bus, DataEventType
+            from app.coordination.event_router import DataEventType, get_event_bus
 
             bus = get_event_bus()
             if bus is None:
@@ -1123,7 +1212,7 @@ class QualityRollbackWatcher:
         except ImportError as e:
             logger.debug(f"[QualityRollbackWatcher] Import failed: {e}")
             return False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[QualityRollbackWatcher] Failed to subscribe: {e}")
             return False
 
@@ -1164,7 +1253,7 @@ class QualityRollbackWatcher:
                         # Trigger rollback
                         self._trigger_quality_rollback(config_key, quality_score, duration_minutes)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[QualityRollbackWatcher] Error handling low quality event: {e}")
 
     def _on_quality_recovered(self, event) -> None:
@@ -1184,8 +1273,25 @@ class QualityRollbackWatcher:
                 del self._low_quality_start[config_key]
                 logger.info(f"[QualityRollbackWatcher] Quality recovered for {config_key}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[QualityRollbackWatcher] Error handling quality recovery: {e}")
+
+    @staticmethod
+    def _extract_rollback_fields(result: Any) -> tuple[bool, Any, Any, Any]:
+        """Extract (success, from_version, to_version, error) from dict or object result."""
+        if isinstance(result, dict):
+            return (
+                bool(result.get("success", False)),
+                result.get("from_version"),
+                result.get("to_version"),
+                result.get("error") or result.get("error_message"),
+            )
+        return (
+            bool(getattr(result, "success", False)),
+            getattr(result, "from_version", None),
+            getattr(result, "to_version", None),
+            getattr(result, "error_message", None) or getattr(result, "error", None),
+        )
 
     def _trigger_quality_rollback(
         self,
@@ -1212,15 +1318,17 @@ class QualityRollbackWatcher:
                 reason=f"Sustained low quality ({quality_score:.3f}) for {duration_minutes:.1f} minutes",
             )
 
-            if result.success:
+            succeeded, from_version, to_version, error_msg = self._extract_rollback_fields(result)
+
+            if succeeded:
                 logger.info(
                     f"[QualityRollbackWatcher] Rollback succeeded: {config_key} "
-                    f"v{result.from_version} -> v{result.to_version}"
+                    f"v{from_version} -> v{to_version}"
                 )
                 self._rollbacks_triggered += 1
             else:
                 logger.error(
-                    f"[QualityRollbackWatcher] Rollback failed: {result.error_message}"
+                    f"[QualityRollbackWatcher] Rollback failed: {error_msg}"
                 )
 
             # Clear tracking
@@ -1230,36 +1338,37 @@ class QualityRollbackWatcher:
             # Emit rollback event
             self._emit_rollback_event(config_key, quality_score, result)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[QualityRollbackWatcher] Rollback execution failed: {e}")
 
     def _emit_rollback_event(self, config_key: str, quality_score: float, result) -> None:
         """Emit a quality-triggered rollback event."""
         try:
-            from app.coordination.event_router import get_event_bus, DataEventType, DataEvent
+            from app.coordination.event_router import DataEvent, DataEventType, get_event_bus
 
             bus = get_event_bus()
             if bus:
+                succeeded, from_version, to_version, _ = self._extract_rollback_fields(result)
                 event = DataEvent(
                     event_type=DataEventType.PROMOTION_ROLLED_BACK,
                     payload={
                         "model_id": config_key,
                         "reason": "quality_degradation",
                         "quality_score": quality_score,
-                        "from_version": getattr(result, "from_version", None),
-                        "to_version": getattr(result, "to_version", None),
-                        "success": getattr(result, "success", False),
+                        "from_version": from_version,
+                        "to_version": to_version,
+                        "success": succeeded,
                     },
                     source="quality_rollback_watcher",
                 )
                 import asyncio
                 try:
                     # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
-                    loop = asyncio.get_running_loop()
+                    asyncio.get_running_loop()
                     asyncio.ensure_future(bus.publish(event))
                 except RuntimeError:
                     pass
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit rollback event: {e}")
 
     def get_stats(self) -> dict:

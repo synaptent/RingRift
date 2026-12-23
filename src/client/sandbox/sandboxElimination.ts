@@ -120,16 +120,30 @@ export function forceEliminateCapOnBoard(
     return { board, players, totalRingsEliminatedDelta: 0 };
   }
 
-  // Prefer stacks with positive stored capHeight (matches original behavior)
-  // Then verify eligibility using canonical rules
+  // Prefer player-controlled stacks with positive stored capHeight (matches original behavior),
+  // then verify eligibility using canonical rules across all player-controlled stacks
+  // (including stale capHeight=0 stacks whose rings form a cap) before any last-resort fallback.
   const stacksWithCap = stacks.filter((s) => s.capHeight > 0);
-  const eligibleStack = stacksWithCap.find(
-    (s) => isStackEligibleForElimination(s, eliminationContext, playerNumber).eligible
-  );
+  const eligibleStack =
+    stacksWithCap.find(
+      (s) => isStackEligibleForElimination(s, eliminationContext, playerNumber).eligible
+    ) ??
+    stacks.find(
+      (s) =>
+        calculateCapHeight(s.rings) > 0 &&
+        isStackEligibleForElimination(s, eliminationContext, playerNumber).eligible
+    );
 
-  // Fall back to first stack with cap if no eligible found under current context
+  // Fall back to a player-controlled stack under forced semantics before generic fallbacks
+  const controlledFallback =
+    stacksWithCap.find((s) => s.controllingPlayer === playerNumber) ??
+    stacks.find((s) => s.controllingPlayer === playerNumber && calculateCapHeight(s.rings) > 0);
+
   const stack =
-    eligibleStack ?? stacksWithCap[0] ?? stacks.find((s) => calculateCapHeight(s.rings) > 0);
+    eligibleStack ??
+    controlledFallback ??
+    stacksWithCap[0] ??
+    stacks.find((s) => calculateCapHeight(s.rings) > 0);
 
   if (!stack || calculateCapHeight(stack.rings) <= 0) {
     return { board, players, totalRingsEliminatedDelta: 0 };

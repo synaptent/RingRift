@@ -26,10 +26,11 @@ Usage:
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import math
 import os
 from dataclasses import dataclass
-from typing import Any
 
 from app.utils.parallel_defaults import maybe_parallel_map
 
@@ -46,11 +47,9 @@ def _check_freshness_available() -> bool:
     """Check if freshness check module is available."""
     global _HAS_FRESHNESS_CHECK
     if _HAS_FRESHNESS_CHECK is None:
-        try:
-            from app.coordination.training_freshness import check_freshness_sync
-            _HAS_FRESHNESS_CHECK = True
-        except ImportError:
-            _HAS_FRESHNESS_CHECK = False
+        _HAS_FRESHNESS_CHECK = (
+            importlib.util.find_spec("app.coordination.training_freshness") is not None
+        )
     return _HAS_FRESHNESS_CHECK
 
 
@@ -58,11 +57,9 @@ def _check_validation_available() -> bool:
     """Check if data validation module is available."""
     global _HAS_DATA_VALIDATION
     if _HAS_DATA_VALIDATION is None:
-        try:
-            from app.training.data_validation import validate_npz_file
-            _HAS_DATA_VALIDATION = True
-        except ImportError:
-            _HAS_DATA_VALIDATION = False
+        _HAS_DATA_VALIDATION = (
+            importlib.util.find_spec("app.training.data_validation") is not None
+        )
     return _HAS_DATA_VALIDATION
 
 
@@ -70,11 +67,9 @@ def _check_checksum_available() -> bool:
     """Check if checksum verification module is available."""
     global _HAS_CHECKSUM_VERIFICATION
     if _HAS_CHECKSUM_VERIFICATION is None:
-        try:
-            from app.training.npz_checksum import verify_npz_checksums
-            _HAS_CHECKSUM_VERIFICATION = True
-        except ImportError:
-            _HAS_CHECKSUM_VERIFICATION = False
+        _HAS_CHECKSUM_VERIFICATION = (
+            importlib.util.find_spec("app.training.npz_checksum") is not None
+        )
     return _HAS_CHECKSUM_VERIFICATION
 
 
@@ -82,11 +77,9 @@ def _check_structure_available() -> bool:
     """Check if NPZ structure validation module is available."""
     global _HAS_STRUCTURE_VALIDATION
     if _HAS_STRUCTURE_VALIDATION is None:
-        try:
-            from app.training.npz_structure_validation import validate_npz_structure
-            _HAS_STRUCTURE_VALIDATION = True
-        except ImportError:
-            _HAS_STRUCTURE_VALIDATION = False
+        _HAS_STRUCTURE_VALIDATION = (
+            importlib.util.find_spec("app.training.npz_structure_validation") is not None
+        )
     return _HAS_STRUCTURE_VALIDATION
 
 
@@ -162,6 +155,14 @@ def validate_training_data_freshness(
     Raises:
         ValueError: If data is stale and allow_stale is False
     """
+    if (
+        not isinstance(max_age_hours, (int, float))
+        or isinstance(max_age_hours, bool)
+        or not math.isfinite(max_age_hours)
+        or max_age_hours <= 0.0
+    ):
+        raise ValueError(f"max_age_hours must be positive and finite, got {max_age_hours!r}")
+
     if not _check_freshness_available():
         logger.warning("Data freshness check module not available - skipping")
         return FreshnessResult(
@@ -232,7 +233,7 @@ def validate_training_data_freshness(
 
     except ValueError:
         raise
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"Data freshness check failed: {e}")
         return FreshnessResult(
             is_fresh=True,  # Assume fresh on error
@@ -267,7 +268,7 @@ def _emit_training_blocked_event(
                 f"Emitted TRAINING_BLOCKED_BY_QUALITY for {config_key} "
                 f"(age={data_age_hours:.1f}h)"
             )
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.debug(f"Failed to emit training blocked event: {e}")
 
 
@@ -286,13 +287,14 @@ def _validate_single_file(path: str) -> tuple[str, ValidationResult]:
 
     try:
         result = validate_npz_file(path)
+        raw_issues = list(result.issues) if hasattr(result, 'issues') else []
         return (path, ValidationResult(
             valid=result.valid,
             total_samples=result.total_samples,
             samples_with_issues=result.samples_with_issues,
-            issues=list(result.issues) if hasattr(result, 'issues') else [],
+            issues=[str(issue) for issue in raw_issues],
         ))
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as e:
         return (path, ValidationResult(
             valid=False,
             total_samples=0,
@@ -324,41 +326,54 @@ def validate_training_data_files(
         logger.warning("Data validation module not available")
         return []
 
-    # Filter to existing paths
-    valid_paths = [p for p in data_paths if p and os.path.exists(p)]
-    if not valid_paths:
+    non_empty_paths = [os.fspath(p) for p in data_paths if p]
+    if not non_empty_paths:
         return []
 
-    logger.info(f"Validating {len(valid_paths)} training data file(s) (parallel)...")
+    valid_paths = [p for p in non_empty_paths if os.path.exists(p)]
+    missing_paths = [p for p in non_empty_paths if not os.path.exists(p)]
 
-    # Validate files in parallel (I/O-bound)
-    # maybe_parallel_map falls back to sequential if < 4 files or RINGRIFT_FORCE_SEQUENTIAL
-    path_results = maybe_parallel_map(
-        _validate_single_file,
-        valid_paths,
-        parallel_threshold=4,
-        use_processes=False,  # Threads for I/O-bound NPZ loading
-    )
-
-    # Collect results and log
-    results = []
+    results: list[ValidationResult] = []
     any_failed = False
 
-    for path, vr in path_results:
-        results.append(vr)
+    for missing_path in missing_paths:
+        logger.warning(f"  ✗ {missing_path}: file not found")
+        results.append(ValidationResult(
+            valid=False,
+            total_samples=0,
+            samples_with_issues=0,
+            issues=[f"File not found: {missing_path}"],
+        ))
+        any_failed = True
 
-        if vr.valid:
-            logger.info(f"  ✓ {path}: {vr.total_samples} samples OK")
-        else:
-            logger.warning(
-                f"  ✗ {path}: {len(vr.issues)} issues in "
-                f"{vr.samples_with_issues}/{vr.total_samples} samples"
-            )
-            for issue in vr.issues[:5]:
-                logger.warning(f"    - {issue}")
-            if len(vr.issues) > 5:
-                logger.warning(f"    ... and {len(vr.issues) - 5} more issues")
-            any_failed = True
+    if valid_paths:
+        logger.info(f"Validating {len(valid_paths)} training data file(s) (parallel)...")
+
+        # Validate files in parallel (I/O-bound)
+        # maybe_parallel_map falls back to sequential if < 4 files or RINGRIFT_FORCE_SEQUENTIAL
+        path_results = maybe_parallel_map(
+            _validate_single_file,
+            valid_paths,
+            parallel_threshold=4,
+            use_processes=False,  # Threads for I/O-bound NPZ loading
+        )
+
+        # Collect results and log
+        for path, vr in path_results:
+            results.append(vr)
+
+            if vr.valid:
+                logger.info(f"  ✓ {path}: {vr.total_samples} samples OK")
+            else:
+                logger.warning(
+                    f"  ✗ {path}: {len(vr.issues)} issues in "
+                    f"{vr.samples_with_issues}/{vr.total_samples} samples"
+                )
+                for issue in vr.issues[:5]:
+                    logger.warning(f"    - {issue}")
+                if len(vr.issues) > 5:
+                    logger.warning(f"    ... and {len(vr.issues) - 5} more issues")
+                any_failed = True
 
     if any_failed and fail_on_invalid:
         raise ValueError(
@@ -385,7 +400,7 @@ def _verify_single_checksum(path: str) -> tuple[str, bool, int, list[str]]:
     try:
         all_valid, computed, errors = verify_npz_checksums(path)
         return (path, all_valid and not errors, len(computed) if computed else 0, errors)
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as e:
         return (path, False, 0, [f"Checksum error: {e}"])
 
 
@@ -412,39 +427,48 @@ def validate_data_checksums(
         logger.debug("Checksum verification module not available")
         return {}
 
-    valid_paths = [p for p in data_paths if p and os.path.exists(p)]
-    if not valid_paths:
+    non_empty_paths = [os.fspath(p) for p in data_paths if p]
+    if not non_empty_paths:
         return {}
 
-    logger.info(f"Verifying data checksums for {len(valid_paths)} file(s) (parallel)...")
+    valid_paths = [p for p in non_empty_paths if os.path.exists(p)]
+    missing_paths = [p for p in non_empty_paths if not os.path.exists(p)]
 
-    # Verify checksums in parallel (I/O + hash computation)
-    path_results = maybe_parallel_map(
-        _verify_single_checksum,
-        valid_paths,
-        parallel_threshold=4,
-        use_processes=False,  # Threads for I/O-bound operations
-    )
-
-    # Collect results and log
-    results = {}
+    results: dict[str, tuple[bool, list[str]]] = {}
     any_failed = False
 
-    for path, valid, num_computed, errors in path_results:
-        if valid:
-            if num_computed:
-                logger.info(f"  ✓ {path}: checksums verified ({num_computed} arrays)")
+    for missing_path in missing_paths:
+        logger.warning(f"  ✗ {missing_path}: file not found")
+        results[missing_path] = (False, [f"File not found: {missing_path}"])
+        any_failed = True
+
+    if valid_paths:
+        logger.info(f"Verifying data checksums for {len(valid_paths)} file(s) (parallel)...")
+
+        # Verify checksums in parallel (I/O + hash computation)
+        path_results = maybe_parallel_map(
+            _verify_single_checksum,
+            valid_paths,
+            parallel_threshold=4,
+            use_processes=False,  # Threads for I/O-bound operations
+        )
+
+        # Collect results and log
+        for path, valid, num_computed, errors in path_results:
+            if valid:
+                if num_computed:
+                    logger.info(f"  ✓ {path}: checksums verified ({num_computed} arrays)")
+                else:
+                    logger.debug(f"  ○ {path}: no embedded checksums (legacy file)")
+                results[path] = (True, [])
             else:
-                logger.debug(f"  ○ {path}: no embedded checksums (legacy file)")
-            results[path] = (True, [])
-        else:
-            logger.warning(f"  ✗ {path}: checksum verification failed")
-            for error in errors[:3]:
-                logger.warning(f"    - {error}")
-            if len(errors) > 3:
-                logger.warning(f"    ... and {len(errors) - 3} more errors")
-            results[path] = (False, errors)
-            any_failed = True
+                logger.warning(f"  ✗ {path}: checksum verification failed")
+                for error in errors[:3]:
+                    logger.warning(f"    - {error}")
+                if len(errors) > 3:
+                    logger.warning(f"    ... and {len(errors) - 3} more errors")
+                results[path] = (False, errors)
+                any_failed = True
 
     if any_failed and fail_on_mismatch:
         raise ValueError(
@@ -480,7 +504,7 @@ def _validate_single_structure(args: tuple[str, bool]) -> tuple[str, StructureVa
             array_shapes=dict(getattr(struct_result, 'array_shapes', {})),
             errors=list(getattr(struct_result, 'errors', [])),
         ))
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as e:
         return (path, StructureValidationResult(
             valid=False,
             sample_count=0,
@@ -517,39 +541,53 @@ def validate_npz_structure_files(
         logger.debug("NPZ structure validation module not available")
         return {}
 
-    valid_paths = [p for p in data_paths if p and os.path.exists(p)]
-    if not valid_paths:
+    non_empty_paths = [os.fspath(p) for p in data_paths if p]
+    if not non_empty_paths:
         return {}
 
-    logger.info(f"Validating NPZ structure for {len(valid_paths)} file(s) (parallel)...")
+    valid_paths = [p for p in non_empty_paths if os.path.exists(p)]
+    missing_paths = [p for p in non_empty_paths if not os.path.exists(p)]
 
-    # Validate structure in parallel (I/O-bound)
-    # Pass require_policy with each path as a tuple
-    path_args = [(p, require_policy) for p in valid_paths]
-    path_results = maybe_parallel_map(
-        _validate_single_structure,
-        path_args,
-        parallel_threshold=4,
-        use_processes=False,  # Threads for I/O-bound NPZ loading
-    )
-
-    # Collect results and log
-    results = {}
+    results: dict[str, StructureValidationResult] = {}
     any_failed = False
 
-    for path, result in path_results:
-        results[path] = result
+    for missing_path in missing_paths:
+        logger.error(f"  ✗ {missing_path}: file not found")
+        results[missing_path] = StructureValidationResult(
+            valid=False,
+            sample_count=0,
+            array_shapes={},
+            errors=[f"File not found: {missing_path}"],
+        )
+        any_failed = True
 
-        if result.valid:
-            logger.info(
-                f"  ✓ {path}: {result.sample_count} samples, "
-                f"{len(result.array_shapes)} arrays"
-            )
-        else:
-            logger.error(f"  ✗ {path}: CORRUPTED")
-            for error in result.errors:
-                logger.error(f"    - {error}")
-            any_failed = True
+    if valid_paths:
+        logger.info(f"Validating NPZ structure for {len(valid_paths)} file(s) (parallel)...")
+
+        # Validate structure in parallel (I/O-bound)
+        # Pass require_policy with each path as a tuple
+        path_args = [(p, require_policy) for p in valid_paths]
+        path_results = maybe_parallel_map(
+            _validate_single_structure,
+            path_args,
+            parallel_threshold=4,
+            use_processes=False,  # Threads for I/O-bound NPZ loading
+        )
+
+        # Collect results and log
+        for path, result in path_results:
+            results[path] = result
+
+            if result.valid:
+                logger.info(
+                    f"  ✓ {path}: {result.sample_count} samples, "
+                    f"{len(result.array_shapes)} arrays"
+                )
+            else:
+                logger.error(f"  ✗ {path}: CORRUPTED")
+                for error in result.errors:
+                    logger.error(f"    - {error}")
+                any_failed = True
 
     if any_failed and fail_on_invalid:
         raise ValueError(
@@ -642,9 +680,16 @@ def validate_training_data(
                 if fail_on_invalid:
                     raise
 
-    # Filter to existing paths for file-based checks
-    valid_paths = [p for p in data_paths if p and os.path.exists(p)]
-    if not valid_paths and (check_structure or check_content or check_checksums):
+    # Partition existing vs missing paths for file-based checks
+    non_empty_paths = [os.fspath(p) for p in data_paths if p]
+    valid_paths = [p for p in non_empty_paths if os.path.exists(p)]
+    missing_paths = [p for p in non_empty_paths if not os.path.exists(p)]
+    if missing_paths and (check_structure or check_content or check_checksums):
+        all_valid = False
+        for missing_path in missing_paths:
+            logger.warning(f"Training data file not found: {missing_path}")
+            errors.append(f"Missing training data file: {missing_path}")
+    elif not valid_paths and (check_structure or check_content or check_checksums):
         logger.warning("No valid data paths found for file validation")
 
     # Structure validation
@@ -680,7 +725,12 @@ def validate_training_data(
         # Filter out files larger than size limit
         paths_for_checksum = []
         for path in valid_paths:
-            file_size_mb = os.path.getsize(path) / (1024 * 1024)
+            try:
+                file_size_mb = os.path.getsize(path) / (1024 * 1024)
+            except OSError as e:
+                all_valid = False
+                errors.append(f"Cannot stat file for checksum: {path} ({e})")
+                continue
             if file_size_mb <= checksum_size_limit_mb:
                 paths_for_checksum.append(path)
             else:
@@ -694,7 +744,7 @@ def validate_training_data(
                 data_paths=paths_for_checksum,
                 fail_on_mismatch=False,  # We'll handle failure below
             )
-            for path, (valid, errs) in checksum_results.items():
+            for path, (valid, _errs) in checksum_results.items():
                 if not valid:
                     all_valid = False
                     errors.append(f"Checksum verification failed: {path}")
@@ -720,18 +770,14 @@ def validate_training_data(
 
 
 __all__ = [
-    # Dataclasses
+    "CHECKSUM_SIZE_LIMIT_MB",
     "DataValidationResult",
     "FreshnessResult",
     "StructureValidationResult",
     "ValidationResult",
-    # Individual validators
     "validate_data_checksums",
     "validate_npz_structure_files",
+    "validate_training_data",
     "validate_training_data_files",
     "validate_training_data_freshness",
-    # Unified validator
-    "validate_training_data",
-    # Constants
-    "CHECKSUM_SIZE_LIMIT_MB",
 ]

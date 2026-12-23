@@ -97,8 +97,11 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
     try {
       const db = getDatabaseClient();
       if (db) {
+        const countPromise = db.game.count({ where: { status: 'completed' } });
+        // Prevent late rejections after timeout from becoming unhandled rejections.
+        void countPromise.catch(() => undefined);
         count = await Promise.race([
-          db.game.count({ where: { status: 'completed' } }),
+          countPromise,
           new Promise<null>((resolve) => {
             timeout = setTimeout(() => resolve(null), countTimeoutMs);
           }),
@@ -110,8 +113,18 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
       clearTimeout(timeout);
     }
 
+    let wsStats = {
+      playersOnline: cachedStats.playersOnline,
+      activeGames: cachedStats.activeGames,
+    };
+    try {
+      wsStats = wsServer.getPublicStats();
+    } catch {
+      // Keep last known live counts if WebSocket stats lookup fails transiently.
+    }
+
     cachedStats = {
-      ...wsServer.getPublicStats(),
+      ...wsStats,
       gamesPlayed: count ?? cachedStats.gamesPlayed,
       timestamp: new Date().toISOString(),
     };
@@ -169,8 +182,8 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
     const safe = sanitizeClientErrorReport(req.body);
 
     httpLogger.error(req, 'Client error reported from SPA', {
-      event: 'client_error',
       ...safe,
+      event: 'client_error',
     });
 
     res.status(204).send();

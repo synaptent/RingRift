@@ -59,12 +59,17 @@ export class PythonRulesClient {
         move,
       });
 
-      const data = response.data;
-      const board = data.next_state?.board;
-      if (data.next_state && board?.stacks && !(board.stacks instanceof Map)) {
+      const data = response?.data;
+      if (!data || typeof data !== 'object' || typeof data.valid !== 'boolean') {
+        throw new Error('Invalid response from Python rules service');
+      }
+
+      let nextState = data.next_state;
+      const board = nextState?.board;
+      if (nextState && board?.stacks && !(board.stacks instanceof Map)) {
         const wire = board as unknown as SerializedBoardState;
-        data.next_state = {
-          ...data.next_state,
+        nextState = {
+          ...nextState,
           board: deserializeBoardState({
             ...wire,
             stacks: reverseStackOrder(wire.stacks),
@@ -75,27 +80,43 @@ export class PythonRulesClient {
       return {
         valid: data.valid,
         validationError: data.validation_error,
-        nextState: data.next_state,
+        nextState,
         stateHash: data.state_hash,
         sInvariant: data.s_invariant,
         gameStatus: data.game_status,
       };
     } catch (error) {
-      const err = error as Error & { response?: { data?: unknown; status?: number } };
+      const err =
+        error && typeof error === 'object'
+          ? (error as { message?: unknown; response?: { data?: unknown; status?: number } })
+          : undefined;
       logger.error('Python rules evaluate_move failed', {
-        message: err.message,
-        response: err.response?.data,
-        status: err.response?.status,
+        message:
+          typeof err?.message === 'string'
+            ? err.message
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        response: err?.response?.data,
+        status: err?.response?.status,
       });
 
       // Best-effort mapping of Python-side failures into rules error metrics.
       try {
-        const status = err.response?.status;
-        const hasValidationPayload =
-          !!err.response?.data &&
-          (typeof err.response.data === 'string'
-            ? err.response.data.includes('validation_error')
-            : JSON.stringify(err.response.data).includes('validation_error'));
+        const status = err?.response?.status;
+        const responseData = err?.response?.data;
+        let hasValidationPayload = false;
+        if (responseData) {
+          if (typeof responseData === 'string') {
+            hasValidationPayload = responseData.includes('validation_error');
+          } else {
+            try {
+              hasValidationPayload = JSON.stringify(responseData).includes('validation_error');
+            } catch {
+              hasValidationPayload = false;
+            }
+          }
+        }
 
         if (status === 400 || status === 422 || hasValidationPayload) {
           getMetricsService().recordRulesError('validation');

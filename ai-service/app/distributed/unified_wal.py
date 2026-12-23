@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -58,6 +59,8 @@ from typing import Any
 from app.utils.checksum_utils import compute_string_checksum
 
 logger = logging.getLogger(__name__)
+
+_SQLITE_CHUNK_SIZE = 500
 
 
 # =============================================================================
@@ -96,13 +99,15 @@ class ConnectionPool:
             check_same_thread: If False, allow connection sharing across threads
                               (we use thread-local storage so this is safe)
         """
-        self.db_path = db_path
+        self.db_path = Path(db_path)
         self.timeout = timeout
         self.check_same_thread = check_same_thread
 
-        # Thread-local storage for connections
+        # Thread-local storage for connections + registry for cross-thread close_all()
         self._local = threading.local()
         self._lock = threading.RLock()
+        self._connections: set[sqlite3.Connection] = set()
+        self._generation = 0
 
         # Stats
         self._connections_created = 0
@@ -110,23 +115,31 @@ class ConnectionPool:
 
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new database connection with optimal settings."""
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=self.timeout,
-            check_same_thread=self.check_same_thread,
-        )
-        conn.row_factory = sqlite3.Row
-
-        # Enable WAL mode for better concurrent access
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-64000")  # 64MB cache
-        conn.execute("PRAGMA temp_store=MEMORY")
-
         with self._lock:
-            self._connections_created += 1
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=self.timeout,
+                check_same_thread=self.check_same_thread,
+            )
+            conn.row_factory = sqlite3.Row
 
-        return conn
+            try:
+                busy_ms = max(0, int(self.timeout * 1000))
+                conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+                # Enable WAL mode for better concurrent access (serialized via self._lock)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA cache_size=-64000")  # 64MB cache
+                conn.execute("PRAGMA temp_store=MEMORY")
+            except sqlite3.Error:
+                with suppress(Exception):
+                    conn.close()
+                raise
+
+            self._connections.add(conn)
+            self._connections_created += 1
+            return conn
 
     @contextmanager
     def get_connection(self) -> Generator[sqlite3.Connection]:
@@ -138,13 +151,17 @@ class ConnectionPool:
         Yields:
             sqlite3.Connection for this thread
         """
-        # Check for existing thread-local connection
+        # Check for existing thread-local connection (invalidate if close_all bumped generation)
+        with self._lock:
+            gen = self._generation
         conn = getattr(self._local, 'conn', None)
+        conn_gen = getattr(self._local, 'gen', -1)
 
-        if conn is None:
+        if conn is None or conn_gen != gen:
             # Create new connection for this thread
             conn = self._create_connection()
             self._local.conn = conn
+            self._local.gen = gen
         else:
             with self._lock:
                 self._connections_reused += 1
@@ -154,21 +171,22 @@ class ConnectionPool:
         except sqlite3.Error:
             # On error, invalidate the connection
             self._local.conn = None
+            with self._lock:
+                self._connections.discard(conn)
             with suppress(Exception):
                 conn.close()
             raise
 
     def close_all(self) -> None:
-        """Close all connections in the pool.
-
-        Note: Only closes the calling thread's connection.
-        Other threads will get new connections on next access.
-        """
-        conn = getattr(self._local, 'conn', None)
-        if conn is not None:
+        """Close all connections created across all threads in the pool."""
+        with self._lock:
+            self._generation += 1
+            conns = list(self._connections)
+            self._connections.clear()
+        for conn in conns:
             with suppress(Exception):
                 conn.close()
-            self._local.conn = None
+        self._local.conn = None
 
     def get_stats(self) -> dict[str, int]:
         """Get connection pool statistics."""
@@ -285,7 +303,7 @@ class UnifiedWAL:
 
     def __init__(
         self,
-        db_path: Path,
+        db_path: Path | str,
         max_pending: int = 10000,
         checkpoint_interval: int = 1000,
         auto_compact: bool = True,
@@ -302,7 +320,14 @@ class UnifiedWAL:
             max_retries: Maximum retries before marking as failed
             use_connection_pool: Use thread-local connection pooling
         """
-        self.db_path = db_path
+        if isinstance(max_pending, bool) or max_pending < 1:
+            raise ValueError(f"max_pending must be >= 1, got {max_pending}")
+        if isinstance(checkpoint_interval, bool) or checkpoint_interval < 1:
+            raise ValueError(f"checkpoint_interval must be >= 1, got {checkpoint_interval}")
+        if isinstance(max_retries, bool) or max_retries < 1:
+            raise ValueError(f"max_retries must be >= 1, got {max_retries}")
+
+        self.db_path = Path(db_path)
         self.max_pending = max_pending
         self.checkpoint_interval = checkpoint_interval
         self.auto_compact = auto_compact
@@ -315,9 +340,20 @@ class UnifiedWAL:
         # Connection pool for thread-local connection reuse
         self._conn_pool: ConnectionPool | None = None
         if use_connection_pool:
-            self._conn_pool = ConnectionPool(db_path)
+            self._conn_pool = ConnectionPool(self.db_path)
 
         self._init_db()
+
+    def close(self) -> None:
+        """Close any pooled SQLite connections."""
+        if self._conn_pool is not None:
+            self._conn_pool.close_all()
+
+    def __enter__(self) -> UnifiedWAL:
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
 
     @contextmanager
     def _get_connection(self) -> Generator[sqlite3.Connection]:
@@ -342,59 +378,61 @@ class UnifiedWAL:
         """Initialize WAL database schema."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Use direct connection for initialization (pool may not exist yet)
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.executescript("""
-            -- Unified WAL entries table
-            CREATE TABLE IF NOT EXISTS wal_entries (
-                entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                entry_type TEXT NOT NULL,
-                game_id TEXT NOT NULL,
-                source_host TEXT NOT NULL,
-                source_db TEXT DEFAULT '',
-                data_hash TEXT NOT NULL,
-                data_json TEXT,
-                status TEXT DEFAULT 'pending',
-                created_at REAL NOT NULL,
-                updated_at REAL,
-                retry_count INTEGER DEFAULT 0,
-                error_message TEXT
-            );
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            cursor = conn.cursor()
+            cursor.executescript("""
+                -- Unified WAL entries table
+                CREATE TABLE IF NOT EXISTS wal_entries (
+                    entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_type TEXT NOT NULL,
+                    game_id TEXT NOT NULL,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT DEFAULT '',
+                    data_hash TEXT NOT NULL,
+                    data_json TEXT,
+                    status TEXT DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    updated_at REAL,
+                    retry_count INTEGER DEFAULT 0,
+                    error_message TEXT
+                );
 
-            -- Indexes for efficient queries
-            CREATE INDEX IF NOT EXISTS idx_wal_status_type
-            ON wal_entries(status, entry_type, created_at);
+                -- Indexes for efficient queries
+                CREATE INDEX IF NOT EXISTS idx_wal_status_type
+                ON wal_entries(status, entry_type, created_at);
 
-            CREATE INDEX IF NOT EXISTS idx_wal_game_id
-            ON wal_entries(game_id);
+                CREATE INDEX IF NOT EXISTS idx_wal_game_id
+                ON wal_entries(game_id);
 
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_wal_dedup
-            ON wal_entries(entry_type, game_id, data_hash);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_wal_dedup
+                ON wal_entries(entry_type, game_id, data_hash);
 
-            -- Checkpoint tracking
-            CREATE TABLE IF NOT EXISTS wal_checkpoints (
-                checkpoint_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                last_entry_id INTEGER NOT NULL,
-                timestamp REAL NOT NULL,
-                entries_compacted INTEGER DEFAULT 0,
-                entry_type TEXT
-            );
+                -- Checkpoint tracking
+                CREATE TABLE IF NOT EXISTS wal_checkpoints (
+                    checkpoint_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    last_entry_id INTEGER NOT NULL,
+                    timestamp REAL NOT NULL,
+                    entries_compacted INTEGER DEFAULT 0,
+                    entry_type TEXT
+                );
 
-            -- Recovery and configuration metadata
-            CREATE TABLE IF NOT EXISTS wal_metadata (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at REAL NOT NULL
-            );
+                -- Recovery and configuration metadata
+                CREATE TABLE IF NOT EXISTS wal_metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
 
-            -- Initialize metadata
-            INSERT OR IGNORE INTO wal_metadata (key, value, updated_at)
-            VALUES
-                ('schema_version', '2.0', strftime('%s', 'now')),
-                ('last_recovery', '0', strftime('%s', 'now'));
-        """)
-        conn.commit()
-        conn.close()
+                -- Initialize metadata
+                INSERT OR IGNORE INTO wal_metadata (key, value, updated_at)
+                VALUES
+                    ('schema_version', '2.0', strftime('%s', 'now')),
+                    ('last_recovery', '0', strftime('%s', 'now'));
+            """)
+            conn.commit()
+        finally:
+            conn.close()
         logger.debug(f"Initialized unified WAL at {self.db_path}")
 
     def _compute_hash(self, content: str) -> str:
@@ -476,8 +514,12 @@ class UnifiedWAL:
             now = time.time()
             added = 0
 
-            for game_id, source_host, source_db, data_hash in entries:
-                try:
+            try:
+                for game_id, source_host, source_db, data_hash in entries:
+                    if game_id is None or source_host is None or data_hash is None:
+                        raise sqlite3.IntegrityError(
+                            "game_id, source_host, and data_hash must not be None"
+                        )
                     cursor.execute("""
                             INSERT OR IGNORE INTO wal_entries
                             (entry_type, game_id, source_host, source_db, data_hash, created_at)
@@ -485,12 +527,13 @@ class UnifiedWAL:
                         """, (WALEntryType.SYNC.value, game_id, source_host, source_db, data_hash, now))
                     if cursor.rowcount > 0:
                         added += 1
-                        self._entries_since_checkpoint += 1
-                except sqlite3.IntegrityError:
-                    pass  # Duplicate, skip
+                conn.commit()
+            except Exception:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
+                raise
 
-            conn.commit()
-
+            self._entries_since_checkpoint += added
             self._maybe_checkpoint()
             return added
 
@@ -522,8 +565,8 @@ class UnifiedWAL:
             if pending >= self.max_pending:
                 raise RuntimeError(f"WAL full: {pending} pending entries")
 
-            # Compute hash for deduplication
-            data_json = json.dumps(game_data, sort_keys=True)
+            # Compute hash for deduplication (strict JSON rejects NaN/Inf)
+            data_json = json.dumps(game_data, sort_keys=True, allow_nan=False)
             data_hash = self._compute_hash(f"{game_id}:{data_json}")
 
             with self._get_connection() as conn:
@@ -569,44 +612,63 @@ class UnifiedWAL:
             source_host: Source host name
 
         Returns:
-            List of entry IDs (0 for duplicates)
+            List of entry IDs (existing ID for duplicates)
         """
         if not games:
             return []
 
+        # Serialize & validate strict JSON upfront before mutating DB
+        prepared: list[tuple[str, str, str]] = []
+        for game_id, game_data in games:
+            data_json = json.dumps(game_data, sort_keys=True, allow_nan=False)
+            data_hash = self._compute_hash(f"{game_id}:{data_json}")
+            prepared.append((game_id, data_json, data_hash))
+
         with self._lock:
-            entry_ids = []
+            pending = self._get_pending_count()
+            entry_ids: list[int] = []
+            added = 0
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 now = time.time()
 
-                for game_id, game_data in games:
-                    data_json = json.dumps(game_data, sort_keys=True)
-                    data_hash = self._compute_hash(f"{game_id}:{data_json}")
+                try:
+                    for game_id, data_json, data_hash in prepared:
+                        # Check for existing
+                        cursor.execute("""
+                            SELECT entry_id FROM wal_entries
+                            WHERE entry_type = ? AND game_id = ? AND data_hash = ?
+                        """, (WALEntryType.INGESTION.value, game_id, data_hash))
 
-                    # Check for existing
-                    cursor.execute("""
-                        SELECT entry_id FROM wal_entries
-                        WHERE entry_type = ? AND game_id = ? AND data_hash = ?
-                    """, (WALEntryType.INGESTION.value, game_id, data_hash))
+                        existing = cursor.fetchone()
+                        if existing:
+                            entry_ids.append(existing[0])
+                            continue
 
-                    existing = cursor.fetchone()
-                    if existing:
-                        entry_ids.append(existing[0])
-                        continue
+                        if pending + added >= self.max_pending:
+                            raise RuntimeError(
+                                f"WAL full: {pending + added} pending entries (max {self.max_pending})"
+                            )
 
-                    # Append
-                    cursor.execute("""
-                        INSERT INTO wal_entries
-                        (entry_type, game_id, source_host, source_db, data_hash, data_json, created_at)
-                        VALUES (?, ?, ?, '', ?, ?, ?)
-                    """, (WALEntryType.INGESTION.value, game_id, source_host, data_hash, data_json, now))
+                        # Append
+                        cursor.execute("""
+                            INSERT INTO wal_entries
+                            (entry_type, game_id, source_host, source_db, data_hash, data_json, created_at)
+                            VALUES (?, ?, ?, '', ?, ?, ?)
+                        """, (WALEntryType.INGESTION.value, game_id, source_host, data_hash, data_json, now))
 
-                    entry_ids.append(cursor.lastrowid)
-                    self._entries_since_checkpoint += 1
+                        if cursor.lastrowid is None:
+                            raise RuntimeError("Database INSERT failed to return lastrowid")
+                        entry_ids.append(cursor.lastrowid)
+                        added += 1
 
-                conn.commit()
+                    conn.commit()
+                except Exception:
+                    with suppress(sqlite3.Error):
+                        conn.rollback()
+                    raise
 
+                self._entries_since_checkpoint += added
                 self._maybe_checkpoint()
                 return entry_ids
 
@@ -626,18 +688,22 @@ class UnifiedWAL:
         if not entry_ids:
             return 0
 
+        ids = list(entry_ids)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            placeholders = ",".join("?" * len(entry_ids))
             now = time.time()
+            updated = 0
 
-            cursor.execute(f"""
-                UPDATE wal_entries
-                SET status = ?, updated_at = ?
-                WHERE entry_id IN ({placeholders}) AND status = ?
-            """, [WALEntryStatus.SYNCED.value, now, *list(entry_ids), WALEntryStatus.PENDING.value])
+            for i in range(0, len(ids), _SQLITE_CHUNK_SIZE):
+                chunk = ids[i:i + _SQLITE_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                cursor.execute(f"""
+                    UPDATE wal_entries
+                    SET status = ?, updated_at = ?
+                    WHERE entry_id IN ({placeholders}) AND status = ?
+                """, [WALEntryStatus.SYNCED.value, now, *chunk, WALEntryStatus.PENDING.value])
+                updated += cursor.rowcount
 
-            updated = cursor.rowcount
             conn.commit()
             return updated
 
@@ -653,18 +719,22 @@ class UnifiedWAL:
         if not entry_ids:
             return 0
 
+        ids = list(entry_ids)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            placeholders = ",".join("?" * len(entry_ids))
             now = time.time()
+            updated = 0
 
-            cursor.execute(f"""
-                UPDATE wal_entries
-                SET status = ?, updated_at = ?
-                WHERE entry_id IN ({placeholders}) AND status IN (?, ?)
-            """, [WALEntryStatus.PROCESSED.value, now, *list(entry_ids), WALEntryStatus.PENDING.value, WALEntryStatus.SYNCED.value])
+            for i in range(0, len(ids), _SQLITE_CHUNK_SIZE):
+                chunk = ids[i:i + _SQLITE_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                cursor.execute(f"""
+                    UPDATE wal_entries
+                    SET status = ?, updated_at = ?
+                    WHERE entry_id IN ({placeholders}) AND status IN (?, ?)
+                """, [WALEntryStatus.PROCESSED.value, now, *chunk, WALEntryStatus.PENDING.value, WALEntryStatus.SYNCED.value])
+                updated += cursor.rowcount
 
-            updated = cursor.rowcount
             conn.commit()
             return updated
 
@@ -685,46 +755,66 @@ class UnifiedWAL:
         if not entry_ids:
             return 0
 
+        ids = list(entry_ids)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            placeholders = ",".join("?" * len(entry_ids))
             now = time.time()
+            updated = 0
 
-            cursor.execute(f"""
-                UPDATE wal_entries
-                SET status = ?, updated_at = ?, error_message = ?,
-                    retry_count = retry_count + 1
-                WHERE entry_id IN ({placeholders})
-            """, [WALEntryStatus.FAILED.value, now, error_message, *list(entry_ids)])
+            for i in range(0, len(ids), _SQLITE_CHUNK_SIZE):
+                chunk = ids[i:i + _SQLITE_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                cursor.execute(f"""
+                    UPDATE wal_entries
+                    SET status = ?, updated_at = ?, error_message = ?,
+                        retry_count = retry_count + 1
+                    WHERE entry_id IN ({placeholders})
+                """, [WALEntryStatus.FAILED.value, now, error_message, *chunk])
+                updated += cursor.rowcount
 
-            updated = cursor.rowcount
             conn.commit()
             return updated
 
     def increment_retry(self, entry_id: int) -> bool:
         """Increment retry count for an entry.
 
-        Returns True if entry can still be retried, False if max retries exceeded.
+        Returns True if entry exists and can still be retried, False if missing
+        or max retries exceeded (marking the entry FAILED without double-incrementing).
         """
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            now = time.time()
 
             cursor.execute("""
                 UPDATE wal_entries
                 SET retry_count = retry_count + 1, updated_at = ?
                 WHERE entry_id = ?
-            """, (time.time(), entry_id))
+            """, (now, entry_id))
 
             cursor.execute("""
                 SELECT retry_count FROM wal_entries WHERE entry_id = ?
             """, (entry_id,))
 
             row = cursor.fetchone()
-            conn.commit()
-
-            if row and row[0] >= self.max_retries:
-                self.mark_failed([entry_id], f"Max retries ({self.max_retries}) exceeded")
+            if row is None:
+                conn.commit()
                 return False
+
+            if row[0] >= self.max_retries:
+                cursor.execute("""
+                    UPDATE wal_entries
+                    SET status = ?, updated_at = ?, error_message = ?
+                    WHERE entry_id = ?
+                """, (
+                    WALEntryStatus.FAILED.value,
+                    now,
+                    f"Max retries ({self.max_retries}) exceeded",
+                    entry_id,
+                ))
+                conn.commit()
+                return False
+
+            conn.commit()
             return True
 
     # =========================================================================
@@ -735,16 +825,25 @@ class UnifiedWAL:
         self,
         entry_type: WALEntryType | None = None,
         limit: int = 1000,
+        offset: int = 0,
     ) -> list[WALEntry]:
         """Get pending entries for processing.
 
         Args:
             entry_type: Filter by entry type (None for all)
             limit: Maximum entries to return
+            offset: Number of matching entries to skip
 
         Returns:
             List of pending WALEntry objects
         """
+        if isinstance(limit, bool) or limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
+        if isinstance(offset, bool) or offset < 0:
+            raise ValueError(f"offset must be >= 0, got {offset}")
+        if limit == 0:
+            return []
+
         with self._get_connection() as conn:
             cursor = conn.cursor()
 
@@ -755,9 +854,9 @@ class UnifiedWAL:
                            retry_count, error_message
                     FROM wal_entries
                     WHERE status = ? AND entry_type = ?
-                    ORDER BY created_at ASC
-                    LIMIT ?
-                """, (WALEntryStatus.PENDING.value, entry_type.value, limit))
+                    ORDER BY created_at ASC, entry_id ASC
+                    LIMIT ? OFFSET ?
+                """, (WALEntryStatus.PENDING.value, entry_type.value, limit, offset))
             else:
                 cursor.execute("""
                     SELECT entry_id, entry_type, game_id, source_host, source_db,
@@ -765,23 +864,27 @@ class UnifiedWAL:
                            retry_count, error_message
                     FROM wal_entries
                     WHERE status = ?
-                    ORDER BY created_at ASC
-                    LIMIT ?
-                """, (WALEntryStatus.PENDING.value, limit))
+                    ORDER BY created_at ASC, entry_id ASC
+                    LIMIT ? OFFSET ?
+                """, (WALEntryStatus.PENDING.value, limit, offset))
 
             entries = self._rows_to_entries(cursor.fetchall())
             return entries
 
-    def get_pending_sync_entries(self, limit: int = 1000) -> list[WALEntry]:
+    def get_pending_sync_entries(self, limit: int = 1000, offset: int = 0) -> list[WALEntry]:
         """Get pending sync entries."""
-        return self.get_pending_entries(WALEntryType.SYNC, limit)
+        return self.get_pending_entries(WALEntryType.SYNC, limit, offset)
 
-    def get_pending_ingestion_entries(self, limit: int = 1000) -> list[WALEntry]:
+    def get_pending_ingestion_entries(self, limit: int = 1000, offset: int = 0) -> list[WALEntry]:
         """Get pending ingestion entries."""
-        return self.get_pending_entries(WALEntryType.INGESTION, limit)
+        return self.get_pending_entries(WALEntryType.INGESTION, limit, offset)
 
     def get_synced_unconfirmed(self, limit: int = 1000) -> list[WALEntry]:
         """Get entries that are synced but not yet processed."""
+        if isinstance(limit, bool) or limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
+        if limit == 0:
+            return []
         with self._get_connection() as conn:
             cursor = conn.cursor()
 
@@ -791,7 +894,7 @@ class UnifiedWAL:
                        retry_count, error_message
                 FROM wal_entries
                 WHERE status = ?
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, entry_id ASC
                 LIMIT ?
             """, (WALEntryStatus.SYNCED.value, limit))
 
@@ -800,6 +903,10 @@ class UnifiedWAL:
 
     def get_failed_entries(self, limit: int = 100) -> list[WALEntry]:
         """Get failed entries (dead letter queue)."""
+        if isinstance(limit, bool) or limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
+        if limit == 0:
+            return []
         with self._get_connection() as conn:
             cursor = conn.cursor()
 
@@ -809,7 +916,7 @@ class UnifiedWAL:
                        retry_count, error_message
                 FROM wal_entries
                 WHERE status = ?
-                ORDER BY updated_at DESC
+                ORDER BY updated_at DESC, entry_id DESC
                 LIMIT ?
             """, (WALEntryStatus.FAILED.value, limit))
 
@@ -905,11 +1012,14 @@ class UnifiedWAL:
             cursor.execute("SELECT MAX(entry_id) FROM wal_entries")
             last_entry_id = cursor.fetchone()[0] or 0
 
+            # Auto compact first so entries_compacted is accurately recorded
+            compacted = self.compact() if self.auto_compact else 0
+
             # Create checkpoint
             cursor.execute("""
                 INSERT INTO wal_checkpoints (last_entry_id, timestamp, entries_compacted)
-                VALUES (?, ?, 0)
-            """, (last_entry_id, time.time()))
+                VALUES (?, ?, ?)
+            """, (last_entry_id, time.time(), compacted))
 
             checkpoint_id = cursor.lastrowid
             conn.commit()
@@ -918,14 +1028,12 @@ class UnifiedWAL:
 
             self._entries_since_checkpoint = 0
 
-            # Auto compact
-            if self.auto_compact:
-                self.compact()
-
-            logger.debug(f"Created checkpoint {checkpoint_id} at entry {last_entry_id}")
+            logger.debug(
+                f"Created checkpoint {checkpoint_id} at entry {last_entry_id} (compacted={compacted})"
+            )
             return checkpoint_id
 
-    def compact(self, older_than_hours: int = 24) -> int:
+    def compact(self, older_than_hours: float = 24) -> int:
         """Compact WAL by removing old processed entries.
 
         Args:
@@ -934,6 +1042,8 @@ class UnifiedWAL:
         Returns:
             Number of entries removed
         """
+        if isinstance(older_than_hours, bool) or not math.isfinite(older_than_hours) or older_than_hours < 0:
+            raise ValueError(f"older_than_hours must be finite and >= 0, got {older_than_hours}")
         with self._get_connection() as conn:
             cursor = conn.cursor()
 
@@ -952,7 +1062,7 @@ class UnifiedWAL:
 
             return removed
 
-    def cleanup_failed(self, older_than_days: int = 7) -> int:
+    def cleanup_failed(self, older_than_days: float = 7) -> int:
         """Remove old failed entries.
 
         Args:
@@ -961,6 +1071,8 @@ class UnifiedWAL:
         Returns:
             Number of entries removed
         """
+        if isinstance(older_than_days, bool) or not math.isfinite(older_than_days) or older_than_days < 0:
+            raise ValueError(f"older_than_days must be finite and >= 0, got {older_than_days}")
         with self._get_connection() as conn:
             cursor = conn.cursor()
 
@@ -1023,24 +1135,32 @@ class WriteAheadLog(UnifiedWAL):
 
     def confirm_synced(self, game_ids: list[str]) -> int:
         """Confirm synced (compatibility method)."""
-        # Find entry IDs by game_id
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        placeholders = ",".join("?" * len(game_ids))
-        cursor.execute(f"""
-            SELECT entry_id FROM wal_entries WHERE game_id IN ({placeholders})
-        """, game_ids)
-        entry_ids = [row[0] for row in cursor.fetchall()]
-        conn.close()
+        if not game_ids:
+            return 0
+        ids = list(game_ids)
+        entry_ids: list[int] = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            for i in range(0, len(ids), _SQLITE_CHUNK_SIZE):
+                chunk = ids[i:i + _SQLITE_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                cursor.execute(f"""
+                    SELECT entry_id FROM wal_entries WHERE game_id IN ({placeholders})
+                """, chunk)
+                entry_ids.extend(row[0] for row in cursor.fetchall())
 
         return self.mark_processed(entry_ids)
 
-    def get_pending_entries(  # type: ignore[override]
-        self, entry_type: WALEntryType | None = None, limit: int = 1000
+    def get_pending_entries(
+        self,
+        entry_type: WALEntryType | None = None,
+        limit: int = 1000,
+        offset: int = 0,
     ) -> list[WALEntry]:
         """Get pending entries (compatibility method)."""
-        # Ignores entry_type for backward compatibility
-        return super().get_pending_sync_entries(limit)
+        # Ignores entry_type for backward compatibility; call super().get_pending_entries
+        # directly to avoid infinite recursion via UnifiedWAL.get_pending_sync_entries()
+        return super().get_pending_entries(WALEntryType.SYNC, limit, offset)
 
     def get_unconfirmed_entries(self, limit: int = 1000) -> list[WALEntry]:
         """Get unconfirmed entries (compatibility method)."""
@@ -1048,8 +1168,9 @@ class WriteAheadLog(UnifiedWAL):
 
     def cleanup_confirmed(self, older_than_seconds: int = 3600) -> int:
         """Cleanup confirmed entries (compatibility method)."""
-        hours = max(1, older_than_seconds // 3600)
-        return self.compact(older_than_hours=hours)
+        if isinstance(older_than_seconds, bool) or older_than_seconds < 0:
+            raise ValueError(f"older_than_seconds must be >= 0, got {older_than_seconds}")
+        return self.compact(older_than_hours=older_than_seconds / 3600.0)
 
 
 class IngestionWAL(UnifiedWAL):
@@ -1102,7 +1223,7 @@ class IngestionWAL(UnifiedWAL):
         """Mark single entry processed (compatibility method)."""
         return super().mark_processed([entry_id]) > 0
 
-    def mark_processed(self, entry_ids: list[int]) -> int:  # type: ignore[override]
+    def mark_processed(self, entry_ids: list[int]) -> int:
         """Mark processed (compatibility method - batch)."""
         return super().mark_processed(entry_ids)
 
@@ -1116,8 +1237,7 @@ class IngestionWAL(UnifiedWAL):
         offset: int = 0,
     ) -> list[WALEntry]:
         """Get unprocessed entries (compatibility method)."""
-        # Note: offset not supported in unified version
-        return super().get_pending_ingestion_entries(limit)
+        return super().get_pending_ingestion_entries(limit, offset)
 
 
 # =============================================================================
@@ -1144,7 +1264,6 @@ def get_unified_wal(db_path: Path | None = None) -> UnifiedWAL:
         if _wal_instance is None:
             if db_path is None:
                 # Default path
-                from pathlib import Path
                 db_path = Path(__file__).parents[2] / "data" / "unified_wal.db"
             _wal_instance = UnifiedWAL(db_path)
 
@@ -1155,4 +1274,6 @@ def reset_wal_instance() -> None:
     """Reset the singleton WAL instance (for testing)."""
     global _wal_instance
     with _wal_lock:
+        if _wal_instance is not None:
+            _wal_instance.close()
         _wal_instance = None

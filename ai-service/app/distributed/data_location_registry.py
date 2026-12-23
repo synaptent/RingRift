@@ -14,15 +14,16 @@ of concerns (December 2025).
 
 from __future__ import annotations
 
-import json
 import logging
+import math
 import os
 import sqlite3
+import threading
 import time
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Generator
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.distributed.cluster_manifest import (
@@ -34,14 +35,34 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _parse_default_cache_ttl() -> int:
+    raw = os.environ.get("RINGRIFT_MANIFEST_CACHE_TTL", "30")
+    try:
+        ttl = int(raw)
+        if ttl < 0:
+            logger.warning(
+                "Invalid negative RINGRIFT_MANIFEST_CACHE_TTL=%r; using default 30",
+                raw,
+            )
+            return 30
+        return ttl
+    except ValueError:
+        logger.warning(
+            "Invalid RINGRIFT_MANIFEST_CACHE_TTL=%r; using default 30",
+            raw,
+        )
+        return 30
+
+
 # December 30, 2025: Reduced cache TTL for faster data visibility
 # Changed from 300s (5 min) to 30s for near-real-time game counts
 # Configurable via env var for nodes that prefer lower query load
-DEFAULT_CACHE_TTL_SECONDS = int(os.environ.get("RINGRIFT_MANIFEST_CACHE_TTL", "30"))
+DEFAULT_CACHE_TTL_SECONDS = _parse_default_cache_ttl()
 
 __all__ = [
-    "DataLocationRegistry",
     "CacheEntry",
+    "DataLocationRegistry",
     "RegistryCache",
 ]
 
@@ -60,6 +81,16 @@ class CacheEntry:
 
     def is_valid(self) -> bool:
         """Check if cache entry is still valid."""
+        if (
+            isinstance(self.timestamp, bool)
+            or isinstance(self.ttl_seconds, bool)
+            or not isinstance(self.timestamp, (int, float))
+            or not isinstance(self.ttl_seconds, (int, float))
+            or not math.isfinite(self.timestamp)
+            or not math.isfinite(self.ttl_seconds)
+            or self.ttl_seconds <= 0
+        ):
+            return False
         return time.time() - self.timestamp < self.ttl_seconds
 
 
@@ -84,7 +115,15 @@ class RegistryCache:
         Args:
             ttl_seconds: Time-to-live for cache entries (default 5 min)
         """
-        self.ttl_seconds = ttl_seconds
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, (int, float))
+            or not math.isfinite(ttl_seconds)
+            or ttl_seconds < 0
+        ):
+            raise ValueError(f"ttl_seconds must be a finite non-negative number, got {ttl_seconds!r}")
+        self.ttl_seconds = float(ttl_seconds)
+        self._lock = threading.RLock()
         self._cache: dict[str, CacheEntry] = {}
         self._hit_count = 0
         self._miss_count = 0
@@ -98,15 +137,17 @@ class RegistryCache:
         Returns:
             Cached value or None if not found/expired
         """
-        entry = self._cache.get(key)
-        if entry is not None and entry.is_valid():
-            self._hit_count += 1
-            return entry.value
-        if entry is not None:
-            # Entry expired, remove it
-            del self._cache[key]
-        self._miss_count += 1
-        return None
+        with self._lock:
+            entry = self._cache.get(key)
+            if entry is not None and entry.is_valid():
+                self._hit_count += 1
+                value = entry.value
+                return list(value) if isinstance(value, list) else value
+            if entry is not None:
+                # Entry expired, remove it
+                del self._cache[key]
+            self._miss_count += 1
+            return None
 
     def set(self, key: str, value: Any) -> None:
         """Store a value in cache.
@@ -115,10 +156,12 @@ class RegistryCache:
             key: Cache key
             value: Value to cache
         """
-        self._cache[key] = CacheEntry(
-            value=value,
-            ttl_seconds=self.ttl_seconds,
-        )
+        stored_value = list(value) if isinstance(value, list) else value
+        with self._lock:
+            self._cache[key] = CacheEntry(
+                value=stored_value,
+                ttl_seconds=self.ttl_seconds,
+            )
 
     def invalidate(self, key: str) -> None:
         """Invalidate a specific cache entry.
@@ -126,7 +169,8 @@ class RegistryCache:
         Args:
             key: Cache key to invalidate
         """
-        self._cache.pop(key, None)
+        with self._lock:
+            self._cache.pop(key, None)
 
     def invalidate_prefix(self, prefix: str) -> int:
         """Invalidate all cache entries with given prefix.
@@ -137,16 +181,18 @@ class RegistryCache:
         Returns:
             Number of entries invalidated
         """
-        keys_to_remove = [k for k in self._cache if k.startswith(prefix)]
-        for key in keys_to_remove:
-            del self._cache[key]
-        return len(keys_to_remove)
+        with self._lock:
+            keys_to_remove = [k for k in self._cache if k.startswith(prefix)]
+            for key in keys_to_remove:
+                del self._cache[key]
+            return len(keys_to_remove)
 
     def clear(self) -> None:
         """Clear all cache entries."""
-        self._cache.clear()
-        self._hit_count = 0
-        self._miss_count = 0
+        with self._lock:
+            self._cache.clear()
+            self._hit_count = 0
+            self._miss_count = 0
 
     def get_stats(self) -> dict[str, Any]:
         """Get cache statistics.
@@ -154,14 +200,15 @@ class RegistryCache:
         Returns:
             Dict with hit/miss counts, entry count, hit ratio
         """
-        total = self._hit_count + self._miss_count
-        return {
-            "entries": len(self._cache),
-            "hits": self._hit_count,
-            "misses": self._miss_count,
-            "hit_ratio": self._hit_count / max(1, total),
-            "ttl_seconds": self.ttl_seconds,
-        }
+        with self._lock:
+            total = self._hit_count + self._miss_count
+            return {
+                "entries": len(self._cache),
+                "hits": self._hit_count,
+                "misses": self._miss_count,
+                "hit_ratio": self._hit_count / max(1, total),
+                "ttl_seconds": self.ttl_seconds,
+            }
 
 
 class DataLocationRegistry:
@@ -267,15 +314,18 @@ class DataLocationRegistry:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                INSERT OR REPLACE INTO game_locations
+                INSERT INTO game_locations
                 (game_id, node_id, db_path, board_type, num_players,
                  engine_mode, registered_at, last_seen)
-                VALUES (?, ?, ?, ?, ?, ?,
-                    COALESCE((SELECT registered_at FROM game_locations
-                              WHERE game_id = ? AND node_id = ?), ?),
-                    ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, node_id) DO UPDATE SET
+                    db_path = excluded.db_path,
+                    board_type = excluded.board_type,
+                    num_players = excluded.num_players,
+                    engine_mode = excluded.engine_mode,
+                    last_seen = excluded.last_seen
             """, (game_id, node_id, db_path, board_type, num_players,
-                  engine_mode, game_id, node_id, now, now))
+                  engine_mode, now, now))
             conn.commit()
         # Invalidate cache for this game
         self._cache.invalidate(f"game:{game_id}")
@@ -310,22 +360,33 @@ class DataLocationRegistry:
 
         now = time.time()
         registered = 0
+        invalidated_ids: set[str] = set()
 
         with self._connection() as conn:
             cursor = conn.cursor()
             for game_id, node_id, db_path in games:
                 try:
                     cursor.execute("""
-                        INSERT OR REPLACE INTO game_locations
+                        INSERT INTO game_locations
                         (game_id, node_id, db_path, board_type, num_players,
                          engine_mode, registered_at, last_seen)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(game_id, node_id) DO UPDATE SET
+                            db_path = excluded.db_path,
+                            board_type = excluded.board_type,
+                            num_players = excluded.num_players,
+                            engine_mode = excluded.engine_mode,
+                            last_seen = excluded.last_seen
                     """, (game_id, node_id, db_path, board_type, num_players,
                           engine_mode, now, now))
                     registered += 1
+                    invalidated_ids.add(game_id)
                 except sqlite3.Error as e:
                     logger.warning(f"Failed to register game {game_id}: {e}")
             conn.commit()
+
+        for game_id in invalidated_ids:
+            self._cache.invalidate(f"game:{game_id}")
 
         return registered
 
@@ -359,6 +420,7 @@ class DataLocationRegistry:
 
         now = time.time()
         marked = 0
+        invalidated_ids: set[str] = set()
 
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -379,10 +441,15 @@ class DataLocationRegistry:
                         params.append(num_players)
 
                     cursor.execute(query, params)
-                    marked += cursor.rowcount
+                    if cursor.rowcount > 0:
+                        marked += cursor.rowcount
+                        invalidated_ids.add(game_id)
                 except sqlite3.Error as e:
                     logger.warning(f"Failed to mark game {game_id} as consolidated: {e}")
             conn.commit()
+
+        for game_id in invalidated_ids:
+            self._cache.invalidate(f"game:{game_id}")
 
         logger.info(f"Marked {marked} games as consolidated into {canonical_db}")
         return marked
@@ -392,7 +459,7 @@ class DataLocationRegistry:
         board_type: str,
         num_players: int,
         limit: int = 10000,
-    ) -> list["GameLocation"]:
+    ) -> list[GameLocation]:
         """Get games that haven't been consolidated yet.
 
         Parameters
@@ -409,6 +476,9 @@ class DataLocationRegistry:
         list[GameLocation]
             List of unconsolidated GameLocation objects.
         """
+        if limit <= 0:
+            return []
+
         # Import here to avoid circular dependency
         from app.distributed.cluster_manifest import GameLocation
 
@@ -443,7 +513,7 @@ class DataLocationRegistry:
 
             return locations
 
-    def find_game(self, game_id: str) -> list["GameLocation"]:
+    def find_game(self, game_id: str) -> list[GameLocation]:
         """Find all locations where a game exists.
 
         Parameters
@@ -544,6 +614,9 @@ class DataLocationRegistry:
         list[tuple[str, int]]
             List of (game_id, current_copies) tuples.
         """
+        if limit <= 0 or min_copies <= 0:
+            return []
+
         with self._connection() as conn:
             cursor = conn.cursor()
 
@@ -597,6 +670,11 @@ class DataLocationRegistry:
                         "board_type": board_type,
                         "num_players": num_players,
                     }
+                else:
+                    if result[game_id]["board_type"] is None and board_type is not None:
+                        result[game_id]["board_type"] = board_type
+                    if result[game_id]["num_players"] is None and num_players is not None:
+                        result[game_id]["num_players"] = num_players
                 result[game_id]["locations"].append(node_id)
                 result[game_id]["db_paths"].append(db_path)
 
@@ -633,8 +711,16 @@ class DataLocationRegistry:
             File size in bytes.
         """
         now = time.time()
+        old_config: tuple[str | None, int | None] | None = None
         with self._connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT board_type, num_players FROM model_locations WHERE model_path = ? AND node_id = ?",
+                (model_path, node_id),
+            )
+            old_row = cursor.fetchone()
+            if old_row is not None:
+                old_config = (old_row[0], old_row[1])
             cursor.execute("""
                 INSERT OR REPLACE INTO model_locations
                 (model_path, node_id, board_type, num_players, model_version,
@@ -646,12 +732,14 @@ class DataLocationRegistry:
             """, (model_path, node_id, board_type, num_players, model_version,
                   file_size, model_path, node_id, now, now))
             conn.commit()
-        # Invalidate cache for this model and config
+        # Invalidate cache for this model and both old/new configs
         self._cache.invalidate(f"model:{model_path}")
+        if old_config and old_config[0] and old_config[1]:
+            self._cache.invalidate(f"models_config:{old_config[0]}_{old_config[1]}p")
         if board_type and num_players:
             self._cache.invalidate(f"models_config:{board_type}_{num_players}p")
 
-    def find_model(self, model_path: str) -> list["ModelLocation"]:
+    def find_model(self, model_path: str) -> list[ModelLocation]:
         """Find all locations where a model exists.
 
         Parameters
@@ -706,7 +794,7 @@ class DataLocationRegistry:
         self,
         board_type: str,
         num_players: int,
-    ) -> list["ModelLocation"]:
+    ) -> list[ModelLocation]:
         """Find all models for a specific board configuration.
 
         Parameters
@@ -795,11 +883,13 @@ class DataLocationRegistry:
             cursor = conn.cursor()
 
             # First try: count nodes with capacity data (GPU nodes report this)
-            cursor.execute("SELECT COUNT(DISTINCT node_id) FROM node_capacity")
-            count = cursor.fetchone()[0]
-
-            if count > 0:
-                return count
+            try:
+                cursor.execute("SELECT COUNT(DISTINCT node_id) FROM node_capacity")
+                count = cursor.fetchone()[0]
+                if count > 0:
+                    return count
+            except sqlite3.OperationalError:
+                pass
 
             # Fallback: count unique nodes with model locations
             cursor.execute("SELECT COUNT(DISTINCT node_id) FROM model_locations")
@@ -826,20 +916,69 @@ class DataLocationRegistry:
         int
             Number of locations inserted/updated.
         """
-        if not peer_locations:
+        if (
+            isinstance(max_age_seconds, bool)
+            or not isinstance(max_age_seconds, (int, float))
+            or not math.isfinite(max_age_seconds)
+        ):
+            raise ValueError(f"max_age_seconds must be a finite number, got {max_age_seconds!r}")
+        if not peer_locations or max_age_seconds < 0:
             return 0
 
         now = time.time()
         min_timestamp = now - max_age_seconds
         count = 0
+        invalidated_models: set[str] = set()
+        invalidated_configs: set[str] = set()
 
         with self._connection() as conn:
             cursor = conn.cursor()
 
             for loc in peer_locations:
-                last_seen = loc.get("last_seen", 0)
+                if not isinstance(loc, dict):
+                    continue
+                model_path = loc.get("model_path")
+                node_id = loc.get("node_id")
+                if (
+                    not isinstance(model_path, str)
+                    or not model_path.strip()
+                    or not isinstance(node_id, str)
+                    or not node_id.strip()
+                ):
+                    continue
+
+                raw_last_seen = loc.get("last_seen", 0)
+                if (
+                    isinstance(raw_last_seen, bool)
+                    or not isinstance(raw_last_seen, (int, float))
+                    or not math.isfinite(raw_last_seen)
+                ):
+                    continue
+                last_seen = float(raw_last_seen)
                 if last_seen < min_timestamp:
                     continue
+
+                raw_registered_at = loc.get("registered_at")
+                if (
+                    isinstance(raw_registered_at, (int, float))
+                    and not isinstance(raw_registered_at, bool)
+                    and math.isfinite(raw_registered_at)
+                ):
+                    registered_at = float(raw_registered_at)
+                else:
+                    registered_at = last_seen
+
+                effective_last_seen = max(last_seen, registered_at)
+                board_type = loc.get("board_type")
+                num_players = loc.get("num_players")
+
+                cursor.execute(
+                    "SELECT board_type, num_players FROM model_locations WHERE model_path = ? AND node_id = ?",
+                    (model_path, node_id),
+                )
+                old_row = cursor.fetchone()
+                if old_row and old_row[0] and old_row[1]:
+                    invalidated_configs.add(f"models_config:{old_row[0]}_{old_row[1]}p")
 
                 cursor.execute("""
                     INSERT OR REPLACE INTO model_locations
@@ -850,20 +989,28 @@ class DataLocationRegistry:
                                   WHERE model_path = ? AND node_id = ?), ?),
                         ?)
                 """, (
-                    loc.get("model_path"),
-                    loc.get("node_id"),
-                    loc.get("board_type"),
-                    loc.get("num_players"),
+                    model_path,
+                    node_id,
+                    board_type,
+                    num_players,
                     loc.get("model_version"),
-                    loc.get("file_size", 0),
-                    loc.get("model_path"),
-                    loc.get("node_id"),
-                    loc.get("registered_at", now),
-                    max(last_seen, loc.get("registered_at", now)),
+                    loc.get("file_size", 0) or 0,
+                    model_path,
+                    node_id,
+                    registered_at,
+                    effective_last_seen,
                 ))
                 count += 1
+                invalidated_models.add(model_path)
+                if board_type and num_players:
+                    invalidated_configs.add(f"models_config:{board_type}_{num_players}p")
 
             conn.commit()
+
+        for model_path in invalidated_models:
+            self._cache.invalidate(f"model:{model_path}")
+        for config_cache_key in invalidated_configs:
+            self._cache.invalidate(config_cache_key)
 
         return count
 
@@ -929,8 +1076,16 @@ class DataLocationRegistry:
             File size in bytes.
         """
         now = time.time()
+        old_config: tuple[str | None, int | None] | None = None
         with self._connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT board_type, num_players FROM npz_locations WHERE npz_path = ? AND node_id = ?",
+                (npz_path, node_id),
+            )
+            old_row = cursor.fetchone()
+            if old_row is not None:
+                old_config = (old_row[0], old_row[1])
             cursor.execute("""
                 INSERT OR REPLACE INTO npz_locations
                 (npz_path, node_id, board_type, num_players, sample_count,
@@ -942,7 +1097,9 @@ class DataLocationRegistry:
             """, (npz_path, node_id, board_type, num_players, sample_count,
                   file_size, npz_path, node_id, now, now))
             conn.commit()
-        # Invalidate cache for this config
+        # Invalidate cache for old and new configs
+        if old_config and old_config[0] and old_config[1]:
+            self._cache.invalidate(f"npz_config:{old_config[0]}_{old_config[1]}p")
         if board_type and num_players:
             self._cache.invalidate(f"npz_config:{board_type}_{num_players}p")
 
@@ -950,7 +1107,7 @@ class DataLocationRegistry:
         self,
         board_type: str,
         num_players: int,
-    ) -> list["NPZLocation"]:
+    ) -> list[NPZLocation]:
         """Find all NPZ files for a specific board configuration.
 
         Parameters
@@ -1046,13 +1203,28 @@ class DataLocationRegistry:
         is_best:
             Whether this is the best checkpoint for this config.
         """
+        if (
+            isinstance(loss, bool)
+            or not isinstance(loss, (int, float))
+            or not math.isfinite(loss)
+        ):
+            raise ValueError(f"loss must be a finite number, got {loss!r}")
+
         now = time.time()
 
         if config_key is None and board_type and num_players:
             config_key = f"{board_type}_{num_players}p"
 
+        old_config_key: str | None = None
         with self._connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT config_key FROM checkpoint_locations WHERE checkpoint_path = ? AND node_id = ?",
+                (checkpoint_path, node_id),
+            )
+            old_row = cursor.fetchone()
+            if old_row is not None:
+                old_config_key = old_row[0]
             cursor.execute("""
                 INSERT OR REPLACE INTO checkpoint_locations
                 (checkpoint_path, node_id, config_key, board_type, num_players,
@@ -1062,20 +1234,21 @@ class DataLocationRegistry:
                               WHERE checkpoint_path = ? AND node_id = ?), ?),
                     ?)
             """, (checkpoint_path, node_id, config_key, board_type, num_players,
-                  epoch, step, loss, file_size, 1 if is_best else 0,
+                  epoch, step, float(loss), file_size, 1 if is_best else 0,
                   checkpoint_path, node_id, now, now))
             conn.commit()
 
-        # Invalidate cache for this checkpoint and config
+        # Invalidate cache for this checkpoint and both old/new configs
         self._cache.invalidate(f"checkpoint:{checkpoint_path}")
-        if config_key:
-            self._cache.invalidate(f"checkpoints_config:{config_key}")
-            self._cache.invalidate(f"checkpoints_config:{config_key}_best")
-            self._cache.invalidate(f"latest_checkpoint:{config_key}")
+        for ck in {old_config_key, config_key}:
+            if ck:
+                self._cache.invalidate(f"checkpoints_config:{ck}")
+                self._cache.invalidate(f"checkpoints_config:{ck}_best")
+                self._cache.invalidate(f"latest_checkpoint:{ck}")
 
         logger.debug(f"Registered checkpoint: {checkpoint_path} on {node_id} (epoch={epoch})")
 
-    def find_checkpoint(self, checkpoint_path: str) -> list["CheckpointLocation"]:
+    def find_checkpoint(self, checkpoint_path: str) -> list[CheckpointLocation]:
         """Find all locations where a checkpoint exists.
 
         Parameters
@@ -1134,7 +1307,7 @@ class DataLocationRegistry:
         self,
         config_key: str,
         only_best: bool = False,
-    ) -> list["CheckpointLocation"]:
+    ) -> list[CheckpointLocation]:
         """Find all checkpoints for a specific configuration.
 
         Parameters
@@ -1206,7 +1379,7 @@ class DataLocationRegistry:
         self,
         config_key: str,
         prefer_best: bool = True,
-    ) -> "CheckpointLocation | None":
+    ) -> CheckpointLocation | None:
         """Get the latest checkpoint for a configuration.
 
         Parameters
@@ -1294,8 +1467,37 @@ class DataLocationRegistry:
             Path to the checkpoint to mark as best.
         """
         now = time.time()
+        affected_paths: set[str] = set()
         with self._connection() as conn:
             cursor = conn.cursor()
+
+            cursor.execute(
+                """
+                SELECT 1 FROM checkpoint_locations
+                WHERE config_key = ? AND checkpoint_path = ?
+                LIMIT 1
+                """,
+                (config_key, checkpoint_path),
+            )
+            if cursor.fetchone() is None:
+                logger.warning(
+                    "Checkpoint %s not found for config %s; preserving existing best checkpoint",
+                    checkpoint_path,
+                    config_key,
+                )
+                return
+
+            cursor.execute(
+                """
+                SELECT DISTINCT checkpoint_path FROM checkpoint_locations
+                WHERE config_key = ? AND is_best = 1
+                """,
+                (config_key,),
+            )
+            for row in cursor.fetchall():
+                if row[0]:
+                    affected_paths.add(row[0])
+            affected_paths.add(checkpoint_path)
 
             cursor.execute("""
                 UPDATE checkpoint_locations
@@ -1310,6 +1512,12 @@ class DataLocationRegistry:
             """, (now, config_key, checkpoint_path))
 
             conn.commit()
+
+        for path in affected_paths:
+            self._cache.invalidate(f"checkpoint:{path}")
+        self._cache.invalidate(f"checkpoints_config:{config_key}")
+        self._cache.invalidate(f"checkpoints_config:{config_key}_best")
+        self._cache.invalidate(f"latest_checkpoint:{config_key}")
 
         logger.info(f"Marked {checkpoint_path} as best for {config_key}")
 
@@ -1433,29 +1641,28 @@ class DataLocationRegistry:
         with self._connection() as conn:
             cursor = conn.cursor()
 
-            if config_key:
-                cursor.execute("""
-                    SELECT db_path, node_id, board_type, num_players, config_key,
-                           game_count, file_size, engine_mode, registered_at, last_seen
-                    FROM database_locations
-                    WHERE config_key = ?
-                    ORDER BY game_count DESC, last_seen DESC
-                """, (config_key,))
-            elif board_type and num_players:
-                cursor.execute("""
-                    SELECT db_path, node_id, board_type, num_players, config_key,
-                           game_count, file_size, engine_mode, registered_at, last_seen
-                    FROM database_locations
-                    WHERE board_type = ? AND num_players = ?
-                    ORDER BY game_count DESC, last_seen DESC
-                """, (board_type, num_players))
-            else:
-                cursor.execute("""
-                    SELECT db_path, node_id, board_type, num_players, config_key,
-                           game_count, file_size, engine_mode, registered_at, last_seen
-                    FROM database_locations
-                    ORDER BY game_count DESC, last_seen DESC
-                """)
+            query = """
+                SELECT db_path, node_id, board_type, num_players, config_key,
+                       game_count, file_size, engine_mode, registered_at, last_seen
+                FROM database_locations
+            """
+            where_clauses: list[str] = []
+            params: list[Any] = []
+            if config_key is not None:
+                where_clauses.append("config_key = ?")
+                params.append(config_key)
+            if board_type is not None:
+                where_clauses.append("board_type = ?")
+                params.append(board_type)
+            if num_players is not None:
+                where_clauses.append("num_players = ?")
+                params.append(num_players)
+
+            if where_clauses:
+                query += " WHERE " + " AND ".join(where_clauses)
+            query += " ORDER BY game_count DESC, last_seen DESC"
+
+            cursor.execute(query, params)
 
             results = []
             for row in cursor.fetchall():

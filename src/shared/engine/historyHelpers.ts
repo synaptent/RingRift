@@ -72,7 +72,7 @@ export function createHistoryEntry(
   const boardAfterSummary = summarizeBoard(after.board);
 
   // Determine move number
-  const moveNumber = normalizeMoveNumber ? before.history.length + 1 : action.moveNumber;
+  const moveNumber = normalizeMoveNumber ? (before.history?.length ?? 0) + 1 : action.moveNumber;
 
   // Create normalized action if moveNumber changed
   const normalizedAction: Move = normalizeMoveNumber ? { ...action, moveNumber } : action;
@@ -127,6 +127,6 @@ export function createProgressFromBoardSummary(
 export function appendHistoryEntryToState(state: GameState, entry: GameHistoryEntry): GameState {
   return {
     ...state,
-    history: [...state.history, entry],
+    history: [...(state.history ?? []), entry],
   };
 }

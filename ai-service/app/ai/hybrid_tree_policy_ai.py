@@ -82,6 +82,7 @@ class HybridTreePolicyAI(HeuristicAI):
         # Policy model (loaded separately)
         self.policy_model: "RingRiftNNUEWithPolicy | None" = None
         self._model_loaded = False
+        self._model_load_attempted = False
 
         # GPU state
         self._gpu_enabled = not _HYBRID_DISABLE_GPU
@@ -117,6 +118,7 @@ class HybridTreePolicyAI(HeuristicAI):
         Returns:
             True if model loaded successfully.
         """
+        self._model_load_attempted = True
         try:
             from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
             from app.utils.torch_utils import safe_load_checkpoint
@@ -232,8 +234,8 @@ class HybridTreePolicyAI(HeuristicAI):
         if self._device is None:
             self._init_device()
 
-        # Load policy model if not yet loaded
-        if not self._model_loaded:
+        # Load policy model once if not yet attempted
+        if not self._model_loaded and not self._model_load_attempted:
             self.load_policy_model()
 
         # Initialize search parameters
@@ -265,12 +267,23 @@ class HybridTreePolicyAI(HeuristicAI):
             if time.time() - self.start_time > self.time_limit:
                 break
 
+            root_player = mutable_state.current_player
             undo = mutable_state.make_move(move)
-            score = self._negamax(mutable_state, self.search_depth - 1, float('-inf'), float('inf'))
-            mutable_state.unmake_move(undo)
+            try:
+                same_player = mutable_state.current_player == root_player
+                score = self._negamax(
+                    mutable_state,
+                    self.search_depth - 1,
+                    float('-inf'),
+                    float('inf'),
+                )
+            finally:
+                mutable_state.unmake_move(undo)
 
-            # Negate score (opponent's perspective)
-            score = -score
+            # Only negate when turn actually passes to another player (multi-phase
+            # moves like place_ring -> movement keep the same player to move).
+            if not same_player:
+                score = -score
 
             if score > best_score:
                 best_score = score
@@ -330,20 +343,25 @@ class HybridTreePolicyAI(HeuristicAI):
                 to_logits = to_logits[0].float()  # (H*W,)
 
             # Score each move
+            from .nnue_policy import pos_to_flat_index
+
+            board_type = self._board_type or BoardType.SQUARE8
             board_size = self._board_size or 8
+            center = board_size // 2
+            center_idx = center * board_size + center
             move_scores: list[tuple[Move, float]] = []
 
             for move in valid_moves:
-                # Compute flat indices
+                # Compute flat indices (using canonical hex offset for HEX8/HEXAGONAL)
                 if move.from_pos:
-                    from_idx = move.from_pos.y * board_size + move.from_pos.x
+                    from_idx = pos_to_flat_index(move.from_pos, board_size, board_type)
                 else:
-                    from_idx = board_size * board_size // 2  # center
+                    from_idx = center_idx
 
                 if move.to:
-                    to_idx = move.to.y * board_size + move.to.x
+                    to_idx = pos_to_flat_index(move.to, board_size, board_type)
                 else:
-                    to_idx = board_size * board_size // 2  # center
+                    to_idx = center_idx
 
                 # Clamp indices
                 from_idx = max(0, min(from_idx, board_size * board_size - 1))
@@ -394,7 +412,7 @@ class HybridTreePolicyAI(HeuristicAI):
                 return -100000.0
             return 0.0
 
-        if depth == 0:
+        if depth <= 0:
             return self._evaluate_position(state)
 
         # Get moves for current player
@@ -405,20 +423,31 @@ class HybridTreePolicyAI(HeuristicAI):
             return self._evaluate_position(state)
 
         best_score = float('-inf')
+        evaluated_any = False
+        parent_player = state.current_player
 
         for move in valid_moves:
             if time.time() - self.start_time > self.time_limit:
                 break
 
             undo = state.make_move(move)
-            score = -self._negamax(state, depth - 1, -beta, -alpha)
-            state.unmake_move(undo)
+            try:
+                if state.current_player == parent_player:
+                    score = self._negamax(state, depth - 1, alpha, beta)
+                else:
+                    score = -self._negamax(state, depth - 1, -beta, -alpha)
+            finally:
+                state.unmake_move(undo)
 
+            evaluated_any = True
             best_score = max(best_score, score)
             alpha = max(alpha, score)
 
             if alpha >= beta:
                 break  # Beta cutoff
+
+        if not evaluated_any:
+            return self._evaluate_position(state)
 
         return best_score
 
@@ -458,10 +487,11 @@ class HybridTreePolicyAI(HeuristicAI):
         # CPU fallback
         immutable = state.to_immutable()
         original_player = self.player_number
-        self.player_number = state.current_player
-        score = self.evaluate_position(immutable)
-        self.player_number = original_player
-        return score
+        try:
+            self.player_number = state.current_player
+            return self.evaluate_position(immutable)
+        finally:
+            self.player_number = original_player
 
     def _flush_leaf_buffer(self) -> None:
         """Batch evaluate all buffered leaf positions on GPU."""
@@ -506,10 +536,12 @@ class HybridTreePolicyAI(HeuristicAI):
                 immutable = mutable.to_immutable()
                 scores: dict[int, float] = {}
                 original_player = self.player_number
-                for p in range(1, (self._num_players or 2) + 1):
-                    self.player_number = p
-                    scores[p] = self.evaluate_position(immutable)
-                self.player_number = original_player
+                try:
+                    for p in range(1, (self._num_players or 2) + 1):
+                        self.player_number = p
+                        scores[p] = self.evaluate_position(immutable)
+                finally:
+                    self.player_number = original_player
                 self._leaf_results[state_hash] = scores
 
         finally:
@@ -547,8 +579,19 @@ def create_hybrid_ai(
         search_depth=search_depth,
     )
 
-    # Set board config
-    ai._board_type = BoardType(board_type)
+    # Set board config (including canonical board size)
+    board_size_map = {
+        BoardType.SQUARE8: 8,
+        BoardType.SQUARE19: 19,
+        BoardType.HEXAGONAL: 25,
+        BoardType.HEX8: 9,
+    }
+    ai._board_type = (
+        board_type
+        if isinstance(board_type, BoardType)
+        else BoardType("hexagonal" if board_type.lower() == "hex" else board_type.lower())
+    )
+    ai._board_size = board_size_map.get(ai._board_type, 8)
     ai._num_players = num_players
 
     # Load model

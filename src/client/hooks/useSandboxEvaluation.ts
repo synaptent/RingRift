@@ -179,13 +179,19 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
         return;
       }
 
-      const data: EvaluationData = await response.json();
+      const data: unknown = await response.json();
       if (active.current !== session) return;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        if (isLatest()) {
+          setEvaluationError('Invalid evaluation response from sandbox AI service.');
+        }
+        return;
+      }
       // The panel shows the final entry as current. Fill slots in request order,
       // even when an earlier move takes longer to evaluate.
       setScores((prev) => {
         const updated = prev.slice();
-        updated[index] = data;
+        updated[index] = data as EvaluationData;
         return updated;
       });
     } catch (err) {
@@ -252,6 +258,9 @@ export function useSandboxEvaluation(options: SandboxEvaluationOptions): Sandbox
  * Format evaluation score for display.
  */
 export function formatEvaluationScore(score: number): string {
+  if (!Number.isFinite(score) || Math.abs(score) < 0.005) {
+    return '0.00';
+  }
   if (score > 0) {
     return `+${score.toFixed(2)}`;
   }
@@ -269,10 +278,10 @@ export function getEvaluationTrend(
     return 'unknown';
   }
 
-  // Get last few evaluations for the player from perPlayer map
+  // Get last few finite evaluations for the player from perPlayer map
   const playerEvals = history
-    .filter((e) => e.perPlayer[playerNumber] !== undefined)
-    .map((e) => e.perPlayer[playerNumber].totalEval)
+    .map((e) => e?.perPlayer?.[playerNumber]?.totalEval)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
     .slice(-3);
 
   if (playerEvals.length < 2) {
@@ -297,8 +306,13 @@ export function getKeyFeatures(
   breakdown: Record<string, number>,
   limit: number = 5
 ): Array<{ name: string; value: number }> {
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 5;
+  if (safeLimit === 0) {
+    return [];
+  }
   return Object.entries(breakdown)
+    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
     .map(([name, value]) => ({ name, value }))
     .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
-    .slice(0, limit);
+    .slice(0, safeLimit);
 }

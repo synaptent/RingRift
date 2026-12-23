@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,42 @@ logger = logging.getLogger(__name__)
 
 # Default paths
 DEFAULT_BOOK_DIR = "data/opening_books"
+
+
+def _serialize_position(pos: Any) -> Any:
+    """Convert a Position-like object into a JSON-serializable key or primitive."""
+    if pos is None:
+        return None
+    if hasattr(pos, "to_key"):
+        return pos.to_key()
+    if isinstance(pos, (str, int, float, bool)):
+        return pos
+    if isinstance(pos, (list, tuple)):
+        return list(pos)
+    return str(pos)
+
+
+def _serialize_move(move: Any, current_player: int) -> dict[str, Any]:
+    """Serialize a canonical RingRift Move (or legacy duck-typed move) to a JSON-safe dict."""
+    raw_from = getattr(move, "from_pos", None)
+    if raw_from is None:
+        raw_from = getattr(move, "from_position", None)
+    raw_to = getattr(move, "to", None)
+    if raw_to is None:
+        raw_to = getattr(move, "to_position", None)
+
+    raw_type = getattr(move, "type", None)
+    if raw_type is not None:
+        move_type = raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+    else:
+        move_type = str(type(move).__name__)
+
+    return {
+        "player": getattr(move, "player", current_player),
+        "from": _serialize_position(raw_from),
+        "to": _serialize_position(raw_to),
+        "move_type": move_type,
+    }
 
 
 @dataclass
@@ -65,12 +103,12 @@ class Opening:
     diversity_score: float = 0.0  # How different from other openings
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
+        """Convert to dictionary with defensive copy of moves."""
         return {
             "opening_id": self.opening_id,
             "board_type": self.board_type,
             "num_players": self.num_players,
-            "moves": self.moves,
+            "moves": [dict(m) for m in self.moves],
             "move_count": self.move_count,
             "times_used": self.times_used,
             "avg_game_length": self.avg_game_length,
@@ -116,10 +154,7 @@ class OpeningGenerator:
         """
         self.board_type = board_type
         self.num_players = num_players
-
-        if seed is not None:
-            random.seed(seed)
-            np.random.seed(seed)
+        self._rng = random.Random(seed)
 
     def generate_openings(
         self,
@@ -139,6 +174,17 @@ class OpeningGenerator:
         Returns:
             List of Opening objects
         """
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"count must be a non-negative int, got {count!r}")
+        if isinstance(min_moves, bool) or not isinstance(min_moves, int) or min_moves < 0:
+            raise ValueError(f"min_moves must be a non-negative int, got {min_moves!r}")
+        if isinstance(max_moves, bool) or not isinstance(max_moves, int) or max_moves < min_moves:
+            raise ValueError(
+                f"max_moves ({max_moves!r}) must be an int >= min_moves ({min_moves!r})"
+            )
+        if count == 0:
+            return []
+
         try:
             from app.models import BoardType
             from app.training.env import RingRiftEnv
@@ -168,9 +214,9 @@ class OpeningGenerator:
                 num_players=self.num_players,
             )
 
-            state = env.reset()
+            env.reset()
             moves = []
-            num_moves = random.randint(min_moves, max_moves)
+            num_moves = self._rng.randint(min_moves, max_moves)
 
             for _ in range(num_moves):
                 legal_moves = env.legal_moves()
@@ -178,19 +224,13 @@ class OpeningGenerator:
                     break
 
                 # Random move selection
-                move = random.choice(legal_moves)
+                move = self._rng.choice(legal_moves)
 
-                # Record move (use env.state for current_player)
-                move_dict = {
-                    "player": env.state.current_player,
-                    "from": move.from_position if hasattr(move, "from_position") else None,
-                    "to": move.to_position if hasattr(move, "to_position") else None,
-                    "move_type": str(type(move).__name__),
-                }
-                moves.append(move_dict)
+                # Record canonical move fields
+                moves.append(_serialize_move(move, env.state.current_player))
 
                 # Apply move
-                state, _, done, _ = env.step(move)
+                _, _, done, _ = env.step(move)
                 if done:
                     break
 
@@ -278,16 +318,11 @@ class OpeningGenerator:
 
             # Sample moves to explore
             sample_size = min(branch_factor, len(legal_moves))
-            selected_moves = random.sample(legal_moves, sample_size)
+            selected_moves = self._rng.sample(legal_moves, sample_size)
 
             for move in selected_moves:
-                # Record move
-                move_dict = {
-                    "player": env.state.current_player,
-                    "from": move.from_position if hasattr(move, "from_position") else None,
-                    "to": move.to_position if hasattr(move, "to_position") else None,
-                    "move_type": str(type(move).__name__),
-                }
+                # Record canonical move fields
+                move_dict = _serialize_move(move, env.state.current_player)
                 new_moves = [*moves_so_far, move_dict]
 
                 # Apply move
@@ -303,8 +338,12 @@ class OpeningGenerator:
                     # Find matching move
                     matched = None
                     for lm in legal:
-                        if (hasattr(lm, "to_position") and
-                            lm.to_position == m.get("to")):
+                        lm_dict = _serialize_move(lm, new_env.state.current_player)
+                        if (
+                            lm_dict["move_type"] == m.get("move_type")
+                            and lm_dict["to"] == m.get("to")
+                            and lm_dict["from"] == m.get("from")
+                        ):
                             matched = lm
                             break
                     if matched:
@@ -364,58 +403,66 @@ class OpeningBook:
 
     def _init_db(self):
         """Initialize SQLite database."""
-        conn = sqlite3.connect(str(self.db_path))
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS openings (
-                opening_id TEXT PRIMARY KEY,
-                board_type TEXT,
-                num_players INTEGER,
-                moves TEXT,
-                move_count INTEGER,
-                times_used INTEGER DEFAULT 0,
-                avg_game_length REAL DEFAULT 0,
-                win_rate_p1 REAL DEFAULT 0.5,
-                diversity_score REAL DEFAULT 0,
-                created_at REAL
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_config
-            ON openings(board_type, num_players)
-        """)
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS openings (
+                    opening_id TEXT PRIMARY KEY,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    moves TEXT,
+                    move_count INTEGER,
+                    times_used INTEGER DEFAULT 0,
+                    avg_game_length REAL DEFAULT 0,
+                    win_rate_p1 REAL DEFAULT 0.5,
+                    diversity_score REAL DEFAULT 0,
+                    created_at REAL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_config
+                ON openings(board_type, num_players)
+            """)
+            conn.commit()
 
         # Load into memory
         self._load_from_db()
 
     def _load_from_db(self):
-        """Load openings from database into memory."""
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
+        """Load openings from database into memory, skipping corrupt rows."""
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.row_factory = sqlite3.Row
 
-        cursor = conn.execute("""
-            SELECT * FROM openings
-            WHERE board_type = ? AND num_players = ?
-            ORDER BY diversity_score DESC
-        """, (self.board_type, self.num_players))
+            cursor = conn.execute("""
+                SELECT * FROM openings
+                WHERE board_type = ? AND num_players = ?
+                ORDER BY diversity_score DESC
+            """, (self.board_type, self.num_players))
 
-        self.openings = []
-        for row in cursor:
-            opening = Opening(
-                opening_id=row["opening_id"],
-                board_type=row["board_type"],
-                num_players=row["num_players"],
-                moves=json.loads(row["moves"]),
-                move_count=row["move_count"],
-                times_used=row["times_used"],
-                avg_game_length=row["avg_game_length"],
-                win_rate_p1=row["win_rate_p1"],
-                diversity_score=row["diversity_score"],
-            )
-            self.openings.append(opening)
-
-        conn.close()
+            self.openings = []
+            for row in cursor:
+                try:
+                    parsed_moves = json.loads(row["moves"])
+                    if not isinstance(parsed_moves, list):
+                        raise ValueError("moves JSON must be a list")
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    logger.warning(
+                        "Skipping corrupt opening row %r: %s",
+                        row["opening_id"],
+                        exc,
+                    )
+                    continue
+                opening = Opening(
+                    opening_id=row["opening_id"],
+                    board_type=row["board_type"],
+                    num_players=row["num_players"],
+                    moves=parsed_moves,
+                    move_count=row["move_count"],
+                    times_used=row["times_used"] or 0,
+                    avg_game_length=row["avg_game_length"] or 0.0,
+                    win_rate_p1=row["win_rate_p1"] if row["win_rate_p1"] is not None else 0.5,
+                    diversity_score=row["diversity_score"] or 0.0,
+                )
+                self.openings.append(opening)
 
         # Update weights
         self._update_weights()
@@ -428,12 +475,30 @@ class OpeningBook:
             self.weights = np.array([])
             return
 
-        # Weight by diversity and inversely by usage
-        diversity_scores = np.array([o.diversity_score + 0.1 for o in self.openings])
-        usage_penalty = np.array([1.0 / (1 + o.times_used * 0.1) for o in self.openings])
+        # Sanitize diversity_score and times_used so weights are always finite and >= 0
+        diversity_scores = np.array(
+            [
+                (
+                    max(0.0, float(o.diversity_score))
+                    if math.isfinite(float(o.diversity_score))
+                    else 0.0
+                )
+                + 0.1
+                for o in self.openings
+            ],
+            dtype=np.float64,
+        )
+        usage_penalty = np.array(
+            [1.0 / (1.0 + max(0, int(o.times_used)) * 0.1) for o in self.openings],
+            dtype=np.float64,
+        )
 
         weights = diversity_scores * usage_penalty
-        self.weights = weights / weights.sum()
+        total = float(weights.sum())
+        if not math.isfinite(total) or total <= 0.0:
+            self.weights = np.full(len(self.openings), 1.0 / len(self.openings), dtype=np.float64)
+        else:
+            self.weights = weights / total
 
     def add_openings(self, openings: list[Opening]):
         """Add openings to the book.
@@ -441,37 +506,35 @@ class OpeningBook:
         Args:
             openings: List of Opening objects
         """
-        conn = sqlite3.connect(str(self.db_path))
         timestamp = time.time()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            for opening in openings:
+                # Compute diversity score
+                diversity = self._compute_diversity(opening)
+                opening.diversity_score = diversity
 
-        for opening in openings:
-            # Compute diversity score
-            diversity = self._compute_diversity(opening)
-            opening.diversity_score = diversity
+                try:
+                    conn.execute("""
+                        INSERT OR REPLACE INTO openings
+                        (opening_id, board_type, num_players, moves, move_count,
+                         times_used, avg_game_length, win_rate_p1, diversity_score, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        opening.opening_id,
+                        opening.board_type,
+                        opening.num_players,
+                        json.dumps(opening.moves),
+                        opening.move_count,
+                        opening.times_used,
+                        opening.avg_game_length,
+                        opening.win_rate_p1,
+                        opening.diversity_score,
+                        timestamp,
+                    ))
+                except (sqlite3.Error, TypeError, ValueError) as e:
+                    logger.warning(f"Failed to add opening {opening.opening_id}: {e}")
 
-            try:
-                conn.execute("""
-                    INSERT OR REPLACE INTO openings
-                    (opening_id, board_type, num_players, moves, move_count,
-                     times_used, avg_game_length, win_rate_p1, diversity_score, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    opening.opening_id,
-                    opening.board_type,
-                    opening.num_players,
-                    json.dumps(opening.moves),
-                    opening.move_count,
-                    opening.times_used,
-                    opening.avg_game_length,
-                    opening.win_rate_p1,
-                    opening.diversity_score,
-                    timestamp,
-                ))
-            except Exception as e:
-                logger.warning(f"Failed to add opening {opening.opening_id}: {e}")
-
-        conn.commit()
-        conn.close()
+            conn.commit()
 
         # Reload
         self._load_from_db()
@@ -509,24 +572,24 @@ class OpeningBook:
         if not self.openings:
             return None
 
-        idx = np.random.choice(len(self.openings), p=self.weights)
+        idx = int(np.random.choice(len(self.openings), p=self.weights))
         opening = self.openings[idx]
 
-        # Update usage count
+        # Update usage count and recompute sampling weights
         opening.times_used += 1
         self._update_usage_in_db(opening.opening_id)
+        self._update_weights()
 
         return opening
 
     def _update_usage_in_db(self, opening_id: str):
         """Update usage count in database."""
-        conn = sqlite3.connect(str(self.db_path))
-        conn.execute("""
-            UPDATE openings SET times_used = times_used + 1
-            WHERE opening_id = ?
-        """, (opening_id,))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute("""
+                UPDATE openings SET times_used = times_used + 1
+                WHERE opening_id = ?
+            """, (opening_id,))
+            conn.commit()
 
     def update_stats(
         self,
@@ -551,24 +614,26 @@ class OpeningBook:
         if not opening:
             return
 
-        # Update rolling average game length
+        # Guard times_used == 0 (e.g., opening used without sample_opening)
+        if opening.times_used <= 0:
+            opening.times_used = 1
         n = opening.times_used
         old_avg = opening.avg_game_length
         opening.avg_game_length = (old_avg * (n - 1) + game_length) / n
 
         # Update win rate
         old_wr = opening.win_rate_p1
-        opening.win_rate_p1 = (old_wr * (n - 1) + (1 if p1_won else 0)) / n
+        opening.win_rate_p1 = (old_wr * (n - 1) + (1.0 if p1_won else 0.0)) / n
 
         # Update in database
-        conn = sqlite3.connect(str(self.db_path))
-        conn.execute("""
-            UPDATE openings
-            SET avg_game_length = ?, win_rate_p1 = ?
-            WHERE opening_id = ?
-        """, (opening.avg_game_length, opening.win_rate_p1, opening_id))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute("""
+                UPDATE openings
+                SET times_used = ?, avg_game_length = ?, win_rate_p1 = ?
+                WHERE opening_id = ?
+            """, (opening.times_used, opening.avg_game_length, opening.win_rate_p1, opening_id))
+            conn.commit()
+        self._update_weights()
 
     def get_stats(self) -> dict[str, Any]:
         """Get statistics about the opening book."""
@@ -578,13 +643,17 @@ class OpeningBook:
         return {
             "count": len(self.openings),
             "total_uses": sum(o.times_used for o in self.openings),
-            "avg_moves": np.mean([o.move_count for o in self.openings]),
-            "avg_diversity": np.mean([o.diversity_score for o in self.openings]),
+            "avg_moves": float(np.mean([o.move_count for o in self.openings])),
+            "avg_diversity": float(np.mean([o.diversity_score for o in self.openings])),
             "balanced_openings": len([o for o in self.openings if 0.4 < o.win_rate_p1 < 0.6]),
         }
 
     def get_unused_openings(self, limit: int = 100) -> list[Opening]:
         """Get openings that haven't been used yet."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError(f"limit must be a non-negative int, got {limit!r}")
+        if limit == 0:
+            return []
         unused = [o for o in self.openings if o.times_used == 0]
         return unused[:limit]
 

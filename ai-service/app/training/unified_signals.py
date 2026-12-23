@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -310,20 +311,27 @@ class UnifiedSignalComputer:
             return 1.0  # Default to 1.0 (no quality filtering)
 
         try:
-            # Parse config_key if provided
+            # Parse config_key if provided (strip trailing 'p' only from player-count token)
             if config_key and not board_type:
-                parts = config_key.replace("_", " ").replace("p", "").split()
-                if len(parts) >= 1:
-                    board_type = parts[0]
-                if len(parts) >= 2 and parts[1].isdigit():
-                    num_players = int(parts[1])
+                if "_" in config_key:
+                    maybe_board, maybe_players = config_key.rsplit("_", 1)
+                    if maybe_players.endswith("p") and maybe_players[:-1].isdigit():
+                        board_type = maybe_board
+                        if num_players is None:
+                            num_players = int(maybe_players[:-1])
+                    else:
+                        board_type = config_key
+                else:
+                    board_type = config_key
 
             distribution = manifest.get_quality_distribution(
                 board_type=board_type,
                 num_players=num_players,
             )
             avg_quality = distribution.get("avg_quality_score", 1.0)
-            return avg_quality if avg_quality > 0 else 1.0
+            if isinstance(avg_quality, (int, float)) and math.isfinite(avg_quality) and avg_quality > 0:
+                return min(1.0, float(avg_quality))
+            return 1.0
         except Exception as e:
             logger.debug(f"Could not get quality distribution: {e}")
             return 1.0
@@ -462,7 +470,14 @@ class UnifiedSignalComputer:
                     signals.time_since_last_training >= signals.min_interval
                 )
                 signals.staleness_hours = signals.time_since_last_training.total_seconds() / 3600
-                signals.staleness_ratio = signals.staleness_hours / self.staleness_hours
+                staleness_threshold = self.staleness_hours
+                signals.staleness_ratio = (
+                    signals.staleness_hours / staleness_threshold
+                    if isinstance(staleness_threshold, (int, float))
+                    and math.isfinite(staleness_threshold)
+                    and staleness_threshold > 0
+                    else 0.0
+                )
             else:
                 signals.time_threshold_met = True  # First training
                 signals.staleness_hours = float('inf')
@@ -475,13 +490,17 @@ class UnifiedSignalComputer:
                 signals.games_since_last_training >= 50  # Bootstrap threshold
             )
 
-            # Elo tracking
-            if current_elo is not None:
-                signals.current_elo = current_elo
-                elo_history.append((now, current_elo))
+            # Elo tracking (ignore non-finite Elo values to prevent history/trend poisoning)
+            if current_elo is not None and isinstance(current_elo, (int, float)) and math.isfinite(current_elo):
+                signals.current_elo = float(current_elo)
+                elo_history.append((now, float(current_elo)))
             else:
                 for _timestamp, historical_elo in reversed(elo_history):
-                    if historical_elo is not None:
+                    if (
+                        historical_elo is not None
+                        and isinstance(historical_elo, (int, float))
+                        and math.isfinite(historical_elo)
+                    ):
                         signals.current_elo = float(historical_elo)
                         break
 
@@ -489,7 +508,7 @@ class UnifiedSignalComputer:
             cutoff = now - timedelta(hours=1)
             elo_history[:] = [
                 (t, e) for t, e in elo_history
-                if t > cutoff and e is not None
+                if t > cutoff and e is not None and isinstance(e, (int, float)) and math.isfinite(e)
             ][-100:]
 
             if len(elo_history) >= 2:
@@ -497,22 +516,22 @@ class UnifiedSignalComputer:
                 signals.elo_regression_detected = signals.elo_trend < -10
                 signals.elo_drop_magnitude = abs(min(0, signals.elo_trend))
 
-            # Win rate tracking
-            if win_rate is not None:
-                signals.win_rate = win_rate
+            # Win rate tracking (ignore non-finite values)
+            if win_rate is not None and isinstance(win_rate, (int, float)) and math.isfinite(win_rate):
+                signals.win_rate = float(win_rate)
                 win_history = (
                     state.win_rate_history if config_key else self._win_rate_history
                 )
-                win_history.append((now, win_rate))
+                win_history.append((now, float(win_rate)))
                 win_history[:] = [
                     (t, w) for t, w in win_history
-                    if t > cutoff
+                    if t > cutoff and isinstance(w, (int, float)) and math.isfinite(w)
                 ][-50:]
 
                 if len(win_history) >= 2:
                     signals.win_rate_trend = win_history[-1][1] - win_history[0][1]
 
-                signals.win_rate_regression = win_rate < self.min_win_rate
+                signals.win_rate_regression = float(win_rate) < self.min_win_rate
 
             # Get data quality score from manifest
             signals.data_quality_score = self.get_data_quality_score(
@@ -543,7 +562,11 @@ class UnifiedSignalComputer:
 
         Returns Elo change per hour (positive = improving).
         """
-        valid_history = [(t, float(e)) for t, e in elo_history if e is not None]
+        valid_history = [
+            (t, float(e))
+            for t, e in elo_history
+            if e is not None and isinstance(e, (int, float)) and math.isfinite(e)
+        ]
         if len(valid_history) < 2:
             return 0.0
 
@@ -722,6 +745,9 @@ class UnifiedSignalComputer:
             else:
                 self._last_training_time = now
                 self._last_training_games = games_count
+                # Invalidate global computation cache so next compute_signals reflects new training start
+                self._last_computation = None
+                self._last_computation_time = None
 
             logger.info(
                 f"Training started: config={config_key or 'global'}, "
@@ -744,16 +770,23 @@ class UnifiedSignalComputer:
         with self._lock:
             now = datetime.now()
 
+            valid_elo = (
+                float(new_elo)
+                if new_elo is not None and isinstance(new_elo, (int, float)) and math.isfinite(new_elo)
+                else None
+            )
             if config_key:
                 state = self._get_config_state(config_key)
-                if new_elo is not None:
-                    state.elo_history.append((now, new_elo))
-                    state.current_elo = new_elo
+                if valid_elo is not None:
+                    state.elo_history.append((now, valid_elo))
+                    state.current_elo = valid_elo
                 if model_count is not None:
                     state.model_count = model_count
             else:
-                if new_elo is not None:
-                    self._elo_history.append((now, new_elo))
+                if valid_elo is not None:
+                    self._elo_history.append((now, valid_elo))
+                self._last_computation = None
+                self._last_computation_time = None
 
             logger.info(
                 f"Training completed: config={config_key or 'global'}, "
@@ -781,12 +814,12 @@ class UnifiedSignalComputer:
 
             if model_count is not None:
                 state.model_count = model_count
-            if current_elo is not None:
-                state.current_elo = current_elo
-                state.elo_history.append((now, current_elo))
-            if win_rate is not None:
-                state.win_rate = win_rate
-                state.win_rate_history.append((now, win_rate))
+            if current_elo is not None and isinstance(current_elo, (int, float)) and math.isfinite(current_elo):
+                state.current_elo = float(current_elo)
+                state.elo_history.append((now, float(current_elo)))
+            if win_rate is not None and isinstance(win_rate, (int, float)) and math.isfinite(win_rate):
+                state.win_rate = float(win_rate)
+                state.win_rate_history.append((now, float(win_rate)))
 
     def update_data_quality(self, config_key: str, quality_score: float) -> None:
         """Update data quality score for a config from quality events.
@@ -799,14 +832,20 @@ class UnifiedSignalComputer:
             config_key: Config identifier
             quality_score: Quality score from 0.0 to 1.0
         """
+        if not isinstance(quality_score, (int, float)) or not math.isfinite(quality_score):
+            logger.warning(
+                f"Ignoring non-finite quality score for {config_key}: {quality_score}"
+            )
+            return
+        clamped = max(0.0, min(1.0, float(quality_score)))
         with self._lock:
             # Store in per-config quality cache
             if not hasattr(self, '_quality_cache'):
                 self._quality_cache: dict[str, tuple[float, datetime]] = {}
 
-            self._quality_cache[config_key] = (quality_score, datetime.now())
+            self._quality_cache[config_key] = (clamped, datetime.now())
             logger.debug(
-                f"Updated quality score for {config_key}: {quality_score:.3f}"
+                f"Updated quality score for {config_key}: {clamped:.3f}"
             )
 
     def get_cached_quality(self, config_key: str, max_age_seconds: float = 300.0) -> float | None:
@@ -819,19 +858,20 @@ class UnifiedSignalComputer:
         Returns:
             Cached quality score, or None if not available or stale
         """
-        if not hasattr(self, '_quality_cache'):
-            return None
+        with self._lock:
+            if not hasattr(self, '_quality_cache'):
+                return None
 
-        if config_key not in self._quality_cache:
-            return None
+            if config_key not in self._quality_cache:
+                return None
 
-        score, cached_at = self._quality_cache[config_key]
-        age = (datetime.now() - cached_at).total_seconds()
+            score, cached_at = self._quality_cache[config_key]
+            age = (datetime.now() - cached_at).total_seconds()
 
-        if age > max_age_seconds:
-            return None
+            if age > max_age_seconds:
+                return None
 
-        return score
+            return score
 
     def get_all_config_signals(
         self,

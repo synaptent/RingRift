@@ -246,15 +246,21 @@ export function finalizeCompletedLpsRound(
   activePlayers: number[],
   actorMask: Map<number, boolean>
 ): number | null {
-  const truePlayers: number[] = [];
+  let exclusivePlayer: number | null = null;
+  const seen = new Set<number>();
 
   for (const pid of activePlayers) {
+    if (seen.has(pid)) continue;
+    seen.add(pid);
     if (actorMask.get(pid)) {
-      truePlayers.push(pid);
+      if (exclusivePlayer !== null) {
+        return null;
+      }
+      exclusivePlayer = pid;
     }
   }
 
-  return truePlayers.length === 1 ? truePlayers[0] : null;
+  return exclusivePlayer;
 }
 
 /**
@@ -369,6 +375,17 @@ export function evaluateLpsVictory(options: LpsEvaluationOptions): LpsEvaluation
   const candidate = lps.consecutiveExclusivePlayer;
   if (candidate === null || candidate === undefined) {
     return { isVictory: false, reason: 'no_exclusive_candidate' };
+  }
+
+  // R185: never award LPS victory to a player who resigned or timed out
+  if (gameState.rulesOptions?.departureProtocol === 'r185-v1') {
+    const moves = gameState.moveHistory ?? [];
+    const candidateDeparted = moves.some(
+      (m) => m.player === candidate && (m.type === 'resign' || m.type === 'timeout')
+    );
+    if (candidateDeparted) {
+      return { isVictory: false, reason: 'candidate_departed' };
+    }
   }
 
   // Must be the candidate's turn (start of the round after the 2 qualifying rounds)

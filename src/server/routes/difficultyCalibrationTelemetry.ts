@@ -98,6 +98,19 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
   return payload;
 }
 
+const MAX_REQUEST_BODY_SIZE = 8192;
+
+function isBodyOverLimit(body: unknown): boolean {
+  if (body === undefined || body === null) {
+    return false;
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BODY_SIZE;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Core handler for POST /api/telemetry/difficulty-calibration.
  *
@@ -106,6 +119,15 @@ function coerceDifficultyCalibrationEventPayload(raw: unknown): DifficultyCalibr
  * - Only coarse board / player / AI context and small enums are accepted.
  */
 export function handleDifficultyCalibrationTelemetry(req: Request, res: Response): void {
+  const rawContentLength = typeof req.get === 'function' ? req.get('content-length') : undefined;
+  const contentLength = parseInt(rawContentLength || '0', 10);
+  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_SIZE) {
+    throw createError('Request body too large', 413, 'PAYLOAD_TOO_LARGE');
+  }
+  if (isBodyOverLimit(req.body)) {
+    throw createError('Request body too large', 413, 'PAYLOAD_TOO_LARGE');
+  }
+
   const payload = coerceDifficultyCalibrationEventPayload(req.body);
 
   const metrics = getMetricsService();

@@ -652,7 +652,7 @@ export function parseEnv(
  * @param value - Environment variable value
  * @returns Masked value for display
  */
-function maskSensitiveValue(key: string, value: string | undefined): string {
+export function maskSensitiveValue(key: string, value: string | undefined): string {
   if (!value) return '[not set]';
 
   const sensitivePatterns = [
@@ -673,8 +673,8 @@ function maskSensitiveValue(key: string, value: string | undefined): string {
   }
 
   // For URLs, mask credentials if present
-  if (key.includes('URL') && value.includes('@')) {
-    return value.replace(/:\/\/[^:]+:[^@]+@/, '://****:****@');
+  if (key.toUpperCase().includes('URL') && value.includes('@')) {
+    return value.replace(/:\/\/.*@/, '://****:****@');
   }
 
   return value;
@@ -806,19 +806,33 @@ export function parseDurationToSeconds(duration: string): number {
     );
   }
 
-  const value = parseInt(match[1], 10);
+  const value = Number(match[1]);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Invalid duration value: "${duration}". Duration must be a positive integer.`);
+  }
   const unit = match[2].toLowerCase();
 
+  let seconds: number;
   switch (unit) {
     case 's':
-      return value;
+      seconds = value;
+      break;
     case 'm':
-      return value * 60;
+      seconds = value * 60;
+      break;
     case 'h':
-      return value * 60 * 60;
+      seconds = value * 60 * 60;
+      break;
     case 'd':
-      return value * 24 * 60 * 60;
+      seconds = value * 24 * 60 * 60;
+      break;
     default:
       throw new Error(`Unknown duration unit: "${unit}"`);
   }
+
+  if (!Number.isSafeInteger(seconds)) {
+    throw new Error(`Duration overflow: "${duration}" exceeds safe integer seconds.`);
+  }
+
+  return seconds;
 }

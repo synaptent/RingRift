@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -68,11 +69,11 @@ except ImportError:
     DiscoveryResult = None
 
 # Parity exclusions - databases with known parity failures
+from app.coordination.singleton_mixin import SingletonMixin
 from app.training.parity_exclusions import (
     EXCLUDED_DB_PATTERNS,
     should_exclude_database,
 )
-from app.coordination.singleton_mixin import SingletonMixin
 
 # Default paths
 DEFAULT_DATA_DIR = Path(__file__).parent.parent.parent / "data"
@@ -112,6 +113,28 @@ class CoordinatorConfig:
     # RR-PARITY-FIX-2025-12-21: Exclude databases with known parity failures
     # See app.training.parity_exclusions for the full list and documentation
     excluded_db_patterns: tuple[str, ...] | None = None  # Uses EXCLUDED_DB_PATTERNS
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.min_quality_threshold) or not (0.0 <= self.min_quality_threshold <= 1.0):
+            raise ValueError(
+                f"min_quality_threshold must be in [0.0, 1.0], got {self.min_quality_threshold!r}"
+            )
+        if not math.isfinite(self.min_elo_threshold):
+            raise ValueError(f"min_elo_threshold must be finite, got {self.min_elo_threshold!r}")
+        if isinstance(self.hot_buffer_size, bool) or self.hot_buffer_size < 1:
+            raise ValueError(f"hot_buffer_size must be >= 1, got {self.hot_buffer_size!r}")
+        if isinstance(self.hot_buffer_memory_mb, bool) or self.hot_buffer_memory_mb < 1:
+            raise ValueError(
+                f"hot_buffer_memory_mb must be >= 1, got {self.hot_buffer_memory_mb!r}"
+            )
+        if not math.isfinite(self.refresh_interval_seconds) or self.refresh_interval_seconds < 0.0:
+            raise ValueError(
+                f"refresh_interval_seconds must be finite and >= 0, got {self.refresh_interval_seconds!r}"
+            )
+        if isinstance(self.auto_discovery_target_games, bool) or self.auto_discovery_target_games < 1:
+            raise ValueError(
+                f"auto_discovery_target_games must be >= 1, got {self.auto_discovery_target_games!r}"
+            )
 
 
 @dataclass
@@ -178,6 +201,9 @@ class TrainingDataCoordinator(SingletonMixin):
         # Event callbacks (December 2025)
         self._promotion_callbacks: list = []
         self._event_bus_subscription = None
+        self._quality_event_subscription = None
+        self._deprioritized_sources: set[str] = set()
+        self._max_errors = 200
 
         logger.info(
             f"TrainingDataCoordinator initialized: "
@@ -200,7 +226,7 @@ class TrainingDataCoordinator(SingletonMixin):
                 logger.debug("QualityBridge initialized")
             except ImportError:
                 logger.warning("QualityBridge not available")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.warning(f"Failed to initialize QualityBridge: {e}")
         return self._quality_bridge
 
@@ -213,9 +239,15 @@ class TrainingDataCoordinator(SingletonMixin):
                 logger.debug("SyncCoordinator initialized")
             except ImportError:
                 logger.warning("SyncCoordinator not available")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.warning(f"Failed to initialize SyncCoordinator: {e}")
         return self._sync_coordinator
+
+    def _record_error(self, message: str) -> None:
+        """Append an error to bounded stats history."""
+        self._stats.errors.append(message)
+        if len(self._stats.errors) > self._max_errors:
+            self._stats.errors = self._stats.errors[-self._max_errors:]
 
     def _create_hot_buffer(self) -> HotDataBuffer | None:
         """Create and configure a HotDataBuffer instance."""
@@ -243,9 +275,9 @@ class TrainingDataCoordinator(SingletonMixin):
         except ImportError:
             logger.warning("HotDataBuffer not available")
             return None
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"Failed to create HotDataBuffer: {e}")
-            self._stats.errors.append(f"HotDataBuffer creation failed: {e}")
+            self._record_error(f"HotDataBuffer creation failed: {e}")
             return None
 
     # =========================================================================
@@ -328,6 +360,7 @@ class TrainingDataCoordinator(SingletonMixin):
             self._stats.total_games_loaded += loaded
 
         # Update stats
+        self._initialized = True
         self._stats.preparation_count += 1
         self._last_preparation_time = time.time()
         result["duration_seconds"] = time.time() - start_time
@@ -393,9 +426,9 @@ class TrainingDataCoordinator(SingletonMixin):
             else:
                 logger.warning(f"Auto-discovery failed: {discovery.error_message}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Auto-discovery error: {e}")
-            self._stats.errors.append(f"Auto-discovery failed: {e}")
+            self._record_error(f"Auto-discovery failed: {e}")
 
         return result
 
@@ -456,10 +489,10 @@ class TrainingDataCoordinator(SingletonMixin):
 
             self._stats.last_sync_time = time.time()
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"High-quality sync failed: {e}")
             result["errors"].append(str(e))
-            self._stats.errors.append(f"Sync failed: {e}")
+            self._record_error(f"Sync failed: {e}")
 
         return result
 
@@ -485,24 +518,29 @@ class TrainingDataCoordinator(SingletonMixin):
 
         # Find all relevant databases
         db_pattern = f"*{board_type}*.db"
-        for db_path in self._selfplay_dir.glob(db_pattern):
-            # RR-PARITY-FIX-2025-12-21: Skip excluded databases
-            exclusion_patterns = self._config.excluded_db_patterns or EXCLUDED_DB_PATTERNS
-            if should_exclude_database(db_path, exclusion_patterns):
-                skipped_dbs.append(db_path.stem)
-                continue
+        exclusion_patterns = (
+            self._config.excluded_db_patterns
+            if self._config.excluded_db_patterns is not None
+            else EXCLUDED_DB_PATTERNS
+        )
+        if self._selfplay_dir.exists():
+            for db_path in sorted(self._selfplay_dir.glob(db_pattern)):
+                # RR-PARITY-FIX-2025-12-21: Skip excluded databases
+                if should_exclude_database(db_path, exclusion_patterns):
+                    skipped_dbs.append(db_path.stem)
+                    continue
 
-            try:
-                loaded = self._hot_buffer.load_from_db(
-                    db_path=db_path,
-                    board_type=board_type,
-                    num_players=num_players,
-                    min_quality=self._config.min_quality_threshold,
-                    limit=500,  # Limit per DB to avoid memory issues
-                )
-                total_loaded += loaded
-            except Exception as e:
-                logger.warning(f"Failed to load from {db_path}: {e}")
+                try:
+                    loaded = self._hot_buffer.load_from_db(
+                        db_path=db_path,
+                        board_type=board_type,
+                        num_players=num_players,
+                        min_quality=self._config.min_quality_threshold,
+                        limit=500,  # Limit per DB to avoid memory issues
+                    )
+                    total_loaded += loaded
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"Failed to load from {db_path}: {e}")
 
         if skipped_dbs:
             logger.info(
@@ -564,9 +602,31 @@ class TrainingDataCoordinator(SingletonMixin):
         )
 
         self._stats.total_games_loaded += loaded
+        self._stats.last_load_time = time.time()
         if min_quality >= HIGH_QUALITY_THRESHOLD:
             self._stats.high_quality_games_loaded += loaded
 
+        return loaded
+
+    async def refresh_hot_buffer(
+        self,
+        board_type: str = "square8",
+        num_players: int = 2,
+    ) -> int:
+        """Refresh the hot buffer with fresh quality lookups and local DB games."""
+        if self._hot_buffer is None:
+            return 0
+        bridge = self._get_quality_bridge()
+        if bridge is not None:
+            if hasattr(bridge, "refresh"):
+                bridge.refresh(force=True)
+            if hasattr(bridge, "configure_hot_data_buffer"):
+                bridge.configure_hot_data_buffer(self._hot_buffer)
+        loaded = self._load_games_from_local_dbs(
+            board_type=board_type,
+            num_players=num_players,
+        )
+        self._stats.total_games_loaded += loaded
         return loaded
 
     def get_high_quality_game_ids(
@@ -600,14 +660,18 @@ class TrainingDataCoordinator(SingletonMixin):
     # Status and Monitoring
     # =========================================================================
 
-    def get_stats(self) -> CoordinatorStats:
+    def get_stats(self) -> DataCoordinatorStats:
         """Get coordinator statistics."""
         # Update avg_quality from bridge
         bridge = self._get_quality_bridge()
         if bridge:
             stats = bridge.get_stats()
-            self._stats.avg_quality_score = stats.avg_quality_score
-            self._stats.avg_elo = stats.avg_elo
+            raw_quality = stats.avg_quality_score
+            raw_elo = stats.avg_elo
+            if isinstance(raw_quality, (int, float)) and math.isfinite(raw_quality):
+                self._stats.avg_quality_score = float(raw_quality)
+            if isinstance(raw_elo, (int, float)) and math.isfinite(raw_elo):
+                self._stats.avg_elo = float(raw_elo)
 
         return self._stats
 
@@ -638,9 +702,9 @@ class TrainingDataCoordinator(SingletonMixin):
                 "hot_buffer_size": len(self._hot_buffer) if self._hot_buffer else 0,
             },
             "timing": {
-                "last_sync_age_seconds": time.time() - stats.last_sync_time if stats.last_sync_time else 0,
-                "last_load_age_seconds": time.time() - stats.last_load_time if stats.last_load_time else 0,
-                "last_preparation_age_seconds": time.time() - self._last_preparation_time if self._last_preparation_time else 0,
+                "last_sync_age_seconds": max(0.0, time.time() - stats.last_sync_time) if stats.last_sync_time else 0,
+                "last_load_age_seconds": max(0.0, time.time() - stats.last_load_time) if stats.last_load_time else 0,
+                "last_preparation_age_seconds": max(0.0, time.time() - self._last_preparation_time) if self._last_preparation_time else 0,
             },
             "errors": stats.errors[-5:] if stats.errors else [],  # Last 5 errors
         }
@@ -664,7 +728,7 @@ class TrainingDataCoordinator(SingletonMixin):
 
         except ImportError:
             return False
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"Failed to collect metrics: {e}")
             return False
 
@@ -685,7 +749,8 @@ class TrainingDataCoordinator(SingletonMixin):
         Args:
             callback: Callable[[Dict[str, Any]], None]
         """
-        self._promotion_callbacks.append(callback)
+        if callback not in self._promotion_callbacks:
+            self._promotion_callbacks.append(callback)
 
     def off_promotion(self, callback) -> None:
         """Unregister a promotion callback."""
@@ -708,11 +773,11 @@ class TrainingDataCoordinator(SingletonMixin):
 
         logger.info(f"Handling promotion event: {model_id} ({promotion_type})")
 
-        # Notify registered callbacks
-        for callback in self._promotion_callbacks:
+        # Notify registered callbacks (snapshot so self-unregistration cannot skip callbacks)
+        for callback in list(self._promotion_callbacks):
             try:
                 callback(event_data)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - isolate user-registered callbacks
                 logger.warning(f"Promotion callback error: {e}")
 
         # Refresh quality data if model was promoted to production
@@ -725,7 +790,7 @@ class TrainingDataCoordinator(SingletonMixin):
                 try:
                     self._quality_bridge.invalidate_cache()
                     logger.debug("Quality cache invalidated after promotion")
-                except Exception as e:
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                     logger.warning(f"Failed to invalidate quality cache: {e}")
 
             # Optionally refresh hot buffer
@@ -733,7 +798,7 @@ class TrainingDataCoordinator(SingletonMixin):
                 try:
                     await self.refresh_hot_buffer(board_type, num_players)
                     logger.debug("Hot buffer refreshed after promotion")
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(f"Failed to refresh hot buffer: {e}")
 
     def subscribe_to_promotion_events(self) -> bool:
@@ -745,67 +810,72 @@ class TrainingDataCoordinator(SingletonMixin):
         Returns:
             True if subscription was successful
         """
-        if self._event_bus_subscription:
+        if self._event_bus_subscription and self._quality_event_subscription:
             return True
 
-        subscribed = False
+        subscribed = bool(self._event_bus_subscription or self._quality_event_subscription)
 
-        try:
-            # P0.5 (December 2025): Use get_router() instead of deprecated get_stage_event_bus()
-            from app.coordination.event_router import (
-                StageEvent,
-                get_router,
-            )
+        if not self._event_bus_subscription:
+            try:
+                # P0.5 (December 2025): Use get_router() instead of deprecated get_stage_event_bus()
+                from app.coordination.event_router import (
+                    StageEvent,
+                    get_router,
+                )
 
-            router = get_router()
+                router = get_router()
 
-            async def on_promotion_complete(result):
-                if result.success:
-                    await self.handle_promotion_event(result.metadata or {})
+                async def on_promotion_complete(result):
+                    if result.success:
+                        await self.handle_promotion_event(result.metadata or {})
 
-            router.subscribe(StageEvent.PROMOTION_COMPLETE, on_promotion_complete)
-            self._event_bus_subscription = on_promotion_complete
-            logger.info("Subscribed to PROMOTION_COMPLETE events")
-            subscribed = True
+                router.subscribe(StageEvent.PROMOTION_COMPLETE, on_promotion_complete)
+                self._event_bus_subscription = on_promotion_complete
+                logger.info("Subscribed to PROMOTION_COMPLETE events")
+                subscribed = True
 
-        except ImportError:
-            logger.debug("Stage event bus not available")
-        except Exception as e:
-            logger.warning(f"Failed to subscribe to promotion events: {e}")
+            except ImportError:
+                logger.debug("Stage event bus not available")
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+                logger.warning(f"Failed to subscribe to promotion events: {e}")
 
         # Also subscribe to quality events (December 2025)
-        try:
-            from app.coordination.event_router import (
-                DataEventType,
-                get_event_bus as get_data_event_bus,
-            )
+        if not self._quality_event_subscription:
+            try:
+                from app.coordination.event_router import (
+                    DataEventType,
+                    get_event_bus as get_data_event_bus,
+                )
 
-            data_bus = get_data_event_bus()
+                data_bus = get_data_event_bus()
 
-            async def on_low_quality_warning(event):
-                """Handle LOW_QUALITY_DATA_WARNING to deprioritize low-quality sources."""
-                payload = event.payload if hasattr(event, 'payload') else {}
-                config_key = payload.get("config", "")
-                quality_ratio = payload.get("quality_ratio", 0.0)
+                async def on_low_quality_warning(event):
+                    """Handle LOW_QUALITY_DATA_WARNING to deprioritize low-quality sources."""
+                    raw_payload = event.payload if hasattr(event, 'payload') else {}
+                    payload = raw_payload if isinstance(raw_payload, dict) else {}
+                    config_key = payload.get("config", "")
+                    raw_ratio = payload.get("quality_ratio", 0.0)
+                    try:
+                        quality_ratio = float(raw_ratio)
+                    except (TypeError, ValueError):
+                        quality_ratio = 0.0
 
-                if config_key and quality_ratio > 0.3:
-                    logger.info(
-                        f"[DataCoordinator] Low quality warning for {config_key} "
-                        f"({quality_ratio:.1%}), deprioritizing data source"
-                    )
-                    # Track deprioritized sources
-                    if not hasattr(self, '_deprioritized_sources'):
-                        self._deprioritized_sources = set()
-                    self._deprioritized_sources.add(config_key)
+                    if config_key and math.isfinite(quality_ratio) and quality_ratio > 0.3:
+                        logger.info(
+                            f"[DataCoordinator] Low quality warning for {config_key} "
+                            f"({quality_ratio:.1%}), deprioritizing data source"
+                        )
+                        self._deprioritized_sources.add(config_key)
 
-            data_bus.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, on_low_quality_warning)
-            logger.info("[DataCoordinator] Subscribed to LOW_QUALITY_DATA_WARNING events")
-            subscribed = True
+                data_bus.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, on_low_quality_warning)
+                self._quality_event_subscription = on_low_quality_warning
+                logger.info("[DataCoordinator] Subscribed to LOW_QUALITY_DATA_WARNING events")
+                subscribed = True
 
-        except ImportError:
-            logger.debug("Data event bus not available")
-        except Exception as e:
-            logger.warning(f"[DataCoordinator] Failed to subscribe to quality events: {e}")
+            except ImportError:
+                logger.debug("Data event bus not available")
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+                logger.warning(f"[DataCoordinator] Failed to subscribe to quality events: {e}")
 
         return subscribed
 
@@ -869,7 +939,7 @@ def wire_promotion_events(coordinator: TrainingDataCoordinator | None = None) ->
 
 __all__ = [
     "CoordinatorConfig",
-    "CoordinatorStats",
+    "DataCoordinatorStats",
     "TrainingDataCoordinator",
     "get_data_coordinator",
     "get_high_quality_games",

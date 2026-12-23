@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import asyncio
+import logging
+import math
 import os
 import time
 from collections.abc import Callable
@@ -13,11 +14,11 @@ from app.config.thresholds import DISK_PRODUCTION_HALT_PERCENT
 from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.event_utils import make_config_key, parse_config_key
 from app.coordination.pipeline_shared import (
-    IterationRecord,
     MAX_STAGE_RETRIES,
-    PipelineStage,
     STAGE_RETRY_BACKOFF_MULTIPLIER,
     STAGE_RETRY_DELAY_SECONDS,
+    IterationRecord,
+    PipelineStage,
     StageTransition,
 )
 from app.utils.sqlite_utils import connect_safe
@@ -26,6 +27,52 @@ if TYPE_CHECKING:
     import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        val = int(raw)
+        return val if val >= minimum else default
+    except ValueError:
+        logger.warning("Invalid int env %s=%r; using default %d", name, raw, default)
+        return default
+
+
+def _safe_env_float(
+    name: str,
+    default: float,
+    *,
+    minimum: float = 0.0,
+    maximum: float = 1.0,
+) -> float:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        val = float(raw)
+        if not math.isfinite(val) or not (minimum <= val <= maximum):
+            logger.warning("Out-of-range float env %s=%r; using default %.3f", name, raw, default)
+            return default
+        return val
+    except ValueError:
+        logger.warning("Invalid float env %s=%r; using default %.3f", name, raw, default)
+        return default
+
+
+def _finite_float(value: Any, default: float = 0.0) -> float | None:
+    """Convert value to a finite float, or return default if None; return None if non-finite."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 class PipelineStagesMixin:
@@ -55,9 +102,11 @@ class PipelineStagesMixin:
             return
 
         # Guard 2: Prevent rapid transitions (minimum 100ms interval)
+        # Note: if wall clock stepped backwards (now < last_transition), do not freeze transitions.
         now = time.time()
         last_transition = getattr(self, "_last_transition_time", 0.0)
-        if now - last_transition < 0.1:  # 100ms cooldown
+        elapsed_since_last = now - last_transition
+        if 0.0 <= elapsed_since_last < 0.1:  # 100ms cooldown
             logger.debug(
                 f"[DataPipelineOrchestrator] Throttling rapid transition: "
                 f"{old_stage.value} -> {new_stage.value} (too soon after last)"
@@ -68,7 +117,7 @@ class PipelineStagesMixin:
         # Calculate duration of previous stage
         duration = 0.0
         if old_stage in self._stage_start_times:
-            duration = time.time() - self._stage_start_times[old_stage]
+            duration = max(0.0, time.time() - self._stage_start_times[old_stage])
             # Record stage duration
             if old_stage not in self._stage_durations:
                 self._stage_durations[old_stage] = []
@@ -85,9 +134,12 @@ class PipelineStagesMixin:
         )
         self._transitions.append(transition)
 
-        # Trim history
-        if len(self._transitions) > self.max_history * 10:
-            self._transitions = self._transitions[-self.max_history * 10 :]
+        # Trim history (handle max_history <= 0 cleanly since list[-0:] keeps all elements!)
+        max_transitions = max(0, int(self.max_history) * 10)
+        if max_transitions == 0:
+            self._transitions = []
+        elif len(self._transitions) > max_transitions:
+            self._transitions = self._transitions[-max_transitions:]
 
         # Update current state
         self._current_stage = new_stage
@@ -140,7 +192,9 @@ class PipelineStagesMixin:
         """
         try:
             from pathlib import Path
+
             import numpy as np
+
             from app.utils.numpy_utils import safe_load_npz
 
             # Check if file exists
@@ -152,18 +206,32 @@ class PipelineStagesMixin:
             with safe_load_npz(npz_path) as data:
                 # Try to get quality scores from NPZ metadata
                 if "quality_scores" in data:
-                    quality_scores = data["quality_scores"]
+                    quality_scores = np.asarray(data["quality_scores"], dtype=np.float64)
+                    if quality_scores.size == 0 or not np.all(np.isfinite(quality_scores)):
+                        logger.warning(
+                            f"[QualityGate] Empty or non-finite quality_scores in {npz_path}"
+                        )
+                        return False
                     avg_quality = float(np.mean(quality_scores))
                     high_quality_pct = float(np.mean(quality_scores >= 0.7))
                 elif "metadata" in data:
                     # Check metadata for quality info
                     metadata = data["metadata"].item() if data["metadata"].ndim == 0 else dict(data["metadata"])
-                    avg_quality = metadata.get("avg_quality", 0.7)
-                    high_quality_pct = metadata.get("high_quality_pct", 0.5)
+                    avg_quality_val = _finite_float(metadata.get("avg_quality", 0.7), 0.7)
+                    high_pct_val = _finite_float(metadata.get("high_quality_pct", 0.5), 0.5)
+                    if avg_quality_val is None or high_pct_val is None:
+                        logger.warning(f"[QualityGate] Non-finite metadata quality in {npz_path}")
+                        return False
+                    avg_quality = avg_quality_val
+                    high_quality_pct = high_pct_val
                 else:
                     # Estimate quality from data characteristics
                     avg_quality = await self._estimate_data_quality(data, npz_path)
                     high_quality_pct = 0.5  # Default
+
+            if not math.isfinite(avg_quality) or not math.isfinite(high_quality_pct):
+                logger.warning(f"[QualityGate] Non-finite quality metrics for {npz_path}")
+                return False
 
             self._last_quality_score = avg_quality
             self._quality_check_history.append(avg_quality)
@@ -209,7 +277,7 @@ class PipelineStagesMixin:
         except (ValueError, TypeError, KeyError, AttributeError, ZeroDivisionError, IndexError) as e:
             logger.warning(f"[QualityGate] Error checking quality: {e}")
             return True  # Allow training if quality check fails
-    async def _estimate_data_quality(self, data: "np.lib.npyio.NpzFile", npz_path: str) -> float:
+    async def _estimate_data_quality(self, data: np.lib.npyio.NpzFile, npz_path: str) -> float:
         """Estimate data quality from NPZ contents when no explicit quality scores.
 
         Args:
@@ -222,7 +290,7 @@ class PipelineStagesMixin:
         try:
             import numpy as np
 
-            quality_signals = []
+            quality_signals: list[float] = []
 
             # Check sample count
             if "features" in data or "X" in data:
@@ -235,22 +303,26 @@ class PipelineStagesMixin:
             # Check policy distribution
             if "policy" in data or "policy_targets" in data:
                 policy_key = "policy" if "policy" in data else "policy_targets"
-                policy = data[policy_key]
-                # Check entropy of policies (higher = more diverse = better)
-                policy_probs = np.clip(policy, 1e-10, 1.0)
-                entropy = -np.sum(policy_probs * np.log(policy_probs), axis=-1).mean()
-                max_entropy = np.log(policy.shape[-1])
-                entropy_ratio = entropy / max_entropy if max_entropy > 0 else 0.5
-                quality_signals.append(min(1.0, 0.3 + 0.7 * entropy_ratio))
+                policy = np.asarray(data[policy_key])
+                if policy.size > 0 and policy.ndim >= 1 and policy.shape[-1] > 0:
+                    # Check entropy of policies (higher = more diverse = better)
+                    policy_probs = np.clip(policy, 1e-10, 1.0)
+                    entropy = float(-np.sum(policy_probs * np.log(policy_probs), axis=-1).mean())
+                    max_entropy = float(np.log(policy.shape[-1]))
+                    entropy_ratio = entropy / max_entropy if max_entropy > 0 else 0.5
+                    if math.isfinite(entropy_ratio):
+                        quality_signals.append(max(0.0, min(1.0, 0.3 + 0.7 * entropy_ratio)))
 
             # Check value distribution
             if "value" in data or "value_targets" in data:
                 value_key = "value" if "value" in data else "value_targets"
-                values = data[value_key]
-                # Check if values span a reasonable range (not all same)
-                value_std = np.std(values)
-                value_score = min(1.0, 0.4 + value_std * 2)  # Higher variance = more diverse
-                quality_signals.append(value_score)
+                values = np.asarray(data[value_key])
+                if values.size > 0:
+                    # Check if values span a reasonable range (not all same)
+                    value_std = float(np.std(values))
+                    if math.isfinite(value_std):
+                        value_score = max(0.0, min(1.0, 0.4 + value_std * 2))  # Higher variance = more diverse
+                        quality_signals.append(value_score)
 
             if quality_signals:
                 return float(np.mean(quality_signals))
@@ -314,7 +386,11 @@ class PipelineStagesMixin:
             config_key = make_config_key(board_type, num_players)
 
             # Calculate additional games needed based on quality score
-            quality_score = getattr(self, "_last_quality_score", 0.5)
+            raw_quality = getattr(self, "_last_quality_score", 0.5)
+            quality_score = _finite_float(raw_quality, 0.5)
+            if quality_score is None:
+                quality_score = 0.5
+            quality_score = max(0.0, min(1.0, quality_score))
             # Lower quality = more games needed
             additional_games = int(200 * (1.0 - quality_score))
             additional_games = max(100, min(500, additional_games))
@@ -430,22 +506,33 @@ class PipelineStagesMixin:
                 include_disk_usage=True,
             )
 
+            # Validate finite disk telemetry (NaN must not silently pass thresholds)
+            avg_disk_usage = _finite_float(status.avg_disk_usage)
+            total_disk_free_gb = _finite_float(status.total_disk_free_gb)
+            if avg_disk_usage is None or total_disk_free_gb is None:
+                logger.warning(
+                    "[DataPipelineOrchestrator] Non-finite cluster disk telemetry: "
+                    f"avg_disk_usage={status.avg_disk_usage!r}, "
+                    f"total_disk_free_gb={status.total_disk_free_gb!r}"
+                )
+                return False
+
             # Check disk usage
-            if status.avg_disk_usage > disk_threshold:
+            if avg_disk_usage > disk_threshold:
                 logger.warning(
                     f"[DataPipelineOrchestrator] Cluster disk usage high: "
-                    f"{status.avg_disk_usage:.1f}% (threshold: {disk_threshold}%)"
+                    f"{avg_disk_usage:.1f}% (threshold: {disk_threshold}%)"
                 )
-                self._emit_resource_constraint("disk_usage_high", status.avg_disk_usage)
+                self._emit_resource_constraint("disk_usage_high", avg_disk_usage)
                 return False
 
             # Check free disk space
-            if status.total_disk_free_gb < min_free_disk_gb:
+            if total_disk_free_gb < min_free_disk_gb:
                 logger.warning(
                     f"[DataPipelineOrchestrator] Cluster disk space low: "
-                    f"{status.total_disk_free_gb:.1f}GB free (min: {min_free_disk_gb}GB)"
+                    f"{total_disk_free_gb:.1f}GB free (min: {min_free_disk_gb}GB)"
                 )
-                self._emit_resource_constraint("disk_space_low", status.total_disk_free_gb)
+                self._emit_resource_constraint("disk_space_low", total_disk_free_gb)
                 return False
 
             # Check if too many nodes are already training
@@ -463,7 +550,7 @@ class PipelineStagesMixin:
         except ImportError:
             # ClusterMonitor not available - allow auto-trigger
             return True
-        except (RuntimeError, ValueError, TypeError, AttributeError, OSError, IOError, KeyError) as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, OSError, KeyError) as e:
             logger.debug(f"[DataPipelineOrchestrator] Resource check failed: {e}")
             # On error, allow auto-trigger (fail open)
             return True
@@ -475,7 +562,7 @@ class PipelineStagesMixin:
         # Deduplicate: Don't emit same constraint type within 60 seconds
         now = time.time()
         last_emit = self._last_constraint_emit.get(constraint_type, 0)
-        if now - last_emit < 60.0:
+        if 0.0 <= now - last_emit < 60.0:
             return
         self._last_constraint_emit[constraint_type] = now
 
@@ -536,7 +623,7 @@ class PipelineStagesMixin:
         if not self._paused:
             return
 
-        pause_duration = time.time() - self._pause_time
+        pause_duration = max(0.0, time.time() - self._pause_time)
         logger.info(
             f"[DataPipelineOrchestrator] Pipeline RESUMED after {pause_duration:.1f}s pause"
         )
@@ -564,7 +651,7 @@ class PipelineStagesMixin:
         return {
             "paused": True,
             "reason": self._pause_reason,
-            "duration_seconds": time.time() - self._pause_time,
+            "duration_seconds": max(0.0, time.time() - self._pause_time),
             "active_constraints": dict(self._resource_constraints),
             "backpressure_active": self._backpressure_active,
         }
@@ -663,8 +750,8 @@ class PipelineStagesMixin:
             payload = event.payload if hasattr(event, "payload") else event
             host = payload.get("host", "unknown")
             orphan_count = payload.get("orphan_count", 0)
-            orphan_paths = payload.get("orphan_paths", [])
-            total_games = payload.get("total_games", 0)
+            orphan_paths = payload.get("orphan_paths") or []
+            total_games = payload.get("total_games", 0) or 0
 
             logger.info(
                 f"[DataPipelineOrchestrator] Orphan games detected: "
@@ -672,8 +759,8 @@ class PipelineStagesMixin:
             )
 
             # Sprint 4: Auto-resync threshold - only trigger for significant orphan counts
-            ORPHAN_RESYNC_THRESHOLD = int(
-                os.environ.get("RINGRIFT_ORPHAN_RESYNC_THRESHOLD", "100")
+            ORPHAN_RESYNC_THRESHOLD = _safe_env_int(
+                "RINGRIFT_ORPHAN_RESYNC_THRESHOLD", 100, minimum=0
             )
 
             if total_games >= ORPHAN_RESYNC_THRESHOLD:
@@ -704,7 +791,7 @@ class PipelineStagesMixin:
             host = payload.get("host", "unknown")
             registered_count = payload.get("registered_count", 0)
             games_recovered = payload.get("games_recovered", 0)
-            registered_paths = payload.get("registered_paths", [])
+            registered_paths = payload.get("registered_paths") or []
 
             logger.info(
                 f"[DataPipelineOrchestrator] Orphan games registered: "
@@ -798,8 +885,18 @@ class PipelineStagesMixin:
         """
         import re
 
-        # Match patterns like selfplay_hex8_2p.db or canonical_square8_4p.db
-        match = re.search(r"(?:selfplay_|canonical_)?(\w+)_(\d+)p\.db$", path)
+        # Prefer canonical board types (even with multi-segment prefixes like selfplay_gumbel_hex8_2p.db)
+        known_match = re.search(
+            r"(?:^|[/\\_])(hex8|hexagonal|square8|square19)_(\d+)p\.db$",
+            path,
+        )
+        if known_match:
+            board_type = known_match.group(1)
+            num_players = int(known_match.group(2))
+            return make_config_key(board_type, num_players)
+
+        # Fallback for non-standard board names without extra underscores
+        match = re.search(r"(?:^|[/\\_])([a-zA-Z0-9]+)_(\d+)p\.db$", path)
         if match:
             board_type = match.group(1)
             num_players = int(match.group(2))
@@ -828,13 +925,12 @@ class PipelineStagesMixin:
         from pathlib import Path
 
         # Default thresholds - configurable via env
-        ORPHAN_QUALITY_MIN = float(
-            os.environ.get("RINGRIFT_ORPHAN_QUALITY_MIN", "0.4")
-        )
-        ORPHAN_QUALITY_BOOST_THRESHOLD = float(
-            os.environ.get("RINGRIFT_ORPHAN_QUALITY_BOOST", "0.6")
+        ORPHAN_QUALITY_MIN = _safe_env_float("RINGRIFT_ORPHAN_QUALITY_MIN", 0.4)
+        ORPHAN_QUALITY_BOOST_THRESHOLD = _safe_env_float(
+            "RINGRIFT_ORPHAN_QUALITY_BOOST", 0.6
         )
 
+        conn = None
         try:
             db = Path(db_path)
             if not db.exists():
@@ -860,7 +956,6 @@ class PipelineStagesMixin:
             total_games = cursor.fetchone()[0]
 
             if total_games == 0:
-                conn.close()
                 return {
                     "acceptable": False,
                     "score": 0.0,
@@ -868,7 +963,7 @@ class PipelineStagesMixin:
                     "reason": "no_games",
                 }
 
-            completion_rate = finished_games / total_games
+            completion_rate = min(1.0, max(0.0, finished_games / total_games))
 
             # Check 2: Average game length (longer games = more training signal)
             cursor.execute(
@@ -880,13 +975,11 @@ class PipelineStagesMixin:
                 """
             )
             avg_moves_result = cursor.fetchone()
-            avg_moves = avg_moves_result[0] if avg_moves_result[0] else 0
+            avg_moves = avg_moves_result[0] if avg_moves_result and avg_moves_result[0] else 0
 
             # Check 3: Move diversity (unique positions explored)
             cursor.execute("SELECT COUNT(DISTINCT game_id) FROM moves")
             games_with_moves = cursor.fetchone()[0]
-
-            conn.close()
 
             # Calculate quality score (weighted average)
             # - Completion rate: 40% weight (finished games are more valuable)
@@ -896,8 +989,8 @@ class PipelineStagesMixin:
             # Normalize avg_moves to 0-1 (expect 30-100 moves for a typical game)
             length_score = min(1.0, avg_moves / 50.0) if avg_moves > 0 else 0.0
 
-            # Coverage score
-            coverage_score = games_with_moves / total_games if total_games > 0 else 0.0
+            # Coverage score (clamped to <= 1.0 even if moves has orphaned game_ids)
+            coverage_score = min(1.0, max(0.0, games_with_moves / total_games)) if total_games > 0 else 0.0
 
             quality_score = (
                 completion_rate * 0.4
@@ -937,6 +1030,9 @@ class PipelineStagesMixin:
                 "needs_boost": True,
                 "reason": f"error_{type(e).__name__}",
             }
+        finally:
+            if conn is not None:
+                conn.close()
     def _emit_orphan_quality_blocked(
         self, config_key: str, quality_score: float, db_path: str
     ) -> None:
@@ -955,9 +1051,7 @@ class PipelineStagesMixin:
         from app.distributed.data_events import DataEventType
 
         # Calculate quality deficit for boost strength
-        min_quality = float(
-            os.environ.get("RINGRIFT_ORPHAN_QUALITY_MIN", "0.4")
-        )
+        min_quality = _safe_env_float("RINGRIFT_ORPHAN_QUALITY_MIN", 0.4)
         quality_deficit = max(0.0, min_quality - quality_score)
 
         safe_emit_event(
@@ -1051,7 +1145,12 @@ class PipelineStagesMixin:
         try:
             payload = event.payload if hasattr(event, "payload") else event
             config_key = extract_config_key(payload)
-            elo_loss = payload.get("elo_loss", payload.get("elo_drop", 0))
+            raw_elo_loss = payload.get("elo_loss")
+            if raw_elo_loss is None:
+                raw_elo_loss = payload.get("elo_drop")
+            elo_loss = _finite_float(raw_elo_loss, 0.0)
+            if elo_loss is None:
+                elo_loss = 0.0
             severity = payload.get("severity", "unknown")
 
             if not config_key:
@@ -1207,10 +1306,10 @@ class PipelineStagesMixin:
         """
         try:
             payload = event.payload if hasattr(event, "payload") else event
-            partitions_found = payload.get("partitions_found", 0)
-            partitions_healed = payload.get("partitions_healed", 0)
-            nodes_reconnected = payload.get("nodes_reconnected", 0)
-            duration_ms = payload.get("duration_ms", 0.0)
+            partitions_found = payload.get("partitions_found", 0) or 0
+            partitions_healed = payload.get("partitions_healed", 0) or 0
+            nodes_reconnected = payload.get("nodes_reconnected", 0) or 0
+            duration_ms = _finite_float(payload.get("duration_ms"), 0.0) or 0.0
 
             logger.info(
                 f"[DataPipelineOrchestrator] Partition healed: "
@@ -1259,9 +1358,9 @@ class PipelineStagesMixin:
         try:
             payload = event.payload if hasattr(event, "payload") else event
             config_key = extract_config_key(payload)
-            quality_score = payload.get("quality_score", 0.0)
+            quality_score = _finite_float(payload.get("quality_score"))
 
-            if config_key:
+            if config_key and quality_score is not None:
                 self._quality_distribution[config_key] = quality_score
                 logger.debug(
                     f"[DataPipelineOrchestrator] Quality updated: "
@@ -1300,8 +1399,8 @@ class PipelineStagesMixin:
         """Handle S3_BACKUP_COMPLETED event."""
         try:
             payload = event.payload if hasattr(event, "payload") else event
-            files_backed_up = payload.get("files_backed_up", 0)
-            total_size_mb = payload.get("total_size_mb", 0)
+            files_backed_up = payload.get("files_backed_up", 0) or 0
+            total_size_mb = _finite_float(payload.get("total_size_mb"), 0.0) or 0.0
             logger.info(
                 f"[DataPipelineOrchestrator] S3 backup completed: "
                 f"files={files_backed_up}, size={total_size_mb:.1f}MB"
@@ -1313,9 +1412,9 @@ class PipelineStagesMixin:
         """Handle SYNC_CHECKSUM_FAILED event - trigger repair."""
         try:
             payload = event.payload if hasattr(event, "payload") else event
-            file_path = payload.get("file_path", "")
-            expected = payload.get("expected_checksum", "")[:16]
-            actual = payload.get("actual_checksum", "")[:16]
+            file_path = payload.get("file_path") or ""
+            expected = str(payload.get("expected_checksum") or "")[:16]
+            actual = str(payload.get("actual_checksum") or "")[:16]
             logger.warning(
                 f"[DataPipelineOrchestrator] Checksum mismatch: "
                 f"file={file_path}, expected={expected}..., actual={actual}..."
@@ -1336,8 +1435,8 @@ class PipelineStagesMixin:
         try:
             payload = event.payload if hasattr(event, "payload") else event
             config_key = extract_config_key(payload)
-            data_age_hours = payload.get("data_age_hours", 0)
-            threshold_hours = payload.get("threshold_hours", 24)
+            data_age_hours = _finite_float(payload.get("data_age_hours"), 0.0) or 0.0
+            threshold_hours = _finite_float(payload.get("threshold_hours"), 24.0) or 24.0
             source = payload.get("source", "unknown")
 
             if not config_key:
@@ -1382,12 +1481,13 @@ class PipelineStagesMixin:
                     "source": "DataPipelineOrchestrator",
                     "requested_at": time.time(),
                 },
+                source="data_pipeline_orchestrator",
             )
             logger.info(
                 f"[DataPipelineOrchestrator] Priority sync requested: "
                 f"config={config_key}, reason={reason}"
             )
-        except (ImportError, AttributeError) as e:
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as e:
             logger.debug(f"Could not emit SYNC_REQUEST: {e}")
 
     async def handle_stage_failure(
@@ -1483,14 +1583,16 @@ class PipelineStagesMixin:
 
         except asyncio.CancelledError:
             logger.debug(f"[DataPipelineOrchestrator] Retry cancelled for {stage.value}/{config_key}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[DataPipelineOrchestrator] Retry failed for {stage.value}/{config_key}: {e}")
         finally:
-            # Jan 12, 2026: Clean up completed retry task to prevent memory leak
-            # Previously, tasks were never removed from _pending_retries, causing
-            # unbounded memory growth during 48h+ autonomous operation.
+            # Jan 12, 2026: Clean up completed retry task to prevent memory leak.
+            # Only remove if this task is still the registered task for key so a
+            # cancelled superseded retry never deletes its replacement!
             key = (stage.value, config_key)
-            self._pending_retries.pop(key, None)
+            current = asyncio.current_task()
+            if current is None or self._pending_retries.get(key) is current:
+                self._pending_retries.pop(key, None)
     async def _trigger_stage(
         self,
         stage: PipelineStage,
@@ -1504,8 +1606,6 @@ class PipelineStagesMixin:
             board_type: Board type for the stage
             num_players: Number of players
         """
-        config_key = make_config_key(board_type, num_players)
-
         # Call the appropriate trigger method based on stage
         if stage == PipelineStage.DATA_SYNC:
             await self._trigger_data_sync(board_type, num_players)

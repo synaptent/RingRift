@@ -53,28 +53,22 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
+import math
+import os
+import shlex
+import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-
-__all__ = [
-    "DEFAULT_CHUNK_SIZE",
-    "LARGE_CHUNK_SIZE",
-    "LARGE_DB_THRESHOLD",
-    "IntegrityCheckResult",
-    "IntegrityReport",
-    "check_sqlite_integrity",
-    "compute_db_checksum",
-    "compute_file_checksum",
-    "verify_checksum",
-    "verify_sync_integrity",
-]
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +81,41 @@ LARGE_CHUNK_SIZE = SyncIntegrityDefaults.LARGE_CHUNK_SIZE
 # Dec 2025: Threshold for using fast integrity check (bytes)
 LARGE_DB_THRESHOLD = SyncIntegrityDefaults.LARGE_DB_THRESHOLD
 
-# Supported hash algorithms
+# Supported hash algorithms and their remote CLI utilities / hex digest lengths
 HashAlgorithm = Literal["sha256", "sha1", "md5", "blake2b"]
+_REMOTE_HASH_COMMANDS: dict[str, tuple[str, int]] = {
+    "md5": ("md5sum", 32),
+    "sha1": ("sha1sum", 40),
+    "sha256": ("sha256sum", 64),
+    "blake2b": ("b2sum", 128),
+}
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _sqlite_readonly_uri(db_path: Path) -> str:
+    """Build a properly percent-encoded read-only SQLite file URI."""
+    return f"{db_path.resolve().as_uri()}?mode=ro"
+
+
+def _validate_positive_timeout(timeout: float, name: str = "timeout_seconds") -> float:
+    """Validate that a timeout parameter is finite and strictly positive."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(f"{name} must be a finite number > 0, got {timeout!r}")
+    value = float(timeout)
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {timeout!r}")
+    return value
+
+
+async def _reap_subprocess(proc: object) -> None:
+    """Kill and reap an asyncio subprocess on timeout or cancellation."""
+    if proc is None:
+        return
+    if getattr(proc, "returncode", None) is None:
+        with suppress(ProcessLookupError, OSError):
+            proc.kill()
+    with suppress(ProcessLookupError, OSError):
+        await proc.wait()
 
 # December 31, 2025: VACUUM cache to prevent repeated VACUUM operations
 # on the same database within a short time window. Each VACUUM takes 1-20s
@@ -120,10 +147,23 @@ def _get_db_signature(db_path: Path) -> tuple[int, int]:
 
 def _is_cached_vacuum_fresh(db_path: Path, entry: _VacuumCacheEntry) -> bool:
     """Check whether a cached VACUUM entry still applies to the current file."""
-    if time.time() - entry.timestamp >= VACUUM_CACHE_TTL_SECONDS:
+    if not math.isfinite(entry.timestamp):
+        return False
+    age = time.time() - entry.timestamp
+    if age < 0 or age >= VACUUM_CACHE_TTL_SECONDS:
         return False
 
-    size_bytes, mtime_ns = _get_db_signature(db_path)
+    # A WAL or SHM sidecar means the database may have uncheckpointed writes even
+    # when the main .db file's size and mtime have not changed.
+    wal_path = Path(f"{db_path}-wal")
+    shm_path = Path(f"{db_path}-shm")
+    if wal_path.exists() or shm_path.exists():
+        return False
+
+    try:
+        size_bytes, mtime_ns = _get_db_signature(db_path)
+    except OSError:
+        return False
     return entry.size_bytes == size_bytes and entry.mtime_ns == mtime_ns
 
 
@@ -170,17 +210,30 @@ def _store_vacuum_cache_entry(db_path: Path, timestamp: float) -> None:
     _VACUUM_CACHE[db_key] = entry
 
     marker_path = _get_vacuum_marker_path(db_path)
+    tmp_marker: Path | None = None
     try:
-        marker_path.write_text(
-            json.dumps(
-                {
-                    "timestamp": entry.timestamp,
-                    "size_bytes": entry.size_bytes,
-                    "mtime_ns": entry.mtime_ns,
-                }
-            )
+        payload = json.dumps(
+            {
+                "timestamp": entry.timestamp,
+                "size_bytes": entry.size_bytes,
+                "mtime_ns": entry.mtime_ns,
+            }
         )
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=marker_path.parent,
+            prefix=f".{marker_path.name}.",
+            suffix=".tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as tmp_f:
+            tmp_marker = Path(tmp_f.name)
+            tmp_f.write(payload)
+        os.replace(str(tmp_marker), str(marker_path))
     except OSError as e:
+        if tmp_marker is not None:
+            with suppress(OSError):
+                tmp_marker.unlink(missing_ok=True)
         logger.debug(f"[TransferSafety] Could not persist VACUUM marker for {db_path}: {e}")
 
 
@@ -287,6 +340,9 @@ def compute_file_checksum(
             chunk_size=LARGE_CHUNK_SIZE
         )
     """
+    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+        raise ValueError(f"chunk_size must be a positive integer, got {chunk_size!r}")
+
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
 
@@ -336,7 +392,7 @@ def compute_db_checksum(
     try:
         # Use large chunks for database files (typically several MB to GB)
         return compute_file_checksum(db_path, algorithm=algorithm, chunk_size=LARGE_CHUNK_SIZE)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.warning(f"[SyncIntegrity] Failed to compute checksum for {db_path}: {e}")
         return ""
 
@@ -362,7 +418,8 @@ def verify_checksum(
         else:
             print("Checksum mismatch - file may be corrupted")
     """
-    if not expected:
+    normalized_expected = expected.strip().lower() if isinstance(expected, str) else ""
+    if not normalized_expected:
         logger.warning(f"[SyncIntegrity] No expected checksum provided for {path}")
         return False
 
@@ -372,17 +429,17 @@ def verify_checksum(
 
     try:
         actual = compute_file_checksum(path, algorithm=algorithm)
-        match = actual == expected
+        match = hmac.compare_digest(actual.lower(), normalized_expected)
 
         if not match:
             logger.warning(
                 f"[SyncIntegrity] Checksum mismatch for {path}: "
-                f"expected {expected[:16]}..., got {actual[:16]}..."
+                f"expected {normalized_expected[:16]}..., got {actual[:16]}..."
             )
 
         return match
 
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.error(f"[SyncIntegrity] Error verifying checksum for {path}: {e}")
         return False
 
@@ -417,6 +474,7 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
     """
     errors: list[str] = []
 
+    conn: sqlite3.Connection | None = None
     try:
         # Step 1: Validate SQLite header magic bytes
         with open(db_path, "rb") as f:
@@ -424,38 +482,38 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
             if header != _SQLITE_HEADER_MAGIC:
                 return False, [f"Invalid SQLite header: {header[:16]!r}"]
 
-        # Step 2-5: Open and run quick queries
-        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5) as conn:
-            cursor = conn.cursor()
-            cursor.execute("PRAGMA busy_timeout = 2000")
+        # Step 2-5: Open and run quick queries (explicitly closed in finally)
+        conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=5)
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA busy_timeout = 2000")
 
-            # Check page count (should be > 0)
-            cursor.execute("PRAGMA page_count")
-            page_count = cursor.fetchone()[0]
-            if page_count <= 0:
-                errors.append(f"Invalid page count: {page_count}")
+        # Check page count (should be > 0)
+        cursor.execute("PRAGMA page_count")
+        page_count = cursor.fetchone()[0]
+        if page_count <= 0:
+            errors.append(f"Invalid page count: {page_count}")
 
-            # Check that we can query sqlite_master (table list)
-            cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table'")
-            table_count = cursor.fetchone()[0]
-            if table_count <= 0:
-                errors.append("No tables found in database")
+        # Check that we can query sqlite_master (table list)
+        cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table'")
+        table_count = cursor.fetchone()[0]
+        if table_count <= 0:
+            errors.append("No tables found in database")
 
-            # Check WAL status if WAL file exists (skip checkpoint - readonly mode)
-            wal_path = Path(str(db_path) + "-wal")
-            if wal_path.exists():
-                # Just check WAL mode is consistent - don't try to checkpoint
-                cursor.execute("PRAGMA journal_mode")
-                journal_mode = cursor.fetchone()[0]
-                if journal_mode != "wal":
-                    # WAL file exists but journal mode isn't WAL - inconsistent
-                    logger.debug(f"[SyncIntegrity] WAL file exists but mode is {journal_mode}")
+        # Check WAL status if WAL file exists (skip checkpoint - readonly mode)
+        wal_path = Path(str(db_path) + "-wal")
+        if wal_path.exists():
+            # Just check WAL mode is consistent - don't try to checkpoint
+            cursor.execute("PRAGMA journal_mode")
+            journal_mode = cursor.fetchone()[0]
+            if journal_mode != "wal":
+                # WAL file exists but journal mode isn't WAL - inconsistent
+                logger.debug(f"[SyncIntegrity] WAL file exists but mode is {journal_mode}")
 
-            # Check freelist count (corrupted DBs often have invalid freelist)
-            cursor.execute("PRAGMA freelist_count")
-            freelist = cursor.fetchone()[0]
-            if freelist < 0:
-                errors.append(f"Invalid freelist count: {freelist}")
+        # Check freelist count (corrupted DBs often have invalid freelist)
+        cursor.execute("PRAGMA freelist_count")
+        freelist = cursor.fetchone()[0]
+        if freelist < 0:
+            errors.append(f"Invalid freelist count: {freelist}")
 
         if errors:
             logger.warning(f"[SyncIntegrity] Fast check found issues in {db_path}: {errors}")
@@ -463,14 +521,14 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
 
         return True, []
 
-    except sqlite3.DatabaseError as e:
-        error_msg = f"Database error during fast check: {e}"
-        logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
-
     except sqlite3.OperationalError as e:
         error_msg = f"Database inaccessible during fast check: {e}"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
+        return False, [error_msg]
+
+    except sqlite3.DatabaseError as e:
+        error_msg = f"Database error during fast check: {e}"
+        logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
         return False, [error_msg]
 
     except OSError as e:
@@ -478,10 +536,15 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
         return False, [error_msg]
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         error_msg = f"Unexpected error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
         return False, [error_msg]
+
+    finally:
+        if conn is not None:
+            with suppress(sqlite3.Error, OSError):
+                conn.close()
 
 
 def check_sqlite_integrity(
@@ -526,7 +589,8 @@ def check_sqlite_integrity(
         is_valid, errors = check_sqlite_integrity(Path("large.db"), use_fast_check=True)
     """
     import concurrent.futures
-    import threading
+
+    timeout_seconds = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
 
     if not db_path.exists():
         return False, [f"Database file not found: {db_path}"]
@@ -540,56 +604,72 @@ def check_sqlite_integrity(
         return _run_fast_integrity_check(db_path)
 
     # Dec 2025: Run integrity check in thread with timeout to prevent hangs
+    deadline = time.monotonic() + timeout_seconds
+
     def _run_integrity_check() -> tuple[bool, list[str]]:
         """Execute integrity check in separate thread for timeout support."""
+        conn: sqlite3.Connection | None = None
         try:
-            # Use context manager to prevent connection leaks
-            # Open read-only to avoid locking issues
-            with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10) as conn:
-                cursor = conn.cursor()
+            # Open read-only with percent-encoded URI and explicit close in finally
+            conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=min(10.0, timeout_seconds))
+            if hasattr(conn, "set_progress_handler"):
+                conn.set_progress_handler(
+                    lambda: 1 if time.monotonic() >= deadline else 0,
+                    10000,
+                )
+            cursor = conn.cursor()
 
-                # Set busy timeout for locked database handling
-                cursor.execute("PRAGMA busy_timeout = 5000")
+            # Set busy timeout for locked database handling
+            cursor.execute("PRAGMA busy_timeout = 5000")
 
-                # Run integrity check (quick_check is faster but less thorough)
-                pragma = "quick_check" if use_quick_check else "integrity_check"
-                cursor.execute(f"PRAGMA {pragma}")
-                results = cursor.fetchall()
+            # Run integrity check (quick_check is faster but less thorough)
+            pragma = "quick_check" if use_quick_check else "integrity_check"
+            cursor.execute(f"PRAGMA {pragma}")
+            results = cursor.fetchall()
 
-                # Check results
-                # SQLite returns a single row with "ok" if everything is fine
-                # Otherwise, returns multiple rows describing errors
-                if len(results) == 1 and results[0][0] == "ok":
-                    return True, []
-                else:
-                    errors = [str(row[0]) for row in results]
-                    logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
-                    return False, errors
-
-        except sqlite3.DatabaseError as e:
-            error_msg = f"Database error: {e}"
-            logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            # Check results
+            # SQLite returns a single row with "ok" if everything is fine
+            # Otherwise, returns multiple rows describing errors
+            if len(results) == 1 and results[0][0] == "ok":
+                return True, []
+            else:
+                errors = [str(row[0]) for row in results]
+                logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
+                return False, errors
 
         except sqlite3.OperationalError as e:
             error_msg = f"Database locked or inaccessible: {e}"
             logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
             return False, [error_msg]
 
-        except Exception as e:
+        except sqlite3.DatabaseError as e:
+            error_msg = f"Database error: {e}"
+            logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
+            return False, [error_msg]
+
+        except Exception as e:  # noqa: BLE001
             error_msg = f"Unexpected error: {e}"
             logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
             return False, [error_msg]
 
-    # Execute with timeout
+        finally:
+            if conn is not None:
+                with suppress(sqlite3.Error, OSError):
+                    conn.close()
+
+    # Execute with non-blocking shutdown on timeout (avoid waiting forever on stuck worker)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    timed_out = False
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_run_integrity_check)
-            return future.result(timeout=timeout_seconds)
+        future = executor.submit(_run_integrity_check)
+        return future.result(timeout=timeout_seconds)
     except concurrent.futures.TimeoutError:
+        timed_out = True
         error_msg = f"Integrity check timed out after {timeout_seconds}s (database may be corrupted or very large)"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
         return False, [error_msg]
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=True)
 
 
 # =============================================================================
@@ -652,7 +732,7 @@ def verify_sync_integrity(
     else:
         try:
             source_size = source.stat().st_size
-        except Exception as e:
+        except OSError as e:
             errors.append(f"Cannot stat source file: {e}")
 
     # Check target exists
@@ -661,7 +741,7 @@ def verify_sync_integrity(
     else:
         try:
             target_size = target.stat().st_size
-        except Exception as e:
+        except OSError as e:
             errors.append(f"Cannot stat target file: {e}")
 
     # Compare sizes
@@ -679,7 +759,7 @@ def verify_sync_integrity(
             # Use large chunks for better performance
             chunk_size = LARGE_CHUNK_SIZE if source_size > 1_000_000 else DEFAULT_CHUNK_SIZE
             source_checksum = compute_file_checksum(source, algorithm=algorithm, chunk_size=chunk_size)
-        except Exception as e:
+        except (OSError, ValueError) as e:
             errors.append(f"Cannot compute source checksum: {e}")
 
     if target.exists():
@@ -687,7 +767,7 @@ def verify_sync_integrity(
             # Use large chunks for better performance
             chunk_size = LARGE_CHUNK_SIZE if target_size > 1_000_000 else DEFAULT_CHUNK_SIZE
             target_checksum = compute_file_checksum(target, algorithm=algorithm, chunk_size=chunk_size)
-        except Exception as e:
+        except (OSError, ValueError) as e:
             errors.append(f"Cannot compute target checksum: {e}")
 
     # Compare checksums
@@ -710,7 +790,7 @@ def verify_sync_integrity(
             )
             if not db_integrity_valid:
                 errors.extend(f"SQLite integrity error: {err}" for err in db_errors)
-        except Exception as e:
+        except (sqlite3.Error, OSError, ValueError, RuntimeError) as e:
             warnings.append(f"Could not check database integrity: {e}")
             # Don't fail the whole verification if integrity check fails
             # (database might be locked, read-only, etc.)
@@ -799,9 +879,10 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         )
         return True, "Database already prepared (cached)"
 
+    conn = None
     try:
-        # Dec 2025: Use context manager to prevent connection leaks
-        with sqlite3.connect(str(db_path)) as conn:
+        conn = sqlite3.connect(str(db_path))
+        with conn:
             # Check current journal mode
             mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
             logger.info(f"[TransferSafety] {db_path.name}: current journal mode = {mode}")
@@ -819,10 +900,19 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
             logger.info(f"[TransferSafety] {db_path.name}: running VACUUM...")
             conn.execute("VACUUM")
             conn.commit()
+    except sqlite3.Error as e:
+        return False, f"SQLite error: {e}"
+    except (OSError, PermissionError, ValueError, TypeError) as e:
+        return False, f"Unexpected error: {e}"
+    finally:
+        if conn is not None and hasattr(conn, "close"):
+            with suppress(sqlite3.Error, OSError):
+                conn.close()
 
+    try:
         # Verify no WAL files remain
-        wal_path = db_path.with_suffix(db_path.suffix + "-wal")
-        shm_path = db_path.with_suffix(db_path.suffix + "-shm")
+        wal_path = Path(f"{db_path}-wal")
+        shm_path = Path(f"{db_path}-shm")
         if wal_path.exists():
             wal_path.unlink()
             logger.info(f"[TransferSafety] Removed orphaned WAL file: {wal_path}")
@@ -835,9 +925,6 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
 
         logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
         return True, "Database prepared for transfer"
-
-    except sqlite3.Error as e:
-        return False, f"SQLite error: {e}"
     except (OSError, PermissionError, ValueError, TypeError) as e:
         return False, f"Unexpected error: {e}"
 
@@ -873,14 +960,11 @@ def atomic_file_write(
 
         success, msg = atomic_file_write(Path("model.pth"), do_download)
     """
-    import os
-    import shutil
-
-    temp_path = target_path.parent / f".{target_path.name}{temp_suffix}"
+    temp_path: Path | None = None
 
     try:
         def cleanup_temp(message: str) -> tuple[bool, str]:
-            if temp_path.exists():
+            if temp_path is not None and temp_path.exists():
                 try:
                     temp_path.unlink()
                 except OSError as unlink_err:
@@ -890,9 +974,16 @@ def atomic_file_write(
         # Ensure parent directory exists
         target_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Remove any stale temp file
-        if temp_path.exists():
-            temp_path.unlink()
+        # Allocate a unique temp filename in target_path.parent so concurrent
+        # writers targeting the same file never clobber each other's temp file.
+        fd, raw_temp = tempfile.mkstemp(
+            dir=str(target_path.parent),
+            prefix=f".{target_path.name}.",
+            suffix=temp_suffix,
+        )
+        os.close(fd)
+        temp_path = Path(raw_temp)
+        temp_path.unlink(missing_ok=True)
 
         # Execute the write function. If the writer returns a subprocess result,
         # enforce a successful exit code explicitly.
@@ -901,7 +992,11 @@ def atomic_file_write(
             isinstance(write_result, subprocess.CompletedProcess)
             and write_result.returncode != 0
         ):
-            err_text = (write_result.stderr or write_result.stdout or "").strip()
+            raw_err = write_result.stderr or write_result.stdout or ""
+            if isinstance(raw_err, bytes):
+                err_text = raw_err.decode("utf-8", errors="replace").strip()
+            else:
+                err_text = str(raw_err).strip()
             return cleanup_temp(
                 f"Write function subprocess failed with exit={write_result.returncode}: "
                 f"{err_text[:200]}"
@@ -915,14 +1010,14 @@ def atomic_file_write(
         if temp_path.stat().st_size <= 0:
             return cleanup_temp("Write function produced empty output file")
 
-        # Atomic rename (POSIX guarantees atomicity on same filesystem)
-        os.rename(str(temp_path), str(target_path))
+        # Atomic replace (POSIX guarantees atomicity on same filesystem)
+        os.replace(str(temp_path), str(target_path))
 
         return True, f"Atomically wrote {target_path}"
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         # Cleanup temp file on error
-        if temp_path.exists():
+        if temp_path is not None and temp_path.exists():
             try:
                 temp_path.unlink()
             except OSError as unlink_err:
@@ -959,11 +1054,10 @@ def verified_database_copy(
             Path("/backup/games.db"),
         )
     """
-    import shutil
-
     if not source_path.exists():
         return False, f"Source not found: {source_path}"
 
+    temp_path: Path | None = None
     try:
         # Step 1: Prepare source (optional)
         if prepare_source:
@@ -980,19 +1074,22 @@ def verified_database_copy(
         source_size = source_path.stat().st_size
         logger.info(f"[TransferSafety] Source: {source_size} bytes, checksum: {source_checksum[:16]}...")
 
-        # Step 3: Copy to temp file
-        temp_path = target_path.parent / f".{target_path.name}.tmp"
+        # Step 3: Copy to unique temp file
         target_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if temp_path.exists():
-            temp_path.unlink()
+        fd, raw_temp = tempfile.mkstemp(
+            dir=str(target_path.parent),
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        temp_path = Path(raw_temp)
 
         shutil.copy2(str(source_path), str(temp_path))
 
         # Step 4: Verify checksum
         target_checksum = compute_file_checksum(temp_path)
         if target_checksum != source_checksum:
-            temp_path.unlink()
+            temp_path.unlink(missing_ok=True)
             return False, f"Checksum mismatch: expected {source_checksum[:16]}..., got {target_checksum[:16]}..."
 
         # Step 5: SQLite integrity check with adaptive timeout for large databases
@@ -1005,20 +1102,17 @@ def verified_database_copy(
             timeout_seconds=15.0 if use_fast else 30.0,
         )
         if not is_valid:
-            temp_path.unlink()
+            temp_path.unlink(missing_ok=True)
             return False, f"SQLite integrity check failed: {errors}"
 
-        # Step 6: Atomic rename
-        import os
-        os.rename(str(temp_path), str(target_path))
+        # Step 6: Atomic replace
+        os.replace(str(temp_path), str(target_path))
 
         logger.info(f"[TransferSafety] ✓ Successfully copied {source_path.name} ({source_size} bytes)")
         return True, f"Copied and verified {source_path.name}"
 
-    except Exception as e:
-        # Cleanup
-        temp_path = target_path.parent / f".{target_path.name}.tmp"
-        if temp_path.exists():
+    except Exception as e:  # noqa: BLE001
+        if temp_path is not None and temp_path.exists():
             try:
                 temp_path.unlink()
             except OSError as unlink_err:
@@ -1055,6 +1149,9 @@ def compute_fast_checksum(
     """
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
+
+    if not path.is_file():
+        raise ValueError(f"Path is not a file: {path}")
 
     size = path.stat().st_size
     sample_size = 65536  # 64KB
@@ -1116,7 +1213,7 @@ async def compute_remote_checksum(
         remote_path: Path to file on remote host
         ssh_user: SSH username (default: ubuntu)
         ssh_key: Path to SSH private key
-        algorithm: Hash algorithm (md5 or sha256)
+        algorithm: Hash algorithm (md5, sha1, sha256, or blake2b)
         timeout: Command timeout in seconds
 
     Returns:
@@ -1129,12 +1226,22 @@ async def compute_remote_checksum(
         )
     """
     import asyncio
-    import os
 
-    # Choose command based on algorithm
-    cmd_name = f"{algorithm}sum" if algorithm in ("md5", "sha256") else f"{algorithm}sum"
+    # Strict algorithm whitelist (prevents command injection via algorithm)
+    alg_spec = _REMOTE_HASH_COMMANDS.get(algorithm)
+    if alg_spec is None:
+        logger.warning(f"[SyncIntegrity] Unsupported remote hash algorithm: {algorithm!r}")
+        return None
+    cmd_name, expected_hex_len = alg_spec
+
+    try:
+        timeout = _validate_positive_timeout(timeout, "timeout")
+    except ValueError as e:
+        logger.warning(f"[SyncIntegrity] Invalid timeout for remote checksum: {e}")
+        return None
 
     ssh_key_expanded = os.path.expanduser(ssh_key)
+    quoted_remote = shlex.quote(remote_path)
     ssh_cmd = [
         "ssh",
         "-i", ssh_key_expanded,
@@ -1142,9 +1249,10 @@ async def compute_remote_checksum(
         "-o", "ConnectTimeout=10",
         "-o", "BatchMode=yes",
         f"{ssh_user}@{ssh_host}",
-        f"{cmd_name} '{remote_path}' 2>/dev/null | cut -d' ' -f1",
+        f"{cmd_name} -- {quoted_remote} 2>/dev/null | cut -d' ' -f1",
     ]
 
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *ssh_cmd,
@@ -1154,20 +1262,29 @@ async def compute_remote_checksum(
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
 
         if proc.returncode == 0 and stdout:
-            checksum = stdout.decode().strip()
-            if checksum and len(checksum) in (32, 64, 128):  # md5, sha256, sha512
+            checksum = stdout.decode("utf-8", errors="replace").strip().lower()
+            if (
+                len(checksum) == expected_hex_len
+                and all(ch in _HEX_CHARS for ch in checksum)
+            ):
                 return checksum
 
+        stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
         logger.debug(
             f"[SyncIntegrity] Remote checksum failed for {ssh_host}:{remote_path}: "
-            f"returncode={proc.returncode}, stderr={stderr.decode() if stderr else ''}"
+            f"returncode={proc.returncode}, stderr={stderr_text}"
         )
         return None
 
     except asyncio.TimeoutError:
+        await _reap_subprocess(proc)
         logger.warning(f"[SyncIntegrity] Remote checksum timeout for {ssh_host}:{remote_path}")
         return None
-    except Exception as e:
+    except asyncio.CancelledError:
+        await _reap_subprocess(proc)
+        raise
+    except Exception as e:  # noqa: BLE001
+        await _reap_subprocess(proc)
         logger.debug(f"[SyncIntegrity] Remote checksum error: {e}")
         return None
 
@@ -1193,7 +1310,8 @@ async def verify_sync_checksum(
         ssh_user: SSH username for remote verification
         ssh_key: Path to SSH private key
         algorithm: Hash algorithm to use (md5 for speed, sha256 for security)
-        use_fast_checksum: Use chunked sampling for files > 100MB
+        use_fast_checksum: Use chunked sampling for files > 100MB (local-to-local only;
+            remote verification always uses full file hash to match remote md5sum/sha256sum)
 
     Returns:
         Tuple of (success, error_message)
@@ -1216,13 +1334,17 @@ async def verify_sync_checksum(
     """
     source = Path(source_path)
 
+    # Only use fast sampled checksum for local-to-local comparisons; remote SSH
+    # verification runs full md5sum/sha256sum so source must also use full hash.
+    use_sampled = use_fast_checksum and not ssh_host
+
     # Compute source checksum
     try:
-        if use_fast_checksum and source.stat().st_size > 100 * 1024 * 1024:
+        if use_sampled and source.stat().st_size > 100 * 1024 * 1024:
             source_checksum = compute_fast_checksum(source, algorithm=algorithm)
         else:
             source_checksum = compute_file_checksum(source, algorithm=algorithm)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         return False, f"Failed to compute source checksum: {e}"
 
     # Compute destination checksum
@@ -1243,15 +1365,15 @@ async def verify_sync_checksum(
         if not dest.exists():
             return False, f"Destination file not found: {dest_path}"
         try:
-            if use_fast_checksum and dest.stat().st_size > 100 * 1024 * 1024:
+            if use_sampled and dest.stat().st_size > 100 * 1024 * 1024:
                 dest_checksum = compute_fast_checksum(dest, algorithm=algorithm)
             else:
                 dest_checksum = compute_file_checksum(dest, algorithm=algorithm)
-        except Exception as e:
+        except (OSError, ValueError) as e:
             return False, f"Failed to compute destination checksum: {e}"
 
     # Compare checksums
-    if source_checksum != dest_checksum:
+    if not hmac.compare_digest(source_checksum.lower(), dest_checksum.lower()):
         error_msg = (
             f"Checksum mismatch: source={source_checksum[:16]}..., "
             f"dest={dest_checksum[:16] if dest_checksum else 'None'}..."
@@ -1272,13 +1394,13 @@ async def verify_and_retry_sync(
     sync_func=None,
     max_retries: int = 1,
 ) -> tuple[bool, str]:
-    """Verify sync checksum and retry once if verification fails.
+    """Verify sync checksum and retry if verification fails.
 
     This is the main entry point for checksum-verified sync operations.
     After a sync completes, it:
     1. Verifies the checksum matches
-    2. If mismatch, deletes the corrupted file and retries sync once
-    3. Emits SYNC_CHECKSUM_FAILED event if retry also fails
+    2. If mismatch, deletes the corrupted file and retries sync up to max_retries times
+    3. Emits SYNC_CHECKSUM_FAILED event if all retries fail
 
     Args:
         source_path: Path to source file
@@ -1304,6 +1426,8 @@ async def verify_and_retry_sync(
             sync_func=do_rsync,
         )
     """
+    import asyncio
+
     # First verification
     success, error = await verify_sync_checksum(
         source_path=source_path,
@@ -1320,61 +1444,66 @@ async def verify_and_retry_sync(
     if sync_func is None or max_retries < 1:
         return False, error
 
-    logger.warning(
-        f"[SyncIntegrity] Checksum verification failed, attempting cleanup and retry: {error}"
-    )
+    ssh_key_expanded = os.path.expanduser(ssh_key)
+    quoted_dest = shlex.quote(dest_path)
 
-    # Delete corrupted file on remote
-    try:
-        import asyncio
-        import os
-
-        ssh_key_expanded = os.path.expanduser(ssh_key)
-        delete_cmd = [
-            "ssh",
-            "-i", ssh_key_expanded,
-            "-o", "StrictHostKeyChecking=no",
-            "-o", "ConnectTimeout=10",
-            f"{ssh_user}@{ssh_host}",
-            f"rm -f '{dest_path}'",
-        ]
-
-        proc = await asyncio.create_subprocess_exec(
-            *delete_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+    last_error = error
+    for attempt in range(1, max_retries + 1):
+        logger.warning(
+            f"[SyncIntegrity] Checksum verification failed (attempt {attempt}/{max_retries}), "
+            f"attempting cleanup and retry: {last_error}"
         )
-        await asyncio.wait_for(proc.communicate(), timeout=30.0)
 
-    except Exception as e:
-        logger.warning(f"[SyncIntegrity] Failed to delete corrupted file: {e}")
+        # Delete corrupted file on remote (with shlex.quote & subprocess reaping)
+        proc = None
+        try:
+            delete_cmd = [
+                "ssh",
+                "-i", ssh_key_expanded,
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "ConnectTimeout=10",
+                "-o", "BatchMode=yes",
+                f"{ssh_user}@{ssh_host}",
+                f"rm -f -- {quoted_dest}",
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *delete_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except asyncio.CancelledError:
+            await _reap_subprocess(proc)
+            raise
+        except Exception as e:  # noqa: BLE001
+            await _reap_subprocess(proc)
+            logger.warning(f"[SyncIntegrity] Failed to delete corrupted file: {e}")
 
-    # Retry sync
-    try:
-        retry_success = await sync_func()
-        if not retry_success:
-            await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, "Retry sync failed")
-            return False, "Retry sync failed"
+        # Retry sync
+        try:
+            retry_success = await sync_func()
+            if not retry_success:
+                last_error = "Retry sync failed"
+                continue
+        except Exception as e:  # noqa: BLE001
+            last_error = f"Retry sync error: {e}"
+            continue
 
-    except Exception as e:
-        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, str(e))
-        return False, f"Retry sync error: {e}"
+        # Verify again after retry
+        success, error = await verify_sync_checksum(
+            source_path=source_path,
+            dest_path=dest_path,
+            ssh_host=ssh_host,
+            ssh_user=ssh_user,
+            ssh_key=ssh_key,
+        )
+        if success:
+            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
+            return True, ""
+        last_error = f"Checksum verification failed after retry: {error}"
 
-    # Verify again after retry
-    success, error = await verify_sync_checksum(
-        source_path=source_path,
-        dest_path=dest_path,
-        ssh_host=ssh_host,
-        ssh_user=ssh_user,
-        ssh_key=ssh_key,
-    )
-
-    if not success:
-        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, error)
-        return False, f"Checksum verification failed after retry: {error}"
-
-    logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
-    return True, ""
+    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_error)
+    return False, last_error
 
 
 async def _emit_sync_checksum_failed(
@@ -1420,19 +1549,26 @@ def quarantine_corrupted_db(db_path: Path) -> Path | None:
     Returns:
         Path to the quarantined file, or None if quarantine failed
     """
-    import shutil
-
     if not db_path.exists():
         logger.warning(f"[SyncIntegrity] Cannot quarantine - file not found: {db_path}")
+        return None
+    if not db_path.is_file():
+        logger.warning(f"[SyncIntegrity] Cannot quarantine - path is not a file: {db_path}")
         return None
 
     try:
         quarantine_dir = db_path.parent / "quarantine"
         quarantine_dir.mkdir(exist_ok=True)
 
-        # Add timestamp to filename to avoid collisions
+        # Add timestamp (plus collision suffix if needed) to avoid overwriting earlier evidence
         timestamp = int(time.time())
-        dest = quarantine_dir / f"{db_path.name}.{timestamp}"
+        base_name = f"{db_path.name}.{timestamp}"
+        dest = quarantine_dir / base_name
+        counter = 1
+        while dest.exists():
+            base_name = f"{db_path.name}.{timestamp}.{counter}"
+            dest = quarantine_dir / base_name
+            counter += 1
 
         # Move the database file
         shutil.move(str(db_path), str(dest))
@@ -1442,7 +1578,7 @@ def quarantine_corrupted_db(db_path: Path) -> Path | None:
         for suffix in ["-wal", "-shm", "-journal"]:
             wal_path = db_path.parent / f"{db_path.name}{suffix}"
             if wal_path.exists():
-                wal_dest = quarantine_dir / f"{db_path.name}.{timestamp}{suffix}"
+                wal_dest = quarantine_dir / f"{base_name}{suffix}"
                 shutil.move(str(wal_path), str(wal_dest))
                 logger.debug(f"[SyncIntegrity] Quarantined WAL/SHM: {wal_path}")
 
@@ -1460,6 +1596,7 @@ def quarantine_corrupted_db(db_path: Path) -> Path | None:
 __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "LARGE_CHUNK_SIZE",
+    "LARGE_DB_THRESHOLD",
     "IntegrityCheckResult",
     "IntegrityReport",
     "atomic_file_write",

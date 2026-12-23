@@ -168,7 +168,7 @@ describe('localAIMoveSelection swap behaviour', () => {
     expect(selected1?.id).toBe(selected2?.id);
   });
 
-  it('with randomness > 0 and borderline opening, sometimes swaps and sometimes declines', () => {
+  it('with randomness > 0 and borderline opening, sometimes swaps and sometimes declines using injected rng (never Math.random)', () => {
     const state = makeBaseGameState();
 
     // Construct a borderline opening: P1 stack with zero height in a
@@ -191,20 +191,15 @@ describe('localAIMoveSelection swap behaviour', () => {
 
     const originalRandom = Math.random;
     try {
-      // Seeded Math.random so evaluateSwapOpportunity's noise term is
-      // reproducible and covers both positive and negative values over
-      // multiple trials.
-      let s = 123456789;
       Math.random = () => {
-        s = (1103515245 * s + 12345) & 0x7fffffff;
-        return s / 0x7fffffff;
+        throw new Error('Math.random must not be called when LocalAIRng is supplied');
       };
 
+      const rng = makeSeededRng(123456789);
       let swapCount = 0;
       let nonSwapCount = 0;
 
       for (let i = 0; i < 50; i++) {
-        const rng = makeSeededRng(100 + i);
         const selected = chooseLocalMoveFromCandidates(
           2,
           state as any,
@@ -225,6 +220,44 @@ describe('localAIMoveSelection swap behaviour', () => {
     } finally {
       Math.random = originalRandom;
     }
+  });
+
+  it('does not mutate caller candidates array and deterministically tie-breaks z and placementCount', () => {
+    const state = makeBaseGameState();
+    state.currentPhase = 'ring_placement';
+    state.board.stacks = new Map();
+
+    const now = new Date();
+    const p3: Move = {
+      id: 'place-3',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 2, y: 2, z: 0 },
+      placementCount: 3,
+      timestamp: now,
+      thinkTime: 0,
+      moveNumber: 1,
+    };
+    const p1: Move = {
+      id: 'place-1',
+      type: 'place_ring',
+      player: 1,
+      to: { x: 2, y: 2, z: 0 },
+      placementCount: 1,
+      timestamp: now,
+      thinkTime: 0,
+      moveNumber: 1,
+    };
+    const original = [p3, p1];
+    const snapshot = [...original];
+
+    const pickA = chooseLocalMoveFromCandidates(1, state, original, () => 0.0, 0);
+    // Must not mutate input array
+    expect(original).toEqual(snapshot);
+    // Must select identical move regardless of input ordering (placementCount tie-breaker)
+    const pickB = chooseLocalMoveFromCandidates(1, state, [p1, p3], () => 0.0, 0);
+    expect(pickA?.id).toBe('place-1');
+    expect(pickB?.id).toBe('place-1');
   });
 });
 

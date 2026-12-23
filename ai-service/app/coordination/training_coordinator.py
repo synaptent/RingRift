@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import socket
 import sqlite3
 import subprocess
@@ -65,11 +66,6 @@ from app.coordination.core_utils import DistributedLock
 from app.coordination.event_handler_utils import extract_config_from_path, extract_config_key
 from app.coordination.event_utils import parse_config_key
 
-# Use centralized event emission (January 2026 - migrated to event_router)
-
-# Use centralized regression severity (January 2026 - signal pipeline optimization)
-from app.training.regression_detector import RegressionSeverity
-
 # CoordinatorProtocol support (December 2025 - Phase 14)
 from app.coordination.protocols import (
     CoordinatorStatus,
@@ -77,11 +73,10 @@ from app.coordination.protocols import (
     register_coordinator,
     unregister_coordinator,
 )
-
 from app.coordination.training_protocol import (
-    HEARTBEAT_INTERVAL_SECONDS,
     HAS_DATA_CATALOG,
     HAS_SYNC_FACADE,
+    HEARTBEAT_INTERVAL_SECONDS,
     MAX_CONCURRENT_TRAINING_SAME_CONFIG,
     MAX_TOTAL_CONCURRENT_TRAINING,
     NFS_COORDINATION_PATH,
@@ -92,6 +87,9 @@ from app.coordination.training_protocol import (
     get_data_registry,
     get_sync_facade,
 )
+
+# Use centralized regression severity (January 2026 - signal pipeline optimization)
+from app.training.regression_detector import RegressionSeverity
 from app.utils.paths import DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -100,6 +98,7 @@ logger = logging.getLogger(__name__)
 # Note: protocols.register_coordinator takes (coordinator), while
 # orchestrator_registry.register_coordinator takes (name, coordinator, ...)
 # We import the registry version under a different name to avoid shadowing
+registry_register: Any
 try:
     from app.coordination.orchestrator_registry import (
         register_coordinator as registry_register,
@@ -107,18 +106,48 @@ try:
     HAS_COORDINATOR_REGISTRY = True
 except ImportError:
     HAS_COORDINATOR_REGISTRY = False
-    registry_register = None  # type: ignore
+    registry_register = None
 
 # Cluster event integration (December 2025)
 # Subscribe to cluster health events for training decisions
+DataEventType: Any
+EventBus: Any
+get_event_bus: Any
 try:
     from app.coordination.event_router import DataEventType, EventBus, get_event_bus
     HAS_CLUSTER_EVENTS = True
 except ImportError:
     HAS_CLUSTER_EVENTS = False
-    DataEventType = None  # type: ignore
-    EventBus = None  # type: ignore
-    get_event_bus = None  # type: ignore
+    DataEventType = None
+    EventBus = None
+    get_event_bus = None
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    """Extract a dict payload from either an event object or a raw dict."""
+    if isinstance(event, dict):
+        return event
+    payload = getattr(event, "payload", None)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _coerce_finite_float(value: Any, default: float | None = 0.0) -> float | None:
+    """Coerce a value to a finite float, returning default on None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _first_not_none(*values: Any) -> Any:
+    """Return the first value that is not None (preserving exact 0 / 0.0)."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
 
 
 LOCAL_COORDINATION_PATH = DATA_DIR / "coordination"
@@ -201,7 +230,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 test_file.unlink()
                 logger.info(f"Using NFS coordination at {db_path}")
                 return db_path
-            except Exception as e:
+            except (OSError, PermissionError) as e:
                 logger.warning(f"NFS not writable, using local: {e}")
 
         # Fallback to local
@@ -221,7 +250,10 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 timeout=5
             )
             if result.returncode == 0:
-                return result.stdout.strip()
+                for line in result.stdout.splitlines():
+                    ip = line.strip()
+                    if ip:
+                        return ip
         except (subprocess.SubprocessError, FileNotFoundError, OSError, subprocess.TimeoutExpired):
             pass
 
@@ -384,7 +416,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 bus.subscribe(DataEventType.ADAPTIVE_PARAMS_CHANGED, self._on_adaptive_params_changed)
 
             logger.info("[TrainingCoordinator] Subscribed to cluster health, regression, rollback, quality, sync, pipeline, and adaptive params events")
-        except Exception as e:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"[TrainingCoordinator] Failed to subscribe to cluster events: {e}")
         finally:
             # December 27, 2025: Always set _subscribed = True in finally block
@@ -450,7 +482,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
         logger.warning("[TrainingCoordinator] Cluster is unhealthy - pausing training")
 
         # Get reason from event
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
         reason = payload.get('reason', 'cluster_unhealthy')
         healthy_nodes = payload.get('healthy_nodes', [])
 
@@ -482,21 +514,25 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
     def _on_capacity_changed(self, event: Any) -> None:
         """Handle capacity change event - adjust training intensity."""
-        if hasattr(event, 'payload') and event.payload:
-            new_capacity = event.payload.get('capacity', 1.0)
-            old_capacity = self._cluster_capacity
-            self._cluster_capacity = max(0.0, min(1.0, new_capacity))
-            logger.info(
-                f"[TrainingCoordinator] Cluster capacity changed: "
-                f"{old_capacity:.1%} → {self._cluster_capacity:.1%}"
-            )
+        payload = _extract_event_payload(event)
+        if not payload:
+            return
+        new_capacity = _coerce_finite_float(payload.get("capacity"), default=None)
+        if new_capacity is None:
+            return
+        old_capacity = self._cluster_capacity
+        self._cluster_capacity = max(0.0, min(1.0, new_capacity))
+        logger.info(
+            f"[TrainingCoordinator] Cluster capacity changed: "
+            f"{old_capacity:.1%} → {self._cluster_capacity:.1%}"
+        )
 
     def _on_node_recovered(self, event: Any) -> None:
         """Handle node recovery - resume training if safe.
 
         Phase 8 (December 2025): Made actionable - resumes paused training.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
         node_id = payload.get('node_id', 'unknown')
 
         logger.info(f"[TrainingCoordinator] Node recovered: {node_id}")
@@ -516,15 +552,19 @@ class TrainingCoordinator(TrainingProtocolMixin):
         Phase 8 (December 2025): Made actionable - actually reduces capacity.
         When a node becomes unhealthy, we reduce capacity proportionally.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
         node_id = payload.get('node_id', 'unknown')
-        total_nodes = payload.get('total_nodes', 10)
-        healthy_nodes = payload.get('healthy_nodes', total_nodes - 1)
+        total_nodes = _coerce_finite_float(payload.get("total_nodes", 10), default=None)
+        raw_healthy = payload.get("healthy_nodes")
+        if raw_healthy is None and "healthy_nodes" not in payload and total_nodes is not None:
+            healthy_nodes: float | None = total_nodes - 1.0
+        else:
+            healthy_nodes = _coerce_finite_float(raw_healthy, default=None)
 
         logger.warning(f"[TrainingCoordinator] Node unhealthy: {node_id}")
 
         # Calculate new capacity based on remaining healthy nodes
-        if total_nodes > 0:
+        if total_nodes is not None and healthy_nodes is not None and total_nodes > 0:
             new_capacity = healthy_nodes / total_nodes
             old_capacity = self._cluster_capacity
             self._cluster_capacity = max(0.3, min(1.0, new_capacity))  # Don't go below 30%
@@ -546,13 +586,13 @@ class TrainingCoordinator(TrainingProtocolMixin):
         - Elo drop 30-50: Reduce cluster capacity for this config
         - Elo drop > 50: Pause training AND trigger model rollback (Dec 2025 fix)
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
-        model_id = payload.get("model_id", "")
-        elo_drop = payload.get("elo_drop", 0)
-        current_elo = payload.get("current_elo", 0)
-        previous_elo = payload.get("previous_elo", 0)
+        model_id = payload.get("model_id", "") or ""
+        elo_drop = _coerce_finite_float(payload.get("elo_drop"), default=0.0) or 0.0
+        current_elo = _coerce_finite_float(payload.get("current_elo"), default=0.0) or 0.0
+        previous_elo = _coerce_finite_float(payload.get("previous_elo"), default=0.0) or 0.0
 
         if not config_key and model_id:
             # Try to extract from model_id (format: "{board}_{n}p_...")
@@ -565,13 +605,17 @@ class TrainingCoordinator(TrainingProtocolMixin):
         self._events_processed += 1
 
         # January 2026: Use severity from RegressionDetector instead of raw elo_drop thresholds
-        # This consolidates severity logic in a single source of truth
-        severity_str = payload.get("severity", "minor")
-        try:
-            severity = RegressionSeverity(severity_str)
-        except ValueError:
-            # Fallback to minor if unknown severity
-            severity = RegressionSeverity.MINOR
+        # Normalize enum or case-insensitive string severity so "CRITICAL"/"SEVERE" are honored.
+        raw_severity = payload.get("severity", "minor")
+        if isinstance(raw_severity, RegressionSeverity):
+            severity = raw_severity
+        else:
+            severity_str = str(raw_severity).strip().lower() if raw_severity is not None else "minor"
+            try:
+                severity = RegressionSeverity(severity_str)
+            except ValueError:
+                # Fallback to minor if unknown severity
+                severity = RegressionSeverity.MINOR
 
         if severity == RegressionSeverity.MINOR:
             # Minor regression - just log
@@ -619,11 +663,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
         December 2025: Critical regressions require immediate action.
         This may indicate a corrupted model or training bug.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
-        model_id = payload.get("model_id", "")
-        elo_drop = payload.get("elo_drop", 0)
+        model_id = payload.get("model_id", "") or ""
+        elo_drop = _coerce_finite_float(payload.get("elo_drop"), default=0.0) or 0.0
 
         if not config_key and model_id:
             config_key = extract_config_from_path(model_id) or ""
@@ -656,7 +700,12 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         # P1.3 (Dec 2025): Trigger actual model rollback via RollbackManager
         # This closes the loop: REGRESSION_CRITICAL → pause + rollback
-        self._trigger_model_rollback(config_key, model_id, elo_drop)
+        if model_id:
+            self._trigger_model_rollback(config_key, model_id, elo_drop)
+        else:
+            logger.warning(
+                f"[TrainingCoordinator] Cannot rollback {config_key}: no model_id in critical regression event"
+            )
 
     def _on_regression_cleared(self, event: Any) -> None:
         """Handle REGRESSION_CLEARED event - resume training after recovery.
@@ -667,11 +716,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
         2. Restore normal cluster capacity
         3. Log recovery for monitoring
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
-        model_id = payload.get("model_id", "")
-        elo_recovered = payload.get("elo_recovered", 0)
+        model_id = payload.get("model_id", "") or ""
+        elo_recovered = _coerce_finite_float(payload.get("elo_recovered"), default=0.0) or 0.0
 
         if not config_key and model_id:
             config_key = extract_config_from_path(model_id) or ""
@@ -769,11 +818,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 - reason: Reason for rollback
                 - checkpoint_id: Optional specific checkpoint to rollback to
         """
-        if not hasattr(event, 'payload') or not event.payload:
+        payload = _extract_event_payload(event)
+        if not payload:
             logger.warning("[TrainingCoordinator] TRAINING_ROLLBACK_NEEDED without payload")
             return
 
-        payload = event.payload
         model_id = payload.get("model_id", "")
         config_key = extract_config_key(payload)
         reason = payload.get("reason", "unknown")
@@ -832,7 +881,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         except ImportError:
             logger.debug("[TrainingCoordinator] RollbackManager not available")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"[TrainingCoordinator] Error executing rollback: {e}")
             self._errors_count += 1
 
@@ -854,11 +903,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 - reason: Reason for rollback
                 - triggered_by: What triggered the rollback
         """
-        if not hasattr(event, 'payload') or not event.payload:
+        payload = _extract_event_payload(event)
+        if not payload:
             logger.warning("[TrainingCoordinator] PROMOTION_ROLLED_BACK without payload")
             return
 
-        payload = event.payload
         model_id = payload.get("model_id", "")
         config_key = extract_config_key(payload)
         from_version = payload.get("from_version", "")
@@ -971,24 +1020,34 @@ class TrainingCoordinator(TrainingProtocolMixin):
         board_type = parsed.board_type
         num_players = parsed.num_players
 
-        # Resume paused job if exists
-        job = self.get_job(board_type, num_players)
-        if not job or job.status != "paused":
+        # Query paused jobs directly (get_job only returns status='running')
+        conn = self._get_connection()
+        cursor = conn.execute(
+            """SELECT job_id FROM training_jobs
+               WHERE board_type = ? AND num_players = ? AND status = 'paused'
+               ORDER BY started_at DESC
+               LIMIT 1""",
+            (board_type, num_players),
+        )
+        row = cursor.fetchone()
+        if not row:
             logger.debug(f"[TrainingCoordinator] No paused training for {config_key} to resume")
             return False
 
+        job_id = row["job_id"]
         # Mark job as running again
-        conn = self._get_connection()
-        conn.execute(
-            '''UPDATE training_jobs
+        update_cursor = conn.execute(
+            """UPDATE training_jobs
                SET status = 'running', metadata = json_set(metadata, '$.resumed_at', ?)
-               WHERE job_id = ? AND status = 'paused' ''',
-            (time.time(), job.job_id)
+               WHERE job_id = ? AND status = 'paused' """,
+            (time.time(), job_id),
         )
         conn.commit()
+        if update_cursor.rowcount <= 0:
+            return False
 
         logger.info(
-            f"[TrainingCoordinator] Resumed training job {job.job_id} for {config_key}"
+            f"[TrainingCoordinator] Resumed training job {job_id} for {config_key}"
         )
 
         return True
@@ -1005,11 +1064,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
         - Reduce cluster capacity allocation
         - Emit event for monitoring
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
-        quality_score = payload.get("quality_score", 0.0)
-        threshold = payload.get("threshold", 0.0)
+        quality_score = _coerce_finite_float(payload.get("quality_score"), default=0.0) or 0.0
+        threshold = _coerce_finite_float(payload.get("threshold"), default=0.0) or 0.0
         reason = payload.get("reason", "unknown")
 
         self._events_processed += 1
@@ -1050,10 +1109,10 @@ class TrainingCoordinator(TrainingProtocolMixin):
         When quality gate blocks training, we must halt any active training
         for this config and prevent new training until quality improves.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
-        quality_score = payload.get("quality_score", 0.0)
+        quality_score = _coerce_finite_float(payload.get("quality_score"), default=0.0) or 0.0
         reason = payload.get("reason", "Quality gate blocked")
 
         if not config_key:
@@ -1145,7 +1204,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         except ImportError:
             logger.debug("[TrainingCoordinator] data_events not available, skipping selfplay acceleration")
-        except Exception as e:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"[TrainingCoordinator] Failed to emit selfplay acceleration: {e}")
 
     def _on_data_sync_completed(self, event: Any) -> None:
@@ -1159,12 +1218,12 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         This enables training to react to fresh data instead of polling.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         sync_type = payload.get("sync_type", "unknown")
         data_type = payload.get("data_type", "")
         config_key = extract_config_key(payload)
-        duration_seconds = payload.get("duration_seconds", 0.0)
+        duration_seconds = _coerce_finite_float(payload.get("duration_seconds"), default=0.0) or 0.0
         file_count = payload.get("file_count", 0)
 
         self._events_processed += 1
@@ -1201,7 +1260,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
         This allows training to be triggered by fresh game data rather than
         polling or fixed schedules.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
         game_count = payload.get("game_count", 0)
@@ -1232,11 +1291,11 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         This helps coordinate training decisions after successful promotions.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         model_id = payload.get("model_id", "")
         config_key = extract_config_key(payload)
-        elo_gain = payload.get("elo_gain", 0.0)
+        elo_gain = _coerce_finite_float(payload.get("elo_gain"), default=0.0) or 0.0
         promotion_type = payload.get("promotion_type", "standard")
 
         self._events_processed += 1
@@ -1266,7 +1325,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         This closes the feedback loop: gauntlet -> feedback_controller -> training.
         """
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_event_payload(event)
 
         config_key = extract_config_key(payload)
         actions = payload.get("actions_taken", [])
@@ -1318,7 +1377,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
         """Time since coordinator started, in seconds."""
         if self._start_time <= 0:
             return 0.0
-        return time.time() - self._start_time
+        return max(0.0, time.time() - self._start_time)
 
     async def start(self) -> None:
         """Start the coordinator (already running from __init__)."""
@@ -1337,7 +1396,6 @@ class TrainingCoordinator(TrainingProtocolMixin):
         logger.info(f"[{self.name}] Stopped")
 
 
-
 # Global singleton
 _coordinator: TrainingCoordinator | None = None
 _coordinator_lock = threading.Lock()
@@ -1350,9 +1408,9 @@ def get_training_coordinator(use_nfs: bool = True) -> TrainingCoordinator:
         if _coordinator is None:
             _coordinator = TrainingCoordinator(use_nfs=use_nfs)
             # Register with orchestrator registry for visibility (December 2025)
-            if HAS_COORDINATOR_REGISTRY and register_coordinator is not None:
+            if HAS_COORDINATOR_REGISTRY and registry_register is not None:
                 try:
-                    register_coordinator(
+                    registry_register(
                         name="training_coordinator",
                         coordinator=_coordinator,
                         health_callback=lambda: True,  # Always healthy if exists
@@ -1360,9 +1418,18 @@ def get_training_coordinator(use_nfs: bool = True) -> TrainingCoordinator:
                         metadata={"use_nfs": use_nfs},
                     )
                     logger.debug("Registered training_coordinator with orchestrator registry")
-                except Exception as e:
+                except (AttributeError, RuntimeError, TypeError, ValueError) as e:
                     logger.debug(f"Could not register with orchestrator registry: {e}")
         return _coordinator
+
+
+def reset_training_coordinator() -> None:
+    """Reset the global TrainingCoordinator singleton (closes DB connection cleanly)."""
+    global _coordinator
+    with _coordinator_lock:
+        if _coordinator is not None:
+            _coordinator.close()
+            _coordinator = None
 
 
 # Convenience functions
@@ -1437,22 +1504,25 @@ def training_slot(
     """
     coordinator = get_training_coordinator()
 
-    # Wait for slot if needed
+    # Wait for slot if needed (always try at least once even when timeout <= 0)
     start_time = time.time()
     job_id = None
 
-    while time.time() - start_time < timeout:
+    if timeout <= 0:
         job_id = coordinator.start_training(board_type, num_players, model_version)
-        if job_id:
-            break
-        time.sleep(5)
+    else:
+        while time.time() - start_time < timeout:
+            job_id = coordinator.start_training(board_type, num_players, model_version)
+            if job_id:
+                break
+            time.sleep(5)
 
     try:
         yield job_id
-    except Exception as e:
+    except BaseException:
         if job_id:
             coordinator.complete_training(job_id, status="failed")
-        raise e
+        raise
     else:
         if job_id:
             coordinator.complete_training(job_id, status="completed")
@@ -1476,15 +1546,9 @@ def wire_training_events() -> TrainingCoordinator:
         # Use unified event router (consolidated from data_events)
         from app.coordination.event_router import DataEventType, subscribe
 
-        def _event_payload(event: Any) -> dict[str, Any]:
-            if isinstance(event, dict):
-                return event
-            payload = getattr(event, "payload", None)
-            return payload if isinstance(payload, dict) else {}
-
         def _on_training_started(event: Any) -> None:
             """Handle training start event."""
-            payload = _event_payload(event)
+            payload = _extract_event_payload(event)
             job_id = payload.get("job_id")
             board_type = payload.get("board_type")
             num_players = payload.get("num_players")
@@ -1494,19 +1558,44 @@ def wire_training_events() -> TrainingCoordinator:
 
         def _on_training_progress(event: Any) -> None:
             """Handle training progress update."""
-            payload = _event_payload(event)
+            payload = _extract_event_payload(event)
             job_id = payload.get("job_id")
-            epoch = payload.get("epoch")
-            loss = payload.get("loss") or payload.get("val_loss")
-            if job_id:
-                coordinator.update_progress(job_id, epoch=epoch, current_loss=loss)
+            if not job_id:
+                return
+            raw_epoch = _first_not_none(payload.get("epochs_completed"), payload.get("epoch"), 0)
+            try:
+                epochs_completed = max(0, int(raw_epoch))
+            except (TypeError, ValueError):
+                epochs_completed = 0
+            raw_loss = _first_not_none(payload.get("loss"), payload.get("val_loss"))
+            best_val_loss = _coerce_finite_float(raw_loss, default=float("inf"))
+            if best_val_loss is None:
+                best_val_loss = float("inf")
+            current_elo = _coerce_finite_float(
+                _first_not_none(payload.get("current_elo"), payload.get("elo")),
+                default=0.0,
+            ) or 0.0
+            coordinator.update_progress(
+                job_id,
+                epochs_completed=epochs_completed,
+                best_val_loss=best_val_loss,
+                current_elo=current_elo,
+            )
 
         def _on_training_completed(event: Any) -> None:
             """Handle training completion."""
-            payload = _event_payload(event)
+            payload = _extract_event_payload(event)
             job_id = payload.get("job_id")
-            final_loss = payload.get("final_loss") or payload.get("val_loss")
-            elo = payload.get("elo")
+            raw_loss = _first_not_none(
+                payload.get("final_val_loss"),
+                payload.get("final_loss"),
+                payload.get("val_loss"),
+            )
+            final_loss = _coerce_finite_float(raw_loss, default=None)
+            elo = _coerce_finite_float(
+                _first_not_none(payload.get("final_elo"), payload.get("elo")),
+                default=None,
+            )
             if job_id:
                 coordinator.complete_training(
                     job_id,
@@ -1517,11 +1606,12 @@ def wire_training_events() -> TrainingCoordinator:
 
         def _on_training_failed(event: Any) -> None:
             """Handle training failure."""
-            payload = _event_payload(event)
+            payload = _extract_event_payload(event)
             job_id = payload.get("job_id")
             error = payload.get("error", "Unknown error")
             if job_id:
-                coordinator.complete_training(job_id, status="failed", error=error)
+                logger.warning(f"[TrainingCoordinator] Training failed for {job_id}: {error}")
+                coordinator.complete_training(job_id, status="failed")
 
         subscribe(DataEventType.TRAINING_STARTED, _on_training_started)
         subscribe(DataEventType.TRAINING_PROGRESS, _on_training_progress)
@@ -1642,7 +1732,7 @@ class TrainingCoordinatorDaemon(HandlerBase if HAS_HANDLER_BASE else object):
             self._stats.cycles_completed += 1
             self._stats.last_activity = time.time()
 
-        except Exception as e:
+        except (OSError, RuntimeError, sqlite3.Error, ValueError, TypeError) as e:
             logger.error(f"[TrainingCoordinatorDaemon] Cycle error: {e}")
             self._stats.errors_count += 1
             self._stats.last_error = str(e)
@@ -1697,11 +1787,15 @@ class TrainingCoordinatorDaemon(HandlerBase if HAS_HANDLER_BASE else object):
         """
         payload = self._get_payload(event)
         config_key = self._extract_config_key(payload)
-        quality_score = payload.get("quality_score", 0.0)
+        quality_score = _coerce_finite_float(payload.get("quality_score"), default=None)
 
         # Unblock if quality is above threshold (0.65 default)
         quality_threshold = 0.65
-        if quality_score >= quality_threshold and config_key in self._quality_blocked_configs:
+        if (
+            quality_score is not None
+            and quality_score >= quality_threshold
+            and config_key in self._quality_blocked_configs
+        ):
             self._quality_blocked_configs.discard(config_key)
             logger.info(
                 f"[TrainingCoordinatorDaemon] Quality gate cleared: "
@@ -1739,12 +1833,13 @@ class TrainingCoordinatorDaemon(HandlerBase if HAS_HANDLER_BASE else object):
             "last_cycle_time": self._stats.last_activity,
         }
 
-        # Daemon is healthy if coordinator is healthy and daemon is running
-        healthy = coord_health.healthy and self.is_running
+        # Daemon is healthy if coordinator is healthy and daemon is actually running
+        daemon_running = bool(self._running)
+        healthy = coord_health.healthy and daemon_running
 
         return HealthCheckResult(
             healthy=healthy,
-            status="healthy" if healthy else "degraded",
+            status=CoordinatorStatus.RUNNING if healthy else CoordinatorStatus.DEGRADED,
             message=f"TrainingCoordinatorDaemon: {coord_health.message}",
             details=details,
         )
@@ -1789,36 +1884,30 @@ def reset_training_coordinator_daemon() -> None:
 
 
 __all__ = [
-    # Main class
-    "TrainingCoordinator",
-    # Data classes
-    "TrainingJob",
-    "DistributedLock",
-    # Compatibility constants
+    "HAS_DATA_CATALOG",
+    "HAS_SYNC_FACADE",
     "HEARTBEAT_INTERVAL_SECONDS",
     "MAX_CONCURRENT_TRAINING_SAME_CONFIG",
     "MAX_TOTAL_CONCURRENT_TRAINING",
     "STALE_CHECK_INTERVAL_SECONDS",
     "TRAINING_TIMEOUT_HOURS",
-    "HAS_DATA_CATALOG",
-    "HAS_SYNC_FACADE",
+    "DistributedLock",
+    "TrainingCoordinator",
+    "TrainingCoordinatorDaemon",
+    "TrainingJob",
+    "can_train",
     "get_data_registry",
     "get_sync_facade",
-    "can_train",
-    # Singleton getter
     "get_training_coordinator",
+    "get_training_coordinator_daemon",
     "get_training_status",
     "release_training_slot",
-    # Convenience functions
     "request_training_slot",
+    "reset_training_coordinator",
+    "reset_training_coordinator_daemon",
     "training_slot",
     "update_training_progress",
-    # Event wiring
     "wire_training_events",
-    # Daemon (Sprint 13.1)
-    "TrainingCoordinatorDaemon",
-    "get_training_coordinator_daemon",
-    "reset_training_coordinator_daemon",
 ]
 
 

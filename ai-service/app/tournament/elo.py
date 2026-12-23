@@ -24,13 +24,29 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 
 # Import canonical Elo constants
 try:
     from app.config.thresholds import INITIAL_ELO_RATING
 except ImportError:
     INITIAL_ELO_RATING = 1500.0
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    """Return True if value is a non-negative integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _to_epoch_seconds(ts: datetime) -> float:
+    """Convert a naive or timezone-aware datetime to epoch seconds for safe ordering/diffs."""
+    return ts.timestamp()
 
 
 @dataclass
@@ -106,14 +122,14 @@ class EloRating:
     @property
     def win_rate(self) -> float:
         """Calculate win rate."""
-        if self.games_played == 0:
+        if self.games_played <= 0:
             return 0.0
         return self.wins / self.games_played
 
     @property
     def expected_score(self) -> float:
         """Expected score based on games played."""
-        if self.games_played == 0:
+        if self.games_played <= 0:
             return 0.5
         return (self.wins + 0.5 * self.draws) / self.games_played
 
@@ -127,7 +143,7 @@ class EloRating:
         Returns:
             Rating deviation (standard deviation of rating estimate).
         """
-        if self.games_played == 0:
+        if self.games_played <= 0 or self.RD_DECAY_GAMES <= 0:
             return self.INITIAL_RD
 
         # Exponential decay: RD = MIN_RD + (INITIAL_RD - MIN_RD) * e^(-games/decay)
@@ -152,7 +168,7 @@ class EloRating:
         from statistics import NormalDist
 
         # Calculate z-score for the confidence level
-        if confidence <= 0.0 or confidence >= 1.0:
+        if not _is_finite_number(confidence) or not (0.0 < confidence < 1.0):
             confidence = 0.95
         p = 0.5 + confidence / 2.0
         z = NormalDist().inv_cdf(p)
@@ -225,7 +241,20 @@ class EloRating:
             >>> print(f"Elo/hour: {velocity.elo_per_hour:.1f}, trend: {velocity.trend}")
             Elo/hour: 15.2, trend: improving
         """
-        from datetime import timedelta
+        if not _is_finite_number(lookback_hours) or lookback_hours <= 0.0:
+            raise ValueError(
+                f"lookback_hours must be a finite positive number, got {lookback_hours!r}"
+            )
+        if not _is_finite_number(improving_threshold_per_hour):
+            raise ValueError(
+                "improving_threshold_per_hour must be finite, "
+                f"got {improving_threshold_per_hour!r}"
+            )
+        if not _is_finite_number(declining_threshold_per_hour):
+            raise ValueError(
+                "declining_threshold_per_hour must be finite, "
+                f"got {declining_threshold_per_hour!r}"
+            )
 
         if len(self.rating_history) < 2:
             return EloVelocity(
@@ -238,18 +267,18 @@ class EloRating:
                 elo_end=self.rating,
             )
 
-        now = datetime.now()
-        cutoff = now - timedelta(hours=lookback_hours)
+        lookback_delta = timedelta(hours=float(lookback_hours))
 
-        # Filter history to lookback period
+        # Filter history to lookback period, respecting naive vs timezone-aware datetimes
         recent_history = [
-            (ts, elo) for ts, elo in self.rating_history
-            if ts >= cutoff
+            (ts, elo)
+            for ts, elo in self.rating_history
+            if ts >= (datetime.now(ts.tzinfo) - lookback_delta)
         ]
 
         if len(recent_history) < 2:
             # Not enough data in lookback period, use all history
-            recent_history = self.rating_history
+            recent_history = list(self.rating_history)
 
         if len(recent_history) < 2:
             return EloVelocity(
@@ -262,13 +291,15 @@ class EloRating:
                 elo_end=self.rating,
             )
 
-        first_ts, first_elo = recent_history[0]
-        last_ts, last_elo = recent_history[-1]
+        # Ensure chronological ordering even when history entries arrive out of order
+        ordered_history = sorted(recent_history, key=lambda entry: _to_epoch_seconds(entry[0]))
+        first_ts, first_elo = ordered_history[0]
+        last_ts, last_elo = ordered_history[-1]
 
         elo_delta = last_elo - first_elo
-        time_delta_seconds = (last_ts - first_ts).total_seconds()
-        time_delta_hours = max(time_delta_seconds / 3600, 0.001)  # Avoid division by zero
-        games_delta = len(recent_history) - 1  # Number of games between first and last
+        time_delta_seconds = _to_epoch_seconds(last_ts) - _to_epoch_seconds(first_ts)
+        time_delta_hours = max(time_delta_seconds / 3600.0, 0.001)  # Avoid division by zero
+        games_delta = len(ordered_history) - 1  # Number of games between first and last
 
         elo_per_hour = elo_delta / time_delta_hours
         elo_per_game = elo_delta / max(games_delta, 1)
@@ -314,11 +345,32 @@ class EloCalculator:
             k_factor_provisional: K-factor for provisional (new) players.
             provisional_games: Number of games before player is established.
         """
-        self.initial_rating = initial_rating
-        self.k_factor = k_factor
-        self.k_factor_high_rated = k_factor_high_rated
-        self.high_rated_threshold = high_rated_threshold
-        self.k_factor_provisional = k_factor_provisional
+        if not _is_finite_number(initial_rating):
+            raise ValueError(f"initial_rating must be finite, got {initial_rating!r}")
+        if not _is_finite_number(k_factor) or k_factor < 0.0:
+            raise ValueError(f"k_factor must be a finite number >= 0, got {k_factor!r}")
+        if not _is_finite_number(k_factor_high_rated) or k_factor_high_rated < 0.0:
+            raise ValueError(
+                f"k_factor_high_rated must be a finite number >= 0, got {k_factor_high_rated!r}"
+            )
+        if not _is_finite_number(high_rated_threshold):
+            raise ValueError(
+                f"high_rated_threshold must be finite, got {high_rated_threshold!r}"
+            )
+        if not _is_finite_number(k_factor_provisional) or k_factor_provisional < 0.0:
+            raise ValueError(
+                f"k_factor_provisional must be a finite number >= 0, got {k_factor_provisional!r}"
+            )
+        if not _is_non_negative_int(provisional_games):
+            raise ValueError(
+                f"provisional_games must be an integer >= 0, got {provisional_games!r}"
+            )
+
+        self.initial_rating = float(initial_rating)
+        self.k_factor = float(k_factor)
+        self.k_factor_high_rated = float(k_factor_high_rated)
+        self.high_rated_threshold = float(high_rated_threshold)
+        self.k_factor_provisional = float(k_factor_provisional)
         self.provisional_games = provisional_games
 
         self._ratings: dict[str, EloRating] = {}
@@ -345,7 +397,16 @@ class EloCalculator:
 
         Returns probability of player A winning (0.0 to 1.0).
         """
-        return 1.0 / (1.0 + math.pow(10, (rating_b - rating_a) / 400.0))
+        if not _is_finite_number(rating_a) or not _is_finite_number(rating_b):
+            raise ValueError(
+                f"Ratings must be finite numbers, got rating_a={rating_a!r}, rating_b={rating_b!r}"
+            )
+        exponent = (rating_b - rating_a) / 400.0
+        if exponent >= 300.0:
+            return 0.0
+        if exponent <= -300.0:
+            return 1.0
+        return 1.0 / (1.0 + math.pow(10.0, exponent))
 
     def update_ratings(
         self,
@@ -455,6 +516,8 @@ class EloCalculator:
         """
         if len(rankings) < 2:
             raise ValueError("Need at least 2 players for multiplayer rating update")
+        if len(set(rankings)) != len(rankings):
+            raise ValueError("Duplicate agent_id entries are not allowed in multiplayer rankings")
 
         timestamp = timestamp or datetime.now()
         n_players = len(rankings)
@@ -530,11 +593,17 @@ class EloCalculator:
         if len(rankings) < 2:
             raise ValueError("Need at least 2 players")
 
+        agents = [r[0] for r in rankings]
+        if len(set(agents)) != len(agents):
+            raise ValueError("Duplicate agent_id entries are not allowed in multiplayer rankings")
+        for agent_id, rank in rankings:
+            if not _is_finite_number(rank):
+                raise ValueError(f"Invalid rank for {agent_id!r}: {rank!r}")
+
         timestamp = timestamp or datetime.now()
         n_players = len(rankings)
 
         # Get all ratings and calculate rating changes
-        agents = [r[0] for r in rankings]
         ranks = {r[0]: r[1] for r in rankings}
         ratings = {agent_id: self.get_rating(agent_id) for agent_id in agents}
         rating_deltas: dict[str, float] = dict.fromkeys(agents, 0.0)

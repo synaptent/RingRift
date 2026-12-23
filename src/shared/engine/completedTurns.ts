@@ -40,7 +40,7 @@ export function completedRoundWinner(
       actedInRound = false;
     for (let i = start; i < turns.length; i++) {
       const [actor, rotation, available, acted, remaining, following] = turns[i];
-      if (remaining < 0) break;
+      if (remaining < 0 || !Number.isInteger(actor) || actor < 1 || actor > 30) break;
       const seat = bit(actor);
       if (!pending) pending = rotation;
       if (!(pending & seat) || !(rotation & seat) || (i > start && turns[i - 1][4] !== rotation))
@@ -79,6 +79,7 @@ export function completedRoundWinner(
 
 export function recordExplicitAction(before: GameState, move: Move, after: GameState) {
   const required = before.lpsRoundsRequired ?? before.rulesOptions?.lpsRoundsRequired ?? 3;
+  if (!Number.isInteger(required) || required < 1) throw new Error('Invalid LPS round count');
   const limit = before.players.length * required;
   const previous = before.moveHistory[before.moveHistory.length - 1];
   const rows = (before.turnEvidence ?? []).slice(-(limit + 1));

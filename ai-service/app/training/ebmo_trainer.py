@@ -30,7 +30,12 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
+import glob
 import logging
+import math
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +59,15 @@ from .ebmo_dataset import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 # =============================================================================
@@ -108,6 +122,63 @@ class EBMOTrainingConfig:
     log_every: int = 50
     wandb_project: str | None = None
     experiment_name: str = "ebmo_training"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.epochs, bool) or self.epochs < 0:
+            raise ValueError(f"epochs must be >= 0, got {self.epochs!r}")
+        if isinstance(self.batch_size, bool) or self.batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {self.batch_size!r}")
+        if not _is_finite_number(self.learning_rate) or self.learning_rate <= 0.0:
+            raise ValueError(f"learning_rate must be finite and > 0, got {self.learning_rate!r}")
+        if not _is_finite_number(self.weight_decay) or self.weight_decay < 0.0:
+            raise ValueError(f"weight_decay must be finite and >= 0, got {self.weight_decay!r}")
+        if not _is_finite_number(self.gradient_clip) or self.gradient_clip <= 0.0:
+            raise ValueError(f"gradient_clip must be finite and > 0, got {self.gradient_clip!r}")
+        if (
+            not _is_finite_number(self.contrastive_temperature)
+            or self.contrastive_temperature <= 0.0
+        ):
+            raise ValueError(
+                f"contrastive_temperature must be finite and > 0, got {self.contrastive_temperature!r}"
+            )
+        if not _is_finite_number(self.outcome_weight) or self.outcome_weight < 0.0:
+            raise ValueError(
+                f"outcome_weight must be finite and >= 0, got {self.outcome_weight!r}"
+            )
+        valid_schedulers = ("cosine", "step", "plateau", "none")
+        if self.lr_scheduler not in valid_schedulers:
+            raise ValueError(
+                f"lr_scheduler must be one of {valid_schedulers}, got {self.lr_scheduler!r}"
+            )
+        if isinstance(self.lr_warmup_epochs, bool) or self.lr_warmup_epochs < 0:
+            raise ValueError(
+                f"lr_warmup_epochs must be >= 0, got {self.lr_warmup_epochs!r}"
+            )
+        if isinstance(self.num_negatives, bool) or self.num_negatives <= 0:
+            raise ValueError(f"num_negatives must be > 0, got {self.num_negatives!r}")
+        if (
+            not _is_finite_number(self.hard_negative_ratio)
+            or not 0.0 <= self.hard_negative_ratio <= 1.0
+        ):
+            raise ValueError(
+                f"hard_negative_ratio must be in [0.0, 1.0], got {self.hard_negative_ratio!r}"
+            )
+        if isinstance(self.checkpoint_every, bool) or self.checkpoint_every < 0:
+            raise ValueError(
+                f"checkpoint_every must be >= 0, got {self.checkpoint_every!r}"
+            )
+        if isinstance(self.keep_last_n_checkpoints, bool) or self.keep_last_n_checkpoints < 0:
+            raise ValueError(
+                f"keep_last_n_checkpoints must be >= 0, got {self.keep_last_n_checkpoints!r}"
+            )
+        if isinstance(self.val_every, bool) or self.val_every < 0:
+            raise ValueError(f"val_every must be >= 0, got {self.val_every!r}")
+        if isinstance(self.early_stopping_patience, bool) or self.early_stopping_patience <= 0:
+            raise ValueError(
+                f"early_stopping_patience must be > 0, got {self.early_stopping_patience!r}"
+            )
+        if isinstance(self.log_every, bool) or self.log_every <= 0:
+            raise ValueError(f"log_every must be > 0, got {self.log_every!r}")
 
 
 # =============================================================================
@@ -188,7 +259,7 @@ class EBMOTrainer:
         self.scheduler = self._create_scheduler()
 
         # Mixed precision
-        self.scaler = torch.cuda.amp.GradScaler() if (
+        self.scaler = torch.amp.GradScaler("cuda") if (
             self.config.mixed_precision and self.device.type == "cuda"
         ) else None
 
@@ -210,7 +281,7 @@ class EBMOTrainer:
         if self.config.lr_scheduler == "cosine":
             return optim.lr_scheduler.CosineAnnealingLR(
                 self.optimizer,
-                T_max=self.config.epochs - self.config.lr_warmup_epochs,
+                T_max=max(1, self.config.epochs - self.config.lr_warmup_epochs),
             )
         elif self.config.lr_scheduler == "step":
             return optim.lr_scheduler.MultiStepLR(
@@ -284,6 +355,7 @@ class EBMOTrainer:
         logger.info(f"[EBMOTrainer] Training samples: ~{len(train_loader) * self.config.batch_size}")
 
         start_time = time.time()
+        epochs_completed = 0
 
         try:
             for epoch in range(self.current_epoch, self.config.epochs):
@@ -297,30 +369,43 @@ class EBMOTrainer:
 
                 # Validation
                 val_metrics = {}
-                if val_loader and (epoch + 1) % self.config.val_every == 0:
+                ran_validation = bool(
+                    val_loader
+                    and self.config.val_every > 0
+                    and (epoch + 1) % self.config.val_every == 0
+                )
+                if ran_validation:
                     val_metrics = self._validate(val_loader)
                     train_metrics.val_loss = val_metrics.get("loss", 0.0)
                     train_metrics.val_contrastive_loss = val_metrics.get("contrastive", 0.0)
 
+                current_loss = (
+                    train_metrics.val_loss if ran_validation else train_metrics.train_loss
+                )
+
                 # Update learning rate
                 if self.scheduler:
                     if isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
-                        self.scheduler.step(train_metrics.val_loss or train_metrics.train_loss)
+                        if (val_loader is None or ran_validation) and math.isfinite(current_loss):
+                            self.scheduler.step(current_loss)
                     elif epoch >= self.config.lr_warmup_epochs:
                         self.scheduler.step()
 
-                train_metrics.learning_rate = self.optimizer.param_groups[0]['lr']
+                train_metrics.learning_rate = self.optimizer.param_groups[0]["lr"]
 
                 # Record history
                 self.history.append(train_metrics)
+                epochs_completed += 1
 
                 # Checkpointing
-                if (epoch + 1) % self.config.checkpoint_every == 0:
+                if (
+                    self.config.checkpoint_every > 0
+                    and (epoch + 1) % self.config.checkpoint_every == 0
+                ):
                     self._save_checkpoint(checkpoint_path / f"checkpoint_epoch_{epoch+1}.pt")
 
-                # Best model
-                current_loss = train_metrics.val_loss or train_metrics.train_loss
-                if current_loss < self.best_val_loss:
+                # Best model (ignore non-finite losses such as -inf/NaN)
+                if math.isfinite(current_loss) and current_loss < self.best_val_loss:
                     self.best_val_loss = current_loss
                     self.patience_counter = 0
                     save_ebmo_model(
@@ -345,7 +430,7 @@ class EBMOTrainer:
             logger.info("[EBMOTrainer] Training interrupted by user")
 
         # Save final model
-        total_time = time.time() - start_time
+        total_time = max(0.0, time.time() - start_time)
         save_ebmo_model(
             self.model,
             str(output_path / "final_model.pt"),
@@ -358,7 +443,7 @@ class EBMOTrainer:
         self._cleanup_checkpoints(checkpoint_path)
 
         return {
-            "epochs_completed": self.current_epoch + 1,
+            "epochs_completed": epochs_completed,
             "best_val_loss": self.best_val_loss,
             "total_time_seconds": total_time,
             "history": [m.to_dict() for m in self.history],
@@ -375,8 +460,13 @@ class EBMOTrainer:
         if paths is None and data_dir:
             paths = [f"{data_dir}/*.npz"]
 
-        # If no real data, use synthetic
-        if not paths or not any(Path(p.replace("*", "")).parent.exists() for p in (paths or [])):
+        # An existing but empty training directory is an error, never a reason to train on
+        # synthetic data. Synthetic data is only used when no data location exists at all.
+        has_matching_files = bool(paths and any(glob.glob(p) for p in paths))
+        location_exists = any(Path(p.replace("*", "")).parent.exists() for p in (paths or []))
+        if not has_matching_files and location_exists and shuffle:
+            raise FileNotFoundError(f"No EBMO training files match {paths}")
+        if not has_matching_files and not location_exists:
             logger.warning("[EBMOTrainer] No data found, using synthetic data")
             samples = generate_synthetic_ebmo_data(
                 num_samples=1000,
@@ -453,8 +543,13 @@ class EBMOTrainer:
 
             # Forward pass
             self.optimizer.zero_grad()
+            autocast_ctx = (
+                torch.amp.autocast("cuda")
+                if self.scaler is not None
+                else contextlib.nullcontext()
+            )
 
-            with torch.cuda.amp.autocast(enabled=self.scaler is not None):
+            with autocast_ctx:
                 # Encode state
                 state_embed = self.model.encode_state(board_feat, global_feat)
 
@@ -486,6 +581,13 @@ class EBMOTrainer:
                     self.config.outcome_weight,
                 )
 
+            # Skip backward/optimizer step on non-finite loss to prevent NaN weight corruption
+            if not torch.isfinite(loss).all():
+                logger.warning(
+                    f"[EBMOTrainer] Skipping batch {batch_idx} at epoch {epoch + 1}: non-finite loss"
+                )
+                continue
+
             # Backward pass
             if self.scaler:
                 self.scaler.scale(loss).backward()
@@ -505,9 +607,15 @@ class EBMOTrainer:
                 self.optimizer.step()
 
             # Track metrics
-            total_loss += loss_dict["total"]
-            total_contrastive += loss_dict["contrastive"]
-            total_outcome += loss_dict["outcome"]
+            total_val = float(loss_dict["total"])
+            contrastive_val = float(loss_dict["contrastive"])
+            outcome_val = float(loss_dict["outcome"])
+            if math.isfinite(total_val):
+                total_loss += total_val
+            if math.isfinite(contrastive_val):
+                total_contrastive += contrastive_val
+            if math.isfinite(outcome_val):
+                total_outcome += outcome_val
             num_batches += 1
             self.global_step += 1
 
@@ -519,14 +627,14 @@ class EBMOTrainer:
                     f"Loss: {avg_loss:.4f}"
                 )
 
-        epoch_time = time.time() - epoch_start
+        epoch_time = max(0.0, time.time() - epoch_start)
 
         return TrainingMetrics(
             epoch=epoch + 1,
-            train_loss=total_loss / max(num_batches, 1),
+            train_loss=total_loss / num_batches if num_batches else float("nan"),
             train_contrastive_loss=total_contrastive / max(num_batches, 1),
             train_outcome_loss=total_outcome / max(num_batches, 1),
-            samples_per_second=num_samples / epoch_time,
+            samples_per_second=num_samples / max(epoch_time, 1e-6),
             epoch_time=epoch_time,
         )
 
@@ -539,80 +647,110 @@ class EBMOTrainer:
         Returns:
             Validation metrics dict
         """
+        was_training = self.model.training
         self.model.eval()
 
         total_loss = 0.0
         total_contrastive = 0.0
         num_batches = 0
 
-        with torch.no_grad():
-            for batch in val_loader:
-                board_feat, global_feat, pos_action, neg_actions, outcomes = (
-                    x.to(self.device) for x in batch
-                )
+        try:
+            with torch.no_grad():
+                for batch in val_loader:
+                    board_feat, global_feat, pos_action, neg_actions, outcomes = (
+                        x.to(self.device) for x in batch
+                    )
 
-                batch_size = board_feat.shape[0]
+                    batch_size = board_feat.shape[0]
 
-                # Forward pass
-                state_embed = self.model.encode_state(board_feat, global_feat)
-                pos_embed = self.model.encode_action(pos_action)
+                    # Forward pass
+                    state_embed = self.model.encode_state(board_feat, global_feat)
+                    pos_embed = self.model.encode_action(pos_action)
 
-                num_neg = neg_actions.shape[1]
-                neg_flat = neg_actions.view(-1, neg_actions.shape[-1])
-                neg_embed = self.model.encode_action(neg_flat)
-                neg_embed = neg_embed.view(batch_size, num_neg, -1)
+                    num_neg = neg_actions.shape[1]
+                    neg_flat = neg_actions.view(-1, neg_actions.shape[-1])
+                    neg_embed = self.model.encode_action(neg_flat)
+                    neg_embed = neg_embed.view(batch_size, num_neg, -1)
 
-                pos_energy = self.model.compute_energy(state_embed, pos_embed)
+                    pos_energy = self.model.compute_energy(state_embed, pos_embed)
 
-                state_expanded = state_embed.unsqueeze(1).expand(-1, num_neg, -1)
-                neg_energies = torch.stack([
-                    self.model.compute_energy(state_expanded[:, i], neg_embed[:, i])
-                    for i in range(num_neg)
-                ], dim=1)
+                    state_expanded = state_embed.unsqueeze(1).expand(-1, num_neg, -1)
+                    neg_energies = torch.stack([
+                        self.model.compute_energy(state_expanded[:, i], neg_embed[:, i])
+                        for i in range(num_neg)
+                    ], dim=1)
 
-                _loss, loss_dict = combined_ebmo_loss(
-                    pos_energy,
-                    neg_energies,
-                    outcomes,
-                    self.config.contrastive_temperature,
-                    self.config.outcome_weight,
-                )
+                    _loss, loss_dict = combined_ebmo_loss(
+                        pos_energy,
+                        neg_energies,
+                        outcomes,
+                        self.config.contrastive_temperature,
+                        self.config.outcome_weight,
+                    )
 
-                total_loss += loss_dict["total"]
-                total_contrastive += loss_dict["contrastive"]
-                num_batches += 1
+                    batch_total = float(loss_dict["total"])
+                    batch_contrastive = float(loss_dict["contrastive"])
+                    if math.isfinite(batch_total):
+                        total_loss += batch_total
+                        total_contrastive += (
+                            batch_contrastive if math.isfinite(batch_contrastive) else 0.0
+                        )
+                        num_batches += 1
+        finally:
+            self.model.train(was_training)
 
         return {
-            "loss": total_loss / max(num_batches, 1),
+            "loss": total_loss / num_batches if num_batches else float("nan"),
             "contrastive": total_contrastive / max(num_batches, 1),
         }
 
     def _save_checkpoint(self, path: Path) -> None:
-        """Save training checkpoint."""
-        torch.save({
+        """Save training checkpoint atomically."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
             "model_state_dict": self.model.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "scheduler_state_dict": self.scheduler.state_dict() if self.scheduler else None,
             "epoch": self.current_epoch,
             "global_step": self.global_step,
             "best_val_loss": self.best_val_loss,
+            "patience_counter": self.patience_counter,
             "config": self.config,
             "model_config": self.model.config,
-        }, path)
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            torch.save(payload, tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
         logger.info(f"[EBMOTrainer] Saved checkpoint to {path}")
 
     def _load_checkpoint(self, path: str) -> None:
         """Load training checkpoint."""
         checkpoint = safe_load_checkpoint(path, map_location=self.device, warn_on_unsafe=False)
+        if not isinstance(checkpoint, dict):
+            raise TypeError(f"Expected dict checkpoint, got {type(checkpoint).__name__}")
 
         self.model.load_state_dict(checkpoint["model_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         if self.scheduler and checkpoint.get("scheduler_state_dict"):
             self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
 
-        self.current_epoch = checkpoint["epoch"] + 1
-        self.global_step = checkpoint["global_step"]
-        self.best_val_loss = checkpoint["best_val_loss"]
+        self.current_epoch = int(checkpoint["epoch"]) + 1
+        self.global_step = int(checkpoint["global_step"])
+        loaded_best = float(checkpoint["best_val_loss"])
+        if math.isfinite(loaded_best):
+            self.best_val_loss = loaded_best
+        self.patience_counter = int(checkpoint.get("patience_counter", 0))
 
         logger.info(f"[EBMOTrainer] Resumed from {path} (epoch {self.current_epoch})")
 
@@ -625,7 +763,7 @@ class EBMOTrainer:
         )
 
         for old_ckpt in checkpoints[self.config.keep_last_n_checkpoints:]:
-            old_ckpt.unlink()
+            old_ckpt.unlink(missing_ok=True)
             logger.debug(f"[EBMOTrainer] Removed old checkpoint: {old_ckpt}")
 
     def _log_epoch(self, metrics: TrainingMetrics) -> None:

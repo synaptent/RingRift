@@ -156,6 +156,8 @@ export interface DecisionExpiredState {
   readonly choiceType: DecisionChoiceType;
   /** Specific kind for telemetry */
   readonly choiceKind: DecisionChoiceKind;
+  /** Timestamp when decision originally started (preserved for duration reporting) */
+  readonly startedAt?: number | undefined;
   /** Timestamp when decision expired */
   readonly expiredAt: number;
   /** Original deadline */
@@ -222,6 +224,16 @@ export function createIdleState(): DecisionIdleState {
   return { kind: 'idle' };
 }
 
+function sanitizeTimestamp(nowMs?: number): number {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+}
+
+function sanitizeDurationMs(durationMs: number): number {
+  return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+    ? durationMs
+    : 0;
+}
+
 /**
  * Initialize a new pending decision.
  *
@@ -229,7 +241,8 @@ export function createIdleState(): DecisionIdleState {
  * @returns New pending state
  */
 export function initializeDecision(params: InitializeDecisionParams): DecisionPendingState {
-  const nowMs = params.nowMs ?? Date.now();
+  const nowMs = sanitizeTimestamp(params.nowMs);
+  const timeoutMs = sanitizeDurationMs(params.timeoutMs);
   return {
     kind: 'pending',
     phase: params.phase,
@@ -237,8 +250,8 @@ export function initializeDecision(params: InitializeDecisionParams): DecisionPe
     choiceType: params.choiceType,
     choiceKind: params.choiceKind,
     startedAt: nowMs,
-    deadlineMs: nowMs + params.timeoutMs,
-    timeoutMs: params.timeoutMs,
+    deadlineMs: nowMs + timeoutMs,
+    timeoutMs,
   };
 }
 
@@ -267,8 +280,8 @@ export function issueWarning(
     choiceKind: state.choiceKind,
     startedAt: state.startedAt,
     deadlineMs: state.deadlineMs,
-    remainingMsAtWarning: remainingMs,
-    warningIssuedAt: nowMs ?? Date.now(),
+    remainingMsAtWarning: sanitizeDurationMs(remainingMs),
+    warningIssuedAt: sanitizeTimestamp(nowMs),
   };
 }
 
@@ -289,7 +302,8 @@ export function expireDecision(
     player: state.player,
     choiceType: state.choiceType,
     choiceKind: state.choiceKind,
-    expiredAt: nowMs ?? Date.now(),
+    startedAt: state.startedAt,
+    expiredAt: sanitizeTimestamp(nowMs),
     deadlineMs: state.deadlineMs,
   };
 }
@@ -309,11 +323,9 @@ export function resolveDecision(
   moveId?: string,
   nowMs?: number
 ): DecisionResolvedState {
-  const resolvedAt = nowMs ?? Date.now();
+  const resolvedAt = sanitizeTimestamp(nowMs);
   const startedAt =
-    state.kind === 'expired'
-      ? state.deadlineMs - (state.deadlineMs - state.expiredAt)
-      : state.startedAt;
+    state.kind === 'expired' ? (state.startedAt ?? state.expiredAt) : state.startedAt;
 
   return {
     kind: 'resolved',
@@ -323,7 +335,7 @@ export function resolveDecision(
     choiceType: state.choiceType,
     ...(moveId !== undefined ? { resolvedMoveId: moveId } : {}),
     resolvedAt,
-    durationMs: resolvedAt - startedAt,
+    durationMs: Math.max(0, resolvedAt - startedAt),
   };
 }
 
@@ -346,7 +358,7 @@ export function cancelDecision(
     kind: 'cancelled',
     reason,
     ...(hasPhaseAndPlayer ? { phase: state.phase, player: state.player } : {}),
-    cancelledAt: nowMs ?? Date.now(),
+    cancelledAt: sanitizeTimestamp(nowMs),
   };
 }
 
@@ -390,7 +402,7 @@ export function getRemainingTime(state: DecisionPhaseState, nowMs?: number): num
   if (!isDecisionActive(state)) {
     return null;
   }
-  const now = nowMs ?? Date.now();
+  const now = sanitizeTimestamp(nowMs);
   return Math.max(0, state.deadlineMs - now);
 }
 
@@ -468,7 +480,8 @@ export function getTimeoutForChoice(
   choiceType: DecisionChoiceType,
   config: DecisionTimeoutConfig = DEFAULT_TIMEOUT_CONFIG
 ): number {
-  return config.choiceTypeOverrides?.[choiceType] ?? config.baseTimeoutMs;
+  const raw = config.choiceTypeOverrides?.[choiceType] ?? config.baseTimeoutMs;
+  return sanitizeDurationMs(raw);
 }
 
 /**
@@ -478,7 +491,8 @@ export function getWarningScheduleTime(
   state: DecisionPendingState,
   config: DecisionTimeoutConfig = DEFAULT_TIMEOUT_CONFIG
 ): number {
-  const warningAt = state.deadlineMs - config.warningBeforeMs;
+  const warningBeforeMs = sanitizeDurationMs(config.warningBeforeMs);
+  const warningAt = state.deadlineMs - warningBeforeMs;
   const now = Date.now();
   return Math.max(0, warningAt - now);
 }

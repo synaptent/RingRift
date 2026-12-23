@@ -22,10 +22,15 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import os
 import socket
 import subprocess
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,7 +38,11 @@ from typing import Any
 
 import yaml
 
-from app.config.cluster_config import load_cluster_config, get_host_provider, get_cluster_nodes
+from app.config.cluster_config import (
+    get_cluster_nodes,
+    get_host_provider,
+    load_cluster_config,
+)
 from app.config.thresholds import DISK_SYNC_TARGET_PERCENT
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 from app.distributed.cluster_manifest import (
@@ -45,14 +54,31 @@ from app.distributed.cluster_manifest import (
 
 logger = logging.getLogger(__name__)
 
+
+def _coerce_finite_float(value: Any) -> float | None:
+    """Coerce value to a finite float, rejecting bools, None, NaN, and Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    """Extract dict payload from either an event object or a raw dict."""
+    if isinstance(event, dict):
+        return event
+    payload = getattr(event, "payload", None)
+    return payload if isinstance(payload, dict) else {}
+
+
 __all__ = [
-    # Data classes
-    "SyncRoute",
     "NodeSyncCapability",
-    "S3SyncConfig",  # Phase 2: S3 as first-class sync target (Jan 2026)
-    # Main class
+    "S3SyncConfig",
+    "SyncRoute",
     "SyncRouter",
-    # Singleton accessors
     "get_sync_router",
     "reset_sync_router",
 ]
@@ -150,12 +176,15 @@ class SyncRouter:
             manifest: ClusterManifest instance (uses singleton if None)
         """
         self.node_id = socket.gethostname()
+        self._config_path = config_path
         self._manifest = manifest or get_cluster_manifest()
 
         # Load host configuration
         self._hosts_config: dict[str, Any] = {}
         self._sync_routing: dict[str, Any] = {}
+        self._external_storage: list[dict[str, Any]] = []
         self._node_capabilities: dict[str, NodeSyncCapability] = {}
+        self._wired_to_event_router: bool = False
         self._load_config(config_path)
 
         # Phase 2 (Jan 2026): S3 as first-class sync target
@@ -281,6 +310,37 @@ class SyncRouter:
 
             self._node_capabilities[host_name] = cap
 
+    def _restore_node_policy(self, node_id: str, cap: NodeSyncCapability) -> None:
+        """Restore node receive flags from external storage override or manifest policy."""
+        for storage in getattr(self, "_external_storage", []):
+            if storage.get("host") == node_id:
+                cap.can_receive_games = bool(storage.get("receive_games", False))
+                cap.can_receive_models = bool(storage.get("receive_models", False))
+                cap.can_receive_npz = bool(storage.get("receive_npz", False))
+                return
+        policy = self._manifest.get_sync_policy(node_id)
+        cap.can_receive_games = bool(policy.receive_games)
+        cap.can_receive_models = bool(policy.receive_models)
+        cap.can_receive_npz = bool(policy.receive_npz)
+
+    def _refresh_from_config(self) -> None:
+        """Reload cluster configuration and rebuild node capabilities while preserving sync timestamps."""
+        previous_timestamps = {
+            node_id: cap.last_sync_time
+            for node_id, cap in self._node_capabilities.items()
+            if (_coerce_finite_float(cap.last_sync_time) or 0.0) > 0.0
+        }
+        previous_capabilities = self._node_capabilities
+        self._node_capabilities = {}
+        self._load_config(getattr(self, "_config_path", None))
+        if not self._node_capabilities:
+            logger.warning("[SyncRouter] Reload found no hosts; keeping the previous host list")
+            self._node_capabilities = previous_capabilities
+        for node_id, ts in previous_timestamps.items():
+            if node_id in self._node_capabilities:
+                self._node_capabilities[node_id].last_sync_time = ts
+        self._s3_config = self._load_s3_config()
+
     def _load_s3_config(self) -> S3SyncConfig:
         """Load S3 configuration from sync_routing section.
 
@@ -328,7 +388,10 @@ class SyncRouter:
             return False
 
         if isinstance(data_type, str):
-            data_type = DataType(data_type)
+            try:
+                data_type = DataType(data_type)
+            except ValueError:
+                return False
 
         if data_type == DataType.GAME:
             return self._s3_config.primary_for_games
@@ -348,10 +411,16 @@ class SyncRouter:
         Returns:
             Full S3 URI (s3://bucket/prefix/type/filename)
         """
+        if not filename or "\\" in filename:
+            raise ValueError(f"Invalid S3 filename: {filename!r}")
+        cleaned_filename = filename.lstrip("/")
+        if not cleaned_filename or ".." in Path(cleaned_filename).parts:
+            raise ValueError(f"Unsafe S3 filename (path traversal): {filename!r}")
+
         if isinstance(data_type, DataType):
             type_str = data_type.value
         else:
-            type_str = data_type
+            type_str = str(data_type)
 
         # Map data types to S3 subdirectories
         type_to_subdir = {
@@ -362,9 +431,12 @@ class SyncRouter:
             "npz": "training",
             "training": "training",
         }
-        subdir = type_to_subdir.get(type_str, type_str)
+        subdir = type_to_subdir.get(type_str, type_str).strip("/")
+        bucket = self._s3_config.bucket.strip("/")
+        prefix = self._s3_config.prefix.strip("/")
+        path_parts = [p for p in (prefix, subdir, cleaned_filename) if p]
 
-        return f"s3://{self._s3_config.bucket}/{self._s3_config.prefix}/{subdir}/{filename}"
+        return f"s3://{bucket}/{'/'.join(path_parts)}"
 
     def _check_s3_health(self) -> bool:
         """Check S3 health (cached for performance).
@@ -373,7 +445,8 @@ class SyncRouter:
             True if S3 is healthy
         """
         now = time.time()
-        if now - self._s3_last_health_check < self._s3_health_check_interval:
+        elapsed = now - self._s3_last_health_check
+        if 0.0 <= elapsed < self._s3_health_check_interval:
             return self._s3_healthy
 
         # Check S3 health via aws s3 ls (fast operation)
@@ -408,9 +481,8 @@ class SyncRouter:
             return False
 
         # Check if this node is in the push_enabled_hosts list
-        if self._s3_config.push_enabled_hosts:
-            if self.node_id not in self._s3_config.push_enabled_hosts:
-                return False
+        if self._s3_config.push_enabled_hosts and self.node_id not in self._s3_config.push_enabled_hosts:
+            return False
 
         return self.is_s3_primary_for(data_type)
 
@@ -432,9 +504,9 @@ class SyncRouter:
         """
         for storage in getattr(self, "_external_storage", []):
             if storage.get("host") == host:
-                base_path = storage.get("path", "")
+                base_path = str(storage.get("path", "")).rstrip("/")
                 subdirs = storage.get("subdirs", {})
-                subdir = subdirs.get(data_type, data_type)
+                subdir = str(subdirs.get(data_type, data_type)).lstrip("/")
                 return f"{base_path}/{subdir}" if base_path else None
         return None
 
@@ -460,6 +532,9 @@ class SyncRouter:
         Returns:
             List of SyncTarget sorted by priority
         """
+        if max_targets <= 0:
+            return []
+
         if isinstance(data_type, str):
             data_type = DataType(data_type)
 
@@ -484,8 +559,8 @@ class SyncRouter:
             if not self._can_receive_data_type(cap, data_type):
                 continue
 
-            # Check disk capacity
-            if not self._check_node_capacity(node_id):
+            # Check disk capacity for the requested data type
+            if not self._check_node_capacity(node_id, data_type):
                 continue
 
             # Dec 30, 2025 (Phase 2.3): Check rotating pool capacity for coordinators
@@ -555,7 +630,7 @@ class SyncRouter:
         except ImportError:
             # Rotating pool not available
             return True
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug(f"[SyncRouter] Error checking pool capacity for {node_id}: {e}")
             return False
 
@@ -581,6 +656,9 @@ class SyncRouter:
         Returns:
             List of SyncTarget sorted by priority (nodes with most data first)
         """
+        if max_sources <= 0:
+            return []
+
         if isinstance(data_type, str):
             data_type = DataType(data_type)
 
@@ -588,7 +666,7 @@ class SyncRouter:
         exclude = set(exclude_nodes or [])
         exclude.add(target_node)  # Don't pull from self
 
-        sources: list[SyncTarget] = []
+        sources_by_node: dict[str, SyncTarget] = {}
 
         # Dec 2025: Load cluster nodes for storage routing checks
         cluster_nodes = get_cluster_nodes()
@@ -611,30 +689,33 @@ class SyncRouter:
             priority = self._compute_source_priority(cap, data_type)
             reason = f"Has {data_type.value} data, generates selfplay"
 
-            sources.append(SyncTarget(
+            sources_by_node[node_id] = SyncTarget(
                 node_id=node_id,
                 priority=priority,
                 reason=reason,
-            ))
+            )
 
         # Dec 30, 2025: Include external storage as high-priority sources
         # External storage (OWC drives) often contains archival data
         for storage in getattr(self, "_external_storage", []):
             host = storage.get("host", "")
-            if host in exclude:
+            if not host or host in exclude:
                 continue
 
             # Check if storage can provide this data type
             if self._can_external_storage_provide(storage, data_type):
                 path = storage.get("path", "")
-                sources.append(SyncTarget(
+                ext_target = SyncTarget(
                     node_id=host,
                     priority=150.0,  # Higher than cluster nodes (archival data)
                     reason=f"external_storage:{path}",
-                ))
+                )
+                existing = sources_by_node.get(host)
+                if existing is None or ext_target.priority > existing.priority:
+                    sources_by_node[host] = ext_target
 
         # Sort by priority (highest first - nodes with most data)
-        sources.sort(key=lambda s: s.priority, reverse=True)
+        sources = sorted(sources_by_node.values(), key=lambda s: s.priority, reverse=True)
 
         return sources[:max_sources]
 
@@ -720,24 +801,27 @@ class SyncRouter:
             return cap.can_receive_npz
         return False
 
-    def _check_node_capacity(self, node_id: str) -> bool:
+    def _check_node_capacity(
+        self,
+        node_id: str,
+        data_type: DataType = DataType.GAME,
+    ) -> bool:
         """Check if a node has capacity for more data.
 
         P2.3 Dec 2025: Added capacity refresh check to avoid stale data.
         """
         # Refresh capacity if stale
         self._maybe_refresh_capacity()
-        return self._manifest.can_receive_data(node_id, DataType.GAME)
+        return self._manifest.can_receive_data(node_id, data_type)
 
     def _maybe_refresh_capacity(self) -> None:
         """Refresh capacity data if stale.
 
         P2.3 Dec 2025: Prevents routing decisions based on hours-old capacity data.
         """
-        import time
-
         now = time.time()
-        if now - self._last_capacity_refresh < self.CAPACITY_REFRESH_INTERVAL:
+        elapsed = now - self._last_capacity_refresh
+        if 0.0 <= elapsed < self.CAPACITY_REFRESH_INTERVAL:
             return
 
         self._last_capacity_refresh = now
@@ -773,8 +857,6 @@ class SyncRouter:
 
         P2.3 Dec 2025: Call this when capacity data is suspected to be stale.
         """
-        import time
-
         self._last_capacity_refresh = time.time()
 
         # Update local capacity
@@ -787,23 +869,25 @@ class SyncRouter:
             # OSError: disk/network probe failed
             logger.warning(f"[SyncRouter] Failed to refresh capacity: {e}")
 
-    def _shares_storage_with(self, target_node: str) -> bool:
-        """Check if current node shares storage with target node.
+    def _shares_storage_with(
+        self,
+        target_node: str,
+        source_node: str | None = None,
+    ) -> bool:
+        """Check if source node shares storage with target node.
 
         If both nodes are Lambda nodes with NFS, they share storage
         and don't need to sync between each other.
         """
-        my_cap = self._node_capabilities.get(self.node_id)
+        source = source_node or self.node_id
+        my_cap = self._node_capabilities.get(source)
         target_cap = self._node_capabilities.get(target_node)
 
         if not my_cap or not target_cap:
             return False
 
         # Both Lambda nodes share NFS
-        if my_cap.shares_nfs and target_cap.shares_nfs:
-            return True
-
-        return False
+        return bool(my_cap.shares_nfs and target_cap.shares_nfs)
 
     def _compute_target_priority(
         self,
@@ -837,20 +921,24 @@ class SyncRouter:
         if cap.is_ephemeral:
             priority -= 15
 
-        # Prefer nodes with more available space
-        if cap.disk_usage_percent < 50:
-            priority += 10
-        elif cap.disk_usage_percent > DISK_SYNC_TARGET_PERCENT:
-            priority -= 20
+        # Prefer nodes with more available space (guard non-finite disk_usage_percent)
+        disk_pct = _coerce_finite_float(cap.disk_usage_percent)
+        if disk_pct is not None:
+            if disk_pct < 50:
+                priority += 10
+            elif disk_pct > DISK_SYNC_TARGET_PERCENT:
+                priority -= 20
 
         # December 2025: Time-since-sync priority weighting
-        # Nodes not synced recently get priority boost (up to 30 points for 1 hour)
-        if cap.last_sync_time > 0:
-            seconds_since_sync = time.time() - cap.last_sync_time
-            time_weight = min((seconds_since_sync / 3600.0) * 30, 30)
+        # Nodes not synced recently get priority boost (up to 30 points for 1 hour).
+        # Guard non-finite timestamps and backward clock skew (clamp >= 0).
+        last_sync = _coerce_finite_float(cap.last_sync_time)
+        if last_sync is not None and last_sync > 0.0:
+            seconds_since_sync = max(0.0, time.time() - last_sync)
+            time_weight = min((seconds_since_sync / 3600.0) * 30.0, 30.0)
             priority += int(time_weight)
         else:
-            # Never synced = maximum time weight
+            # Never synced (or invalid timestamp) = maximum time weight
             priority += 30
 
         return priority
@@ -881,8 +969,8 @@ class SyncRouter:
         Args:
             active_nodes: Set of node IDs with active training
         """
-        self._training_active_nodes = active_nodes
-        logger.debug(f"[SyncRouter] Updated training-active nodes: {len(active_nodes)}")
+        self._training_active_nodes = set(active_nodes)
+        logger.debug(f"[SyncRouter] Updated training-active nodes: {len(self._training_active_nodes)}")
 
     def _get_target_reason(self, cap: NodeSyncCapability) -> str:
         """Get human-readable reason for target selection."""
@@ -907,12 +995,16 @@ class SyncRouter:
             return
 
         try:
-            with open(self._SYNC_STATE_FILE) as f:
+            with open(self._SYNC_STATE_FILE, encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                logger.warning("[SyncRouter] Ignoring non-dict sync timestamp state file")
+                return
             loaded_count = 0
             for node_id, timestamp in data.items():
-                if node_id in self._node_capabilities:
-                    self._node_capabilities[node_id].last_sync_time = timestamp
+                ts_val = _coerce_finite_float(timestamp)
+                if node_id in self._node_capabilities and ts_val is not None and ts_val >= 0.0:
+                    self._node_capabilities[node_id].last_sync_time = ts_val
                     loaded_count += 1
             if loaded_count:
                 logger.debug(f"[SyncRouter] Loaded sync timestamps for {loaded_count} nodes")
@@ -928,32 +1020,51 @@ class SyncRouter:
             logger.warning(f"[SyncRouter] Failed to load sync timestamps: {e}")
 
     def _save_sync_timestamps(self) -> None:
-        """Persist sync timestamps to JSON file."""
+        """Persist sync timestamps to JSON file atomically."""
         try:
             self._SYNC_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            data = {
-                node_id: cap.last_sync_time
-                for node_id, cap in self._node_capabilities.items()
-                if cap.last_sync_time > 0
-            }
-            with open(self._SYNC_STATE_FILE, "w") as f:
-                json.dump(data, f, indent=2)
+            data: dict[str, float] = {}
+            for node_id, cap in self._node_capabilities.items():
+                ts_val = _coerce_finite_float(cap.last_sync_time)
+                if ts_val is not None and ts_val > 0.0:
+                    data[node_id] = ts_val
+
+            payload = json.dumps(data, indent=2, allow_nan=False)
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{self._SYNC_STATE_FILE.name}.",
+                suffix=".tmp",
+                dir=str(self._SYNC_STATE_FILE.parent),
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp_path, self._SYNC_STATE_FILE)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
+                raise
         except (
             FileNotFoundError,     # Parent directory doesn't exist (shouldn't happen with mkdir)
             PermissionError,       # Write access denied
             OSError,               # Disk full or other I/O error
-            TypeError,             # Non-serializable data (shouldn't happen with float timestamps)
+            TypeError,             # Non-serializable data
+            ValueError,            # Non-finite float rejected by allow_nan=False
         ) as e:
             logger.warning(f"[SyncRouter] Failed to save sync timestamps: {e}")
 
     def record_sync_success(self, node_id: str) -> None:
-        """Record successful sync to a node, updating timestamp.
+        """Record successful sync to a node, updating timestamp and clearing stall state.
 
         Args:
             node_id: The node that was successfully synced to
         """
         if node_id in self._node_capabilities:
             self._node_capabilities[node_id].last_sync_time = time.time()
+            if hasattr(self, "_failed_transports"):
+                self._failed_transports.pop(node_id, None)
+            if hasattr(self, "_stall_counts"):
+                self._stall_counts.pop(node_id, None)
             self._save_sync_timestamps()
             logger.debug(f"[SyncRouter] Recorded sync success for {node_id}")
 
@@ -992,15 +1103,12 @@ class SyncRouter:
         if not self._can_receive_data_type(cap, data_type):
             return False
 
-        # Check capacity
-        if not self._check_node_capacity(target_node):
+        # Check capacity for the requested data type
+        if not self._check_node_capacity(target_node, data_type):
             return False
 
-        # Check NFS sharing
-        if self._shares_storage_with(target_node):
-            return False
-
-        return True
+        # Check NFS sharing between source and target
+        return not self._shares_storage_with(target_node, source_node=source)
 
     def get_optimal_source(
         self,
@@ -1040,8 +1148,12 @@ class SyncRouter:
             score = 50  # Base score
 
             if source_cap:
-                # Prefer same provider (lower latency)
-                if source_cap.provider == target_provider:
+                # Prefer same known provider (lower latency; never boost unknown == unknown)
+                if (
+                    target_provider
+                    and target_provider != "unknown"
+                    and source_cap.provider == target_provider
+                ):
                     score += 20
 
                 # Avoid ephemeral nodes as sources if possible
@@ -1049,7 +1161,8 @@ class SyncRouter:
                     score -= 10
 
                 # Prefer nodes with low disk usage (less IO contention)
-                if source_cap.disk_usage_percent < 50:
+                disk_pct = _coerce_finite_float(source_cap.disk_usage_percent)
+                if disk_pct is not None and disk_pct < 50:
                     score += 10
 
             candidates.append((source, score))
@@ -1095,9 +1208,13 @@ class SyncRouter:
         if quality_score is None:
             quality_score = self._get_game_quality_score(game_id)
 
+        # Sanitize and clamp quality score to [0.0, 1.0] to prevent NaN/Inf/overflow crashes
+        coerced_quality = _coerce_finite_float(quality_score)
+        safe_quality = max(0.0, min(1.0, coerced_quality)) if coerced_quality is not None else 0.0
+
         # Compute quality priority boost (0-30 points based on quality)
         # High-quality games get significant priority boost for faster sync
-        quality_priority_boost = int(quality_score * 30) if quality_score else 0
+        quality_priority_boost = int(safe_quality * 30)
 
         # Get targets
         targets = self._manifest.get_replication_targets(
@@ -1110,7 +1227,7 @@ class SyncRouter:
             # Find best source
             source = self.get_optimal_source(game_id, target.node_id)
             if not source:
-                source = list(current_nodes)[0] if current_nodes else self.node_id
+                source = next(iter(current_nodes)) if current_nodes else self.node_id
 
             # Apply quality boost to priority
             adjusted_priority = target.priority + quality_priority_boost
@@ -1120,8 +1237,8 @@ class SyncRouter:
                 target_node=target.node_id,
                 data_type=DataType.GAME,
                 priority=adjusted_priority,
-                reason=target.reason + (f" (quality={quality_score:.2f})" if quality_score else ""),
-                quality_score=quality_score or 0.0,
+                reason=target.reason + (f" (quality={safe_quality:.2f})" if coerced_quality is not None else ""),
+                quality_score=safe_quality,
             ))
 
         # Sort by quality-adjusted priority (highest first)
@@ -1138,7 +1255,9 @@ class SyncRouter:
         try:
             metadata = self._manifest.get_game_metadata(game_id)
             if metadata and hasattr(metadata, 'quality_score'):
-                return metadata.quality_score or 0.0
+                meta_q = _coerce_finite_float(metadata.quality_score)
+                if meta_q is not None:
+                    return max(0.0, min(1.0, meta_q))
         except (ValueError, KeyError, AttributeError) as e:
             # Narrow to data access errors (December 2025 exception narrowing)
             logger.debug(f"Failed to get quality score from manifest for {game_id}: {e}")
@@ -1159,7 +1278,9 @@ class SyncRouter:
                         winner=getattr(loc, 'winner', None),
                         avg_player_elo=getattr(loc, 'avg_elo', 1200.0),
                     )
-                    return quality.overall_score
+                    scored_q = _coerce_finite_float(quality.overall_score)
+                    if scored_q is not None:
+                        return max(0.0, min(1.0, scored_q))
         except ImportError:
             pass
         except (ValueError, KeyError, TypeError, AttributeError, RuntimeError) as e:
@@ -1271,7 +1392,7 @@ class SyncRouter:
     # =========================================================================
 
     def wire_to_event_router(self) -> None:
-        """Wire this router to the event system.
+        """Wire this router to the event system (idempotent).
 
         Subscribes to:
         - NEW_GAMES_AVAILABLE: Route new games to appropriate nodes
@@ -1280,6 +1401,9 @@ class SyncRouter:
         - NODE_RECOVERED: Re-enable sync to recovered nodes (Dec 2025)
         - CLUSTER_CAPACITY_CHANGED: React to cluster membership changes
         """
+        if getattr(self, "_wired_to_event_router", False):
+            return
+
         try:
             from app.coordination.event_router import DataEventType, subscribe
 
@@ -1351,6 +1475,7 @@ class SyncRouter:
                 self._on_config_updated,
             )
 
+            self._wired_to_event_router = True
             logger.info(
                 "[SyncRouter] Wired to event router "
                 "(NEW_GAMES_AVAILABLE, TRAINING_STARTED, HOST_ONLINE/OFFLINE, "
@@ -1368,11 +1493,11 @@ class SyncRouter:
     async def _on_new_games_available(self, event: Any) -> None:
         """Handle NEW_GAMES_AVAILABLE event - route games to targets."""
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             game_count = payload.get("count", 0)
             source_node = payload.get("source", self.node_id)
 
-            if game_count > 0:
+            if isinstance(game_count, (int, float)) and not isinstance(game_count, bool) and game_count > 0:
                 # Get sync targets for the new games
                 targets = self.get_sync_targets(
                     data_type=DataType.GAME,
@@ -1401,7 +1526,7 @@ class SyncRouter:
     async def _on_training_started(self, event: Any) -> None:
         """Handle TRAINING_STARTED event - mark node as training priority."""
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             node_id = payload.get("node_id") or payload.get("host")
 
             if node_id and node_id in self._node_capabilities:
@@ -1415,16 +1540,24 @@ class SyncRouter:
             logger.error(f"[SyncRouter] Error handling training started: {e}")
 
     async def _on_host_online(self, event: Any) -> None:
-        """Handle HOST_ONLINE event - add/update node capabilities."""
+        """Handle HOST_ONLINE event - add node or restore sync policy for returning node."""
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
-            node_id = payload.get("host")
+            payload = _extract_event_payload(event)
+            node_id = payload.get("host") or payload.get("node_id")
 
-            if node_id and node_id not in self._node_capabilities:
-                # Create default capability for new node
+            if not node_id:
+                return
+
+            if node_id not in self._node_capabilities:
+                # Create capability for new node using manifest policy
                 cap = NodeSyncCapability(node_id=node_id)
+                self._restore_node_policy(node_id, cap)
                 self._node_capabilities[node_id] = cap
                 logger.info(f"[SyncRouter] Added new node: {node_id}")
+            else:
+                cap = self._node_capabilities[node_id]
+                self._restore_node_policy(node_id, cap)
+                logger.info(f"[SyncRouter] Restored online node capabilities: {node_id}")
 
         except (KeyError, TypeError, AttributeError) as e:
             # Event payload access errors
@@ -1433,8 +1566,8 @@ class SyncRouter:
     async def _on_host_offline(self, event: Any) -> None:
         """Handle HOST_OFFLINE event - mark node as unavailable."""
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
-            node_id = payload.get("host")
+            payload = _extract_event_payload(event)
+            node_id = payload.get("host") or payload.get("node_id")
 
             if node_id and node_id in self._node_capabilities:
                 # Mark node as unavailable rather than removing
@@ -1455,22 +1588,20 @@ class SyncRouter:
         When a node recovers after being offline, restore its sync capabilities.
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             node_id = payload.get("node_id") or payload.get("host")
 
             if node_id and node_id in self._node_capabilities:
                 cap = self._node_capabilities[node_id]
-                # Re-enable based on original policy from manifest
-                policy = self._manifest.get_sync_policy(node_id)
-                cap.can_receive_games = policy.receive_games
-                cap.can_receive_models = policy.receive_models
-                cap.can_receive_npz = policy.receive_npz
+                # Re-enable based on original policy from external storage or manifest
+                self._restore_node_policy(node_id, cap)
                 logger.info(
                     f"[SyncRouter] Restored sync capabilities for recovered node: {node_id}"
                 )
             elif node_id:
-                # New node recovered - add with default capabilities
+                # New node recovered - add with policy-governed capabilities
                 cap = NodeSyncCapability(node_id=node_id)
+                self._restore_node_policy(node_id, cap)
                 self._node_capabilities[node_id] = cap
                 logger.info(f"[SyncRouter] Added recovered node: {node_id}")
 
@@ -1489,7 +1620,7 @@ class SyncRouter:
             event: Event with payload containing change_type, node_id, total_nodes, gpu_nodes
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             change_type = payload.get("change_type", "unknown")
             node_id = payload.get("node_id", "unknown")
             total_nodes = payload.get("total_nodes", 0)
@@ -1514,17 +1645,15 @@ class SyncRouter:
                     cap.can_receive_npz = False
                     logger.debug(f"[SyncRouter] Disabled sync to removed node: {node_id}")
 
-            elif change_type == "node_added":
+            elif change_type == "node_added" and node_id and node_id != "unknown":
                 if node_id not in self._node_capabilities:
-                    # Add new node with default capabilities
-                    self._node_capabilities[node_id] = NodeSyncCapability(node_id=node_id)
+                    cap = NodeSyncCapability(node_id=node_id)
+                    self._restore_node_policy(node_id, cap)
+                    self._node_capabilities[node_id] = cap
                 else:
-                    # Re-enable existing node
-                    cap = self._node_capabilities[node_id]
-                    cap.can_receive_games = True
-                    cap.can_receive_models = True
-                    cap.can_receive_npz = True
-                logger.debug(f"[SyncRouter] Enabled sync to added node: {node_id}")
+                    # Re-enable according to manifest / external storage policy
+                    self._restore_node_policy(node_id, self._node_capabilities[node_id])
+                logger.debug(f"[SyncRouter] Restored sync policy for added node: {node_id}")
 
             # Emit capacity refresh event for downstream consumers
             await self._emit_capacity_refresh(
@@ -1549,7 +1678,7 @@ class SyncRouter:
             event: Event with payload containing model_id, requesting_node, reason
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             model_id = payload.get("model_id", "")
             requesting_node = payload.get("node_id", "") or payload.get("requesting_node", "")
             reason = payload.get("reason", "sync_requested")
@@ -1636,12 +1765,13 @@ class SyncRouter:
                    retry_count, failed_transport
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             target_node = payload.get("target_host", "")
             timeout_seconds = payload.get("timeout_seconds", 0)
             retry_count = payload.get("retry_count", 0)
             data_type = payload.get("data_type", "game")
-            failed_transport = payload.get("transport", "unknown")
+            raw_transport = payload.get("transport", "unknown")
+            failed_transport = str(raw_transport).strip().lower() if raw_transport else "unknown"
 
             if not target_node:
                 return
@@ -1719,7 +1849,7 @@ class SyncRouter:
                         f"after exhausting all transports (stalls={stall_count})"
                     )
 
-        except (AttributeError, KeyError) as e:
+        except (AttributeError, KeyError, TypeError) as e:
             logger.debug(f"[SyncRouter] Error handling sync stalled: {e}")
 
     async def _on_sync_failure_critical(self, event: Any) -> None:
@@ -1737,15 +1867,20 @@ class SyncRouter:
                    last_success, time_since_success_seconds
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
-            consecutive_failures = payload.get("consecutive_failures", 0)
-            time_since_success = payload.get("time_since_success_seconds")
+            payload = _extract_event_payload(event)
+            raw_failures = _coerce_finite_float(payload.get("consecutive_failures", 0))
+            consecutive_failures = int(raw_failures) if raw_failures is not None else 0
+            time_since_success = _coerce_finite_float(payload.get("time_since_success_seconds"))
             source = payload.get("source", "unknown")
 
             logger.error(
                 f"[SyncRouter] CRITICAL: {consecutive_failures} consecutive sync failures "
                 f"from {source}. "
-                + (f"Last success was {time_since_success:.0f}s ago. " if time_since_success else "")
+                + (
+                    f"Last success was {time_since_success:.0f}s ago. "
+                    if time_since_success is not None
+                    else ""
+                )
                 + "Initiating recovery..."
             )
 
@@ -1761,13 +1896,13 @@ class SyncRouter:
             if hasattr(self, '_stall_counts'):
                 self._stall_counts.clear()
 
-            # Re-enable sync for nodes that were disabled
+            # Restore sync flags strictly per manifest / external storage policy
+            # (never blindly enable policy-excluded coordinators or restricted nodes)
             for node_id, cap in self._node_capabilities.items():
                 if not cap.can_receive_games or not cap.can_receive_models or not cap.can_receive_npz:
-                    cap.can_receive_games = True
-                    cap.can_receive_models = True
-                    cap.can_receive_npz = True
-                    logger.info(f"[SyncRouter] Re-enabled sync for {node_id}")
+                    self._restore_node_policy(node_id, cap)
+                    if cap.can_receive_games or cap.can_receive_models or cap.can_receive_npz:
+                        logger.info(f"[SyncRouter] Restored sync policy for {node_id}")
 
             # If failures are severe, emit cluster health degraded
             if consecutive_failures >= 5:
@@ -1807,7 +1942,7 @@ class SyncRouter:
             event: Event with payload containing source_node, queue_depth, threshold
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             source_node = payload.get("source_node", "")
             queue_depth = payload.get("queue_depth", 0)
             threshold = payload.get("threshold", 100)
@@ -1834,7 +1969,7 @@ class SyncRouter:
                     f"queue_depth={queue_depth}. Sync continues normally."
                 )
 
-        except (AttributeError, KeyError) as e:
+        except (AttributeError, KeyError, TypeError) as e:
             logger.debug(f"[SyncRouter] Error handling backpressure activated: {e}")
 
     async def _on_backpressure_released(self, event: Any) -> None:
@@ -1847,7 +1982,7 @@ class SyncRouter:
             event: Event with payload containing source_node
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             source_node = payload.get("source_node", "")
 
             if not hasattr(self, '_backpressure_active'):
@@ -1864,7 +1999,7 @@ class SyncRouter:
                 self._backpressure_active.discard("__global__")
                 logger.info("[SyncRouter] Global backpressure released")
 
-        except (AttributeError, KeyError) as e:
+        except (AttributeError, KeyError, TypeError) as e:
             logger.debug(f"[SyncRouter] Error handling backpressure released: {e}")
 
     async def _on_config_updated(self, event: Any) -> None:
@@ -1879,12 +2014,13 @@ class SyncRouter:
             event: Event with payload containing source_node, timestamp
         """
         try:
-            payload = event.payload if hasattr(event, 'payload') else event
+            payload = _extract_event_payload(event)
             source_node = payload.get("source_node", "unknown")
-            timestamp = payload.get("timestamp", 0)
+            ts_val = _coerce_finite_float(payload.get("timestamp", 0))
+            ts_display = f"{ts_val:.0f}" if ts_val is not None else "unknown"
 
             logger.info(
-                f"[SyncRouter] Config updated from {source_node} at {timestamp:.0f}, "
+                f"[SyncRouter] Config updated from {source_node} at {ts_display}, "
                 "reloading cluster config"
             )
 
@@ -1985,19 +2121,22 @@ class SyncRouter:
             )
 
 
-# Module-level singleton
+# Module-level singleton (thread-safe)
 _sync_router: SyncRouter | None = None
+_sync_router_lock = threading.Lock()
 
 
 def get_sync_router() -> SyncRouter:
     """Get the singleton SyncRouter instance."""
     global _sync_router
-    if _sync_router is None:
-        _sync_router = SyncRouter()
-    return _sync_router
+    with _sync_router_lock:
+        if _sync_router is None:
+            _sync_router = SyncRouter()
+        return _sync_router
 
 
 def reset_sync_router() -> None:
     """Reset the singleton (for testing)."""
     global _sync_router
-    _sync_router = None
+    with _sync_router_lock:
+        _sync_router = None

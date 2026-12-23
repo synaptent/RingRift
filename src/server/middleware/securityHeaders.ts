@@ -185,6 +185,33 @@ const getAllowedOrigins = (): (string | RegExp)[] => {
  * Cookie-based auth (refresh tokens) uses sameSite: 'strict' which provides
  * CSRF protection for cookie-carrying requests.
  */
+const normalizeOriginString = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.origin !== 'null' ? parsed.origin : trimmed;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+};
+
+const matchesAllowedOrigin = (origin: string, allowedOrigins: (string | RegExp)[]): boolean => {
+  const normalizedOrigin = normalizeOriginString(origin);
+  return allowedOrigins.some((allowed) => {
+    if (typeof allowed === 'string') {
+      return allowed === origin || normalizeOriginString(allowed) === normalizedOrigin;
+    }
+    // Reset lastIndex so global/sticky RegExp entries remain deterministic across calls.
+    allowed.lastIndex = 0;
+    const matched = allowed.test(origin);
+    allowed.lastIndex = 0;
+    return matched;
+  });
+};
+
 export const corsMiddleware: RequestHandler = cors({
   // Origin validation - uses the allowedOrigins from config
   origin: (origin, callback) => {
@@ -197,13 +224,7 @@ export const corsMiddleware: RequestHandler = cors({
     const allowedOrigins = getAllowedOrigins();
 
     // Check if origin matches any allowed origin (string or regex)
-    const isAllowed = allowedOrigins.some((allowed) => {
-      if (typeof allowed === 'string') {
-        return allowed === origin;
-      }
-      // RegExp pattern
-      return allowed.test(origin);
-    });
+    const isAllowed = matchesAllowedOrigin(origin, allowedOrigins);
 
     if (isAllowed) {
       callback(null, true);
@@ -239,6 +260,7 @@ export const corsMiddleware: RequestHandler = cors({
     'X-RateLimit-Limit',
     'X-RateLimit-Remaining',
     'X-RateLimit-Reset',
+    'Retry-After',
   ],
 
   // Preflight request cache duration (in seconds)
@@ -266,7 +288,7 @@ export const corsMiddleware: RequestHandler = cors({
  */
 export const originValidationMiddleware: RequestHandler = (req, res, next) => {
   // Skip for safe HTTP methods (GET, HEAD, OPTIONS)
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
     return next();
   }
 
@@ -298,14 +320,7 @@ export const originValidationMiddleware: RequestHandler = (req, res, next) => {
 
   const allowedOrigins = getAllowedOrigins();
 
-  const isAllowed =
-    requestOrigin !== null &&
-    allowedOrigins.some((allowed) => {
-      if (typeof allowed === 'string') {
-        return allowed === requestOrigin;
-      }
-      return allowed.test(requestOrigin);
-    });
+  const isAllowed = requestOrigin !== null && matchesAllowedOrigin(requestOrigin, allowedOrigins);
 
   if (!isAllowed) {
     res.status(403).json({

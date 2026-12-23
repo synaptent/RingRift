@@ -461,3 +461,126 @@ class TestImports:
         assert create_selfplay_engine is not None
         assert create_evaluation_engine is not None
         assert create_play_engine is not None
+
+
+class TestRealSingleGameIntegration:
+    """Unmocked integration tests verifying GumbelSearchEngine <-> GumbelMCTSAI contracts."""
+
+    @staticmethod
+    def _make_stub_nn(policy_size: int = 7000):
+        import numpy as np
+
+        nn = MagicMock()
+        nn.policy_size = policy_size
+
+        def eval_batch(states, value_head=None):
+            n = len(states)
+            vals = [0.15] * n
+            pols = np.full((n, policy_size), 1.0 / policy_size, dtype=np.float32)
+            return vals, pols
+
+        nn.evaluate_batch.side_effect = eval_batch
+        nn.encode_move.side_effect = lambda move, board: abs(hash(str(move.to))) % policy_size
+        return nn
+
+    def test_real_search_constructs_gumbel_mcts_and_returns_legal_move(self):
+        """GumbelSearchEngine.search() must construct a real GumbelMCTSAI without TypeError."""
+        from app.models import BoardType
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+        config = SearchConfig(
+            simulation_budget=4,
+            num_sampled_actions=4,
+            temperature=0.0,
+            use_root_noise=False,
+        )
+        engine = GumbelSearchEngine(
+            neural_net=self._make_stub_nn(),
+            mode=SearchMode.SINGLE_GAME,
+            config=config,
+            board_type=BoardType.SQUARE8,
+            num_players=2,
+        )
+
+        move = engine.search(state, move_number=0)
+        assert move is not None
+        assert move.player == state.current_player
+
+    def test_real_search_with_details_returns_populated_search_result(self):
+        """GumbelSearchEngine.search_with_details() must return visit counts, value, and normalized policy."""
+        from app.models import BoardType
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+        config = SearchConfig(
+            simulation_budget=4,
+            num_sampled_actions=4,
+            temperature=0.0,
+            use_root_noise=False,
+        )
+        engine = GumbelSearchEngine(
+            neural_net=self._make_stub_nn(),
+            mode=SearchMode.SINGLE_GAME,
+            config=config,
+            board_type=BoardType.SQUARE8,
+            num_players=2,
+        )
+
+        result = engine.search_with_details(state, move_number=0)
+        assert isinstance(result, SearchResult)
+        assert result.move is not None
+        assert result.move.player == 1
+        assert isinstance(result.visit_counts, dict)
+        assert len(result.visit_counts) > 0
+        assert sum(result.visit_counts.values()) > 0
+        assert isinstance(result.policy, dict)
+        assert sum(result.policy.values()) == pytest.approx(1.0, abs=1e-5)
+
+    def test_real_search_syncs_player_number_across_turns(self):
+        """Reusing one GumbelSearchEngine across P1 and P2 turns must sync ai.player_number."""
+        from app.game_engine import GameEngine
+        from app.models import BoardType
+        from app.training.initial_state import create_initial_state
+
+        state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+        config = SearchConfig(
+            simulation_budget=4,
+            num_sampled_actions=4,
+            temperature=0.0,
+            use_root_noise=False,
+        )
+        engine = GumbelSearchEngine(
+            neural_net=self._make_stub_nn(),
+            mode=SearchMode.SINGLE_GAME,
+            config=config,
+            board_type=BoardType.SQUARE8,
+            num_players=2,
+        )
+
+        # Advance until it is Player 2's turn
+        for _ in range(10):
+            if state.current_player == 2:
+                break
+            legal = GameEngine.get_valid_moves(state, state.current_player)
+            if not legal:
+                req = GameEngine.get_phase_requirement(state, state.current_player)
+                assert req is not None
+                mv = GameEngine.synthesize_bookkeeping_move(req, state)
+            else:
+                mv = engine.search(state, move_number=0)
+            assert mv is not None
+            state = GameEngine.apply_move(state, mv)
+
+        assert state.current_player == 2
+        p2_move = engine.search(state, move_number=1)
+        assert p2_move is not None
+        assert p2_move.player == 2
+        assert engine._single_game_ai.player_number == 2
+
+    def test_for_evaluation_does_not_emit_for_quality_deprecation_warning(self, caplog):
+        """for_evaluation() should use SearchConfig.for_evaluation() rather than deprecated for_quality()."""
+        with caplog.at_level("WARNING", logger="app.ai.gumbel_search_engine"):
+            engine = GumbelSearchEngine.for_evaluation(neural_net=MagicMock())
+        assert engine.config.temperature == 0.0
+        assert "deprecated" not in caplog.text.lower()

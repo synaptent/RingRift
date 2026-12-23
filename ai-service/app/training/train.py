@@ -4,7 +4,9 @@ from __future__ import annotations
 # Maintenance note: the supported CLI remains here; non-loop helpers have been
 # extracted into dedicated training modules.
 
+import contextlib
 import logging
+import math
 import os
 import time
 import warnings
@@ -97,6 +99,7 @@ from app.training.distributed import (
     setup_distributed,
 )
 from app.training.gradient_surgery import GradientSurgeon, GradientSurgeryConfig
+from app.training.loss_guard import LossGuard
 from app.training.loss_monitor import LossMonitor
 from app.training.model_factory import (
     prepare_training_model_artifacts,
@@ -394,6 +397,16 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+
+def _is_pos_finite(value: Any) -> bool:
+    """Return True if value is a finite positive number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        and float(value) > 0.0
+    )
 
 
 def seed_all_legacy(seed: int = 42) -> None:
@@ -931,7 +944,6 @@ def train_model(
     resume_rng_state = model_artifacts.resume_rng_state
 
     value_criterion = nn.MSELoss()
-    nn.KLDivLoss(reduction="batchmean")
     use_multi_player_loss = multi_player
     # Saved with the checkpoint, so search reads the value columns as trained
     getattr(model, "module", model).per_player_value_heads_trained = bool(multi_player)
@@ -970,7 +982,11 @@ def train_model(
         get_data_catalog=get_data_catalog,
     )
     if pipeline_context is None:
-        return
+        if async_checkpointer is not None:
+            async_checkpointer.shutdown()
+        if distributed:
+            cleanup_distributed()
+        return {'best_val_loss': float('inf'), 'final_train_loss': 0.0, 'final_val_loss': 0.0, 'epochs_completed': 0, 'epoch_losses': []}
 
     use_streaming = pipeline_context.use_streaming
     train_streaming_loader = pipeline_context.train_streaming_loader
@@ -1082,12 +1098,13 @@ def train_model(
     _training_exception = run_support.training_exception
     _training_start_time = run_support.training_start_time
     _final_checkpoint_path = run_support.final_checkpoint_path
-    _total_samples = run_support.total_samples
-    _num_data_files = run_support.num_data_files
+    _total_samples = prepared_total_samples if isinstance(prepared_total_samples, int) and prepared_total_samples > 0 else run_support.total_samples
+    _num_data_files = prepared_num_data_files if isinstance(prepared_num_data_files, int) and prepared_num_data_files > 0 else run_support.num_data_files
     config_label = run_support.config_label
     loss_monitor = run_support.loss_monitor
     training_breaker = run_support.training_breaker
-    anomaly_detector = run_support.anomaly_detector
+    multi_rank = distributed and get_world_size() > 1
+    loss_guard = LossGuard(run_support.anomaly_detector, multi_rank=multi_rank, device=device)
     adaptive_clipper = run_support.adaptive_clipper
     fixed_clip_norm = run_support.fixed_clip_norm
     gradient_clip_mode = run_support.gradient_clip_mode
@@ -1124,7 +1141,11 @@ def train_model(
     try:
         for epoch in range(start_epoch, config.epochs_per_iter):
             # Circuit breaker check - skip training if circuit is open (2025-12)
-            if training_breaker and not training_breaker.can_execute("training_epoch"):
+            epoch_blocked = bool(training_breaker and not training_breaker.can_execute("training_epoch"))
+            if loss_guard.any_rank(epoch_blocked):
+                if multi_rank:
+                    # Rollback checkpoints are rank-local. Never reload just one worker.
+                    raise RuntimeError("Training epoch circuit open on a distributed worker")
                 logger.warning(f"Training circuit OPEN - skipping epoch {epoch} (recovering from failures)")
                 # Update circuit breaker state metric (1=open)
                 if HAS_PROMETHEUS and CIRCUIT_BREAKER_STATE and (not distributed or is_main_process()):
@@ -1219,23 +1240,19 @@ def train_model(
                     value = update.get("value")
                     reason = update.get("reason", "gauntlet_feedback")
 
-                    # Learning rate adjustments
-                    if param == "learning_rate" and isinstance(value, (int, float)):
+                    # Learning rate adjustments (guard against bool / NaN / Inf / non-positive)
+                    if param == "learning_rate" and _is_pos_finite(value) and optimizer.param_groups:
+                        old_lr, new_lr = optimizer.param_groups[0]["lr"], float(value)
                         for param_group in optimizer.param_groups:
-                            old_lr = param_group["lr"]
-                            param_group["lr"] = float(value)
+                            param_group["lr"] = new_lr
                         if not distributed or is_main_process():
-                            logger.info(
-                                f"[GauntletFeedback] LR adjusted: {old_lr:.2e} -> {value:.2e} (reason: {reason})"
-                            )
-                    elif param == "lr_multiplier" and isinstance(value, (int, float)):
+                            logger.info(f"[GauntletFeedback] LR adjusted: {old_lr:.2e} -> {new_lr:.2e} (reason: {reason})")
+                    elif param == "lr_multiplier" and _is_pos_finite(value) and optimizer.param_groups:
+                        old_lr, mult = optimizer.param_groups[0]["lr"], float(value)
                         for param_group in optimizer.param_groups:
-                            old_lr = param_group["lr"]
-                            param_group["lr"] = old_lr * float(value)
+                            param_group["lr"] = param_group["lr"] * mult
                         if not distributed or is_main_process():
-                            logger.info(
-                                f"[GauntletFeedback] LR scaled: {old_lr:.2e} * {value:.2f} (reason: {reason})"
-                            )
+                            logger.info(f"[GauntletFeedback] LR scaled: {old_lr:.2e} * {mult:.2f} (reason: {reason})")
 
                     # Temperature scale (exploration reduction for strong models)
                     elif param == "temperature_scale" and isinstance(value, (int, float)):
@@ -1299,20 +1316,18 @@ def train_model(
                     from app.training.improvement_optimizer import get_training_adjustment
 
                     adjustment = get_training_adjustment(config_label)
-                    if adjustment.get("lr_multiplier", 1.0) != 1.0:
-                        lr_mult = adjustment["lr_multiplier"]
+                    lr_mult_raw = adjustment.get("lr_multiplier", 1.0)
+                    if _is_pos_finite(lr_mult_raw) and float(lr_mult_raw) != 1.0:
+                        lr_mult = float(lr_mult_raw)
                         reason = adjustment.get("reason", "unknown")
                         for param_group in optimizer.param_groups:
-                            old_lr = param_group["lr"]
-                            param_group["lr"] = old_lr * lr_mult
+                            param_group["lr"] = param_group["lr"] * lr_mult
                         if not distributed or is_main_process():
-                            logger.info(
-                                f"[ImprovementOptimizer] LR adjustment: {lr_mult:.2f}x (reason: {reason})"
-                            )
+                            logger.info(f"[ImprovementOptimizer] LR adjustment: {lr_mult:.2f}x (reason: {reason})")
 
-                    if adjustment.get("regularization_boost", 0.0) > 0:
-                        # Add extra weight decay for overfit mitigation
-                        reg_boost = adjustment["regularization_boost"]
+                    reg_boost_raw = adjustment.get("regularization_boost", 0.0)
+                    if _is_pos_finite(reg_boost_raw):
+                        reg_boost = float(reg_boost_raw)
                         for param_group in optimizer.param_groups:
                             param_group["weight_decay"] = param_group.get("weight_decay", 0) + reg_boost
                         if not distributed or is_main_process():
@@ -1336,8 +1351,11 @@ def train_model(
             # For multi-player mode with streaming, use iter_with_mp() to get
             # per-sample num_players from the batch.
             use_mp_iter = use_multi_player_loss and use_streaming and train_streaming_loader.has_multi_player_values
+            expected_train_batches: int | None = None
             if use_streaming:
                 assert train_streaming_loader is not None
+                with contextlib.suppress(TypeError):
+                    expected_train_batches = len(train_streaming_loader)
                 # Use prefetch_loader for background prefetching if enabled
                 use_prefetch = getattr(config, 'use_prefetch', True)
                 pin_memory = getattr(config, 'pin_memory', True) and device.type == 'cuda'
@@ -1359,11 +1377,18 @@ def train_model(
                     train_data_iter = iter(train_streaming_loader)
             else:
                 assert train_loader is not None
+                with contextlib.suppress(TypeError):
+                    expected_train_batches = len(train_loader)
                 train_data_iter = iter(train_loader)
 
+            has_pending_grads = False
+
             for i, batch_data in enumerate(train_data_iter):
-                # Circuit breaker check: skip batches if circuit is open (2025-12)
-                if training_breaker and not training_breaker.can_execute("batch_processing"):
+                batch_blocked = bool(training_breaker and not training_breaker.can_execute("batch_processing"))
+                if loss_guard.any_rank(batch_blocked):
+                    if multi_rank and has_pending_grads:
+                        optimizer.zero_grad(set_to_none=True)
+                        has_pending_grads = False
                     if i % 100 == 0:  # Log every 100th skipped batch
                         logger.debug(f"Batch {i} skipped: circuit breaker open for batch_processing")
                     continue
@@ -1474,7 +1499,7 @@ def train_model(
                         policy_targets, (0, pad_size), value=0.0
                     )
 
-                policy_valid_mask = policy_targets.sum(dim=1) > 0
+                policy_valid_mask = loss_guard.policy_mask(policy_targets, i)
 
                 # Phase 1 Diagnostics: Validate policy target normalization
                 if torch.any(policy_valid_mask):
@@ -1487,11 +1512,6 @@ def train_model(
                             f"max={target_sums.max():.6f}, "
                             f"num_bad={len(bad_sums)}/{len(target_sums)}"
                         )
-                        if target_sums.min() < 0.5 or target_sums.max() > 1.5:
-                            raise ValueError(
-                                f"Policy targets severely denormalized at batch {i}. "
-                                f"Check data export pipeline."
-                            )
 
                 # Apply label smoothing to policy targets if configured
                 # smoothed = (1 - eps) * target + eps * uniform
@@ -1516,7 +1536,6 @@ def train_model(
                     # Apply smoothing: (1-eps)*target + eps*uniform_over_valid
                     policy_targets = (1 - eps) * policy_targets + eps * uniform_over_valid
 
-                # Gradient accumulation: only zero grad at start of accumulation window
                 # Dynamic batch scheduling: calculate accumulation steps from batch scheduler
                 base_accumulation = getattr(config, 'gradient_accumulation_steps', 1)
                 if enhancements_manager is not None and enhancements_manager._batch_scheduler is not None:
@@ -1596,14 +1615,22 @@ def train_model(
                         backbone_features = None
 
                     # Phase 1 Diagnostics: Detect numerical issues in policy predictions
-                    if torch.any(torch.isnan(policy_pred)) or torch.any(torch.isinf(policy_pred)):
+                    invalid_policy = not torch.isfinite(policy_pred).all()
+                    if loss_guard.any_rank(invalid_policy):
+                        if not invalid_policy:
+                            raise ValueError(f"Peer produced NaN/Inf in policy predictions at batch {i}")
                         nan_count = torch.isnan(policy_pred).sum().item()
                         inf_count = torch.isinf(policy_pred).sum().item()
+                        non_nan = policy_pred[~torch.isnan(policy_pred)]
+                        range_str = (
+                            f"[{non_nan.min():.2e}, {non_nan.max():.2e}]"
+                            if non_nan.numel() > 0
+                            else "[all-NaN]"
+                        )
                         logger.error(
                             f"NaN/Inf detected in policy_pred! "
                             f"NaNs: {nan_count}, Infs: {inf_count}, "
-                            f"Range: [{policy_pred[~torch.isnan(policy_pred)].min():.2e}, "
-                            f"{policy_pred[~torch.isnan(policy_pred)].max():.2e}]"
+                            f"Range: {range_str}"
                         )
                         raise ValueError(
                             f"Model produced NaN/Inf in policy predictions at batch {i}. "
@@ -1684,9 +1711,10 @@ def train_model(
                         # value_targets > 0 → winning position → weight > 1
                         # value_targets < 0 → losing position → weight < 1
                         with torch.no_grad():
-                            if value_targets.ndim == 2:
-                                # Multi-player: use mean value per sample
-                                outcome_signal = value_targets.mean(dim=1)
+                            if value_targets.ndim == 2 and value_targets.size(1) > 1:
+                                # Absolute seat values do not identify the actor. Keep
+                                # weights neutral instead of taking the sign of roundoff.
+                                outcome_signal = torch.zeros_like(value_targets[:, 0])
                             else:
                                 outcome_signal = value_targets.reshape(-1)
 
@@ -1758,10 +1786,21 @@ def train_model(
                                 policy_loss = (per_sample_policy_loss[valid_mask] * final_weights[valid_mask]).mean()
 
                             # Apply to value loss (per-sample then weighted mean)
-                            if value_pred.ndim == 2:
-                                per_sample_value_loss = ((value_pred - value_targets) ** 2).mean(dim=1)
+                            if use_multi_player_loss and value_pred.ndim == 2 and value_targets.ndim == 2:
+                                # multi_player_value_loss already validated every active seat.
+                                # A three-seat head can have a four-column padded target.
+                                num_slots = min(value_pred.size(1), value_targets.size(1))
+                                slot_idx = torch.arange(num_slots, device=value_pred.device).unsqueeze(0)
+                                if isinstance(effective_num_players, torch.Tensor):
+                                    active_mask = slot_idx < effective_num_players.to(value_pred.device).unsqueeze(1)
+                                else:
+                                    active_mask = slot_idx < int(effective_num_players)
+                                sq_err = (value_pred[:, :num_slots] - value_targets[:, :num_slots]) ** 2
+                                active_counts = active_mask.float().sum(dim=1).clamp(min=1.0)
+                                per_sample_value_loss = (sq_err * active_mask.float()).sum(dim=1) / active_counts
                             else:
-                                per_sample_value_loss = (value_pred_scalar.reshape(-1) - value_targets.reshape(-1)) ** 2
+                                vp_scalar = value_pred[:, 0] if value_pred.ndim == 2 else value_pred
+                                per_sample_value_loss = (vp_scalar.reshape(-1) - value_targets.reshape(-1)) ** 2
                             value_sample_weights = final_weights
                             if batch_value_weights is not None:
                                 value_sample_weights = final_weights * batch_value_weights.reshape(-1).to(final_weights)
@@ -1937,6 +1976,55 @@ def train_model(
                         # Also scale individual losses for gradient surgery
                         task_losses = {k: v / accumulation_steps for k, v in task_losses.items()}
 
+                # All workers must agree before backward or any optimizer state change.
+                if multi_rank or loss_guard.detector is not None:
+                    anomaly_step += 1
+                    anomaly_type = loss_guard.check(loss, anomaly_step)
+                    if anomaly_type:
+                        consecutive = loss_guard.consecutive
+                        logger.warning(
+                            f"Training anomaly detected at batch {i}: type={anomaly_type}, "
+                            f"total={loss_guard.total}, consecutive={consecutive}"
+                        )
+                        if HAS_PROMETHEUS and ANOMALY_DETECTIONS and (not distributed or is_main_process()):
+                            ANOMALY_DETECTIONS.labels(config=config_label, type=anomaly_type).inc()
+
+                        if (
+                            anomaly_type in ("nan", "inf")
+                            and emit_training_loss_anomaly is not None
+                            and (not distributed or is_main_process())
+                        ):
+                            try:
+                                import asyncio
+                                loop = asyncio.get_running_loop()
+                                loop.create_task(emit_training_loss_anomaly(
+                                    config_key=config_label,
+                                    current_loss=float("inf") if anomaly_type == "inf" else 0.0,
+                                    avg_loss=0.0,
+                                    epoch=epoch + 1,
+                                    anomaly_ratio=float('inf'),
+                                    source="train.py",
+                                ))
+                            except RuntimeError:
+                                pass
+
+                        if consecutive >= 3 and consecutive % 3 == 0:
+                            for param_group in optimizer.param_groups:
+                                old_lr = param_group['lr']
+                                new_lr = old_lr * 0.7
+                                param_group['lr'] = new_lr
+                                if not distributed or is_main_process():
+                                    logger.warning(
+                                        f"Auto-reduced LR due to {consecutive} consecutive anomalies: "
+                                        f"{old_lr:.2e} -> {new_lr:.2e}"
+                                    )
+
+                        if training_breaker:
+                            training_breaker.record_failure("training_epoch")
+                        optimizer.zero_grad(set_to_none=True)
+                        has_pending_grads = False
+                        continue
+
                 # Circuit breaker protection for backward pass (2025-12)
                 # Catches CUDA errors, OOM, and other runtime exceptions
                 try:
@@ -1948,6 +2036,7 @@ def train_model(
                         scaler.scale(loss).backward()
                     else:
                         loss.backward()
+                    has_pending_grads = True
                 except (RuntimeError, torch.cuda.OutOfMemoryError) as e:
                     error_msg = str(e).lower()
                     is_cuda_error = (
@@ -1960,6 +2049,7 @@ def train_model(
                             training_breaker.record_failure("batch_processing", e)
                         # Clear gradients and memory
                         optimizer.zero_grad(set_to_none=True)
+                        has_pending_grads = False
                         if device.type == 'cuda':
                             torch.cuda.empty_cache()
                         continue  # Skip to next batch
@@ -1967,7 +2057,11 @@ def train_model(
                         raise  # Re-raise non-CUDA errors
 
                 # Only step optimizer after accumulating gradients
-                if (i + 1) % accumulation_steps == 0 or (i + 1) == len(train_data_iter):
+                is_last_batch = (
+                    expected_train_batches is not None
+                    and (i + 1) == expected_train_batches
+                )
+                if (i + 1) % accumulation_steps == 0 or is_last_batch:
                     # Gradient clipping (adaptive or fixed) (2025-12)
                     if use_grad_scaler:
                         scaler.unscale_(optimizer)
@@ -1986,6 +2080,9 @@ def train_model(
                             scaler.update()
                         else:
                             optimizer.step()
+                        # The next window's first batch may be skipped by the breaker.
+                        optimizer.zero_grad(set_to_none=True)
+                        has_pending_grads = False
                         # Record successful batch processing
                         if training_breaker:
                             training_breaker.record_success("batch_processing")
@@ -2000,6 +2097,7 @@ def train_model(
                             if training_breaker:
                                 training_breaker.record_failure("batch_processing", e)
                             optimizer.zero_grad(set_to_none=True)
+                            has_pending_grads = False
                             if device.type == 'cuda':
                                 torch.cuda.empty_cache()
                             continue
@@ -2036,65 +2134,6 @@ def train_model(
                                     # Note: Reanalyzed data is saved for next training run
                                     # or can be loaded via ReanalyzedDataset for mixing
 
-                # Anomaly detection: check for NaN/Inf in loss (2025-12)
-                if anomaly_detector is not None:
-                    loss_val = loss.detach().item()
-                    anomaly_step += 1
-                    if anomaly_detector.check_loss(loss_val, anomaly_step):
-                        anomaly_summary = anomaly_detector.get_summary()
-                        consecutive = anomaly_summary.get('consecutive_anomalies', 0)
-                        # Dec 29, 2025: Detect NaN/Inf explicitly for event emission
-                        is_nan = loss_val != loss_val  # NaN != NaN is True
-                        is_inf = not is_nan and (loss_val == float('inf') or loss_val == float('-inf'))
-                        anomaly_type = 'nan' if is_nan else ('inf' if is_inf else 'spike')
-                        logger.warning(
-                            f"Training anomaly detected at batch {i}: type={anomaly_type}, "
-                            f"total={anomaly_summary.get('total_anomalies', 0)}, "
-                            f"consecutive={consecutive}"
-                        )
-                        # Update Prometheus anomaly counter
-                        if HAS_PROMETHEUS and ANOMALY_DETECTIONS and (not distributed or is_main_process()):
-                            ANOMALY_DETECTIONS.labels(config=config_label, type=anomaly_type).inc()
-
-                        # Dec 29, 2025: Emit event for batch-level NaN/Inf (critical anomalies)
-                        if (is_nan or is_inf) and HAS_TRAINING_EVENTS and (not distributed or is_main_process()):
-                            try:
-                                import asyncio
-                                config_key = f"{config.board_type.value}_{num_players}p"
-                                loop = asyncio.get_running_loop()
-                                asyncio.ensure_future(emit_training_loss_anomaly(
-                                    config_key=config_key,
-                                    current_loss=0.0 if is_nan else loss_val,
-                                    avg_loss=0.0,
-                                    epoch=epoch + 1,
-                                    anomaly_ratio=float('inf'),
-                                    source="train.py",
-                                    anomaly_type=anomaly_type,
-                                    batch=i,
-                                ))
-                            except RuntimeError:
-                                pass  # No event loop - OK in non-async context
-
-                        # Auto-reduce learning rate on repeated anomalies (2025-12)
-                        # Reduce by 30% after 3 consecutive anomalies (before circuit breaker)
-                        if consecutive >= 3 and consecutive % 3 == 0:
-                            for param_group in optimizer.param_groups:
-                                old_lr = param_group['lr']
-                                new_lr = old_lr * 0.7
-                                param_group['lr'] = new_lr
-                                if not distributed or is_main_process():
-                                    logger.warning(
-                                        f"Auto-reduced LR due to {consecutive} consecutive anomalies: "
-                                        f"{old_lr:.2e} -> {new_lr:.2e}"
-                                    )
-
-                        # Record failure with circuit breaker
-                        if training_breaker:
-                            training_breaker.record_failure("training_epoch")
-                        # Skip this batch to avoid corrupting gradients
-                        optimizer.zero_grad()
-                        continue
-
                 # Accumulate loss without .item() to avoid GPU sync per batch
                 # Detach to prevent gradient accumulation, but keep on GPU
                 train_loss += loss.detach()
@@ -2118,10 +2157,25 @@ def train_model(
                         f"Pol={policy_loss.detach().item():.4f})"
                     )
 
+            if has_pending_grads:
+                if use_grad_scaler:
+                    scaler.unscale_(optimizer)
+                if adaptive_clipper is not None:
+                    adaptive_clipper.update_and_clip(model.parameters())
+                else:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=fixed_clip_norm)
+                if use_grad_scaler:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                has_pending_grads = False
+
             # Compute average training loss - call .item() only at end of epoch
             if distributed and dist_metrics is not None:
                 # Synchronize metrics across all processes
-                train_metrics = dist_metrics.reduce_and_reset(device=device)
+                train_metrics = dist_metrics.reduce_and_reset()
                 avg_train_loss = train_metrics.get('train_loss', 0.0)
             elif train_batches > 0:
                 # Single .item() call at end of epoch for accumulated tensor
@@ -2234,11 +2288,13 @@ def train_model(
                         else:
                             policy_log_probs = stable_policy_log_softmax(policy_pred)
 
-                        # Policy accuracy: compare predicted move vs target move
-                        pred_move = policy_pred.argmax(dim=1)
-                        target_move = policy_targets.argmax(dim=1)
-                        val_policy_correct += (pred_move == target_move).sum().item()
-                        val_policy_total += pred_move.size(0)
+                        # Policy accuracy: compare predicted move vs target move on valid policy samples only
+                        val_policy_valid = policy_targets.sum(dim=1) > 0
+                        if torch.any(val_policy_valid):
+                            pred_move = policy_pred[val_policy_valid].argmax(dim=1)
+                            target_move = policy_targets[val_policy_valid].argmax(dim=1)
+                            val_policy_correct += (pred_move == target_move).sum().item()
+                            val_policy_total += pred_move.size(0)
 
                         # Use multi-player value loss for validation too
                         if use_multi_player_loss:
@@ -2312,15 +2368,15 @@ def train_model(
                         targets_cpu = value_targets.detach().cpu().numpy().flatten()
                         # Sample subset to avoid too much overhead
                         sample_size = min(len(preds_cpu), 100)
-                        for i in range(sample_size):
-                            calibration_tracker.add_sample(
-                                float(preds_cpu[i]),
-                                float(targets_cpu[i])
-                            )
+                        for sample_idx in range(sample_size):
+                            pred_f = float(preds_cpu[sample_idx])
+                            target_f = float(targets_cpu[sample_idx])
+                            if math.isfinite(pred_f) and math.isfinite(target_f):
+                                calibration_tracker.add_sample(pred_f, target_f)
 
             # Compute average validation loss - single .item() at end
             if distributed and dist_metrics is not None:
-                val_metrics = dist_metrics.reduce_and_reset(device=device)
+                val_metrics = dist_metrics.reduce_and_reset()
                 avg_val_loss = val_metrics.get('val_loss', 0.0)
             elif val_batches > 0:
                 avg_val_loss = (val_loss / val_batches).item()
@@ -2341,7 +2397,7 @@ def train_model(
             # Update scheduler at end of epoch
             if epoch_scheduler is not None:
                 epoch_scheduler.step()
-            elif plateau_scheduler is not None:
+            elif plateau_scheduler is not None and math.isfinite(avg_val_loss):
                 plateau_scheduler.step(avg_val_loss)
 
             # Apply curriculum LR scaling from training facade (December 2025)
@@ -2519,7 +2575,8 @@ def train_model(
                             import asyncio
                             from app.coordination.event_router import emit_training_early_stopped
 
-                            config_key = f"{config.board_type}_{num_players}p"
+                            board_type_name = config.board_type.value if hasattr(config.board_type, "value") else str(config.board_type)
+                            config_key = f"{board_type_name}_{num_players}p"
                             best_elo = early_stopper.best_elo if early_stopper.best_elo > float('-inf') else None
                             epochs_without_improvement = early_stopper.counter if hasattr(early_stopper, 'counter') else 0
 

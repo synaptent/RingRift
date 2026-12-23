@@ -203,10 +203,20 @@ export class GameRecordRepository {
     return this.gameToGameRecord(game as GameWithRelations);
   }
 
+  private validatePagination(limit?: number, offset?: number): void {
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 0)) {
+      throw new RangeError(`Invalid pagination limit: ${String(limit)}`);
+    }
+    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) {
+      throw new RangeError(`Invalid pagination offset: ${String(offset)}`);
+    }
+  }
+
   /**
    * List game records with optional filtering.
    */
   async listGameRecords(filter: GameRecordFilter = {}): Promise<GameRecordSummary[]> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
 
     const where = this.buildCompletedGamesWhereClause(filter);
@@ -231,6 +241,7 @@ export class GameRecordRepository {
    * Returns an async generator that yields one JSONL line per game.
    */
   async *exportAsJsonl(filter: GameRecordFilter = {}): AsyncGenerator<string> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
     const batchSize = 100;
     const where = this.buildCompletedGamesWhereClause(filter);
@@ -396,7 +407,8 @@ export class GameRecordRepository {
     if (players.some((p) => p.playerType === 'human')) publicMetadata.eligibleForTraining = false;
     if (opponents.some((p) => p.aiMode === 'local_heuristic')) {
       publicMetadata.eligibleForTraining = false;
-      publicMetadata.tags = Array.from(new Set([...(metadata.tags ?? []), 'local_opponent']));
+      const existingTags = Array.isArray(metadata.tags) ? metadata.tags : [];
+      publicMetadata.tags = Array.from(new Set([...existingTags, 'local_opponent']));
       delete publicMetadata.aiType;
       delete publicMetadata.aiDifficulty;
     }
@@ -408,7 +420,7 @@ export class GameRecordRepository {
       if (!id) return undefined;
       const index = ids.indexOf(id);
       if (index < 0) return undefined;
-      return swapped ? 2 - index : index + 1;
+      return swapped && index < 2 ? 2 - index : index + 1;
     };
     const moves: MoveRecord[] = game.moves.map((move, i) => {
       const record = readStoredMove(move, i + 1, game.maxPlayers, currentSeat(move.playerId));
@@ -428,7 +440,7 @@ export class GameRecordRepository {
 
     const startedAt = game.startedAt ?? game.createdAt;
     const endedAt = game.endedAt ?? new Date();
-    const durationMs = endedAt.getTime() - startedAt.getTime();
+    const durationMs = Math.max(0, endedAt.getTime() - startedAt.getTime());
 
     const record: GameRecord = {
       id: game.id,
@@ -484,7 +496,7 @@ export class GameRecordRepository {
       winner: recorded ?? inferred,
       outcome: (game.outcome ?? 'abandonment') as GameOutcome,
       totalMoves: game._count.moves,
-      totalDurationMs: endedAt.getTime() - startedAt.getTime(),
+      totalDurationMs: Math.max(0, endedAt.getTime() - startedAt.getTime()),
       startedAt,
       endedAt,
       source: metadata.source ?? 'online_game',
@@ -534,6 +546,7 @@ export class GameRecordRepository {
   async *exportHumanVsAiGamesAsJsonl(
     filter: GameRecordFilter = {}
   ): AsyncGenerator<string, void, unknown> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
     const where = this.buildHumanVsAiWhereClause(filter);
     const limit = filter.limit ?? 500;

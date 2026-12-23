@@ -70,7 +70,7 @@ export function createHypotheticalBoardWithPlacement(
   hypothetical.markers.delete(key);
 
   const existing = hypothetical.stacks.get(key);
-  const effectiveCount = Math.max(1, count);
+  const effectiveCount = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 1;
 
   if (existing && existing.rings.length > 0) {
     const addedRings = Array(effectiveCount).fill(playerNumber);
@@ -206,8 +206,8 @@ export function enumerateLegalRingPlacements(
 
         // Do not allow placement on collapsed territory or on markers
         // (stacks+markers must never coexist).
-        if (board.collapsedSpaces.has(key)) continue;
-        if (board.markers.has(key)) continue;
+        if (board.collapsedSpaces.has(key) || view.isCollapsedSpace(pos, board)) continue;
+        if (board.markers.has(key) || view.getMarkerOwner(pos, board) !== undefined) continue;
 
         const hypothetical = createHypotheticalBoardWithPlacement(board, pos, playerNumber);
 
@@ -228,8 +228,8 @@ export function enumerateLegalRingPlacements(
 
         // Do not allow placement on collapsed territory or on markers to
         // match backend RuleEngine.validateRingPlacement semantics.
-        if (board.collapsedSpaces.has(key)) continue;
-        if (board.markers.has(key)) continue;
+        if (board.collapsedSpaces.has(key) || view.isCollapsedSpace(pos, board)) continue;
+        if (board.markers.has(key) || view.getMarkerOwner(pos, board) !== undefined) continue;
 
         const hypothetical = createHypotheticalBoardWithPlacement(board, pos, playerNumber);
 

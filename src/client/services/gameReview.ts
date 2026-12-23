@@ -141,7 +141,13 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
  * every prefix on every slider tick is prohibitively slow on large boards. */
 export async function loadOnlineReview(game: GameState, signal?: AbortSignal): Promise<GameReview> {
   const [history, details] = await readHostedRecording(game.id, signal);
-  if (history.gameId !== game.id || !history.result || !history.moves.length) {
+  if (
+    !history ||
+    history.gameId !== game.id ||
+    !history.result ||
+    !Array.isArray(history.moves) ||
+    !history.moves.length
+  ) {
     throw new Error('No completed move record is available for this game.');
   }
   const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
@@ -180,7 +186,10 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
     throw new Error('The recorded moves do not reproduce the final board.');
   }
   boards.push(final.board);
-  return { moves: movesForDisplay, boardAt: (step) => boards[step] ?? null };
+  return {
+    moves: movesForDisplay,
+    boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
+  };
 }
 
 /** Recheck a private browser recording before displaying even its first board. */
@@ -188,6 +197,18 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
   const stored = await getGuestGame(id);
   if (!stored) throw new Error('The recorded game is no longer available in this browser.');
   const { initialState: opening, finalState: end, metadata, moves: raw } = stored;
+  if (
+    !opening ||
+    !end ||
+    !metadata ||
+    !opening.board ||
+    !end.board ||
+    !Array.isArray(opening.players) ||
+    !Array.isArray(end.players) ||
+    !Array.isArray(end.moveHistory)
+  ) {
+    throw new Error('The recorded game is incomplete or inconsistent.');
+  }
   const count = opening.players.length;
   if (
     !Array.isArray(raw) ||
@@ -275,5 +296,8 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     throw new Error('The recorded moves do not reproduce the final game.');
   }
   boards.push(final.board);
-  return { moves: raw as Move[], boardAt: (step) => boards[step] ?? null };
+  return {
+    moves: raw as Move[],
+    boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
+  };
 }

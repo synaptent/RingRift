@@ -39,14 +39,22 @@ import type { GameState } from '../types/game';
 export function computeNextMoveNumber(state: GameState): number {
   if (state.history && state.history.length > 0) {
     const last = state.history[state.history.length - 1];
-    if (typeof last.moveNumber === 'number' && last.moveNumber > 0) {
+    if (
+      typeof last.moveNumber === 'number' &&
+      Number.isFinite(last.moveNumber) &&
+      last.moveNumber > 0
+    ) {
       return last.moveNumber + 1;
     }
   }
 
   if (state.moveHistory && state.moveHistory.length > 0) {
     const lastLegacy = state.moveHistory[state.moveHistory.length - 1];
-    if (typeof lastLegacy.moveNumber === 'number' && lastLegacy.moveNumber > 0) {
+    if (
+      typeof lastLegacy.moveNumber === 'number' &&
+      Number.isFinite(lastLegacy.moveNumber) &&
+      lastLegacy.moveNumber > 0
+    ) {
       return lastLegacy.moveNumber + 1;
     }
   }
