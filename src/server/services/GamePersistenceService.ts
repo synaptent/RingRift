@@ -68,7 +68,8 @@ function assertCurrentPrefix(
 // Human games are evaluation holdouts, including wins. Completion must
 // never feed the same moves back to the online training endpoint.
 function completedRecord(state: GameState, result: GameResult) {
-  const human = state.players.find((p) => p.type === 'human');
+  const humans = state.players.filter((p) => p.type === 'human');
+  const human = humans[0];
   const ai = state.players.find((p) => p.type === 'ai');
   const hasLocal = state.players.some(
     (p) => p.type === 'ai' && p.aiProfile?.mode === 'local_heuristic'
@@ -84,8 +85,10 @@ function completedRecord(state: GameState, result: GameResult) {
       ...((human || hasLocal) && { eligibleForTraining: false }),
       ...(human &&
         ai && {
-          humanPlayer: human.playerNumber,
-          humanWon: result.winner === human.playerNumber,
+          ...(humans.length === 1 && {
+            humanPlayer: human.playerNumber,
+            humanWon: result.winner === human.playerNumber,
+          }),
           ...(!hasLocal && aiDifficulty != null && { aiDifficulty }),
           ...(!hasLocal && ai.aiProfile?.aiType && { aiType: ai.aiProfile.aiType }),
         }),
