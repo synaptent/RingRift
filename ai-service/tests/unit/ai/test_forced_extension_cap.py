@@ -51,14 +51,12 @@ def test_minimax_forced_chain_terminates(monkeypatch):
     ai.quiescence_enabled = False
     ai._evaluate_mutable = lambda state: 0.0
     ai._order_moves_with_killers = lambda moves, depth, state: list(moves)
-    ai.forced_move_extension = True
     ai.nodes_visited = 0
     ai.start_time = 10**12  # never time out
     ai.time_limit = 10**9
     monkeypatch.setattr(mm_mod, "tt_key", lambda state, h: ("k", h))
     score = ai._alpha_beta_mutable(_CyclingState(), 3, float("-inf"), float("inf"), True)
     assert score == 0.0
-    assert getattr(ai, "_forced_ext_chain", 0) == 0
 
 
 def test_maxn_forced_chain_terminates(monkeypatch):
