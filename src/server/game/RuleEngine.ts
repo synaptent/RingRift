@@ -111,6 +111,7 @@ export class RuleEngine {
       case 'choose_line_option':
         return this.validateLineProcessingMove(move, gameState);
       case 'choose_territory_option':
+      case 'process_territory_region':
         return this.validateTerritoryProcessingMove(move, gameState);
       case 'eliminate_rings_from_stack':
         return this.validateEliminationMove(move, gameState);
@@ -125,11 +126,23 @@ export class RuleEngine {
         // line, allowing temporarily eliminated players to remain active.
         return this.validateRecoverySlide(move, gameState);
       case 'skip_recovery':
-        // RR-CANON-R115: Recovery-eligible player may explicitly skip recovery.
-        // Detailed eligibility is enforced by the shared helper.
+        // RR-CANON-R115: Recovery-eligible player may explicitly skip recovery
+        // unless movement is constrained to a specific placed stack.
         return (
-          gameState.currentPhase === 'movement' && isEligibleForRecovery(gameState, move.player)
+          gameState.currentPhase === 'movement' &&
+          !gameState.mustMoveFromStackKey &&
+          isEligibleForRecovery(gameState, move.player)
         );
+      case 'skip_capture':
+      case 'skip_territory_processing':
+      case 'no_placement_action':
+      case 'no_movement_action':
+      case 'no_line_action':
+      case 'no_territory_action':
+      case 'swap_sides':
+      case 'forced_elimination':
+        // Authoritatively validated by validateMoveWithFSM above (RR-CANON-R070/R073/R075/R100/R180).
+        return true;
       default:
         return false;
     }
@@ -231,6 +244,14 @@ export class RuleEngine {
     }
 
     const fromKey = positionToString(move.from);
+    if (
+      gameState.currentPhase === 'movement' &&
+      gameState.mustMoveFromStackKey &&
+      fromKey !== gameState.mustMoveFromStackKey
+    ) {
+      return false;
+    }
+
     const sourceStack = gameState.board.stacks.get(fromKey);
     if (!sourceStack || sourceStack.controllingPlayer !== move.player) {
       return false;
@@ -322,6 +343,14 @@ export class RuleEngine {
     }
 
     if (!move.from || !move.captureTarget) {
+      return false;
+    }
+
+    if (
+      gameState.currentPhase === 'movement' &&
+      gameState.mustMoveFromStackKey &&
+      positionToString(move.from) !== gameState.mustMoveFromStackKey
+    ) {
       return false;
     }
 
@@ -535,9 +564,18 @@ export class RuleEngine {
       case 'movement': {
         // During movement phase, expose both simple movements and
         // overtaking capture options so that an initial capture can be
-        // chosen directly when legal.
-        moves.push(...this.getValidStackMovements(currentPlayer, gameState));
-        moves.push(...this.getValidCaptures(currentPlayer, gameState));
+        // chosen directly when legal. When mustMoveFromStackKey is set
+        // (after place_ring), restrict movement and capture to that stack
+        // to match canonical turnOrchestrator and Python semantics.
+        let movements = this.getValidStackMovements(currentPlayer, gameState);
+        let captures = this.getValidCaptures(currentPlayer, gameState);
+        if (gameState.mustMoveFromStackKey) {
+          const requiredKey = gameState.mustMoveFromStackKey;
+          movements = movements.filter((m) => m.from && positionToString(m.from) === requiredKey);
+          captures = captures.filter((m) => m.from && positionToString(m.from) === requiredKey);
+        }
+        moves.push(...movements);
+        moves.push(...captures);
         moves.push(...enumerateRecoveryMoves(gameState, currentPlayer));
         // If no movements, captures, or recovery available, emit no_movement_action
         // per RR-CANON-R075 to record that the phase was visited.
