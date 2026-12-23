@@ -15,6 +15,8 @@ const MATCHMAKING_RATE_LIMIT_MAX_ATTEMPTS = 5;
 const DIAGNOSTIC_RATE_LIMIT_WINDOW_SECONDS = 10;
 const DIAGNOSTIC_RATE_LIMIT_MAX_PINGS = 60;
 
+const MAX_IN_MEMORY_COUNTERS = 10_000;
+
 type InMemoryRateLimitCounter = {
   count: number;
   resetAt: number;
@@ -55,6 +57,19 @@ function withinWindow(
   const now = Date.now();
   const entry = counters.get(key);
   if (!entry || entry.resetAt <= now) {
+    if (!entry && counters.size >= MAX_IN_MEMORY_COUNTERS) {
+      for (const [k, counter] of counters) {
+        if (counter.resetAt <= now) {
+          counters.delete(k);
+        }
+      }
+      if (counters.size >= MAX_IN_MEMORY_COUNTERS) {
+        const oldestKey = counters.keys().next().value;
+        if (oldestKey !== undefined) {
+          counters.delete(oldestKey);
+        }
+      }
+    }
     counters.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
     return true;
   }
@@ -80,6 +95,12 @@ async function checkSharedWindow(
         const count = await redis.incr(key);
         if (count === 1) await redis.expire(key, windowSeconds);
         if (count > limit) {
+          if (typeof redis.ttl === 'function') {
+            const remainingTtl = await redis.ttl(key);
+            if (remainingTtl === -1) {
+              await redis.expire(key, windowSeconds);
+            }
+          }
           logger.warn(label + ' rate limit exceeded (redis)', { ...context, count });
           return false;
         }
@@ -112,7 +133,7 @@ export function checkChatRateLimit(socket: Sender, gameId: string) {
   return checkSharedWindow(
     'Chat',
     inMemoryChatCounters,
-    `chat:${gameId}:${socket.userId ?? socket.id}`,
+    `chat:${gameId}:${socket.userId || socket.id}`,
     CHAT_RATE_LIMIT_WINDOW_SECONDS,
     CHAT_RATE_LIMIT_MAX_MESSAGES,
     socket,
@@ -124,7 +145,7 @@ export function checkMatchmakingRateLimit(socket: Sender) {
   return checkSharedWindow(
     'Matchmaking',
     inMemoryMatchmakingCounters,
-    `matchmaking:join:${socket.userId ?? socket.id}`,
+    `matchmaking:join:${socket.userId || socket.id}`,
     MATCHMAKING_RATE_LIMIT_WINDOW_SECONDS,
     MATCHMAKING_RATE_LIMIT_MAX_ATTEMPTS,
     socket
