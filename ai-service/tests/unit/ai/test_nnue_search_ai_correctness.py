@@ -109,12 +109,13 @@ def test_nnue_gumbel_select_move_with_details_works_without_inner_method():
     with patch("app.ai.nnue_search_ai.get_nnue_adapter", return_value=adapter):
         ai = NNUEGumbelAI(player_number=1, config=AIConfig(difficulty=5))
         ai._ensure_initialized(state)
-        with patch.object(ai._gumbel_ai, "select_move", return_value=dummy_move):
-            move, details = ai.select_move_with_details(state)
-            assert move is dummy_move
-            assert details["fallback"] is False
-            assert details["has_nnue"] is True
-            assert details["board_type"] == "square8"
+        # An inner search that offers only select_move, as older ones did.
+        ai._gumbel_ai = SimpleNamespace(select_move=lambda _state: dummy_move)
+        move, details = ai.select_move_with_details(state)
+        assert move is dummy_move
+        assert details["fallback"] is False
+        assert details["has_nnue"] is True
+        assert details["board_type"] == "square8"
 
 
 def test_evaluate_position_handles_multi_element_ndarray():

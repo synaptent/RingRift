@@ -822,12 +822,13 @@ class ModelVersionManager:
         if isinstance(trained_per_seat, bool):
             training_info[PER_SEAT_VALUES_KEY] = trained_per_seat
         config = get_model_config(model)
+
         return ModelMetadata(
             architecture_version=get_model_version(model),
             model_class=model.__class__.__name__,
             config=config,
             training_info=training_info,
-           created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(timezone.utc).isoformat(),
             checksum=compute_state_dict_checksum(state_dict),
             parent_checkpoint=parent_checkpoint,
             board_type=config.get("board_type"),
