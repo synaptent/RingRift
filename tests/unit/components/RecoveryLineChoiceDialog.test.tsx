@@ -39,3 +39,29 @@ it('focuses a free slide and labels each distinct segment and payment with board
   expect(onChoose).toHaveBeenLastCalledWith(null);
   expect(onChoose).toHaveBeenCalledTimes(5);
 });
+
+it('names each line when the slide completes more than one', () => {
+  const onChoose = jest.fn();
+  const row = [1, 2, 3, 4].map((x) => ({ x, y: 3 }));
+  const column = [1, 2, 3, 4].map((y) => ({ x: 3, y }));
+  const choices = [row, column].map(
+    (line, i) =>
+      ({
+        id: `line${i + 1}`,
+        type: 'recovery_slide',
+        player: 1,
+        recoveryMode: 'line',
+        recoveryOption: 1,
+        extractionStacks: ['7,7'],
+        collapsePositions: line,
+        from: { x: 2, y: 2 },
+        to: { x: 3, y: 3 },
+      }) as Move
+  );
+  render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
+  expect(screen.getByText(/more than one line/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /b5, c5, d5, e5/ }));
+  expect(onChoose).toHaveBeenLastCalledWith(choices[0]);
+  fireEvent.click(screen.getByRole('button', { name: /d7, d6, d5, d4/ }));
+  expect(onChoose).toHaveBeenLastCalledWith(choices[1]);
+});
