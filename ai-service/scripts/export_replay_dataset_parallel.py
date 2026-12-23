@@ -69,14 +69,26 @@ def load_games_from_db(
     min_moves: int | None = None,
     max_moves: int | None = None,
     require_moves: bool = True,
+    *,
+    include_sources: set[str] | None = None,
+    exclude_sources: set[str] | None = None,
+    strict_sources: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Load games from database(s) into memory for parallel processing.
+
+    With strict_sources, raise on missing or unopenable inputs reached before
+    the game cap. Direct callers retain best-effort loading by default.
 
     Returns list of dicts with 'initial_state', 'moves', 'game_id'.
     NOTE: final_state is NOT computed here - workers compute it during encoding.
     This keeps the loading phase fast.
     """
+    from app.training.export_source_policy import _metadata_dict_from_game_meta, source_is_eligible
+
+    if max_games is not None and max_games <= 0:
+        return []
+
     games = []
     seen_game_ids = set()
     total_loaded = 0
@@ -85,17 +97,34 @@ def load_games_from_db(
         "board_type": board_type,
         "num_players": num_players,
         "require_moves": require_moves,
-        # Use max_games as limit for database query, default to 500000
-        # (iterate_games defaults to 10000 which is too low for large datasets)
-        "limit": max_games if max_games else 500000,
     }
     if min_moves is not None:
         query_filters["min_moves"] = min_moves
     if max_moves is not None:
         query_filters["max_moves"] = max_moves
 
+    def candidates(db):
+        # iterate_games materializes all candidate metadata. Page capped exports
+        # so a small quota does not load half a million rows before filtering.
+        if max_games is None:
+            yield from db.iterate_games(limit=500_000, **query_filters)
+            return
+        ceiling = max(500_000, max_games)
+        page_size = min(1000, max(100, max_games))
+        for offset in range(0, ceiling, page_size):
+            size = min(page_size, ceiling - offset)
+            count = 0
+            for record in db.iterate_games(limit=size, offset=offset, **query_filters):
+                count += 1
+                yield record
+            # A missing initial state can make a full SQL page yield fewer rows.
+            if count < size and not db.query_games(limit=1, offset=offset + size, **query_filters):
+                break
+
     for db_path in db_paths:
         if not os.path.exists(db_path):
+            if strict_sources:
+                raise FileNotFoundError(f"Missing replay source: {db_path}")
             logger.warning(f"Skipping missing: {db_path}")
             continue
 
@@ -104,16 +133,22 @@ def load_games_from_db(
         try:
             db = GameReplayDB(db_path)
         except Exception as e:
+            if strict_sources:
+                raise
             logger.warning(f"Error opening {db_path}: {e}")
             continue
 
-        for meta, initial_state, moves in db.iterate_games(**query_filters):
+        for meta, initial_state, moves in candidates(db):
             game_id = meta.get("game_id")
 
             # Deduplication
             if game_id in seen_game_ids:
                 continue
             seen_game_ids.add(game_id)
+
+            metadata = _metadata_dict_from_game_meta(meta)
+            if not source_is_eligible(meta, metadata, include_sources, exclude_sources):
+                continue
 
             if require_completed:
                 status = str(meta.get("game_status", ""))
@@ -168,9 +203,15 @@ def export_parallel(
     include_heuristics: bool = False,
     full_heuristics: bool = False,
     max_samples: int | None = None,
-) -> int:
+    include_sources: set[str] | None = None,
+    exclude_sources: set[str] | None = None,
+    archive_existing: bool = False,
+) -> int | None:
     """
     Export training samples using parallel encoding.
+
+    If a required source is missing or cannot be opened, raise before publishing
+    any output or recording a cache entry for an incomplete batch.
 
     This is the main export function that:
     1. Optionally checks cache to skip if unchanged
@@ -180,7 +221,8 @@ def export_parallel(
     5. Updates cache if enabled
 
     Returns:
-        Number of samples exported (0 if cache hit)
+        Number of samples exported, 0 for a cache hit, or None if encoding reported errors
+        or there were no games or samples to publish.
     """
     from app.training.parallel_encoding import (
         ParallelEncoder,
@@ -193,10 +235,38 @@ def export_parallel(
         logger.info("Note: --full-heuristics implies --include-heuristics")
         include_heuristics = True
 
+    # Match NumPy's case-sensitive suffix rule before looking up or recording
+    # the output. An unsuffixed sibling may be a completely unrelated file.
+    output_path = os.fspath(output_path)
+    if not output_path.endswith(".npz"):
+        output_path += ".npz"
+
     # Check cache if enabled
     if use_cache:
         cache = get_export_cache()
+        source_snapshot = cache.capture_sources(db_paths)
+        export_context = {
+            "exporter": "parallel",
+            # Earlier entries could describe a different writer's file.
+            "publication_identity_version": 1,
+            "include_sources": sorted(include_sources) if include_sources is not None else None,
+            "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
+            "require_completed": require_completed,
+            "require_moves": require_moves,
+            "min_moves": min_moves,
+            "max_moves": max_moves,
+            "max_games": max_games,
+            "max_samples": max_samples,
+            "sample_every": sample_every,
+            "encoder_version": encoder_version,
+            "history_length": history_length,
+            "feature_version": feature_version,
+            "use_board_aware_encoding": use_board_aware_encoding,
+            "include_heuristics": include_heuristics,
+            "full_heuristics": full_heuristics,
+        }
         if not cache.needs_export(
+            export_context=export_context,
             db_paths=db_paths,
             output_path=output_path,
             board_type=board_type.value,
@@ -226,6 +296,9 @@ def export_parallel(
     # Load games
     logger.info("Loading games from database(s)...")
     games = load_games_from_db(
+        strict_sources=True,
+        include_sources=include_sources,
+        exclude_sources=exclude_sources,
         db_paths=db_paths,
         board_type=board_type,
         num_players=num_players,
@@ -266,7 +339,11 @@ def export_parallel(
     logger.info(f"Encoded {len(samples)} samples in {encode_time:.1f}s")
 
     if errors:
-        logger.warning(f"Encountered {len(errors)} errors during encoding")
+        # The batch omits failed games or entire chunks. Don't replace a
+        # complete output or turn that omission into a cache hit on retry.
+        examples = "; ".join(" ".join(error[:160].split()) for error in errors[:3])
+        logger.error("Encoding failed (%d reported). No output published. %s", len(errors), examples)
+        return None
 
     if not samples:
         logger.warning("No samples generated!")
@@ -302,7 +379,40 @@ def export_parallel(
 
     # Save
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    np.savez_compressed(output_path, **arrays)
+    import zipfile
+
+    from app.utils.npz_publication import publish_npz
+
+    # Follow symlinks for replacement while retaining the requested alias in the cache.
+    target = Path(output_path).resolve()
+    if target.exists():
+        if not target.is_file():
+            raise ValueError(f"Not a regular NPZ output: {target}")
+        # Replacement checks directory permissions. Preserve the original file write check.
+        os.close(os.open(target, os.O_WRONLY))
+
+    def write(temp: Path) -> None:
+        with temp.open("wb") as stream:
+            np.savez_compressed(stream, **arrays)
+
+    def validate(temp: Path) -> None:
+        # Check the directory without inflating large arrays or loading object data.
+        with zipfile.ZipFile(temp) as archive:
+            names = archive.namelist()
+        if len(names) != len(arrays) or set(names) != {f"{key}.npy" for key in arrays}:
+            raise ValueError("Unexpected array names in staged replay export")
+
+    output_identity: list[int] | None = None
+
+    def capture(info: os.stat_result) -> None:
+        nonlocal output_identity
+        output_identity = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+
+    archived = publish_npz(
+        target, write, validate, archive_existing=archive_existing, on_published=capture if use_cache else None
+    )
+    if archived is not None:
+        logger.info("Archived previous export at %s", archived)
 
     total_time = time.time() - start_time
     logger.info(
@@ -315,8 +425,13 @@ def export_parallel(
     )
 
     # Update cache if enabled
-    if use_cache:
+    if use_cache and output_identity is None:
+        logger.warning("Skipping cache record: published file identity unavailable")
+    elif use_cache:
         cache.record_export(
+            output_identity=output_identity,
+            source_snapshot=source_snapshot,
+            export_context=export_context,
             db_paths=db_paths,
             output_path=output_path,
             board_type=board_type.value,
@@ -327,12 +442,11 @@ def export_parallel(
             samples_exported=len(samples),
             games_exported=len(games),
         )
-        logger.info(f"[CACHE] Recorded export: {len(samples)} samples")
 
     return len(samples)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Parallel export of training samples from GameReplayDB.",
     )
@@ -460,7 +574,8 @@ def main():
         error_prefix="export-replay-dataset-parallel",
     )
 
-    export_parallel(
+    result = export_parallel(
+        include_sources=None if args.allow_noncanonical else {"selfplay"},
         db_paths=args.db_paths,
         board_type=board_type,
         num_players=args.num_players,
@@ -479,7 +594,8 @@ def main():
         use_cache=args.use_cache,
         force_export=args.force_export,
     )
+    return 0 if type(result) is int and result >= 0 else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
