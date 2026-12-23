@@ -349,7 +349,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
       </div>
 
       {/* On a phone the start button stays in reach while the choices scroll. */}
-      <div className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0">
+      <div className="fixed inset-x-0 bottom-0 z-30 flex max-sm:mb-0 items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0">
         <Button type="button" size="lg" onClick={onStartGame} className="shrink-0 sm:order-first">
           Start game
         </Button>
