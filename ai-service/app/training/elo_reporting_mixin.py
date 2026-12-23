@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -27,14 +29,19 @@ except ImportError:
     emit_elo_updated = None
     emit_elo_updated_sync = None
 
+emit_data_event: Any = None
+DataEventType: Any = None
 try:
-    from app.distributed.data_events import DataEventType, emit_data_event
+    from app.distributed.data_events import (
+        DataEventType as _DataEventType,
+        emit_data_event as _emit_data_event,
+    )
 
+    DataEventType = _DataEventType
+    emit_data_event = _emit_data_event
     HAS_ELO_VELOCITY_EVENTS = True
 except ImportError:
     HAS_ELO_VELOCITY_EVENTS = False
-    emit_data_event = None  # type: ignore
-    DataEventType = None  # type: ignore
 
 try:
     from app.training.composite_participant import (
@@ -52,6 +59,51 @@ except ImportError:
 
 ELO_SIGNIFICANT_CHANGE_THRESHOLD = 25.0
 ELO_VELOCITY_THRESHOLD_PER_HOUR = 50.0
+
+
+def _require_finite_float(value: float, name: str) -> float:
+    """Validate that a numeric value is finite (rejecting bool/NaN/Inf)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return fval
+
+
+def _require_non_negative_int(value: int, name: str) -> int:
+    """Validate that an integer parameter is >= 0."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative int, got {value!r}")
+    return value
+
+
+def _format_iso_timestamp(ts: Any) -> str:
+    """Format a POSIX timestamp safely as ISO-8601, falling back to epoch 0."""
+    if ts is None or isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return datetime.fromtimestamp(0).isoformat()
+    fts = float(ts)
+    if not math.isfinite(fts):
+        return datetime.fromtimestamp(0).isoformat()
+    try:
+        return datetime.fromtimestamp(fts).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return datetime.fromtimestamp(0).isoformat()
+
+
+def _parse_participant_ids(raw: Any) -> list[str]:
+    """Parse match_history.participant_ids (JSON array) into exact participant IDs."""
+    if isinstance(raw, list):
+        return [str(p) for p in raw]
+    if not isinstance(raw, str) or not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(p) for p in parsed]
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return []
 
 
 class EloReportingMixin:
@@ -125,12 +177,18 @@ class EloReportingMixin:
                     except (RuntimeError, AttributeError, TypeError, ValueError, KeyError):
                         pass
 
-        if HAS_ELO_VELOCITY_EVENTS and emit_data_event is not None:
+        if (
+            HAS_ELO_VELOCITY_EVENTS
+            and emit_data_event is not None
+            and DataEventType is not None
+        ):
             try:
                 for pid, old_elo, new_elo in [
                     (participant_a, elo_before[participant_a], elo_after[participant_a]),
                     (participant_b, elo_before[participant_b], elo_after[participant_b]),
                 ]:
+                    if not (math.isfinite(old_elo) and math.isfinite(new_elo)):
+                        continue
                     elo_delta = new_elo - old_elo
                     if abs(elo_delta) > ELO_SIGNIFICANT_CHANGE_THRESHOLD:
                         try:
@@ -152,15 +210,25 @@ class EloReportingMixin:
                         except RuntimeError:
                             pass
 
-                if duration_sec and duration_sec > 0:
+                if (
+                    isinstance(duration_sec, (int, float))
+                    and not isinstance(duration_sec, bool)
+                    and math.isfinite(duration_sec)
+                    and duration_sec > 0
+                ):
                     hours = duration_sec / 3600.0
                     for pid, old_elo, new_elo in [
                         (participant_a, elo_before[participant_a], elo_after[participant_a]),
                         (participant_b, elo_before[participant_b], elo_after[participant_b]),
                     ]:
+                        if not (math.isfinite(old_elo) and math.isfinite(new_elo)):
+                            continue
                         elo_delta = new_elo - old_elo
                         elo_per_hour = elo_delta / hours if hours > 0 else 0.0
-                        if abs(elo_per_hour) > ELO_VELOCITY_THRESHOLD_PER_HOUR:
+                        if (
+                            math.isfinite(elo_per_hour)
+                            and abs(elo_per_hour) > ELO_VELOCITY_THRESHOLD_PER_HOUR
+                        ):
                             try:
                                 asyncio.get_running_loop()
                                 asyncio.ensure_future(
@@ -188,6 +256,8 @@ class EloReportingMixin:
         limit: int = 50,
         min_games: int = 0,
     ) -> list[LeaderboardEntry]:
+        _require_non_negative_int(limit, "limit")
+        _require_non_negative_int(min_games, "min_games")
         conn = self._get_connection()
         cursor = conn.execute(
             """
@@ -203,7 +273,8 @@ class EloReportingMixin:
                 e.last_update
             FROM elo_ratings e
             LEFT JOIN participants p ON e.participant_id = p.participant_id
-            WHERE e.board_type = ? AND e.num_players = ? AND e.games_played >= ?
+            WHERE e.board_type = ? AND e.num_players = ?
+                AND e.games_played >= ? AND e.rating IS NOT NULL
             ORDER BY e.rating DESC
             LIMIT ?
             """,
@@ -226,7 +297,7 @@ class EloReportingMixin:
                     losses=row["losses"],
                     draws=row["draws"],
                     win_rate=win_rate,
-                    last_active=datetime.fromtimestamp(row["last_update"] or 0).isoformat(),
+                    last_active=_format_iso_timestamp(row["last_update"]),
                 )
             )
         return entries
@@ -257,28 +328,53 @@ class EloReportingMixin:
         num_players: int,
         lookback_iterations: int = 5,
     ) -> TrainingFeedback:
+        if (
+            isinstance(lookback_iterations, bool)
+            or not isinstance(lookback_iterations, int)
+            or lookback_iterations <= 0
+        ):
+            raise ValueError(
+                f"lookback_iterations must be a positive int, got {lookback_iterations!r}"
+            )
         conn = self._get_connection()
         cursor = conn.execute(
             """
             SELECT MAX(rating) as best_rating, MAX(peak_rating) as peak
             FROM elo_ratings
-            WHERE board_type = ? AND num_players = ?
+            WHERE board_type = ? AND num_players = ? AND rating IS NOT NULL
             """,
             (board_type, num_players),
         )
         row = cursor.fetchone()
-        best_elo = row["best_rating"] or self.INITIAL_ELO
+        raw_best = row["best_rating"] if row else None
+        best_elo = (
+            float(raw_best)
+            if raw_best is not None and math.isfinite(float(raw_best))
+            else self.INITIAL_ELO
+        )
 
         cursor = conn.execute(
             """
             SELECT rating, iteration FROM elo_history
             WHERE board_type = ? AND num_players = ?
+                AND iteration IS NOT NULL AND rating IS NOT NULL
             ORDER BY iteration DESC
             LIMIT ?
             """,
             (board_type, num_players, lookback_iterations),
         )
         history = cursor.fetchall()
+        if not history:
+            cursor = conn.execute(
+                """
+                SELECT rating, iteration FROM elo_history
+                WHERE board_type = ? AND num_players = ? AND rating IS NOT NULL
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (board_type, num_players, lookback_iterations),
+            )
+            history = cursor.fetchall()
 
         recent_elo_delta = 0.0
         elo_stagnating = False
@@ -335,6 +431,10 @@ class EloReportingMixin:
         lr_multiplier: float = 1.0,
         curriculum_stage: int = 0,
     ) -> bool:
+        best_elo = _require_finite_float(best_elo, "best_elo")
+        elo_delta = _require_finite_float(elo_delta, "elo_delta")
+        epochs_multiplier = _require_finite_float(epochs_multiplier, "epochs_multiplier")
+        lr_multiplier = _require_finite_float(lr_multiplier, "lr_multiplier")
         try:
             with self._transaction() as conn:
                 conn.execute(
@@ -417,7 +517,8 @@ class EloReportingMixin:
             )
 
     def register_feedback_callback(self, callback: Callable[[TrainingFeedback], None]) -> None:
-        self._feedback_callbacks.append(callback)
+        if callback not in self._feedback_callbacks:
+            self._feedback_callbacks.append(callback)
 
     def get_win_rate_vs_baseline(
         self,
@@ -429,18 +530,23 @@ class EloReportingMixin:
         conn = self._get_connection()
         cursor = conn.execute(
             """
-            SELECT winner_id FROM match_history
+            SELECT participant_ids, winner_id FROM match_history
             WHERE board_type = ? AND num_players = ?
-            AND participant_ids LIKE ? AND participant_ids LIKE ?
             """,
-            (board_type, num_players, f"%{model_id}%", f"%{baseline_id}%"),
+            (board_type, num_players),
         )
-        wins = 0
+        wins = 0.0
         total = 0
         for row in cursor:
+            participants = _parse_participant_ids(row["participant_ids"])
+            if model_id == baseline_id:
+                if participants.count(model_id) < 2:
+                    continue
+            elif model_id not in participants or baseline_id not in participants:
+                continue
             total += 1
             if row["winner_id"] == model_id:
-                wins += 1
+                wins += 1.0
             elif row["winner_id"] is None:
                 wins += 0.5
         return (wins / total if total > 0 else 0.5), total
@@ -499,6 +605,8 @@ class EloReportingMixin:
         baseline_elo: float,
         games_played: int = 0,
     ) -> None:
+        baseline_elo = _require_finite_float(baseline_elo, "baseline_elo")
+        _require_non_negative_int(games_played, "games_played")
         with self._transaction() as conn:
             conn.execute(
                 """
@@ -518,6 +626,8 @@ class EloReportingMixin:
         limit: int = 50,
         min_games: int = 0,
     ) -> list[dict[str, Any]]:
+        _require_non_negative_int(limit, "limit")
+        _require_non_negative_int(min_games, "min_games")
         conn = self._get_connection()
         query = """
             SELECT
@@ -532,7 +642,8 @@ class EloReportingMixin:
                 e.last_update
             FROM elo_ratings e
             LEFT JOIN participants p ON e.participant_id = p.participant_id
-            WHERE e.board_type = ? AND e.num_players = ? AND e.games_played >= ?
+            WHERE e.board_type = ? AND e.num_players = ?
+                AND e.games_played >= ? AND e.rating IS NOT NULL
         """
         params: list[Any] = [board_type, num_players, min_games]
         if ai_algorithm:
@@ -567,6 +678,7 @@ class EloReportingMixin:
         return entries
 
     def get_algorithm_rankings(self, board_type: str, num_players: int, min_games: int = 10) -> list[dict[str, Any]]:
+        _require_non_negative_int(min_games, "min_games")
         conn = self._get_connection()
         cursor = conn.execute(
             """
@@ -581,6 +693,7 @@ class EloReportingMixin:
             JOIN participants p ON e.participant_id = p.participant_id
             WHERE e.board_type = ? AND e.num_players = ?
                 AND e.games_played >= ?
+                AND e.rating IS NOT NULL
                 AND p.ai_algorithm IS NOT NULL
             GROUP BY p.ai_algorithm
             ORDER BY avg_elo DESC
@@ -604,6 +717,7 @@ class EloReportingMixin:
         return rankings
 
     def get_nn_rankings(self, board_type: str, num_players: int, min_games: int = 10) -> list[dict[str, Any]]:
+        _require_non_negative_int(min_games, "min_games")
         conn = self._get_connection()
         cursor = conn.execute(
             """
@@ -617,6 +731,7 @@ class EloReportingMixin:
             JOIN participants p ON e.participant_id = p.participant_id
             WHERE e.board_type = ? AND e.num_players = ?
                 AND e.games_played >= ?
+                AND e.rating IS NOT NULL
                 AND p.nn_model_id IS NOT NULL
                 AND p.nn_model_id != 'none'
             GROUP BY p.nn_model_id
@@ -632,10 +747,12 @@ class EloReportingMixin:
                 FROM elo_ratings e
                 JOIN participants p ON e.participant_id = p.participant_id
                 WHERE p.nn_model_id = ? AND e.board_type = ? AND e.num_players = ?
+                    AND e.games_played >= ? AND e.rating IS NOT NULL
+                    AND p.ai_algorithm IS NOT NULL
                 ORDER BY e.rating DESC
                 LIMIT 1
                 """,
-                (row["nn_model_id"], board_type, num_players),
+                (row["nn_model_id"], board_type, num_players, min_games),
             )
             best_algo_row = best_algo_cursor.fetchone()
             rankings.append(
@@ -671,21 +788,20 @@ class EloReportingMixin:
             logger.debug("No .pth files found in %s", models_dir)
             return []
 
-        board_types = {"hex8", "square8", "square19", "hexagonal"}
+        board_types = ("hexagonal", "square19", "square8", "hex8")
+        conn = self._get_connection()
         unevaluated = []
         for model_path in model_files:
             model_name = model_path.stem.lower()
             board_type = next((bt for bt in board_types if bt in model_name), None)
-            import re
 
-            player_match = re.search(r"(\\d)p", model_name)
+            player_match = re.search(r"(\d)p", model_name)
             num_players = int(player_match.group(1)) if player_match else None
             if not board_type or not num_players:
                 logger.debug("Could not parse config from filename: %s", model_path.name)
                 continue
 
             model_path_str = str(model_path)
-            conn = self._get_connection()
             cursor = conn.execute(
                 """
                 SELECT p.participant_id, e.rating, e.games_played

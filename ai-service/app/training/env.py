@@ -39,13 +39,13 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.game_engine import GameEngine
 from app.models import (
     BoardType,
-    GamePhase,
     GameState,
     GameStatus,
     Move,
@@ -59,12 +59,15 @@ from app.training.env_mixins import (
     TerminationHandlerMixin,
 )
 
+seed_all: Callable[[int], None] | None = None
 try:
-    from app.training.seed_utils import seed_all
+    from app.training.seed_utils import seed_all as _seed_all
+
+    seed_all = _seed_all
 except ImportError:  # pragma: no cover - torch not installed
     # seed_utils requires torch, which rules-only consumers (e.g. the
     # ringrift-env package) do not install. Seeded resets then raise below.
-    seed_all = None  # type: ignore[assignment]
+    seed_all = None
 
 logger = logging.getLogger(__name__)
 
@@ -158,13 +161,15 @@ def get_theoretical_max_moves(board_type: BoardType, num_players: int) -> int:
 
     If the exact player count isn't defined, extrapolate from the pattern.
     """
+    if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 1:
+        raise ValueError(f"num_players must be a positive int, got {num_players!r}")
     board_limits = THEORETICAL_MAX_MOVES.get(board_type, {})
     if num_players in board_limits:
         return board_limits[num_players]
     # Extrapolate: use 2-player base + increment per extra player
     base = board_limits.get(2, 200)
     increment = board_limits.get(3, base + 50) - base
-    return base + increment * (num_players - 2)
+    return max(1, base + increment * (num_players - 2))
 
 
 # Canonical default evaluation configuration for heuristic
@@ -202,6 +207,7 @@ DEFAULT_TRAINING_EVAL_CONFIG: dict[str, Any] = {
 # boards / eval_mode / state_pool_id / eval_randomness by hand.
 TWO_PLAYER_TRAINING_PRESET: dict[str, Any] = {
     **DEFAULT_TRAINING_EVAL_CONFIG,
+    "boards": list(DEFAULT_TRAINING_EVAL_CONFIG["boards"]),
     "eval_randomness": 0.02,
 }
 
@@ -210,11 +216,12 @@ TWO_PLAYER_TRAINING_PRESET: dict[str, Any] = {
 # Training harnesses (CMA-ES, GA, self-play soaks) should consult this
 # mapping when constructing HeuristicAI instances so that:
 #
-# - Square8 uses the full structural evaluator (historical behaviour).
+# - Square8 and Hex8 use the full structural evaluator (historical behaviour).
 # - Square19 and Hexagonal boards default to the lightweight evaluator
 #   that omits Tier-2 structural/global features for better throughput.
 TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD: dict[BoardType, str] = {
     BoardType.SQUARE8: "full",
+    BoardType.HEX8: "full",
     BoardType.SQUARE19: "light",
     BoardType.HEXAGONAL: "light",
 }
@@ -237,6 +244,7 @@ def build_training_eval_kwargs(
     to ensure comparable results across runs.
     """
     cfg: dict[str, Any] = dict(DEFAULT_TRAINING_EVAL_CONFIG)
+    cfg["boards"] = list(DEFAULT_TRAINING_EVAL_CONFIG["boards"])
     if games_per_eval is not None:
         cfg["games_per_eval"] = games_per_eval
     if eval_randomness is not None:
@@ -264,6 +272,7 @@ def get_two_player_training_kwargs(
     ``eval_mode`` or ``eval_randomness``) after calling this helper.
     """
     cfg: dict[str, Any] = dict(TWO_PLAYER_TRAINING_PRESET)
+    cfg["boards"] = list(TWO_PLAYER_TRAINING_PRESET["boards"])
     cfg["games_per_eval"] = games_per_eval
     cfg["seed"] = seed
     return cfg
@@ -321,8 +330,36 @@ class TrainingEnvConfig:
     rings_per_player: int | None = None  # Override default rings per player
     lps_rounds_required: int = 3  # LPS victory threshold (default: 3 consecutive rounds)
 
+    def __post_init__(self) -> None:
+        if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or not (2 <= self.num_players <= 4):
+            raise ValueError(f"num_players must be in [2, 4], got {self.num_players!r}")
+        if self.max_moves is not None and (
+            isinstance(self.max_moves, bool) or not isinstance(self.max_moves, int) or self.max_moves <= 0
+        ):
+            raise ValueError(f"max_moves must be a positive int, got {self.max_moves!r}")
+        if self.reward_mode not in {"terminal", "shaped"}:
+            raise ValueError(
+                f"reward_mode must be 'terminal' or 'shaped', got {self.reward_mode!r}"
+            )
+        if self.rings_per_player is not None and (
+            isinstance(self.rings_per_player, bool)
+            or not isinstance(self.rings_per_player, int)
+            or self.rings_per_player <= 0
+        ):
+            raise ValueError(
+                f"rings_per_player must be a positive int, got {self.rings_per_player!r}"
+            )
+        if (
+            isinstance(self.lps_rounds_required, bool)
+            or not isinstance(self.lps_rounds_required, int)
+            or self.lps_rounds_required <= 0
+        ):
+            raise ValueError(
+                f"lps_rounds_required must be a positive int, got {self.lps_rounds_required!r}"
+            )
 
-def make_env(config: TrainingEnvConfig | None = None) -> "RingRiftEnv":
+
+def make_env(config: TrainingEnvConfig | None = None) -> RingRiftEnv:
     """Construct the canonical RingRift training environment.
 
     This helper centralises how environments are created so that all
@@ -457,6 +494,31 @@ class RingRiftEnv(
         rings_per_player: int | None = None,
         lps_rounds_required: int = 3,
     ):
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or not (2 <= num_players <= 4):
+            raise ValueError(f"num_players must be in [2, 4], got {num_players!r}")
+        if max_moves is not None and (
+            isinstance(max_moves, bool) or not isinstance(max_moves, int) or max_moves <= 0
+        ):
+            raise ValueError(f"max_moves must be a positive int, got {max_moves!r}")
+        if reward_on not in {"terminal", "shaped"}:
+            raise ValueError(f"reward_on must be 'terminal' or 'shaped', got {reward_on!r}")
+        if rings_per_player is not None and (
+            isinstance(rings_per_player, bool)
+            or not isinstance(rings_per_player, int)
+            or rings_per_player <= 0
+        ):
+            raise ValueError(
+                f"rings_per_player must be a positive int, got {rings_per_player!r}"
+            )
+        if (
+            isinstance(lps_rounds_required, bool)
+            or not isinstance(lps_rounds_required, int)
+            or lps_rounds_required <= 0
+        ):
+            raise ValueError(
+                f"lps_rounds_required must be a positive int, got {lps_rounds_required!r}"
+            )
+
         self.board_type = board_type
         self.reward_on = reward_on
         self.num_players = num_players
@@ -624,6 +686,14 @@ class RingRiftEnv(
             A dictionary with episode metadata; see class docstring for
             the stable fields.
         """
+        # Reject stepping on an already-terminated episode before touching
+        # FSM state or incrementing _move_count.
+        if self.state.game_status != GameStatus.ACTIVE:
+            raise RuntimeError(
+                f"Cannot call step() on a terminated episode "
+                f"(status={self.state.game_status.value}); call reset() first"
+            )
+
         # Enforce canonical phase→MoveType mapping at the host boundary
         # before delegating to the underlying rules engine. This mirrors
         # the guard in GameEngine.apply_move and ensures that any client
@@ -631,20 +701,19 @@ class RingRiftEnv(
         # early during training and self-play.
         GameEngine._assert_phase_move_invariant(self.state, move)
 
+        # Enforce turn ownership at the host boundary BEFORE invoking FSM
+        # validation so a rejected wrong-player move never mutates FSM state.
+        if move.player != self.state.current_player:
+            raise ValueError(
+                f"Move player {move.player} does not match current player {self.state.current_player}"
+            )
+
         # FSM validation: validate user-provided move against phase-to-move contract.
         # In shadow mode, violations are logged but processing continues.
         # In active mode, FSMValidationError is raised for fail-fast debugging.
         if self._fsm is not None:
             self._fsm.validate_and_send(
                 self.state.current_phase, move, self.state
-            )
-
-        # Enforce turn ownership at the host boundary. This prevents
-        # mis-attributed moves (wrong player) from being applied or
-        # recorded during self-play and training.
-        if self.state.game_status == GameStatus.ACTIVE and move.player != self.state.current_player:
-            raise ValueError(
-                f"Move player {move.player} does not match current player {self.state.current_player}"
             )
 
         # Note: Move history length could be tracked here to detect any
