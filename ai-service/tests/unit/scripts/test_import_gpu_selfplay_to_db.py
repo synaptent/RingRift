@@ -1,0 +1,125 @@
+"""The GPU game importer must apply each recorded decision exactly once.
+
+Covers recorded ring payments for lines, territory regions named by any of their
+cells, explicit no-placement turns, and replays that end with another winner.
+"""
+
+from datetime import datetime
+
+import pytest
+
+import scripts.import_gpu_selfplay_to_db as importer
+from app.game_engine import GameEngine
+from app.models import (
+    BoardType,
+    GamePhase,
+    GameState,
+    MarkerInfo,
+    Move,
+    MoveType,
+    Position,
+    RingStack,
+)
+from app.training.initial_state import create_initial_state
+
+NOW = datetime(2026, 1, 1)
+
+
+def _state(phase: GamePhase) -> GameState:
+    state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+    state.current_phase = phase
+    state.current_player = 1
+    return state
+
+
+def _stack(state: GameState, x: int, y: int, owner: int) -> None:
+    pos = Position(x=x, y=y)
+    state.board.stacks[pos.to_key()] = RingStack(
+        position=pos, rings=[owner], stackHeight=1, capHeight=1, controllingPlayer=owner
+    )
+
+
+def _marker(state: GameState, x: int, y: int, owner: int) -> None:
+    pos = Position(x=x, y=y)
+    state.board.markers[pos.to_key()] = MarkerInfo(player=owner, position=pos, type="regular")
+
+
+def _move(kind: MoveType, to: tuple[int, int] | None = None, frm: tuple[int, int] | None = None) -> Move:
+    return Move(
+        id="gpu",
+        type=kind,
+        player=1,
+        from_pos=Position(x=frm[0], y=frm[1]) if frm else None,
+        to=Position(x=to[0], y=to[1]) if to else None,
+        timestamp=NOW,
+        think_time=0,
+        move_number=1,
+    )
+
+
+def test_line_uses_the_recorded_ring_payment():
+    state = _state(GamePhase.LINE_PROCESSING)
+    for x in range(4):
+        _marker(state, x, 2, owner=1)
+    _stack(state, 1, 5, owner=1)
+    _stack(state, 6, 6, owner=1)
+    _stack(state, 5, 0, owner=2)
+
+    moves, _ = importer.expand_gpu_jsonl_moves_to_canonical(
+        [_move(MoveType.PROCESS_LINE, to=(0, 2)), _move(MoveType.ELIMINATE_RINGS_FROM_STACK, to=(6, 6))], state
+    )
+
+    payments = [m.to.to_key() for m in moves if m.type == MoveType.ELIMINATE_RINGS_FROM_STACK]
+    assert moves[0].type == MoveType.PROCESS_LINE
+    assert payments == ["6,6"]
+
+
+def test_no_placement_turn_is_applied_once():
+    state = _state(GamePhase.RING_PLACEMENT)
+    for player in state.players:
+        player.rings_in_hand = 0
+    _stack(state, 2, 2, owner=1)
+    _stack(state, 6, 6, owner=2)
+
+    moves, _ = importer.expand_gpu_jsonl_moves_to_canonical(
+        [_move(MoveType.NO_PLACEMENT_ACTION), _move(MoveType.MOVE_STACK, to=(2, 4), frm=(2, 2))], state
+    )
+
+    assert [m.type for m in moves[:2]] == [MoveType.NO_PLACEMENT_ACTION, MoveType.MOVE_STACK]
+
+
+@pytest.mark.parametrize("cell", [(0, 0), (1, 0), (0, 1)])
+def test_region_matches_by_any_of_its_cells(cell):
+    """The corner region is (0,0), (1,0), (0,1), closed off by player 2's markers."""
+    state = _state(GamePhase.TERRITORY_PROCESSING)
+    for x, y in [(2, 0), (1, 1), (0, 2)]:
+        _marker(state, x, y, owner=2)
+    _stack(state, 5, 5, owner=1)
+    _stack(state, 6, 3, owner=2)
+    offered = GameEngine.get_valid_moves(state, 1)
+    assert MoveType.CHOOSE_TERRITORY_OPTION in {m.type for m in offered}
+
+    def match(to: tuple[int, int]) -> Move | None:
+        return importer._find_matching_candidate_move(
+            offered, desired_type=MoveType.CHOOSE_TERRITORY_OPTION, from_pos=None, to_pos=Position(x=to[0], y=to[1])
+        )
+
+    assert match(cell) is not None
+    assert match((4, 7)) is None
+
+
+@pytest.mark.parametrize(("replayed", "imported"), [(1, True), (2, False), (None, True)])
+def test_game_with_another_winner_is_rejected(monkeypatch, capsys, replayed, imported):
+    final = _state(GamePhase.GAME_OVER).model_copy(update={"winner": replayed})
+    monkeypatch.setattr(importer, "expand_gpu_jsonl_moves_to_canonical", lambda *a, **k: ([], final))
+    stored = []
+
+    class FakeDB:
+        def store_game(self, **kwargs):
+            stored.append(kwargs["final_state"].winner)
+
+    record = {"game_id": "g", "board_type": "square8", "num_players": 2, "winner": 1, "moves": []}
+
+    assert importer.import_game(FakeDB(), record, "test") is imported
+    assert stored == ([1] if imported else [])
+    assert ("Rejected g" in capsys.readouterr().out) is not imported
