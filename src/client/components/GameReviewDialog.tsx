@@ -172,7 +172,7 @@ export function GameReviewDialog({
           </p>
         ) : (
           <>
-            <div className="mx-auto flex justify-center w-full max-w-[min(48dvh,27rem)] overflow-clip">
+            <div className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip">
               <BoardView
                 boardType={board.type}
                 board={board}
