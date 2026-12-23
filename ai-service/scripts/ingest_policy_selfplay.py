@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -186,7 +188,7 @@ def ingest_policy_selfplay_files(
 ) -> IngestSummary:
     files = _iter_input_files(input_paths)
     seen_game_ids = _load_index(state_dir / "seen_game_ids.txt")
-    processed_sources = _load_index(state_dir / "processed_sources.txt")
+    # Files can grow. Only previously committed game IDs identify consumed records.
 
     accepted_records: list[dict[str, Any]] = []
     new_game_ids: list[str] = []
@@ -205,8 +207,6 @@ def ingest_policy_selfplay_files(
 
     for file_path in files:
         resolved_source = str(file_path.resolve())
-        if resolved_source in processed_sources:
-            continue
 
         records_added = 0
         with open(file_path, encoding="utf-8") as handle:
@@ -217,16 +217,18 @@ def ingest_policy_selfplay_files(
                 games_seen += 1
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Malformed JSONL input in {file_path.name}") from exc
+                if not isinstance(record, dict):
+                    raise ValueError(f"Invalid JSONL record in {file_path.name}")
                 if record.get("board_type") != board_type or int(record.get("num_players", 0) or 0) != num_players:
                     continue
                 moves = record.get("moves", [])
                 if not isinstance(moves, list) or not moves:
-                    continue
+                    raise ValueError("Missing moves in matching record")
                 game_id = str(record.get("game_id", "")).strip()
                 if not game_id:
-                    continue
+                    raise ValueError("Missing game ID in matching record")
                 if game_id in seen_game_ids:
                     duplicates_skipped += 1
                     continue
@@ -287,7 +289,7 @@ def ingest_policy_selfplay_files(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = int(time.time())
+    timestamp = time.time_ns()
     filtered_jsonl = state_dir / f"filtered_{board_type}_{num_players}p_{timestamp}.jsonl"
     filtered_jsonl.write_text(
         "".join(json.dumps(record, sort_keys=True) + "\n" for record in accepted_records),
@@ -295,42 +297,49 @@ def ingest_policy_selfplay_files(
     )
 
     output_npz = output_dir / f"supplemental_{board_type}_{num_players}p_{timestamp}.npz"
-    stats = convert_jsonl_to_npz(
-        [filtered_jsonl],
-        output_npz,
-        board_type,
-        players_filter=num_players,
-        gpu_selfplay_mode=True,
-    )
-    if stats.positions_extracted <= 0 or not output_npz.exists():
-        raise ValueError("JSONL conversion produced no usable training samples")
+    # Expose the supplemental file only after validation and manifest enrichment.
+    with tempfile.TemporaryDirectory(dir=output_dir) as stage:
+        candidate = Path(stage) / output_npz.name
+        stats = convert_jsonl_to_npz(
+            [filtered_jsonl],
+            candidate,
+            board_type,
+            players_filter=num_players,
+            gpu_selfplay_mode=True,
+        )
+        if stats.games_skipped_error or stats.games_processed != len(accepted_records):
+            raise ValueError("JSONL conversion did not account for every accepted game")
+        if stats.positions_extracted <= 0 or not candidate.exists():
+            raise ValueError("JSONL conversion produced no usable training samples")
 
-    fingerprint = compute_fingerprint(str(output_npz))
-    if fingerprint.value_std <= min_value_std:
-        raise ValueError(f"Degenerate value targets: std={fingerprint.value_std:.6g}")
+        fingerprint = compute_fingerprint(str(candidate))
+        if fingerprint.value_std <= min_value_std:
+            raise ValueError(f"Degenerate value targets: std={fingerprint.value_std:.6g}")
 
-    manifest = {
-        "board_type": board_type,
-        "num_players": num_players,
-        "files_seen": len(files),
-        "files_processed": len(processed_sources_now),
-        "games_seen": games_seen,
-        "games_kept": len(accepted_records),
-        "duplicates_skipped": duplicates_skipped,
-        "policy_target_moves": policy_target_moves,
-        "completion_rate": completion_rate,
-        "policy_entropy_mean": policy_entropy_mean,
-        "fingerprint_entropy_median": fingerprint.policy_entropy_median,
-        "fingerprint_value_std": fingerprint.value_std,
-        "provenance": {
-            "node_ids": sorted(provenance["node_ids"]),
-            "model_sha": sorted(provenance["model_shas"])[0] if len(provenance["model_shas"]) == 1 else "",
-            "model_shas": sorted(provenance["model_shas"]),
-            "opponent_types": sorted(provenance["opponent_types"]),
-            "engine_modes": sorted(provenance["engine_modes"]),
-        },
-    }
-    _augment_npz_with_manifest(output_npz, manifest)
+        manifest = {
+            "board_type": board_type,
+            "num_players": num_players,
+            "files_seen": len(files),
+            "files_processed": len(processed_sources_now),
+            "games_seen": games_seen,
+            "games_kept": len(accepted_records),
+            "duplicates_skipped": duplicates_skipped,
+            "policy_target_moves": policy_target_moves,
+            "completion_rate": completion_rate,
+            "policy_entropy_mean": policy_entropy_mean,
+            "fingerprint_entropy_median": fingerprint.policy_entropy_median,
+            "fingerprint_value_std": fingerprint.value_std,
+            "provenance": {
+                "node_ids": sorted(provenance["node_ids"]),
+                "model_sha": sorted(provenance["model_shas"])[0] if len(provenance["model_shas"]) == 1 else "",
+                "model_shas": sorted(provenance["model_shas"]),
+                "opponent_types": sorted(provenance["opponent_types"]),
+                "engine_modes": sorted(provenance["engine_modes"]),
+            },
+        }
+        _augment_npz_with_manifest(candidate, manifest)
+
+        os.link(candidate, output_npz)
 
     summary_path = output_npz.with_suffix(".meta.json")
     summary_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
