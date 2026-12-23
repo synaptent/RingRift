@@ -42,7 +42,8 @@ export default function HelpPage() {
     const named = TEACHING_TOPICS.filter(
       (topic) =>
         searchText(topic).includes(query) ||
-        searchText(getTeachingContent(topic).title).includes(query)
+        searchText(getTeachingContent(topic).title).includes(query) ||
+        searchText(getTeachingContent(topic).alsoKnownAs ?? '').includes(query)
     );
     if (named.length) return named;
 
@@ -111,7 +112,7 @@ export default function HelpPage() {
                       className="block h-full rounded-2xl border-3 border-transparent bg-raised px-5 py-4 hover:border-line"
                     >
                       <span className="block font-display text-lg font-bold">{title}</span>
-                      <span className="mt-1 line-clamp-2 text-soft">{description}</span>
+                      <span className="mt-1 block text-soft">{description}</span>
                     </Link>
                   </li>
                 );

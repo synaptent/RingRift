@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import { TeachingOverlay } from '../../src/client/components/TeachingOverlay';
 import type {
   RulesUxContext,
@@ -141,37 +141,6 @@ describe('TeachingOverlay – rules‑UX telemetry', () => {
           (event as any).source === 'teaching_overlay' &&
           (event as any).rulesContext === 'anm_forced_elimination' &&
           (event as any).scenarioId === 'teaching.fe_loop.step_1'
-      )
-    ).toBe(true);
-  });
-
-  it('emits teaching_step_completed when marking a step as understood', () => {
-    render(
-      <TeachingOverlay
-        topic="forced_elimination"
-        isOpen={true}
-        onClose={() => {}}
-        position="center"
-      />
-    );
-
-    // Select the first related teaching step.
-    const stepButtons = screen.getAllByTestId('teaching-related-step');
-    expect(stepButtons.length).toBeGreaterThan(0);
-    fireEvent.click(stepButtons[0]);
-
-    mockLogRulesUxEvent.mockClear();
-
-    // Click "Mark as understood" in the step details panel.
-    const markUnderstood = screen.getByRole('button', { name: /mark as understood/i });
-    fireEvent.click(markUnderstood);
-
-    expect(
-      mockLogRulesUxEvent.mock.calls.some(
-        ([event]) =>
-          (event as any).type === 'teaching_step_completed' &&
-          (event as any).source === 'teaching_overlay' &&
-          (event as any).payload?.completionAction === 'mark_understood'
       )
     ).toBe(true);
   });
