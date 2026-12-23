@@ -84,27 +84,48 @@ export async function runWithTimeout<T>(
     };
   }
 
+  // Node.js setTimeout overflows delays > 2^31 - 1 ms (or Infinity) to 1 ms.
+  const MAX_SET_TIMEOUT_MS = 2_147_483_647;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(() => {
-      const error: TimeoutError = Object.assign(new Error('Timed operation exceeded timeoutMs'), {
-        isTimeout: true as const,
-      });
-      reject(error);
-    }, timeoutMs);
-  });
+  const racePromises: Promise<T>[] = [operation()];
+
+  if (timeoutMs !== Number.POSITIVE_INFINITY) {
+    const normalizedMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const schedule = (remaining: number) => {
+        if (remaining > MAX_SET_TIMEOUT_MS) {
+          timeoutHandle = setTimeout(
+            () => schedule(remaining - MAX_SET_TIMEOUT_MS),
+            MAX_SET_TIMEOUT_MS
+          );
+          return;
+        }
+        timeoutHandle = setTimeout(() => {
+          const error: TimeoutError = Object.assign(
+            new Error('Timed operation exceeded timeoutMs'),
+            {
+              isTimeout: true as const,
+            }
+          );
+          reject(error);
+        }, remaining);
+      };
+      schedule(normalizedMs);
+    });
+    racePromises.push(timeoutPromise);
+  }
 
   try {
-    const result = await Promise.race([operation(), timeoutPromise]);
-    const durationMs = now() - start;
+    const result = await Promise.race(racePromises);
+    const durationMs = Math.max(0, now() - start);
     return {
       kind: 'ok',
       durationMs,
       value: result as T,
     };
   } catch (error) {
-    const durationMs = now() - start;
+    const durationMs = Math.max(0, now() - start);
 
     // Timeout: marked by our internal isTimeout flag.
     if (isTimeoutError(error)) {
