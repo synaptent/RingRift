@@ -5,6 +5,7 @@ import {
   type Move,
   type PlayerChoice,
   type Position,
+  type RingEliminationChoice,
 } from '../../../shared/types/game';
 import type { TeachingTopic } from '../TeachingOverlay';
 
@@ -44,8 +45,12 @@ export interface TurnGuideInput {
       }
     | null
     | undefined;
+  /** Pressing the picked stack again puts another ring on it. */
+  canAddRing?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** What the player has to give up rings for, while the choice itself has yet to arrive. */
+  owesRingsFor?: RingEliminationChoice['eliminationContext'];
   optionalStep?: OptionalStep | null | undefined;
 }
 
@@ -63,6 +68,35 @@ function opening(actor: TurnGuideInput['actor'], action: string): string {
   return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
 }
 
+function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGuide {
+  switch (reason) {
+    case 'territory':
+      return {
+        title: 'Pay for your territory',
+        text: 'Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        topic: 'territory',
+      };
+    case 'forced':
+      return {
+        title: 'You are stuck',
+        text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        topic: 'forced_elimination',
+      };
+    case 'recovery':
+      return {
+        title: 'Pay with a buried ring',
+        text: 'Press a marked stack. One of your rings inside it leaves the board and counts towards your rings out.',
+        topic: 'recovery_action',
+      };
+    default:
+      return {
+        title: 'Pay for your line',
+        text: 'Press a marked stack. Its top ring leaves the board and counts towards your rings out.',
+        topic: 'line_bonus',
+      };
+  }
+}
+
 function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -78,32 +112,7 @@ function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
         topic: 'line_bonus',
       };
     case 'ring_elimination':
-      switch (choice.eliminationContext) {
-        case 'territory':
-          return {
-            title: 'Pay for your territory',
-            text: 'Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
-            topic: 'territory',
-          };
-        case 'forced':
-          return {
-            title: 'You are stuck',
-            text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
-            topic: 'forced_elimination',
-          };
-        case 'recovery':
-          return {
-            title: 'Pay with a buried ring',
-            text: 'Press a marked stack. One of your rings inside it leaves the board and counts towards your rings out.',
-            topic: 'recovery_action',
-          };
-        default:
-          return {
-            title: 'Pay for your line',
-            text: 'Press a marked stack. Its top ring leaves the board and counts towards your rings out.',
-            topic: 'line_bonus',
-          };
-      }
+      return forPayment(choice.eliminationContext);
     case 'region_order':
       return {
         title: optional ? 'You can claim an area' : 'Claim an area',
@@ -131,6 +140,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
 
   if (choice) return forChoice(choice, optionalStep === 'territory');
+  if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
   if (phase === 'chain_capture') {
     return {
@@ -195,7 +205,8 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       text: sentences(
         'Press a marked space.',
         picked.canJump && 'Jumping over a stack takes its top ring.',
-        picked.canLandOnMarker && 'Landing on a marker costs your top ring.'
+        picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
+        input.canAddRing && 'To add a ring instead, press the stack again.'
       ),
       topic: 'stack_movement',
     };

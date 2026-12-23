@@ -19,7 +19,8 @@ export interface GameTableProps {
  * and the rest stands beside it.
  */
 export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTableProps) {
-  const { players, victoryProgress, lpsTracking, lpsRoundsRequired, connectionStatus } = viewModel;
+  const { players, victoryProgress, lpsTracking, lpsRoundsRequired, connectionStatus, moveNumber } =
+    viewModel;
   const near = players.find((p) => p.playerNumber === nearPlayer) ?? players[0];
   const others = players.filter((p) => p !== near);
   const compact = players.length > 2;
@@ -40,7 +41,12 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
   );
 
   return (
-    <div className="game-table" data-testid="game-hud" data-connection={connectionStatus}>
+    <div
+      className="game-table"
+      data-testid="game-hud"
+      data-connection={connectionStatus}
+      data-moves={moveNumber}
+    >
       <div className="game-table-others grid gap-1.5 lg:gap-2">{others.map(panel)}</div>
       <div className="game-table-board">{board}</div>
       <div className="game-table-guide">{guide}</div>

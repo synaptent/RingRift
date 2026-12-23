@@ -174,6 +174,16 @@ function App() {
               {/* Public spectator route (read-only, backend host) */}
               <Route path="/spectate/:gameId" element={<BackendGameHostRoute />} />
 
+              {/* A game has its own page frame, so that the board keeps the room */}
+              <Route
+                path="/game/:gameId"
+                element={
+                  <ProtectedRoute>
+                    <BackendGameHostRoute />
+                  </ProtectedRoute>
+                }
+              />
+
               {/* Protected routes - wrapped in ProtectedRoute for graceful auth transition */}
               <Route
                 element={
@@ -183,7 +193,6 @@ function App() {
                 }
               >
                 <Route path="lobby" element={<LobbyPage />} />
-                <Route path="game/:gameId" element={<BackendGameHostRoute />} />
                 <Route path="profile" element={<ProfilePage />} />
                 <Route path="history" element={<GameHistoryPage />} />
                 <Route path="leaderboard" element={<LeaderboardPage />} />

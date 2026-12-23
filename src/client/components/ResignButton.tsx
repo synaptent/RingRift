@@ -58,14 +58,15 @@ export function ResignButton({
     <>
       <Button
         ref={triggerRef}
-        variant="danger"
+        variant="secondary"
         size="sm"
+        className="min-h-11!"
         onClick={() => setIsConfirmOpen(true)}
         disabled={disabled || isResigning}
         aria-haspopup="dialog"
         data-testid="resign-button"
       >
-        {isResigning ? 'Resigning...' : 'Resign'}
+        {isResigning ? 'Resigning…' : 'Resign'}
       </Button>
 
       <Dialog
@@ -76,14 +77,13 @@ export function ResignButton({
         describedBy="resign-dialog-description"
         initialFocusRef={cancelButtonRef}
         overlayTestId="resign-dialog-overlay"
-        className="bg-slate-900 border border-slate-700 rounded-lg shadow-xl max-w-sm w-full mx-4 p-6 space-y-4"
+        className="mx-4 w-full max-w-sm space-y-4 rounded-2xl bg-raised p-6 text-ink shadow-xl"
       >
-        <h2 id="resign-dialog-title" className="text-xl font-bold text-slate-100">
-          Resign Game?
+        <h2 id="resign-dialog-title" className="text-2xl">
+          Resign this game?
         </h2>
-        <p id="resign-dialog-description" className="text-sm text-slate-300">
-          Are you sure you want to resign? This will end the game and count as a loss. Your opponent
-          will be declared the winner.
+        <p id="resign-dialog-description" className="text-soft">
+          The game ends now and counts as a loss for you.
         </p>
         <div className="flex gap-3 justify-end">
           <Button
@@ -93,7 +93,7 @@ export function ResignButton({
             onClick={handleCancel}
             data-testid="resign-cancel-button"
           >
-            Cancel
+            Keep playing
           </Button>
           <Button
             variant="danger"
@@ -101,7 +101,7 @@ export function ResignButton({
             onClick={handleConfirm}
             data-testid="resign-confirm-button"
           >
-            Yes, Resign
+            Resign
           </Button>
         </div>
       </Dialog>
