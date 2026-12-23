@@ -20,7 +20,7 @@ import { GamePage } from './pages';
  *
  * SELECTORS:
  * - data-testid="board-view" on the BoardView component
- * - Valid move targets have class "outline-emerald-300/90" (outline highlight)
+ * - Valid move targets have class "valid-move-cell"
  * - "Game log" heading in GameEventLog component
  * - "Recent moves" subheading when moves exist
  *
@@ -72,7 +72,7 @@ test.describe('Backend game flow E2E', () => {
     // Wait for board to be fully ready and game to initialize
     await gamePage.waitForReady();
 
-    // Click on a valid placement target (highlighted with outline-emerald)
+    // Click on a valid placement target (marked with valid-move-cell)
     await gamePage.clickFirstValidTarget();
 
     // The move entry should mention P1 (player 1) for the first human move.

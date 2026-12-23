@@ -120,7 +120,6 @@ export function GameReviewDialog({
           <>
             <div className="mx-auto flex justify-center w-full max-w-[min(48dvh,27rem)] overflow-clip">
               <BoardView
-                fitParent
                 boardType={board.type}
                 board={board}
                 squareRankFromBottom

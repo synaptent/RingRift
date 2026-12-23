@@ -301,7 +301,6 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         {/* Board view */}
         <div className="min-w-0 flex justify-center overflow-clip">
           <BoardView
-            fitParent
             boardType={boardState.type}
             board={boardState}
             viewModel={boardViewModel}

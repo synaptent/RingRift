@@ -128,8 +128,9 @@ test.describe('sandbox host @host-ux', () => {
     // Human makes a simple move by tapping any central cell then a highlighted target.
     const sourceCell = boardView.locator('button[data-x="3"][data-y="3"]').first();
     await sourceCell.click();
+    await expect(sourceCell).toHaveAttribute('aria-pressed', 'true');
 
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout: 25_000,
@@ -177,29 +178,31 @@ test.describe('sandbox host @host-ux', () => {
     // Click a cell to create a selection and valid targets.
     const sourceCell = board.locator('button[data-x="0"][data-y="0"]').first();
     await sourceCell.click();
+    await expect(sourceCell).toHaveAttribute('aria-pressed', 'true');
 
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout: 25_000,
     });
 
-    // Movement grid overlay should be rendered initially.
-    await expect(board.locator('svg')).toHaveCount(1);
-
     const validTargetsToggle = page.getByLabel('Show valid targets');
     const movementGridToggle = page.getByLabel('Show movement grid');
 
     await expect(validTargetsToggle).toBeChecked();
-    await expect(movementGridToggle).toBeChecked();
+    // The guide lines start off, so the board shows only what can be played.
+    await expect(movementGridToggle).not.toBeChecked();
+    await expect(page.getByTestId('movement-grid')).toHaveCount(0);
 
     // Hide valid targets: highlight class should disappear but board remains.
     await validTargetsToggle.click();
     await expect(page.locator(validTargetSelector)).toHaveCount(0);
 
-    // Hide movement grid: SVG overlay should be removed.
+    // Show the guide lines, then hide them again.
     await movementGridToggle.click();
-    await expect(board.locator('svg')).toHaveCount(0);
+    await expect(page.getByTestId('movement-grid')).toBeVisible();
+    await movementGridToggle.click();
+    await expect(page.getByTestId('movement-grid')).toHaveCount(0);
 
     await page.unroute('**/api/games');
   });

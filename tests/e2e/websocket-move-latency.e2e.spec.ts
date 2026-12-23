@@ -116,7 +116,7 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
   // coordinates because selecting the cell changes the class-based valid-target
   // styling used by the discovery locator.
   const placementTarget = gamePage.boardView
-    .locator('button[class*="outline-emerald"][aria-label*="Empty cell"]')
+    .locator('.valid-move-cell[aria-label*="Empty cell"]')
     .first();
   await expect(placementTarget).toBeVisible({ timeout: 25_000 });
   const targetCoordinates = await placementTarget.evaluate((element) => ({

@@ -365,7 +365,7 @@ export async function confirmRingPlacementIfPrompted(page: Page): Promise<void> 
  * This is useful when you want to click any valid target without specifying position.
  */
 export async function clickValidPlacementTarget(page: Page): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   // Wait for valid targets to appear
   await page.waitForSelector(validTargetSelector, {
@@ -795,7 +795,7 @@ export async function isPlayerTurn(page: Page, playerNumber: number): Promise<bo
  * @param timeout - Maximum time to wait for valid targets
  */
 export async function makeRingPlacement(page: Page, timeout = 25_000): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   await page.waitForSelector(validTargetSelector, {
     state: 'visible',

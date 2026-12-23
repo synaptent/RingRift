@@ -247,7 +247,6 @@ function Challenge({
     <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="flex min-w-0 justify-center overflow-clip rounded-2xl border border-slate-700 bg-slate-900/70 p-2">
         <BoardView
-          fitParent
           board={state.board}
           boardType={state.boardType}
           onCellClick={attempt}

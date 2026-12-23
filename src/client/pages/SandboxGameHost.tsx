@@ -282,7 +282,7 @@ export const SandboxGameHost: React.FC = () => {
   const _navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
-  const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
+  const { colorVisionMode } = useAccessibility();
   const {
     markWelcomeSeen,
     markGameCompleted,
@@ -385,9 +385,8 @@ export const SandboxGameHost: React.FC = () => {
   const { state: diagnosticsState, actions: diagnosticsActions } =
     useSandboxDiagnostics(sandboxGameState);
 
-  // Board overlay visibility configuration - using extracted hook
-  // Start with movement grid overlay enabled by default; it helps
-  // players understand valid moves and adjacency patterns.
+  // What the board draws besides the pieces. The spaces already show who neighbours
+  // whom, so the movement lines are there for players who ask for them.
   const {
     overlays,
     setShowMovementGrid,
@@ -395,7 +394,7 @@ export const SandboxGameHost: React.FC = () => {
     setShowLineOverlays,
     setShowTerritoryOverlays,
   } = useBoardOverlays({
-    showMovementGrid: true,
+    showMovementGrid: false,
     showValidTargets: true,
     showLineOverlays: true,
     showTerritoryOverlays: true,
@@ -1359,9 +1358,7 @@ export const SandboxGameHost: React.FC = () => {
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
 
   // Move animations - auto-detects moves from game state changes
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState, {
-    enabled: !effectiveReducedMotion,
-  });
+  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState);
 
   const sandboxGameOverBannerText =
     sandboxVictoryResult && isSandboxVictoryModalDismissed && sandboxVictoryResult.reason
@@ -1902,9 +1899,23 @@ export const SandboxGameHost: React.FC = () => {
   // Clock state and effects are now managed by useSandboxClock hook
   // (initialization, turn change handling, and decrement interval)
 
+  // Before a player picks anything, show where a ring may go, as online games do.
+  const isPersonsTurn = sandboxCurrentPlayer?.type === 'human';
+  const placementTargets = React.useMemo(
+    () =>
+      isPersonsTurn && displayGameState === sandboxGameState
+        ? allValidMoves.filter((move) => move.type === 'place_ring').map((move) => move.to)
+        : [],
+    [allValidMoves, displayGameState, isPersonsTurn, sandboxGameState]
+  );
+
   // Derive board VM + HUD-like summaries
   const primaryValidTargets =
-    sandboxCaptureTargets.length > 0 ? sandboxCaptureTargets : validTargets;
+    sandboxCaptureTargets.length > 0
+      ? sandboxCaptureTargets
+      : selected || validTargets.length > 0
+        ? validTargets
+        : placementTargets;
 
   const displayedValidTargets = overlays.showValidTargets ? primaryValidTargets : [];
 

@@ -98,7 +98,7 @@ test.describe('Multiplayer Game E2E', () => {
    * Click the first valid placement target on a page.
    */
   async function clickValidTarget(page: Page, timeout = 25_000): Promise<void> {
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout,

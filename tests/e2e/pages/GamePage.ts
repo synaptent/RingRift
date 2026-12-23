@@ -91,7 +91,7 @@ export class GamePage {
    * Get cells that are highlighted as valid targets.
    */
   getValidTargets(): Locator {
-    return this.boardView.locator('button[class*="outline-emerald"]');
+    return this.boardView.locator('.valid-move-cell');
   }
 
   /**

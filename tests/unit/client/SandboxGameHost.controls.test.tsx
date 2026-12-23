@@ -438,20 +438,21 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
     const movementGridToggle = screen.getByLabelText('Show movement grid') as HTMLInputElement;
 
     expect(validTargetsToggle.checked).toBe(true);
-    expect(movementGridToggle.checked).toBe(true);
-    expect(board.querySelector('svg')).not.toBeNull();
-
-    fireEvent.click(movementGridToggle);
+    // The guide lines start off, so the board shows only what can be played.
     expect(movementGridToggle.checked).toBe(false);
     expect(board.querySelector('svg')).toBeNull();
+
+    fireEvent.click(movementGridToggle);
+    expect(movementGridToggle.checked).toBe(true);
+    expect(board.querySelector('svg')).not.toBeNull();
 
     fireEvent.click(validTargetsToggle);
     expect(validTargetsToggle.checked).toBe(false);
     expect(board.querySelector('.valid-move-cell')).toBeNull();
 
     fireEvent.click(movementGridToggle);
-    expect(movementGridToggle.checked).toBe(true);
-    expect(board.querySelector('svg')).not.toBeNull();
+    expect(movementGridToggle.checked).toBe(false);
+    expect(board.querySelector('svg')).toBeNull();
   });
 
   it('renders MobileGameHUD instead of GameHUD on mobile viewports', () => {

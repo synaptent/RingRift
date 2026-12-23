@@ -36,9 +36,10 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     const boardView = page.getByTestId('board-view');
     const sourceCell = boardView.locator('button[data-x="3"][data-y="3"]');
     await sourceCell.click();
+    await expect(sourceCell).toHaveAttribute('aria-pressed', 'true');
 
     // After placement, valid movement targets should be highlighted on the board.
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout: 25_000,
@@ -51,11 +52,12 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     // There should be no visible error banners after the interaction.
     await assertNoErrors(page);
 
-    // Verify that at least one stack is present on the board (H* C* label),
-    // indicating that a ring was placed and a follow-up move/capture completed.
-    await expect(boardView.locator('text=/H[1-9][0-9]* C[1-9][0-9]*/')).toBeVisible({
-      timeout: 15_000,
-    });
+    // Verify that at least one stack is on the board, and that the space it left now
+    // holds a marker: a ring was placed and a follow-up move completed.
+    await expect(
+      boardView.getByRole('button', { name: /Stack height [1-9][0-9]*, cap [1-9]/ }).first()
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(sourceCell).toHaveAccessibleName(/marker/i);
 
     // Touch controls panel should still be visible and show a valid phase label.
     await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible();

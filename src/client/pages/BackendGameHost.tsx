@@ -175,10 +175,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
   // Move animations - auto-detects moves from game state changes
-  const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(gameState, {
-    enabled: !effectiveReducedMotion,
-  });
+  const { colorVisionMode } = useAccessibility();
+  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(gameState);
 
   // Invalid move feedback - shake animation and explanatory toasts
   const { shakingCellKey, triggerInvalidMove } = useInvalidMoveFeedback();
@@ -262,7 +260,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     useDisplayPreference('ringrift_backend_sidebar_show_advanced', false);
   const { value: showMovementGrid, toggle: handleToggleMovementGrid } = useDisplayPreference(
     'ringrift_backend_show_movement_grid',
-    true
+    false
   );
   const { value: showValidTargets, change: handleToggleValidTargets } = useDisplayPreference(
     'ringrift_backend_show_valid_targets',

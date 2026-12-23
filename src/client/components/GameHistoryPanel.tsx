@@ -552,7 +552,6 @@ export function GameHistoryPanel({
                         <div className="flex flex-col md:flex-row gap-3">
                           <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip border-t border-slate-800 pt-3 md:border-t-0 md:border-r md:pr-3">
                             <BoardView
-                              fitParent
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
                               showCoordinateLabels={replayGameState.boardType === 'square8'}

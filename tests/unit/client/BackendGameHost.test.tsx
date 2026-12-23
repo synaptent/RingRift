@@ -399,11 +399,12 @@ describe('BackendGameHost (React host behaviour)', () => {
     const advanced = 'ringrift_backend_sidebar_show_advanced';
     const targets = 'ringrift_backend_show_valid_targets';
     const buttons = [
-      ['Movement grid', 'ringrift_backend_show_movement_grid'],
-      ['Coordinates', 'ringrift_backend_show_coord_labels'],
-      ['Line overlays', 'ringrift_backend_show_line_overlays'],
-      ['Territory overlays', 'ringrift_backend_show_territory_overlays'],
+      ['Movement grid', 'ringrift_backend_show_movement_grid', false],
+      ['Coordinates', 'ringrift_backend_show_coord_labels', true],
+      ['Line overlays', 'ringrift_backend_show_line_overlays', true],
+      ['Territory overlays', 'ringrift_backend_show_territory_overlays', true],
     ] as const;
+    const shown = (on: boolean) => (on ? 'On' : 'Off');
     const keys = [advanced, targets, ...buttons.map(([, key]) => key)];
     const panel = () => screen.getByTestId('backend-advanced-sidebar-panels') as HTMLDetailsElement;
     const setting = (name: string) => {
@@ -459,13 +460,13 @@ describe('BackendGameHost (React host behaviour)', () => {
         fireEvent.click(checkbox);
         expect(checkbox).not.toBeChecked();
         expect(writes()).toEqual([[targets, 'false']]);
-        for (const [name, key] of buttons) {
+        for (const [name, key, startsOn] of buttons) {
           set.mockClear();
           const button = setting(name);
-          expect(button).toHaveTextContent('On');
+          expect(button).toHaveTextContent(shown(startsOn));
           fireEvent.click(button);
-          expect(button).toHaveTextContent('Off');
-          expect(writes()).toEqual([[key, 'false']]);
+          expect(button).toHaveTextContent(shown(!startsOn));
+          expect(writes()).toEqual([[key, String(!startsOn)]]);
         }
         view.unmount();
         set.mockClear();
@@ -473,7 +474,9 @@ describe('BackendGameHost (React host behaviour)', () => {
         expect(panel().open).toBe(true);
         fireEvent(panel(), new Event('toggle'));
         expect(screen.getByLabelText('Show valid targets')).not.toBeChecked();
-        for (const [name] of buttons) expect(setting(name)).toHaveTextContent('Off');
+        for (const [name, , startsOn] of buttons) {
+          expect(setting(name)).toHaveTextContent(shown(!startsOn));
+        }
         expect(writes()).toEqual([]);
       } finally {
         set.mockRestore();

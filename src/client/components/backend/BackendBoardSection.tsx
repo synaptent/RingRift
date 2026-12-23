@@ -168,7 +168,6 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
           style={boardType === 'square8' ? { paddingTop: 10, paddingBottom: 10 } : undefined}
         >
           <BoardView
-            fitParent
             boardType={boardType}
             board={board}
             viewModel={viewModel}
@@ -192,7 +191,6 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
             decisionHighlights={decisionHighlights}
             onShowKeyboardHelp={onShowBoardControls}
             onClearSelection={pendingRingPlacement?.onCancel}
-            scaleAdjustment={boardType === 'square8' ? 0.8 : 1.0}
           />
         </div>
 

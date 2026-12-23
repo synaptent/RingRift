@@ -277,7 +277,7 @@ test.describe('Replay Panel E2E Tests', () => {
 
           // Valid move targets should become available
           await page.waitForTimeout(1000);
-          const validTargets = page.locator('.outline-emerald-300\\/90, [data-valid="true"]');
+          const validTargets = page.locator('.valid-move-cell');
           // After forking, should be able to make moves
           await expect(validTargets.first()).toBeVisible({ timeout: 10_000 });
         }

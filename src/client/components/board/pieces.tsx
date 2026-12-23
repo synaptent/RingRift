@@ -34,8 +34,9 @@ export function pieceColors(player: number, mode: ColorVisionMode = 'normal'): P
 }
 
 const RING_W = 33;
-/** Vertical distance between two rings of a stack. */
-export const RING_STEP = 15;
+/** Vertical distance between two rings of a stack. Tall stacks close up. */
+const RING_STEP = 15;
+const ringStep = (height: number) => Math.min(RING_STEP, 75 / Math.max(1, height - 1));
 
 export function RingArt({
   x = 0,
@@ -87,12 +88,13 @@ export function StackArt({
   showHeight?: boolean;
 }) {
   const base = y + 9;
-  const top = base - (rings.length - 1) * RING_STEP;
+  const step = ringStep(rings.length);
+  const top = base - (rings.length - 1) * step;
   return (
     <g>
       <ellipse cx={x + 5} cy={y + 22} rx={40} ry={21} fill="#4a230e" opacity={0.35} />
       {[...rings].reverse().map((player, i) => (
-        <RingArt key={i} x={x} y={base - i * RING_STEP} player={player} mode={mode} />
+        <RingArt key={i} x={x} y={base - i * step} player={player} mode={mode} />
       ))}
       {showHeight && rings.length > 1 && <HeightBadge x={x + 32} y={top - 15} n={rings.length} />}
     </g>
@@ -154,10 +156,19 @@ export function hexPoints(x: number, y: number, r: number): string {
   }).join(' ');
 }
 
+interface SpaceArtProps {
+  x: number;
+  y: number;
+  owner?: number | undefined;
+  mode?: ColorVisionMode | undefined;
+  /** Every other space of a square board is a shade deeper, to show the diagonals. */
+  dark?: boolean | undefined;
+}
+
 /** One wooden space, or one that a player has claimed. */
-export function HexSpaceArt({ x, y, owner }: { x: number; y: number; owner?: number | undefined }) {
+export function HexSpaceArt({ x, y, owner, mode }: SpaceArtProps) {
   if (owner) {
-    const c = pieceColors(owner);
+    const c = pieceColors(owner, mode);
     return (
       <g>
         <polygon points={hexPoints(x, y, 53)} fill={c.face} stroke={c.side} strokeWidth={2} />
@@ -180,5 +191,118 @@ export function HexSpaceArt({ x, y, owner }: { x: number; y: number; owner?: num
         strokeWidth={4}
       />
     </g>
+  );
+}
+
+/** The same space on a square board. */
+export function SquareSpaceArt({ x, y, owner, mode, dark }: SpaceArtProps) {
+  if (owner) {
+    const c = pieceColors(owner, mode);
+    return (
+      <g>
+        <rect
+          x={x - 47}
+          y={y - 47}
+          width={94}
+          height={94}
+          rx={7}
+          fill={c.face}
+          stroke={c.side}
+          strokeWidth={2}
+        />
+        <rect
+          x={x - 35}
+          y={y - 35}
+          width={70}
+          height={70}
+          rx={4}
+          fill="none"
+          stroke={c.side}
+          strokeWidth={4}
+        />
+      </g>
+    );
+  }
+  return (
+    <g>
+      <rect
+        x={x - 47}
+        y={y - 47}
+        width={94}
+        height={94}
+        rx={7}
+        fill={
+          dark
+            ? 'var(--color-cell)'
+            : 'color-mix(in oklab, var(--color-cell) 72%, var(--color-wood-light))'
+        }
+        stroke="var(--color-cell-edge)"
+        strokeWidth={2}
+      />
+      <path
+        d={`M${x - 40} ${y - 44}H${x + 40}`}
+        fill="none"
+        stroke="var(--color-cell-shade)"
+        strokeWidth={4}
+      />
+    </g>
+  );
+}
+
+/**
+ * Marks that say what a space offers. They lie on the wood, under the pieces.
+ * A plain dot is a free landing; a disc under a marker warns that it costs a ring.
+ * 'open' is the small dot for a space to start from, when most of the board is on offer.
+ */
+export function TargetArt({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack' }) {
+  if (kind === 'stack') {
+    return (
+      <ellipse
+        cx={0}
+        cy={18}
+        rx={45}
+        ry={27}
+        fill="none"
+        stroke="var(--color-mark)"
+        strokeWidth={6}
+      />
+    );
+  }
+  if (kind === 'open') return <circle r={8} fill="var(--color-mark)" opacity={0.75} />;
+  const r = kind === 'free' ? 15 : 34;
+  return (
+    <>
+      <circle cy={2} r={r + 1.5} fill="var(--color-cell-shade)" opacity={0.6} />
+      <circle r={r} fill="var(--color-mark)" opacity={0.92} />
+    </>
+  );
+}
+
+/** A small word on a space: what landing here does. */
+export function SpaceNote({ text }: { text: string }) {
+  const width = text.length * 11 + 16;
+  return (
+    <g transform="translate(24 28)">
+      <rect x={-width / 2} y={-14} width={width} height={27} rx={13} fill="#33202f" />
+      <text
+        y={6.5}
+        textAnchor="middle"
+        fontFamily="var(--font-display)"
+        fontWeight={700}
+        fontSize={20}
+        fill="#fff"
+      >
+        {text}
+      </text>
+    </g>
+  );
+}
+
+/** The space or stack the player has picked. */
+export function SelectedArt({ onStack }: { onStack: boolean }) {
+  return onStack ? (
+    <ellipse cx={0} cy={18} rx={47} ry={29} fill="var(--color-mark)" />
+  ) : (
+    <circle r={38} fill="none" stroke="var(--color-mark)" strokeWidth={7} />
   );
 }

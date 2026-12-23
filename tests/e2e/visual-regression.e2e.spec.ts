@@ -161,9 +161,7 @@ test.describe('Visual Regression Tests', () => {
 
       await selectFirstEmptyPlacement(page);
 
-      const validTargets = page
-        .getByTestId('board-view')
-        .locator('button[class*="outline-emerald"]');
+      const validTargets = page.getByTestId('board-view').locator('.valid-move-cell');
       await expect(validTargets.first()).toBeVisible({ timeout: 25_000 });
 
       // Wait a bit for highlights to render
@@ -285,9 +283,7 @@ test.describe('Visual Regression Tests', () => {
       await goToSandbox(page, '/sandbox?preset=learn-basics-hex8');
       await selectFirstEmptyPlacement(page);
 
-      const validTargets = page
-        .getByTestId('board-view')
-        .locator('button[class*="outline-emerald"]');
+      const validTargets = page.getByTestId('board-view').locator('.valid-move-cell');
       await expect(validTargets.first()).toBeVisible({ timeout: 25_000 });
       await page.waitForTimeout(500);
 
