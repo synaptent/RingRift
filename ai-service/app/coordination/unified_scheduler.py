@@ -64,6 +64,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.cluster_auth import load_cluster_auth_token
+
 if TYPE_CHECKING:
     from app.coordination.p2p_backend import P2PBackend
     from app.coordination.slurm_backend import SlurmJobState, SlurmJobStatus
@@ -1137,7 +1139,7 @@ class UnifiedScheduler:
             backend = await get_p2p_backend_with_registry(
                 seed_urls=seed_urls or None,
                 leader_url=leader_url,
-                auth_token=os.environ.get("RINGRIFT_CLUSTER_AUTH_TOKEN", ""),
+                auth_token=load_cluster_auth_token(),
                 use_registry=True,
             )
             backend.timeout = 5.0

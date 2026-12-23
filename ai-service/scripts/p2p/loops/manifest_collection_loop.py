@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from .base import BackoffConfig, BaseLoop
 from .loop_constants import LoopIntervals
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from aiohttp import ClientSession
@@ -277,7 +278,7 @@ class ManifestCollectionLoop(BaseLoop):
         """
         try:
             async with session.post(
-                endpoint,
+                endpoint, headers=cluster_auth_headers(),
                 json=manifest_dict,
                 timeout=30.0,
             ) as response:

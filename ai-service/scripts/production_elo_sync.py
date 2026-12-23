@@ -32,6 +32,10 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 # Default coordinator URL (mac-studio Tailscale IP)
 DEFAULT_COORDINATOR_URL = "http://100.107.168.125:8770"
 
@@ -92,7 +96,7 @@ async def pull_database(
     """
     url = f"{coordinator_url}{endpoint}"
     try:
-        async with session.get(url) as resp:
+        async with session.get(url, headers=cluster_auth_headers()) as resp:
             if resp.status == 200:
                 content = await resp.read()
                 if content:

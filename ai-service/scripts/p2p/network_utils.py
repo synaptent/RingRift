@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -125,6 +126,18 @@ class NetworkUtils:
         return "http", host, port
 
     @staticmethod
+    def is_tailscale_address(host: str) -> bool:
+        """True only for a literal Tailscale IP address, never for a name."""
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if getattr(ip, "scope_id", None):
+            return False
+        network = TAILSCALE_CGNAT_NETWORK if ip.version == 4 else TAILSCALE_IPV6_NETWORK
+        return ip in network
+
+    @staticmethod
     def is_tailscale_host(host: str) -> bool:
         """Check if host is a Tailscale mesh endpoint.
 
@@ -141,7 +154,8 @@ class NetworkUtils:
         if not h:
             return False
         if h.endswith(".ts.net"):
-            return True
+            # Hostname characters only, so the name cannot carry a path or port.
+            return re.fullmatch(r"[A-Za-z0-9.-]+", h) is not None
 
         # Handle IPv6 with brackets (e.g., [fd7a:115c:a1e0::1]:8770)
         if h.startswith("["):

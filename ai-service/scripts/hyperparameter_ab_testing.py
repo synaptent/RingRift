@@ -48,6 +48,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.config.cluster_auth import cluster_auth_headers
+
 # Configuration
 EXPERIMENTS_DB = AI_SERVICE_ROOT / "data" / "hyperparameter_experiments.db"
 # Dec 2025: Standardized to RINGRIFT_P2P_URL with legacy fallback
@@ -334,6 +336,8 @@ def create_ab_test_for_experiment(experiment: Experiment) -> str | None:
 
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
+        for name, value in cluster_auth_headers().items():
+            req.add_header(name, value)
 
         with urllib.request.urlopen(req, timeout=10) as resp:
             result = json.loads(resp.read().decode("utf-8"))
@@ -358,7 +362,8 @@ def check_experiment_status(experiment_id: str) -> dict[str, Any] | None:
 
     try:
         url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        req = urllib.request.Request(url, headers=cluster_auth_headers())
+        with urllib.request.urlopen(req, timeout=10) as resp:
             ab_status = json.loads(resp.read().decode("utf-8"))
 
         return {
@@ -382,7 +387,8 @@ def update_experiment_from_ab_test(experiment_id: str):
 
     try:
         url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        req = urllib.request.Request(url, headers=cluster_auth_headers())
+        with urllib.request.urlopen(req, timeout=10) as resp:
             ab_status = json.loads(resp.read().decode("utf-8"))
 
         if ab_status.get("status") == "completed":
