@@ -160,8 +160,8 @@ describe('LobbyPage', () => {
     const invalid = within(screen.getByTestId('lobby-game-invalid'));
     const valid = within(screen.getByTestId('lobby-game-valid'));
     expect(invalid.getByRole('button', { name: 'Return to game' })).toBeEnabled();
-    expect(invalid.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
-    expect(valid.getByRole('button', { name: 'Copy Invite Link' })).toBeEnabled();
+    expect(invalid.queryByRole('button', { name: 'Copy the invite link' })).toBeNull();
+    expect(valid.getByRole('button', { name: 'Copy the invite link' })).toBeEnabled();
   });
 
   it('rechecks personal seats without a public broadcast and resumes an active game without joining', async () => {
@@ -193,13 +193,13 @@ describe('LobbyPage', () => {
     )?.[1];
     expect(refresh).toBeDefined();
     await act(async () => refresh());
-    expect(await screen.findByRole('button', { name: 'Copy Invite Link' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Copy the invite link' })).toBeVisible();
     (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
       games: [{ ...promoted, status: 'active', moveCount: 4, createdAt: '2026-12-16T10:00:00Z' }],
     });
     await act(async () => refresh());
     fireEvent.click(await screen.findByRole('button', { name: /Resume game/i }));
-    expect(screen.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy the invite link' })).toBeNull();
     expect(gameApi.getUserGames).toHaveBeenCalledWith(
       'test-user',
       expect.objectContaining({ status: 'active' })
@@ -227,7 +227,7 @@ describe('LobbyPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Return to game' }));
     expect(mockNavigate).toHaveBeenCalledWith('/game/game-1');
     expect(screen.queryByRole('button', { name: 'Join Game' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Copy Invite Link/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Copy the invite link/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
     await waitFor(() => expect(gameApi.leaveGame).toHaveBeenCalledWith('game-1', 'waiting'));
   });

@@ -121,32 +121,26 @@ export function GameEventLog(props: GameEventLogProps) {
 
   return (
     <div
-      className="min-h-20 p-3 border border-slate-700 rounded-xl bg-slate-900/70 max-h-64 overflow-y-auto"
+      className="grid gap-2"
       data-testid="game-event-log"
       role="log"
       aria-live="polite"
       aria-labelledby="game-event-log-title"
     >
-      <h2 id="game-event-log-title" className="font-semibold mb-2 text-sm">
+      <h3 id="game-event-log-title" className="text-lg">
         Game log
-      </h2>
+      </h3>
 
-      {!hasContent && <div className="text-slate-300 text-xs">No events yet.</div>}
+      {!hasContent && <p className="text-soft">No events yet.</p>}
 
       {hasContent && (
-        <div className="space-y-3 text-xs text-slate-200">
-          {victoryEntry && (
-            <div className="px-2 py-1 rounded bg-emerald-900/40 border border-emerald-500/40 text-emerald-100 font-semibold">
-              {victoryEntry.text}
-            </div>
-          )}
+        <div className="grid max-h-64 gap-3 overflow-y-auto rounded-xl bg-deep p-3">
+          {victoryEntry && <p className="font-bold">{victoryEntry.text}</p>}
 
           {moveEntries.length > 0 && (
             <div>
-              <div className="text-[11px] uppercase tracking-wide text-slate-400 mb-1">
-                Recent moves
-              </div>
-              <ul className="list-disc list-inside space-y-0.5">
+              <h4 className="mb-1 font-bold">Recent moves</h4>
+              <ul className="grid gap-1">
                 {moveEntries.map((entry) => (
                   <li key={entry.key}>{entry.text}</li>
                 ))}
@@ -156,10 +150,8 @@ export function GameEventLog(props: GameEventLogProps) {
 
           {systemEntries.length > 0 && (
             <div>
-              <div className="text-[11px] uppercase tracking-wide text-slate-400 mb-1">
-                System events
-              </div>
-              <ul className="list-disc list-inside space-y-0.5 text-slate-300">
+              <h4 className="mb-1 font-bold">Connection and rules</h4>
+              <ul className="grid gap-1 text-soft">
                 {systemEntries.map((entry) => (
                   <li key={entry.key}>{entry.text}</li>
                 ))}

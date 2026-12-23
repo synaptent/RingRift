@@ -306,7 +306,7 @@ test('a private invitation survives host transfer and only offers moves when ful
     await expect(room).toContainText(b.username);
     const roster = await guest.context().newPage();
     await roster.goto('/lobby');
-    const copy = roster.getByRole('button', { name: 'Copy Invite Link' });
+    const copy = roster.getByRole('button', { name: 'Copy the invite link' });
     await expect(roster.getByRole('button', { name: 'Return to game' })).toBeVisible();
     await expect(copy).toHaveCount(0);
     await room.getByRole('button', { name: 'Leave game' }).press('Enter');
