@@ -90,9 +90,10 @@ for API details, then add calls in app/training/train.py at appropriate points.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -844,6 +845,9 @@ class IntegratedTrainingManager:
             return self._gradient_surgeon.apply_surgery(model, losses)
 
         # Simple sum without surgery
+        if not losses:
+            torch = get_torch()
+            return torch.tensor(0.0)
         return sum(losses.values())
 
     def update_step(self, game_won: bool | None = None):
@@ -930,10 +934,12 @@ class IntegratedTrainingManager:
         # Check Elo improvement threshold (use config's threshold if set)
         current_elo = self.get_current_elo()
         if current_elo is not None:
+            if not math.isfinite(current_elo):
+                return False
             elo_delta = current_elo - getattr(self, '_last_reanalysis_elo', 0.0)
             min_delta = getattr(self.config, 'reanalysis_min_elo_delta',
                                 self._reanalysis_engine.config.min_model_elo_delta)
-            if elo_delta < min_delta:
+            if not math.isfinite(elo_delta) or elo_delta < min_delta:
                 return False
 
         # Check time interval
@@ -1150,6 +1156,8 @@ class IntegratedTrainingManager:
         # Sort by Elo descending and take top N
         checkpoints.sort(reverse=True, key=lambda x: x[0])
         num_teachers = self.config.distillation_num_teachers
+        if num_teachers <= 0:
+            return []
         return [path for _, path in checkpoints[:num_teachers]]
 
     def run_distillation(
@@ -1255,7 +1263,7 @@ class IntegratedTrainingManager:
         }
 
         if self._batch_scheduler is not None:
-            metrics["batch_size"] = self._batch_scheduler.get_batch_size()
+            metrics["batch_size"] = self._batch_scheduler.get_batch_size(self._step)
 
         if self._background_evaluator is not None:
             metrics["current_elo"] = self._background_evaluator.get_current_elo()
@@ -1278,8 +1286,10 @@ class IntegratedTrainingManager:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Context manager exit."""
-        self.stop_background_services()
-        self.save_checkpoints()
+        try:
+            self.stop_background_services()
+        finally:
+            self.save_checkpoints()
 
 
 # =============================================================================
@@ -1304,8 +1314,9 @@ def create_integrated_manager(
     config = IntegratedEnhancementsConfig()
 
     if config_dict:
+        valid_fields = {f.name for f in fields(IntegratedEnhancementsConfig)}
         for key, value in config_dict.items():
-            if hasattr(config, key):
+            if key in valid_fields:
                 setattr(config, key, value)
 
     return IntegratedTrainingManager(config, model, board_type)
