@@ -12,6 +12,7 @@ import pytest
 
 from app.ai.minimax_ai import MinimaxAI
 from app.models import AIConfig, BoardType
+from app.rules.exact_mutable_state import ExactMutableGameState
 from app.rules.mutable_state import MutableGameState
 from app.training.env import RingRiftEnv
 
@@ -27,7 +28,7 @@ class _NoTable:
         pass
 
 
-def _root_scores(ai, state, depth, use_table):
+def _root_scores(ai, state, depth, use_table, state_cls=MutableGameState):
     ai.start_time = 0.0
     ai.time_limit = float("inf")
     ai._search_aborted = False
@@ -37,7 +38,7 @@ def _root_scores(ai, state, depth, use_table):
     if not use_table:
         ai.transposition_table = _NoTable()
     try:
-        ms = MutableGameState.from_immutable(state)
+        ms = state_cls.from_immutable(state)
         scores = []
         for move in ai.rules_engine.get_valid_moves(state, state.current_player)[:6]:
             undo = ms.make_move(move)
@@ -54,7 +55,10 @@ def _root_scores(ai, state, depth, use_table):
 @pytest.mark.slow
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize("seed", [3])
-def test_table_does_not_change_root_scores(seed):
+# The exact variant walks every line and territory step, so it searches one
+# turn less.
+@pytest.mark.parametrize("state_cls,depth", [(MutableGameState, 3), (ExactMutableGameState, 2)])
+def test_table_does_not_change_root_scores(seed, state_cls, depth):
     env = RingRiftEnv(board_type=BoardType.SQUARE8, num_players=2, default_seed=seed)
     s = env.reset(seed=seed)
     rng = random.Random(seed)
@@ -64,4 +68,6 @@ def test_table_does_not_change_root_scores(seed):
                                               use_incremental_search=True))
     ai.quiescence_enabled = False
     ai.max_branching_factor = None
-    assert _root_scores(ai, s, 3, True) == _root_scores(ai, s, 3, False)
+    assert _root_scores(ai, s, depth, True, state_cls) == _root_scores(
+        ai, s, depth, False, state_cls
+    )
