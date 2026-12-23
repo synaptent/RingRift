@@ -46,6 +46,13 @@ import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { flagEnabled, debugLog } from '../../shared/utils/envFlags';
 import { BoardManager } from './BoardManager';
 
+/** Compares position keys by cell. Hex keys may be "x,y" or "x,y,z", and z follows from x and y. */
+function isSameCell(a: string, b: string): boolean {
+  const [ax, ay] = a.split(',');
+  const [bx, by] = b.split(',');
+  return ax === bx && ay === by;
+}
+
 /**
  * Backend `RuleEngine` adapter around the shared TS rules engine.
  *
@@ -247,7 +254,7 @@ export class RuleEngine {
     if (
       gameState.currentPhase === 'movement' &&
       gameState.mustMoveFromStackKey &&
-      fromKey !== gameState.mustMoveFromStackKey
+      !isSameCell(fromKey, gameState.mustMoveFromStackKey)
     ) {
       return false;
     }
@@ -349,7 +356,7 @@ export class RuleEngine {
     if (
       gameState.currentPhase === 'movement' &&
       gameState.mustMoveFromStackKey &&
-      positionToString(move.from) !== gameState.mustMoveFromStackKey
+      !isSameCell(positionToString(move.from), gameState.mustMoveFromStackKey)
     ) {
       return false;
     }
@@ -571,8 +578,8 @@ export class RuleEngine {
         let captures = this.getValidCaptures(currentPlayer, gameState);
         if (gameState.mustMoveFromStackKey) {
           const requiredKey = gameState.mustMoveFromStackKey;
-          movements = movements.filter((m) => m.from && positionToString(m.from) === requiredKey);
-          captures = captures.filter((m) => m.from && positionToString(m.from) === requiredKey);
+          movements = movements.filter((m) => m.from && isSameCell(positionToString(m.from), requiredKey));
+          captures = captures.filter((m) => m.from && isSameCell(positionToString(m.from), requiredKey));
         }
         moves.push(...movements);
         moves.push(...captures);

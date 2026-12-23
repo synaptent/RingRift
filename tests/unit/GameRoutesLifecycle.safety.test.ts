@@ -188,7 +188,7 @@ describe('Game lifecycle routes safety regressions', () => {
           email: 'player@example.com',
           username: 'player1',
         };
-        req.headers['x-forwarded-for'] = ['203.0.113.10, 10.0.0.1', '198.51.100.5'];
+        req.headers['x-forwarded-for'] = '203.0.113.10, 10.0.0.1';
         next();
       });
       const router = express.Router();
