@@ -50,7 +50,9 @@ def token(monkeypatch):
 @pytest.fixture(autouse=True)
 def tailscale():
     """No Tailscale, so tests never listen beyond this machine."""
-    with patch.object(NetworkUtils, "get_local_tailscale_ips", return_value=("", "")) as ips:
+    with patch(
+        "app.config.cluster_listener.get_local_tailscale_ips", return_value=("", "")
+    ) as ips:
         yield ips
 
 

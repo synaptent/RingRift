@@ -22,11 +22,17 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.cluster_auth import load_cluster_auth_token
+from app.p2p.tailscale_address import get_local_tailscale_ips
 
 if TYPE_CHECKING:
     from aiohttp import web
 
 logger = logging.getLogger(__name__)
+
+LOOPBACK_HOST = "127.0.0.1"
+
+# Liveness only. Open to anyone who can connect.
+HEALTH_PATHS = frozenset({"/health", "/ready"})
 
 
 def private_bind_hosts() -> list[str]:
@@ -35,12 +41,7 @@ def private_bind_hosts() -> list[str]:
     Without Tailscale this is loopback alone, so that local health checks still
     work. It never returns a wildcard or public address.
     """
-    from scripts.p2p.access_policy import LOOPBACK_HOST, resolve_bind_hosts
-
-    try:
-        return resolve_bind_hosts(None)
-    except ValueError:
-        return [LOOPBACK_HOST]
+    return [LOOPBACK_HOST, *(ip for ip in get_local_tailscale_ips() if ip)]
 
 
 class PrivateListener:
@@ -108,8 +109,6 @@ def has_cluster_token(request: web.Request) -> bool:
 def cluster_token_middleware() -> Any:
     """Build aiohttp middleware that refuses anything but a health check without the token."""
     from aiohttp import web
-
-    from scripts.p2p.access_policy import HEALTH_PATHS
 
     @web.middleware
     async def require_token(request: web.Request, handler: Any) -> web.StreamResponse:
