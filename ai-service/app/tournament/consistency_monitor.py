@@ -28,17 +28,15 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.training.elo_service import get_elo_service
-from app.training.composite_participant import (
-    extract_ai_type,
-    extract_nn_id,
-)
 
 # Event emission for consistency checks (Sprint 5)
 try:
@@ -49,6 +47,23 @@ except ImportError:
     publish_composite_consistency_check = None
 
 logger = logging.getLogger(__name__)
+
+_CHECK_EXCEPTIONS = (
+    ImportError,
+    RuntimeError,
+    OSError,
+    sqlite3.Error,
+    KeyError,
+    TypeError,
+    ValueError,
+    AttributeError,
+    LookupError,
+)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 # Expected algorithm strength order (strongest first)
 EXPECTED_ALGORITHM_ORDER = [
@@ -114,7 +129,12 @@ class ConsistencyMonitor:
         board_type: str = "square8",
         num_players: int = 2,
     ):
-        self.board_type = board_type
+        if not isinstance(board_type, str) or not board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {board_type!r}")
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {num_players!r}")
+
+        self.board_type = board_type.strip()
         self.num_players = num_players
         self.elo_service = get_elo_service()
 
@@ -138,7 +158,7 @@ class ConsistencyMonitor:
 
         # Emit consistency check event (Sprint 5)
         if HAS_EVENTS and publish_composite_consistency_check is not None:
-            import asyncio
+            coro = None
             try:
                 checks_passed = sum(1 for c in report.checks if c.passed)
                 checks_failed = sum(1 for c in report.checks if not c.passed)
@@ -161,7 +181,9 @@ class ConsistencyMonitor:
                 except RuntimeError:
                     # No running loop - create one
                     asyncio.run(coro)
-            except Exception as e:
+            except _CHECK_EXCEPTIONS as e:
+                if coro is not None:
+                    coro.close()
                 logger.debug(f"Failed to emit consistency check event: {e}")
 
         return report
@@ -194,6 +216,20 @@ class ConsistencyMonitor:
             correlation = consistency.avg_rank_correlation
             violations = len(consistency.rank_violations)
 
+            if not _is_finite_number(correlation):
+                return InvariantCheck(
+                    name="NN Ranking Consistency",
+                    passed=False,
+                    severity="error",
+                    message=f"Invalid non-finite rank correlation: {correlation!r}",
+                    details={
+                        "correlation": correlation,
+                        "violations": violations,
+                        "nn_count": consistency.nn_count,
+                        "algorithms": consistency.algorithms_compared,
+                    },
+                )
+
             if passed:
                 severity = "info"
                 message = f"Rank correlation: {correlation:.2f}, {violations} violations"
@@ -217,7 +253,7 @@ class ConsistencyMonitor:
                 },
             )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="NN Ranking Consistency",
                 passed=False,
@@ -245,19 +281,32 @@ class ConsistencyMonitor:
                     message="Not enough algorithms with data",
                 )
 
-            # Get actual order
-            actual_order = [r["ai_algorithm"] for r in rankings]
+            # Get actual order (case-insensitive matching while preserving display names)
+            actual_order = [
+                str(r["ai_algorithm"]).strip()
+                for r in rankings
+                if r.get("ai_algorithm")
+            ]
+            normalized_order = [algo.lower() for algo in actual_order]
+
+            if len(normalized_order) < 2:
+                return InvariantCheck(
+                    name="Algorithm Ranking Stability",
+                    passed=True,
+                    severity="info",
+                    message="Not enough algorithms with data",
+                )
 
             # Check against expected order
             violations = 0
             for i, expected_algo in enumerate(EXPECTED_ALGORITHM_ORDER):
-                if expected_algo not in actual_order:
+                if expected_algo not in normalized_order:
                     continue
-                actual_pos = actual_order.index(expected_algo)
-                for j, other_algo in enumerate(EXPECTED_ALGORITHM_ORDER[i+1:], i+1):
-                    if other_algo not in actual_order:
+                actual_pos = normalized_order.index(expected_algo)
+                for other_algo in EXPECTED_ALGORITHM_ORDER[i + 1:]:
+                    if other_algo not in normalized_order:
                         continue
-                    other_pos = actual_order.index(other_algo)
+                    other_pos = normalized_order.index(other_algo)
                     if actual_pos > other_pos:  # Expected should be higher (lower index)
                         violations += 1
 
@@ -286,7 +335,7 @@ class ConsistencyMonitor:
                     details={"actual_order": actual_order, "violations": violations},
                 )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="Algorithm Ranking Stability",
                 passed=False,
@@ -320,6 +369,18 @@ class ConsistencyMonitor:
                     passed=True,
                     severity="info",
                     message="Not enough participants for transitivity check",
+                )
+
+            non_finite_count = sum(
+                1 for p in leaderboard if not _is_finite_number(p.get("rating"))
+            )
+            if non_finite_count > 0:
+                return InvariantCheck(
+                    name="Elo Transitivity",
+                    passed=False,
+                    severity="error",
+                    message=f"Non-finite ratings detected in {non_finite_count} participants",
+                    details={"non_finite_count": non_finite_count},
                 )
 
             # Sample some triplets and check transitivity
@@ -376,7 +437,7 @@ class ConsistencyMonitor:
                     details={"accuracy": accuracy, "checks": total_predictions},
                 )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="Elo Transitivity",
                 passed=False,
@@ -405,7 +466,16 @@ class ConsistencyMonitor:
                 )
 
             expected_elo = 400.0
-            actual_elo = baseline["baseline_elo"]
+            actual_elo = baseline.get("baseline_elo")
+            if not _is_finite_number(actual_elo):
+                return InvariantCheck(
+                    name="Baseline Anchoring",
+                    passed=False,
+                    severity="error",
+                    message=f"Invalid non-finite random baseline Elo: {actual_elo!r}",
+                    details={"expected": expected_elo, "actual": actual_elo},
+                )
+
             drift = abs(actual_elo - expected_elo)
 
             if drift < 50:
@@ -433,7 +503,7 @@ class ConsistencyMonitor:
                     details={"expected": expected_elo, "actual": actual_elo},
                 )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="Baseline Anchoring",
                 passed=False,
@@ -462,7 +532,18 @@ class ConsistencyMonitor:
                     message="Not enough participants for distribution check",
                 )
 
-            ratings = [p["rating"] for p in leaderboard]
+            raw_ratings = [p.get("rating") for p in leaderboard]
+            non_finite_count = sum(1 for r in raw_ratings if not _is_finite_number(r))
+            if non_finite_count > 0:
+                return InvariantCheck(
+                    name="Rating Distribution",
+                    passed=False,
+                    severity="error",
+                    message=f"Non-finite ratings detected ({non_finite_count} of {len(raw_ratings)})",
+                    details={"non_finite_count": non_finite_count, "count": len(raw_ratings)},
+                )
+
+            ratings = [float(r) for r in raw_ratings]
             min_rating = min(ratings)
             max_rating = max(ratings)
             spread = max_rating - min_rating
@@ -503,7 +584,7 @@ class ConsistencyMonitor:
                 details=details,
             )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="Rating Distribution",
                 passed=False,
@@ -529,7 +610,34 @@ class ConsistencyMonitor:
                     message="No participants found",
                 )
 
-            games = [p["games_played"] for p in leaderboard]
+            games: list[int] = []
+            negative_count = 0
+            for p in leaderboard:
+                raw_games = p.get("games_played")
+                if raw_games is None:
+                    games.append(0)
+                    continue
+                if isinstance(raw_games, bool) or not _is_finite_number(raw_games):
+                    return InvariantCheck(
+                        name="Games Played Distribution",
+                        passed=False,
+                        severity="error",
+                        message=f"Invalid games_played value detected: {raw_games!r}",
+                    )
+                g_val = int(raw_games)
+                if g_val < 0:
+                    negative_count += 1
+                games.append(g_val)
+
+            if negative_count > 0:
+                return InvariantCheck(
+                    name="Games Played Distribution",
+                    passed=False,
+                    severity="error",
+                    message=f"Negative games_played detected in {negative_count} participants",
+                    details={"negative_count": negative_count, "participants": len(games)},
+                )
+
             total_games = sum(games)
             avg_games = total_games / len(games)
             max_games = max(games)
@@ -574,7 +682,7 @@ class ConsistencyMonitor:
                     details=details,
                 )
 
-        except Exception as e:
+        except _CHECK_EXCEPTIONS as e:
             return InvariantCheck(
                 name="Games Played Distribution",
                 passed=False,
