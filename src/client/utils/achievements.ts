@@ -31,6 +31,20 @@ export interface UnlockedAchievement {
 
 const BOARD_TYPES = ['square8', 'square19', 'hex8', 'hexagonal'] as const;
 
+function finiteNonNegative(value: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function getSummaryPlayerCount(game: GameSummary): number {
+  const candidates = [game.maxPlayers, game.numPlayers, game.playerCount];
+  for (const count of candidates) {
+    if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+      return count;
+    }
+  }
+  return 0;
+}
+
 export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   // --- Common ---
   {
@@ -39,7 +53,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Play your first game',
     icon: '🎮',
     rarity: 'common',
-    check: (u) => u.gamesPlayed >= 1,
+    check: (u) => finiteNonNegative(u.gamesPlayed) >= 1,
   },
   {
     id: 'first_win',
@@ -47,7 +61,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Win your first game',
     icon: '🏆',
     rarity: 'common',
-    check: (u) => u.gamesWon >= 1,
+    check: (u) => finiteNonNegative(u.gamesWon) >= 1,
   },
   {
     id: 'ten_games',
@@ -55,7 +69,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Play 10 games',
     icon: '⭐',
     rarity: 'common',
-    check: (u) => u.gamesPlayed >= 10,
+    check: (u) => finiteNonNegative(u.gamesPlayed) >= 10,
   },
   {
     id: 'five_wins',
@@ -63,7 +77,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Win 5 games',
     icon: '🔥',
     rarity: 'common',
-    check: (u) => u.gamesWon >= 5,
+    check: (u) => finiteNonNegative(u.gamesWon) >= 5,
   },
 
   // --- Rare ---
@@ -73,7 +87,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Play 50 games',
     icon: '🎖️',
     rarity: 'rare',
-    check: (u) => u.gamesPlayed >= 50,
+    check: (u) => finiteNonNegative(u.gamesPlayed) >= 50,
   },
   {
     id: 'twenty_wins',
@@ -81,7 +95,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Win 20 games',
     icon: '🎯',
     rarity: 'rare',
-    check: (u) => u.gamesWon >= 20,
+    check: (u) => finiteNonNegative(u.gamesWon) >= 20,
   },
   {
     id: 'board_explorer',
@@ -102,7 +116,8 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Win a 4-player game',
     icon: '👥',
     rarity: 'rare',
-    check: (u, games) => games.some((g) => g.maxPlayers >= 4 && g.winnerId === u.id),
+    check: (u, games) =>
+      Boolean(u.id) && games.some((g) => getSummaryPlayerCount(g) >= 4 && g.winnerId === u.id),
   },
   {
     id: 'win_rate_60',
@@ -110,7 +125,11 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Maintain a 60%+ win rate (min 10 games)',
     icon: '📈',
     rarity: 'rare',
-    check: (u) => u.gamesPlayed >= 10 && u.gamesWon / u.gamesPlayed >= 0.6,
+    check: (u) => {
+      const played = finiteNonNegative(u.gamesPlayed);
+      const won = finiteNonNegative(u.gamesWon);
+      return played >= 10 && won / played >= 0.6;
+    },
   },
 
   // --- Epic ---
@@ -120,7 +139,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Play 100 games',
     icon: '💯',
     rarity: 'epic',
-    check: (u) => u.gamesPlayed >= 100,
+    check: (u) => finiteNonNegative(u.gamesPlayed) >= 100,
   },
   {
     id: 'rating_1500',
@@ -128,7 +147,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Reach a rating of 1500',
     icon: '💎',
     rarity: 'epic',
-    check: (u) => u.rating >= 1500,
+    check: (u) => finiteNonNegative(u.rating) >= 1500,
   },
   {
     id: 'fifty_wins',
@@ -136,7 +155,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Win 50 games',
     icon: '⚔️',
     rarity: 'epic',
-    check: (u) => u.gamesWon >= 50,
+    check: (u) => finiteNonNegative(u.gamesWon) >= 50,
   },
 
   // --- Legendary ---
@@ -146,7 +165,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Reach a rating of 2000',
     icon: '👑',
     rarity: 'legendary',
-    check: (u) => u.rating >= 2000,
+    check: (u) => finiteNonNegative(u.rating) >= 2000,
   },
   {
     id: 'five_hundred_games',
@@ -154,12 +173,13 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     description: 'Play 500 games',
     icon: '🌟',
     rarity: 'legendary',
-    check: (u) => u.gamesPlayed >= 500,
+    check: (u) => finiteNonNegative(u.gamesPlayed) >= 500,
   },
 ];
 
 export function computeAchievements(user: User, games: GameSummary[]): UnlockedAchievement[] {
-  return ACHIEVEMENT_DEFS.filter((def) => def.check(user, games)).map(
+  const safeGames = Array.isArray(games) ? games : [];
+  return ACHIEVEMENT_DEFS.filter((def) => def.check(user, safeGames)).map(
     ({ id, name, description, icon, rarity }) => ({
       id,
       name,

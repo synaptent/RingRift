@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BOARD_CONFIGS } from '../../shared/types/game';
 import { listGuestGames, type GuestGameSummary } from '../services/LocalGameStorage';
 import { loadGuestReview } from '../services/gameReview';
@@ -50,7 +50,12 @@ export function GuestReplays() {
     setFailed(false);
   }, []);
   const back = useCallback(() => setSelected(null), []);
-  const load = useCallback(() => loadGuestReview(selected!), [selected]);
+  const load = useCallback(() => {
+    if (!selected) {
+      return Promise.reject(new Error('No saved game selected.'));
+    }
+    return loadGuestReview(selected);
+  }, [selected]);
 
   useEffect(() => {
     if (!open) return;
@@ -132,9 +137,10 @@ export function GuestReplays() {
             {(page > 0 || (games?.length ?? 0) > PAGE) && (
               <div className="mt-3 flex justify-between">
                 <Button
+                  type="button"
                   size="sm"
                   variant="secondary"
-                  onClick={() => setPage((n) => n - 1)}
+                  onClick={() => setPage((n) => Math.max(0, n - 1))}
                   disabled={!page}
                 >
                   Newer
