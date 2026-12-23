@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""Differential check of MutableGameState make/unmake against the rules engine.
+"""Differential check of ExactMutableGameState make/unmake against the rules engine.
 
 Plays seeded random games with ``RulesEngine.get_valid_moves`` /
 ``RulesEngine.apply_move`` (the path legacy minimax search uses) and, along
-the same game, keeps one ``MutableGameState`` advanced with ``make_move``.
+the same game, keeps one ``ExactMutableGameState`` advanced with ``make_move``.
 After every action it compares the two states field by field, compares the
 legal-move sets, and checks that ``unmake_move`` restores the state and its
 zobrist hash exactly. A diverged mutable state is rebuilt from the engine
@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from app.ai.mcts_tree import _move_key  # noqa: E402
 from app.models import BoardType, GameStatus  # noqa: E402
 from app.rules.factory import get_rules_engine  # noqa: E402
-from app.rules.mutable_state import MutableGameState  # noqa: E402
+from app.rules.exact_mutable_state import ExactMutableGameState  # noqa: E402
 from app.training.initial_state import create_initial_state  # noqa: E402
 
 DEFAULT_CONFIGS = "square8:2,hex8:2,square8:3,hex8:4"
@@ -86,13 +86,12 @@ def legal_keys(engine, state) -> frozenset:
     return frozenset(_move_key(m) for m in engine.get_valid_moves(state, state.current_player))
 
 
-def view_state(m: MutableGameState):
+def view_state(m: ExactMutableGameState):
     """GameState rebuilt from the view's own fields (not a cached engine state)."""
-    build = getattr(m, "_build_immutable", None)
-    return build() if build is not None else m.to_immutable()
+    return m._build_immutable()
 
 
-def mutable_terminal(m: MutableGameState) -> tuple[bool, int | None]:
+def mutable_terminal(m: ExactMutableGameState) -> tuple[bool, int | None]:
     return bool(m.is_game_over()), m.get_winner()
 
 
@@ -121,7 +120,7 @@ def play_game(engine, bt: BoardType, n: int, seed: int, max_plies: int, tally: T
     cfg = f"{bt.value}:{n}p"
     rng = random.Random(seed)
     state = create_initial_state(bt, n)
-    m = MutableGameState.from_immutable(state)
+    m = ExactMutableGameState.from_immutable(state)
     tally.games += 1
     for ply in range(max_plies):
         if _val(state.game_status) != "active":
@@ -157,7 +156,7 @@ def play_game(engine, bt: BoardType, n: int, seed: int, max_plies: int, tally: T
             tally.exceptions[f"{mtype}:{type(exc).__name__}"] += 1
             tally.note(cfg, f"{mtype}->exception:{type(exc).__name__}",
                        {"seed": seed, "ply": ply, "error": str(exc)[:200]})
-            m = MutableGameState.from_immutable(nxt)
+            m = ExactMutableGameState.from_immutable(nxt)
             state = nxt
             continue
 
@@ -210,7 +209,7 @@ def play_game(engine, bt: BoardType, n: int, seed: int, max_plies: int, tally: T
                 tally.unmake_failures += 1
                 tally.note(cfg, f"{mtype}->unmake:" + ",".join(diff_fields(before, restored) or ["zobrist"]),
                            {"seed": seed, "ply": ply})
-                m = MutableGameState.from_immutable(state)
+                m = ExactMutableGameState.from_immutable(state)
             m.make_move(move)
         except Exception as exc:  # noqa: BLE001
             tally.unmake_failures += 1
@@ -218,7 +217,7 @@ def play_game(engine, bt: BoardType, n: int, seed: int, max_plies: int, tally: T
                        {"seed": seed, "ply": ply, "error": str(exc)[:200]})
 
         if fields:
-            m = MutableGameState.from_immutable(nxt)
+            m = ExactMutableGameState.from_immutable(nxt)
         state = nxt
 
 

@@ -1,27 +1,26 @@
-"""MutableGameState make/unmake follows the rules engine exactly.
+"""ExactMutableGameState make/unmake follows the rules engine exactly.
 
-Before this change ``make_move`` used a simplified phase model: it ended the
-turn after any movement or capture (skipping capture, line and territory
-phases), kept its own LPS counters and decided game end on its own. The
-differential harness (scripts/mutable_state_parity.py) found 79% of actions
-diverging from ``RulesEngine.apply_move``. These tests pin the exact mode and
-the RR-CANON-R173 stalemate tie-break the user decided.
+``MutableGameState`` ends the turn after any movement or capture and keeps its
+own LPS counters; the differential harness (scripts/mutable_state_parity.py)
+found 79% of its actions diverging from ``RulesEngine.apply_move``. Other AIs
+still use it, so it must stay unchanged; these tests pin the exact variant.
 """
 
 from __future__ import annotations
 
 import random
+from pathlib import Path
 
 import pytest
 
 from app.ai.mcts_tree import _move_key
 from app.models import BoardType, GamePhase, GameStatus, Move, MoveType, Position
 from app.rules.factory import get_rules_engine
-from app.rules.mutable_state import MutableGameState, MutableMarker
+from app.rules.exact_mutable_state import ExactMutableGameState
 from app.training.initial_state import create_initial_state
 
 
-def _view(m: MutableGameState) -> dict:
+def _view(m: ExactMutableGameState) -> dict:
     """Rules fields as the mutable view itself holds them (no cached state)."""
     s = m._build_immutable()
     return {
@@ -50,7 +49,7 @@ def _view(m: MutableGameState) -> dict:
 
 
 def _engine_view(s) -> dict:
-    m = MutableGameState.from_immutable(s)
+    m = ExactMutableGameState.from_immutable(s)
     m._canonical = None
     return _view(m)
 
@@ -76,7 +75,7 @@ def _walk(board: BoardType, players: int, seed: int, plies: int):
 def test_make_unmake_matches_engine_along_a_game(board, players, seed):
     engine = get_rules_engine()
     walk = list(_walk(board, players, seed, 400))
-    m = MutableGameState.from_immutable(walk[0][0])
+    m = ExactMutableGameState.from_immutable(walk[0][0])
     seen_types = set()
     for before, move, after in walk:
         seen_types.add(move.type)
@@ -113,7 +112,7 @@ def test_movement_continues_to_line_processing_not_next_turn():
         BoardType.SQUARE8, 2, 21,
         lambda b, m, a: m.type == MoveType.MOVE_STACK and a.current_player == m.player,
     )
-    m = MutableGameState.from_immutable(before)
+    m = ExactMutableGameState.from_immutable(before)
     m.make_move(move)
     assert m.current_player == move.player  # simplified model passed the turn here
     assert m.current_phase == after.current_phase != GamePhase.RING_PLACEMENT
@@ -124,7 +123,7 @@ def test_capture_chain_keeps_the_capturing_player():
         BoardType.SQUARE8, 2, 22,
         lambda b, m, a: m.type == MoveType.OVERTAKING_CAPTURE and a.current_phase == GamePhase.CHAIN_CAPTURE,
     )
-    m = MutableGameState.from_immutable(before)
+    m = ExactMutableGameState.from_immutable(before)
     m.make_move(move)
     assert m.current_phase == GamePhase.CHAIN_CAPTURE
     assert m.current_player == move.player
@@ -135,7 +134,7 @@ def test_territory_no_action_updates_lps_like_the_engine():
     before, move, after = _first(
         BoardType.SQUARE8, 2, 23, lambda b, m, a: m.type == MoveType.NO_TERRITORY_ACTION
     )
-    m = MutableGameState.from_immutable(before)
+    m = ExactMutableGameState.from_immutable(before)
     m.make_move(move)
     assert _view(m)["lps"] == _engine_view(after)["lps"]
 
@@ -144,7 +143,7 @@ def test_game_end_and_winner_follow_the_engine():
     walk = list(_walk(BoardType.SQUARE8, 2, 24, 2000))
     before, move, after = walk[-1]
     assert after.game_status != GameStatus.ACTIVE
-    m = MutableGameState.from_immutable(before)
+    m = ExactMutableGameState.from_immutable(before)
     assert not m.is_game_over()
     m.make_move(move)
     assert m.is_game_over()
@@ -153,7 +152,7 @@ def test_game_end_and_winner_follow_the_engine():
 
 def test_invalid_move_is_rejected_not_applied():
     state = create_initial_state(BoardType.SQUARE8, 2)
-    m = MutableGameState.from_immutable(state)
+    m = ExactMutableGameState.from_immutable(state)
     before = _view(m)
     bad = Move(id="x", type=MoveType.MOVE_STACK, player=1,
                from_pos=Position(x=0, y=0), to=Position(x=0, y=3))
@@ -165,87 +164,27 @@ def test_invalid_move_is_rejected_not_applied():
 
 def test_copy_is_independent():
     walk = list(_walk(BoardType.HEX8, 2, 25, 30))
-    m = MutableGameState.from_immutable(walk[0][0])
+    m = ExactMutableGameState.from_immutable(walk[0][0])
     clone = m.copy()
     clone.make_move(walk[0][1])
     assert m.to_immutable() is walk[0][0]
     assert _view(clone) == _engine_view(walk[0][2])
 
 
-def test_simplified_mode_is_opt_in(monkeypatch):
+def test_direct_lps_write_drops_the_cached_engine_state():
     state = create_initial_state(BoardType.SQUARE8, 2)
-    assert MutableGameState.from_immutable(state)._exact_rules is True
-    monkeypatch.setenv("RINGRIFT_MUTABLE_SIMPLIFIED_SEARCH", "1")
-    assert MutableGameState.from_immutable(state)._exact_rules is False
+    m = ExactMutableGameState.from_immutable(state)
+    m.lps_round_index = 7
+    assert m.to_immutable().lps_round_index == 7
+    assert state.lps_round_index != 7
 
 
-# --- RR-CANON-R173 stalemate tie-break (simplified-mode helper) -------------
-
-
-def _bare_board(players: int, territory, eliminated, markers, hand=None, history=()):
-    state = create_initial_state(BoardType.SQUARE8, players)
-    m = MutableGameState.from_immutable(state)
-    m._stacks.clear()
-    m._markers.clear()
-    m._collapsed.clear()
-    cells = iter(f"{x},{y}" for y in range(8) for x in range(8))
-    for pn, count in territory.items():
-        for _ in range(count):
-            m._collapsed[next(cells)] = pn
-    for pn, count in markers.items():
-        for _ in range(count):
-            key = next(cells)
-            x, y = map(int, key.split(","))
-            m._markers[key] = MutableMarker(player=pn, position=Position(x=x, y=y))
-    for pn, ps in m._players.items():
-        ps.eliminated_rings = eliminated.get(pn, 0)
-        ps.rings_in_hand = (hand or {}).get(pn, 0)
-    m._move_history = list(history)
-    return m
-
-
-def _mv(t: MoveType, player: int) -> Move:
-    return Move(id="h", type=t, player=player, to=Position(x=0, y=0))
-
-
-def test_r173_compares_each_step_among_tied_players_only():
-    # P1 and P2 tie on territory; P3 has far more eliminated rings but is
-    # already out. Markers then decide between P1 and P2.
-    m = _bare_board(3, territory={1: 2, 2: 2}, eliminated={1: 1, 2: 1, 3: 9},
-                    markers={2: 1, 3: 5})
-    assert m._resolve_stalemate_tiebreak(hand_counts_as_eliminated=False) == 2
-
-
-def test_r173_rings_in_hand_count_only_when_converted():
-    m = _bare_board(2, territory={}, eliminated={1: 3, 2: 2}, markers={}, hand={2: 2})
-    assert m._resolve_stalemate_tiebreak(hand_counts_as_eliminated=False) == 1
-    assert m._resolve_stalemate_tiebreak(hand_counts_as_eliminated=True) == 2
-
-
-def test_r173_last_actor_is_the_latest_tied_player_with_a_turn_action():
-    history = [
-        _mv(MoveType.PLACE_RING, 1),
-        _mv(MoveType.RECOVERY_SLIDE, 2),
-        _mv(MoveType.NO_LINE_ACTION, 1),       # bookkeeping: does not count
-        _mv(MoveType.SKIP_PLACEMENT, 1),       # voluntary skip: does not count
-        _mv(MoveType.MOVE_STACK, 3),           # P3 is not tied
-    ]
-    m = _bare_board(3, territory={1: 1, 2: 1}, eliminated={}, markers={}, history=history)
-    assert m._resolve_stalemate_tiebreak(hand_counts_as_eliminated=False) == 2
-
-
-def test_r173_has_no_lowest_seat_fallback():
-    m = _bare_board(2, territory={}, eliminated={}, markers={},
-                    history=[_mv(MoveType.NO_PLACEMENT_ACTION, 1)])
-    assert m._resolve_stalemate_tiebreak(hand_counts_as_eliminated=False) is None
-
-
-def test_territory_victory_uses_the_states_own_minimum():
-    state = create_initial_state(BoardType.SQUARE8, 2)
-    state = state.model_copy(update={"territory_victory_minimum": 3})
-    m = MutableGameState.from_immutable(state)
-    for i in range(3):
-        m._collapsed[f"{i},0"] = 1
-    assert m._state_territory_minimum() == 3
-    assert m._check_victory_conditions() is True
-    assert m.winner == 1
+def test_only_minimax_uses_the_exact_state():
+    """Other AIs keep the simplified MutableGameState and its results."""
+    app = Path(__file__).resolve().parents[3] / "app"
+    users = {
+        p.relative_to(app).as_posix()
+        for p in app.rglob("*.py")
+        if "exact_mutable_state" in p.read_text(encoding="utf-8", errors="ignore")
+    }
+    assert users == {"ai/minimax_ai.py"}
