@@ -9,9 +9,10 @@ Tests cover:
 Created: December 2025
 """
 
-import pytest
-from unittest.mock import MagicMock
 from typing import Protocol, runtime_checkable
+from unittest.mock import MagicMock
+
+import pytest
 
 from app.ai.evaluation_provider import (
     EvaluationProvider,
@@ -271,6 +272,224 @@ class TestEvaluatorConfigFromAIConfig:
             config = AIConfig(difficulty=5)
             evaluator_config = EvaluatorConfig(difficulty=config.difficulty)
             assert evaluator_config.difficulty == 5
+
+
+class TestHeuristicEvaluatorCorrectnessAndHex8:
+    """Regression tests for HeuristicEvaluator default-state & HEX8 geometry fixes."""
+
+    @staticmethod
+    def _make_state(board_type, *, size, tvm=None, markers=None, stacks=None, players=None):
+        from app.models import (
+            BoardState,
+            BoardType,
+            GamePhase,
+            GameStatus,
+            Player,
+            Position,
+            RingStack,
+            TimeControl,
+        )
+
+        default_pos = Position(x=0, y=0, z=0) if board_type in (BoardType.HEX8, BoardType.HEXAGONAL) else Position(x=3, y=3)
+        board = BoardState(
+            type=board_type,
+            size=size,
+            stacks=stacks if stacks is not None else {
+                default_pos.to_key(): RingStack(
+                    position=default_pos,
+                    rings=[1],
+                    stackHeight=1,
+                    capHeight=1,
+                    controllingPlayer=1,
+                )
+            },
+            markers=markers if markers is not None else {},
+        )
+        player_list = players if players is not None else [
+            Player(
+                id="p1",
+                username="P1",
+                type="ai",
+                playerNumber=1,
+                isReady=True,
+                timeRemaining=600,
+                ringsInHand=10,
+                eliminatedRings=0,
+                territorySpaces=0,
+            ),
+            Player(
+                id="p2",
+                username="P2",
+                type="ai",
+                playerNumber=2,
+                isReady=True,
+                timeRemaining=600,
+                ringsInHand=10,
+                eliminatedRings=0,
+                territorySpaces=0,
+            ),
+        ]
+        return GameState(
+            id="eval-provider-test",
+            boardType=board_type,
+            board=board,
+            players=player_list,
+            currentPhase=GamePhase.MOVEMENT,
+            currentPlayer=1,
+            timeControl=TimeControl(initialTime=600, increment=0, type="rapid"),
+            gameStatus=GameStatus.ACTIVE,
+            createdAt="2026-01-01T00:00:00Z",
+            lastMoveAt="2026-01-01T00:00:00Z",
+            isRated=False,
+            maxPlayers=max(2, len(player_list)),
+            totalRingsInPlay=36,
+            totalRingsEliminated=0,
+            victoryThreshold=18,
+            territoryVictoryThreshold=31,
+            territoryVictoryMinimum=tvm,
+        )
+
+    def test_evaluate_handles_none_territory_victory_minimum(self):
+        """GameState.territory_victory_minimum defaults to None and must not raise TypeError."""
+        from app.ai.evaluation_provider import HeuristicEvaluator
+        from app.models import BoardType
+
+        state = self._make_state(BoardType.SQUARE8, size=8, tvm=None)
+        ev = HeuristicEvaluator(player_number=1, config=EvaluatorConfig(eval_mode="full"))
+        score = ev.evaluate(state)
+        assert isinstance(score, float)
+
+    def test_victory_proximity_handles_zero_players_without_zero_division(self):
+        """Empty player list must not trigger ZeroDivisionError."""
+        from app.ai.evaluation_provider import HeuristicEvaluator
+        from app.models import BoardType, Player
+
+        state = self._make_state(BoardType.SQUARE8, size=8, tvm=None, players=[])
+        ev = HeuristicEvaluator(player_number=1, config=EvaluatorConfig(eval_mode="light"))
+        dummy_player = Player(
+            id="p1",
+            username="P1",
+            type="ai",
+            playerNumber=1,
+            isReady=True,
+            timeRemaining=600,
+            ringsInHand=10,
+            eliminatedRings=0,
+            territorySpaces=0,
+        )
+        prox = ev._victory_proximity_base(state, dummy_player)
+        assert prox >= 0.0
+
+    def test_hex8_line_features_only_query_6_hex_directions(self):
+        """HEX8 has 6 hex directions, not 8 square directions."""
+        from app.ai.evaluation_provider import HeuristicEvaluator
+        from app.models import BoardType, MarkerInfo, Position
+
+        pos = Position(x=0, y=0, z=0)
+        state = self._make_state(
+            BoardType.HEX8,
+            size=9,
+            tvm=31,
+            markers={"0,0,0": MarkerInfo(player=1, position=pos, type="regular")},
+        )
+        ev = HeuristicEvaluator(player_number=1, config=EvaluatorConfig(eval_mode="full"))
+
+        queried_dirs: list[int] = []
+
+        class SpyFastGeo:
+            def offset_key_fast(self, key, dir_idx, dist, board_type):
+                queried_dirs.append(dir_idx)
+                return None
+
+        ev._fast_geo = SpyFastGeo()
+        ev._evaluate_line_potential(state)
+        assert max(queried_dirs) == 5
+        assert set(queried_dirs) == {0, 1, 2, 3, 4, 5}
+
+        queried_dirs.clear()
+        ev._evaluate_line_connectivity(state)
+        assert max(queried_dirs) == 5
+        assert set(queried_dirs) == {0, 1, 2, 3, 4, 5}
+
+    def test_hex_territory_distance_infers_missing_z_coordinate(self):
+        """2D hex positions (z=None) must yield identical territory closure/safety to 3D cube coords."""
+        from app.ai.evaluation_provider import HeuristicEvaluator
+        from app.models import BoardType, MarkerInfo, Position, RingStack
+
+        state_3d = self._make_state(
+            BoardType.HEX8,
+            size=9,
+            tvm=31,
+            markers={
+                "0,0,0": MarkerInfo(player=1, position=Position(x=0, y=0, z=0), type="regular"),
+                "1,1,-2": MarkerInfo(player=1, position=Position(x=1, y=1, z=-2), type="regular"),
+            },
+            stacks={
+                "1,0,-1": RingStack(
+                    position=Position(x=1, y=0, z=-1),
+                    rings=[2],
+                    stackHeight=1,
+                    capHeight=1,
+                    controllingPlayer=2,
+                ),
+            },
+        )
+        state_2d = self._make_state(
+            BoardType.HEX8,
+            size=9,
+            tvm=31,
+            markers={
+                "0,0,0": MarkerInfo(player=1, position=Position(x=0, y=0), type="regular"),
+                "1,1,-2": MarkerInfo(player=1, position=Position(x=1, y=1), type="regular"),
+            },
+            stacks={
+                "1,0,-1": RingStack(
+                    position=Position(x=1, y=0),
+                    rings=[2],
+                    stackHeight=1,
+                    capHeight=1,
+                    controllingPlayer=2,
+                ),
+            },
+        )
+        ev = HeuristicEvaluator(player_number=1, config=EvaluatorConfig(eval_mode="full"))
+        assert ev._evaluate_territory_closure(state_2d) == pytest.approx(
+            ev._evaluate_territory_closure(state_3d)
+        )
+        assert ev._evaluate_territory_safety(state_2d) == pytest.approx(
+            ev._evaluate_territory_safety(state_3d)
+        )
+
+    def test_hex8_visible_stacks_respects_radius_4_not_8(self):
+        """Canonical HEX8 (size=9) has cube radius 4; out-of-board coords at radius 5 must not be seen."""
+        from app.ai.evaluation_provider import HeuristicEvaluator
+        from app.models import BoardType, Position, RingStack
+
+        state = self._make_state(
+            BoardType.HEX8,
+            size=9,
+            tvm=31,
+            stacks={
+                "0,0,0": RingStack(
+                    position=Position(x=0, y=0, z=0),
+                    rings=[1],
+                    stackHeight=1,
+                    capHeight=1,
+                    controllingPlayer=1,
+                ),
+                # Radius 5 is outside canonical HEX8 (radius 4)
+                "5,0,-5": RingStack(
+                    position=Position(x=5, y=0, z=-5),
+                    rings=[2],
+                    stackHeight=2,
+                    capHeight=2,
+                    controllingPlayer=2,
+                ),
+            },
+        )
+        ev = HeuristicEvaluator(player_number=1, config=EvaluatorConfig(eval_mode="full"))
+        visible = ev._get_visible_stacks(Position(x=0, y=0, z=0), state)
+        assert visible == []
 
 
 if __name__ == "__main__":
