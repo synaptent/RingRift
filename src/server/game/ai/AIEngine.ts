@@ -181,23 +181,26 @@ export const AI_DIFFICULTY_PRESETS: Record<number, Partial<AIConfig> & { profile
     thinkTime: 7500,
     profileId: 'v1-mcts-7',
   },
+  // Levels 8-10: the level 7 search with more time. The Python ladder
+  // (ai-service/app/config/ladder_config.py) decides the search per board;
+  // square8 2-player levels 7-10 are descent there.
   8: {
     aiType: AIType.MCTS,
     randomness: 0.0,
-    thinkTime: 9600,
-    profileId: 'ringrift_best_sq8_2p',
+    thinkTime: 14400,
+    profileId: 'v1-mcts-7',
   },
   9: {
-    aiType: AIType.GUMBEL_MCTS,
+    aiType: AIType.MCTS,
     randomness: 0.0,
-    thinkTime: 12600,
-    profileId: 'ringrift_best_sq8_2p',
+    thinkTime: 19200,
+    profileId: 'v1-mcts-7',
   },
   10: {
-    aiType: AIType.GUMBEL_MCTS,
+    aiType: AIType.MCTS,
     randomness: 0.0,
-    thinkTime: 16000,
-    profileId: 'ringrift_best_sq8_2p',
+    thinkTime: 28800,
+    profileId: 'v1-mcts-7',
   },
 };
 
@@ -455,7 +458,7 @@ export class AIEngine {
     // this method can label metrics and log lines consistently. This is the
     // tier's INTENDED AI type — what we would be using if the service call
     // succeeded — not the eventual fallback engine. Makes "D10 should be
-    // Gumbel MCTS, not local heuristic" easy to alert on.
+    // the level 7 search, not local heuristic" easy to alert on.
 
     // Level 1: Try Python AI service (if mode is 'service')
     if (config.mode === 'service') {
@@ -1466,10 +1469,10 @@ export class AIEngine {
       4: 'Level 4 – Minimax: Neural/NNUE evaluation for stronger tactics',
       5: 'Level 5 – Descent: Neural search with stronger global planning',
       6: 'Level 6 – Descent: Neural search with higher budget',
-      7: 'Level 7 – MCTS: Heuristic-only search with large budget',
-      8: 'Level 8 – MCTS: Neural-guided search with larger budget',
-      9: 'Level 9 – Gumbel MCTS: High-end neural search',
-      10: 'Level 10 – Gumbel MCTS: Strongest available engine; very challenging',
+      7: 'Level 7 – Tree search with a large budget',
+      8: 'Level 8 – The level 7 search with 1.5x its time',
+      9: 'Level 9 – The level 7 search with 2x its time',
+      10: 'Level 10 – The level 7 search with 3x its time',
     };
 
     return descriptions[difficulty] || 'Unknown difficulty level';
