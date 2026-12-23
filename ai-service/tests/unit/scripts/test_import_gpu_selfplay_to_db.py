@@ -57,7 +57,9 @@ def _move(kind: MoveType, to: tuple[int, int] | None = None, frm: tuple[int, int
     )
 
 
-def test_line_uses_the_recorded_ring_payment():
+@pytest.mark.parametrize("recorded", [MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION])
+def test_line_uses_the_recorded_ring_payment(recorded):
+    """Older files call an exact-length line choose_line_option; it is stored as process_line."""
     state = _state(GamePhase.LINE_PROCESSING)
     for x in range(4):
         _marker(state, x, 2, owner=1)
@@ -66,7 +68,7 @@ def test_line_uses_the_recorded_ring_payment():
     _stack(state, 5, 0, owner=2)
 
     moves, _ = importer.expand_gpu_jsonl_moves_to_canonical(
-        [_move(MoveType.PROCESS_LINE, to=(0, 2)), _move(MoveType.ELIMINATE_RINGS_FROM_STACK, to=(6, 6))], state
+        [_move(recorded, to=(0, 2)), _move(MoveType.ELIMINATE_RINGS_FROM_STACK, to=(6, 6))], state
     )
 
     payments = [m.to.to_key() for m in moves if m.type == MoveType.ELIMINATE_RINGS_FROM_STACK]

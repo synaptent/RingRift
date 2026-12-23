@@ -523,6 +523,15 @@ def expand_gpu_jsonl_moves_to_canonical(
                 to_pos=gpu_move.to,
                 must_move_from_key=state.must_move_from_stack_key,
             )
+            if matched is None and desired_type == MoveType.CHOOSE_LINE_OPTION:
+                # Files from before 23 Dec 2026 also use this name for exact-length lines,
+                # which the engine offers only as process_line.
+                matched = _find_matching_candidate_move(
+                    candidates,
+                    desired_type=MoveType.PROCESS_LINE,
+                    from_pos=gpu_move.from_pos,
+                    to_pos=gpu_move.to,
+                )
         if matched is None:
             if verbose:
                 print(f"  [ERROR] No match for GPU move {gpu_idx}")
