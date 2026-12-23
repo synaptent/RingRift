@@ -58,7 +58,11 @@ January 2026: Added harness_type extraction from composite participant IDs.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
+import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -66,14 +70,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # Import EloService
+get_elo_service: Any = None
 try:
-    from app.training.elo_service import EloService, get_elo_service, EloRating
+    from app.training.elo_service import get_elo_service
     HAS_ELO_SERVICE = True
 except ImportError:
     HAS_ELO_SERVICE = False
-    get_elo_service = None  # type: ignore[assignment]
-    EloService = None  # type: ignore[assignment]
-    EloRating = None  # type: ignore[assignment]
 
 # Import harness type extraction (January 2026)
 try:
@@ -82,6 +84,36 @@ except ImportError:
     def extract_harness_type(participant_id: str) -> str | None:
         """Fallback if composite_participant not available."""
         return None
+
+
+_BOARD_TYPE_ALIASES: dict[str, str] = {
+    "sq8": "square8",
+    "sq19": "square19",
+    "hex": "hexagonal",
+}
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _canonicalize_board_config(
+    board_config: str,
+    default_board: str,
+    default_players: int,
+) -> tuple[str, int]:
+    """Parse board_config like 'sq8_2p' into canonical (board_type, num_players)."""
+    parts = board_config.strip().split("_") if board_config else []
+    raw_board = parts[0].lower() if parts and parts[0] else default_board
+    board_type = _BOARD_TYPE_ALIASES.get(raw_board, raw_board)
+    num_players = default_players
+    if len(parts) > 1 and parts[-1].lower().endswith("p"):
+        with contextlib.suppress(ValueError):
+            parsed = int(parts[-1][:-1])
+            if parsed >= 2:
+                num_players = parsed
+    return board_type, num_players
 
 
 @dataclass
@@ -101,7 +133,7 @@ class LegacyEloRating:
 
     @property
     def win_rate(self) -> float:
-        if self.games_played == 0:
+        if self.games_played <= 0:
             return 0.0
         return self.wins / self.games_played
 
@@ -173,6 +205,18 @@ class EloServiceFacade:
         """
         if len(participant_ids) < 2:
             raise ValueError("At least 2 participants required")
+        if len(rankings) != len(participant_ids):
+            raise ValueError(
+                f"participant_ids length ({len(participant_ids)}) must match "
+                f"rankings length ({len(rankings)})"
+            )
+        if any(not isinstance(pid, str) or not pid.strip() for pid in participant_ids):
+            raise ValueError("All participant_ids must be non-empty strings")
+        if len(set(participant_ids)) != len(participant_ids):
+            raise ValueError("Duplicate participant_ids are not allowed")
+        for rank in rankings:
+            if not _is_finite_number(rank):
+                raise ValueError(f"Invalid rank in rankings: {rank!r}")
 
         # Generate game_id if not provided
         if game_id is None:
@@ -218,14 +262,14 @@ class EloServiceFacade:
             # Get new ratings
             for pid in participant_ids:
                 rating = self._service.get_rating(pid, board_type, num_players)
-                new_ratings[pid] = rating.rating
+                new_ratings[pid] = rating.rating if rating is not None else 1500.0
 
             return result.match_id if hasattr(result, "match_id") else 0, new_ratings
 
         # For multiplayer games (3-4 players), record pairwise matches
         # Sort by ranking to get ordered participants
         sorted_participants = sorted(
-            zip(participant_ids, rankings, strict=False),
+            zip(participant_ids, rankings, strict=True),
             key=lambda x: x[1]
         )
 
@@ -259,13 +303,13 @@ class EloServiceFacade:
                     )
                     if hasattr(result, "match_id"):
                         match_id = result.match_id
-                except Exception as e:
+                except (sqlite3.Error, RuntimeError, OSError, ValueError, TypeError) as e:
                     logger.warning(f"Failed to record pairwise match {pid_i} vs {pid_j}: {e}")
 
         # Get final ratings
         for pid in participant_ids:
             rating = self._service.get_rating(pid, board_type, num_players)
-            new_ratings[pid] = rating.rating
+            new_ratings[pid] = rating.rating if rating is not None else 1500.0
 
         return match_id, new_ratings
 
@@ -286,6 +330,12 @@ class EloServiceFacade:
             LegacyEloRating with EloDatabase-compatible fields
         """
         rating = self._service.get_rating(participant_id, board_type, num_players)
+        if rating is None:
+            return LegacyEloRating(
+                participant_id=participant_id,
+                board_type=board_type,
+                num_players=num_players,
+            )
         return LegacyEloRating(
             participant_id=participant_id,
             board_type=board_type,
@@ -368,7 +418,7 @@ class EloServiceFacade:
             Current Elo rating
         """
         rating = self._service.get_rating(participant_id, board_type, num_players)
-        return rating.rating
+        return rating.rating if rating is not None else 1500.0
 
     def get_match_count(
         self,
@@ -408,6 +458,7 @@ class EloServiceFacade:
 
 # Singleton instance
 _facade_instance: EloServiceFacade | None = None
+_facade_lock = threading.Lock()
 
 
 def get_elo_facade() -> EloServiceFacade:
@@ -417,9 +468,10 @@ def get_elo_facade() -> EloServiceFacade:
         EloServiceFacade instance wrapping EloService
     """
     global _facade_instance
-    if _facade_instance is None:
-        _facade_instance = EloServiceFacade()
-    return _facade_instance
+    with _facade_lock:
+        if _facade_instance is None:
+            _facade_instance = EloServiceFacade()
+        return _facade_instance
 
 
 def reset_elo_facade() -> None:
@@ -438,7 +490,8 @@ def reset_elo_facade() -> None:
     global _facade_instance
 
     # Reset the facade instance
-    _facade_instance = None
+    with _facade_lock:
+        _facade_instance = None
 
     # Also reset the underlying EloService singleton for full cleanup
     try:
@@ -509,7 +562,6 @@ def get_architecture_rankings(
     """
     try:
         from app.training.composite_participant import (
-            ModelType,
             extract_model_type,
             is_composite_id,
         )
@@ -529,7 +581,7 @@ def get_architecture_rankings(
             num_players=num_players,
             limit=1000,
         )
-    except Exception as e:
+    except (sqlite3.Error, RuntimeError, OSError, ValueError, TypeError) as e:
         logger.warning(f"Failed to get leaderboard: {e}")
         return []
 
@@ -538,11 +590,18 @@ def get_architecture_rankings(
 
     for entry in leaderboard:
         pid = entry.participant_id
-        elo = entry.rating
-        games = entry.games_played
+        raw_elo = entry.rating
+        raw_games = entry.games_played
 
-        if games < min_games:
+        if not _is_finite_number(raw_elo):
             continue
+        if raw_games is None or isinstance(raw_games, bool) or not isinstance(raw_games, int):
+            continue
+        if raw_games < min_games:
+            continue
+
+        elo = float(raw_elo)
+        games = raw_games
 
         # Extract model type
         model_type = extract_model_type(pid)
@@ -570,17 +629,15 @@ def get_architecture_rankings(
             continue
 
         elos = [e[0] for e in entries]
-        games = [e[1] for e in entries]
-        harnesses = set(e[2] for e in entries)
+        games_list = [e[1] for e in entries]
+        harnesses = {e[2] for e in entries}
 
         avg_elo = sum(elos) / len(elos)
-        best_elo = max(elos)
+        best_entry = max(entries, key=lambda e: e[0])
+        best_elo = best_entry[0]
         worst_elo = min(elos)
-        total_games = sum(games)
-
-        # Find best harness
-        best_idx = elos.index(best_elo)
-        best_harness = entries[best_idx][2] if best_idx < len(entries) else None
+        total_games = sum(games_list)
+        best_harness = best_entry[2]
 
         # Compute variance
         variance = sum((e - avg_elo) ** 2 for e in elos) / len(elos) if len(elos) > 1 else 0.0
@@ -639,8 +696,15 @@ def get_harness_rankings(
         try:
             _, harness, _ = parse_composite_participant_id(pid)
             rating = service.get_rating(pid, board_type, num_players)
-            results.append((harness, rating.rating, rating.games_played))
-        except (ValueError, AttributeError):
+            if rating is None or not _is_finite_number(rating.rating):
+                continue
+            games_played = (
+                max(0, int(rating.games_played))
+                if rating.games_played is not None and not isinstance(rating.games_played, bool)
+                else 0
+            )
+            results.append((harness, float(rating.rating), games_played))
+        except (ValueError, AttributeError, TypeError):
             continue
 
     # Sort by Elo descending
@@ -670,27 +734,37 @@ def compute_training_allocation(
         >>> compute_training_allocation("square8", 2, temperature=0.5)
         {"nn_v5": 0.4, "nn_v4": 0.3, "nn_v3": 0.2, "nn_v2": 0.1}
     """
-    import math
+    if not _is_finite_number(temperature) or temperature <= 0.0:
+        raise ValueError(f"temperature must be a finite positive number, got {temperature!r}")
 
     rankings = get_architecture_rankings(board_type, num_players)
     if not rankings:
         return {}
 
+    # Filter to entries with finite avg_elo
+    finite_rankings = [r for r in rankings if _is_finite_number(r.avg_elo)]
+    if not finite_rankings:
+        return {}
+
     # Filter to reliable entries only
-    reliable = [r for r in rankings if r.is_reliable]
+    reliable = [r for r in finite_rankings if r.is_reliable]
     if not reliable:
-        reliable = rankings[:5]  # Fall back to top 5
+        reliable = finite_rankings[:5]  # Fall back to top 5
 
     # Compute softmax weights
-    elos = [r.avg_elo for r in reliable]
+    elos = [float(r.avg_elo) for r in reliable]
     max_elo = max(elos)
+    scale = float(temperature) * 100.0
 
-    # Normalize Elo (subtract max for numerical stability)
-    exp_elos = [math.exp((elo - max_elo) / (temperature * 100)) for elo in elos]
+    # Normalize Elo (subtract max for numerical stability, clamp lower exponent)
+    exp_elos = [math.exp(max(-700.0, (elo - max_elo) / scale)) for elo in elos]
     total = sum(exp_elos)
+    if total <= 0.0 or not math.isfinite(total):
+        uniform = 1.0 / len(reliable)
+        return {perf.model_type: uniform for perf in reliable}
 
     allocations = {}
-    for perf, exp_elo in zip(reliable, exp_elos, strict=False):
+    for perf, exp_elo in zip(reliable, exp_elos, strict=True):
         allocations[perf.model_type] = exp_elo / total
 
     return allocations
@@ -718,20 +792,13 @@ def register_nnue_participant(
     """
     try:
         from app.training.composite_participant import make_nnue_participant_id
-    except ImportError:
-        raise ImportError("composite_participant module required")
+    except ImportError as exc:
+        raise ImportError("composite_participant module required") from exc
 
     pid = make_nnue_participant_id(nnue_version, board_config, ai_type)
 
-    # Extract board_type and num_players from config
-    parts = board_config.split("_")
-    board_type = parts[0] if parts else "square8"
-    num_players = 2
-    if len(parts) > 1 and parts[-1].endswith("p"):
-        try:
-            num_players = int(parts[-1][:-1])
-        except ValueError:
-            pass
+    # Extract canonical board_type and num_players from config
+    board_type, num_players = _canonicalize_board_config(board_config, "square8", 2)
 
     if HAS_ELO_SERVICE:
         service = get_elo_service()
@@ -765,20 +832,13 @@ def register_nnue_mp_participant(
     """
     try:
         from app.training.composite_participant import make_nnue_mp_participant_id
-    except ImportError:
-        raise ImportError("composite_participant module required")
+    except ImportError as exc:
+        raise ImportError("composite_participant module required") from exc
 
     pid = make_nnue_mp_participant_id(nnue_version, board_config, ai_type)
 
-    # Extract board_type and num_players from config
-    parts = board_config.split("_")
-    board_type = parts[0] if parts else "hex8"
-    num_players = 4
-    if len(parts) > 1 and parts[-1].endswith("p"):
-        try:
-            num_players = int(parts[-1][:-1])
-        except ValueError:
-            pass
+    # Extract canonical board_type and num_players from config
+    board_type, num_players = _canonicalize_board_config(board_config, "hex8", 4)
 
     if HAS_ELO_SERVICE:
         service = get_elo_service()
@@ -794,17 +854,15 @@ def register_nnue_mp_participant(
 
 
 __all__ = [
-    # Legacy facade
-    "EloServiceFacade",
-    "EloFacade",
-    "LegacyEloRating",
-    "get_elo_facade",
-    "reset_elo_facade",
-    # Architecture performance (December 2025)
     "ArchitecturePerformance",
-    "get_architecture_rankings",
-    "get_harness_rankings",
+    "EloFacade",
+    "EloServiceFacade",
+    "LegacyEloRating",
     "compute_training_allocation",
-    "register_nnue_participant",
+    "get_architecture_rankings",
+    "get_elo_facade",
+    "get_harness_rankings",
     "register_nnue_mp_participant",
+    "register_nnue_participant",
+    "reset_elo_facade",
 ]
