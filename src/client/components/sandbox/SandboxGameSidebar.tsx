@@ -1,5 +1,5 @@
 import React from 'react';
-import { GameHUD } from '../GameHUD';
+import { GameHUD, PlayerClockRow } from '../GameHUD';
 import { MobileGameHUD } from '../MobileGameHUD';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { ReplayPanel } from '../ReplayPanel';
@@ -8,7 +8,9 @@ import { MoveHistory } from '../MoveHistory';
 import { GameEventLog } from '../GameEventLog';
 import { SandboxDevTools } from '../SandboxDevTools';
 import { SandboxTouchControlsPanel } from '../SandboxTouchControlsPanel';
+import { BOARD_DISPLAY_NAMES } from '../../config/aiQuickPlay';
 import { GameSyncService } from '../../services/GameSyncService';
+import { getReplayService } from '../../services/ReplayService';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import type { BoardType, GameState, Position, TimeControl } from '../../../shared/types/game';
 import type { HUDViewModel, EventLogViewModel } from '../../adapters/gameViewModels';
@@ -23,6 +25,7 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
 export interface SyncState {
   status: 'idle' | 'syncing' | 'offline' | 'error';
   lastSyncAt?: Date;
+  nextRetryAt?: number | null;
   error?: string;
 }
 
@@ -272,22 +275,61 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   onCopyTestFixture,
   onRequestEvaluation,
 }) => {
+  // A failed first read can leave the count at its initial zero.
+  const syncConfigured =
+    (showAdvancedSidebarPanels || isInReplayMode) &&
+    isLoggedIn &&
+    (pendingLocalGames > 0 || syncState?.status === 'error') &&
+    getReplayService().isConfigured();
+  const retryHelpId = React.useId();
+  const syncFailed = syncConfigured && syncState?.status === 'error';
+  const retryAt = syncFailed ? syncState.nextRetryAt : null;
+  const [now, setNow] = React.useState(Date.now);
+  const waiting = retryAt != null && now < retryAt;
+
+  // Refresh the button once when manual sync becomes available. Only the
+  // service decides when to run an automatic upload.
+  React.useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waiting, retryAt, now]);
+
   // Derive sandbox mode notes
   const humanSeatCount =
     gameState?.players.filter((p) => p.type === 'human').length ??
     config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
   const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
-  const boardDisplayLabel = boardTypeValue;
-
-  const sandboxModeNotes = [
-    `Board: ${boardDisplayLabel}`,
-    `${humanSeatCount} human seat${humanSeatCount === 1 ? '' : 's'} · ${aiSeatCount} AI`,
-    sandboxEngine
-      ? 'Engine parity mode with local AI and choice handler.'
-      : 'Legacy local sandbox fallback (no backend).',
-    'Runs entirely in-browser; use "Change Setup" to switch configurations.',
-    !isLoggedIn ? "You're not logged in; this game runs as a local sandbox only." : null,
-  ].filter(Boolean) as string[];
+  const sandboxModeNotes = isInReplayMode
+    ? ['Viewing a replay. Use the playback controls to step through the game.']
+    : [
+        `${BOARD_DISPLAY_NAMES[boardTypeValue]} · ${humanSeatCount} human seat${humanSeatCount === 1 ? '' : 's'} · ${aiSeatCount} AI`,
+        'The board runs in this browser. Use “Change Setup” to switch games.',
+      ];
+  if (!isInReplayMode) {
+    // A browser-hosted board can use a different opponent for each seat.
+    // Only a live profile confirms that a seat switched to local play.
+    const serviceSeats: string[] = [];
+    for (const player of gameState?.players ?? []) {
+      if (player.type !== 'ai') continue;
+      const seat = `Player ${player.playerNumber}`;
+      if (player.aiProfile?.mode === 'local_heuristic') {
+        sandboxModeNotes.push(`${seat} uses weaker local AI.`);
+      } else {
+        serviceSeats.push(seat);
+      }
+    }
+    if (serviceSeats.length) {
+      sandboxModeNotes.push(
+        `The game may send positions to the AI service for ${serviceSeats.join(', ')}.`
+      );
+    }
+    if (isLoggedIn && (autoSaveGames || pendingLocalGames > 0)) {
+      sandboxModeNotes.push('Recordings may sync to the server.');
+    } else if (!isLoggedIn && autoSaveGames) {
+      sandboxModeNotes.push('Automatic guest recordings stay in this browser.');
+    }
+  }
 
   // Derive AI player info for think time progress
   const currentAiPlayer =
@@ -325,10 +367,14 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
 
   return (
     <aside className="w-full max-w-md mx-auto lg:mx-0 lg:w-[256px] flex-shrink-0 space-y-2 text-xs text-slate-100">
+      {isMobile && timeControl && hudViewModel && !isInReplayMode && (
+        <PlayerClockRow players={hudViewModel.players} />
+      )}
       {/* Unified Game HUD - full HUD on desktop, compact HUD on mobile */}
       {hudViewModel &&
         (isMobile ? (
           <MobileGameHUD
+            isSandbox
             isLocalSandboxOnly={!isLoggedIn}
             viewModel={hudViewModel}
             timeControl={timeControl}
@@ -348,11 +394,12 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
             }}
           />
         ) : (
+          // The board header already opens help. Only mobile needs the extra touch shortcut.
           <GameHUD
+            isSandbox
             isLocalSandboxOnly={!isLoggedIn}
             viewModel={hudViewModel}
             timeControl={timeControl}
-            onShowBoardControls={onShowBoardControls}
             hideVictoryConditions={true}
             rulesUxContext={{
               boardType: boardTypeValue,
@@ -470,7 +517,8 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
         className="p-3 border border-slate-700 rounded-2xl bg-slate-900/60"
         open={showAdvancedSidebarPanels || isInReplayMode}
         onToggle={(event) => {
-          onAdvancedPanelsToggle(event.currentTarget.open);
+          // Replay opens the panel automatically. Preserve the player's choice on return.
+          if (!isInReplayMode) onAdvancedPanelsToggle(event.currentTarget.open);
         }}
         data-testid="sandbox-advanced-sidebar-panels"
       >
@@ -585,7 +633,12 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                   {autoSaveGames ? 'ON' : 'OFF'}
                 </button>
               </div>
-              {pendingLocalGames > 0 && (
+              {isLoggedIn && pendingLocalGames > 0 && !syncConfigured && (
+                <p className="mt-2 text-[10px] text-slate-300">
+                  {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''} saved on this device
+                </p>
+              )}
+              {syncConfigured && (
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     {syncState?.status === 'syncing' ? (
@@ -598,18 +651,35 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
                       <span className="w-2 h-2 rounded-full bg-amber-400" />
                     )}
                     <span className="text-[10px] text-amber-400">
-                      {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''}{' '}
-                      {syncState?.status === 'syncing'
-                        ? 'syncing...'
-                        : syncState?.status === 'offline'
-                          ? '(offline)'
-                          : 'pending'}
+                      {pendingLocalGames > 0 ? (
+                        <>
+                          {pendingLocalGames} game{pendingLocalGames !== 1 ? 's' : ''}{' '}
+                          {syncState?.status === 'syncing'
+                            ? 'syncing...'
+                            : syncState?.status === 'offline'
+                              ? '(offline)'
+                              : 'pending'}
+                        </>
+                      ) : (
+                        'Pending count unavailable.'
+                      )}
+                      {syncFailed && (
+                        <span id={retryHelpId} className="block text-red-300">
+                          Sync failed.{' '}
+                          {waiting
+                            ? `Retry available at ${new Date(retryAt).toLocaleTimeString()}.`
+                            : 'Retry now.'}
+                        </span>
+                      )}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => GameSyncService.triggerSync()}
-                    disabled={syncState?.status === 'syncing' || syncState?.status === 'offline'}
+                    disabled={
+                      waiting || syncState?.status === 'syncing' || syncState?.status === 'offline'
+                    }
+                    aria-describedby={syncFailed ? retryHelpId : undefined}
                     className="px-2 py-0.5 rounded text-[10px] font-medium bg-blue-900/40 text-blue-300 border border-blue-700 hover:bg-blue-800/40 disabled:opacity-50 disabled:cursor-not-allowed transition"
                     title="Sync pending games to server"
                   >

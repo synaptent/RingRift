@@ -49,9 +49,15 @@ export const ChatMessagePayloadSchema = z.object({
   // legacy clients that use synthetic ids continue to work.
   text: z
     .string()
-    .min(1, 'Message cannot be empty')
     .max(500, 'Message must be at most 500 characters')
-    .trim(),
+    .trim()
+    .min(1, 'Message cannot be empty')
+    // A NUL cannot be stored in PostgreSQL text. In Unicode mode this
+    // pattern matches lone surrogates without rejecting valid emoji pairs.
+    .refine(
+      (text) => !text.includes('\0') && !/\p{Surrogate}/u.test(text),
+      'Remove unsupported characters from your message and try again.'
+    ),
 });
 
 export type ChatMessagePayload = z.infer<typeof ChatMessagePayloadSchema>;

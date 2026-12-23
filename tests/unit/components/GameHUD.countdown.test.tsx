@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MobileGameHUD } from '../../../src/client/components/MobileGameHUD';
 import { GameHUD } from '../../../src/client/components/GameHUD';
 import type { HUDViewModel } from '../../../src/client/adapters/gameViewModels';
 import type { GameState, Player } from '../../../src/shared/types/game';
@@ -148,6 +149,61 @@ function baseHudViewModel(): HUDViewModel {
 }
 
 describe('GameHUD decision countdown', () => {
+  describe('decision seconds', () => {
+    function renderTimers(timeRemainingMs: number, isLocalActor = true) {
+      const hud = baseHudViewModel();
+      if (!hud.decisionPhase) throw new Error('Expected an active decision fixture');
+      hud.decisionPhase = { ...hud.decisionPhase, timeRemainingMs, isLocalActor };
+      render(
+        <>
+          <GameHUD viewModel={hud} timeControl={baseGameState().timeControl} />
+          <MobileGameHUD viewModel={hud} />
+        </>
+      );
+    }
+
+    it.each<[number, string]>([
+      [-1, '0:00'],
+      [0, '0:00'],
+      [1, '0:01'],
+      [500, '0:01'],
+      [999, '0:01'],
+      [1000, '0:01'],
+      [1001, '0:02'],
+      [1999, '0:02'],
+      [2500, '0:03'],
+      [59_999, '1:00'],
+      [60_001, '1:01'],
+    ])('matches the dialog at %i ms in both HUDs and the banner name', (ms, expected) => {
+      renderTimers(ms);
+      for (const id of [
+        'decision-phase-countdown',
+        'hud-decision-time-pressure',
+        'mobile-decision-timer',
+      ]) {
+        expect(screen.getByTestId(id)).toHaveTextContent(expected);
+      }
+      expect(screen.getByTestId('decision-phase-banner').getAttribute('aria-label')).toContain(
+        'Time remaining: ' + expected
+      );
+    });
+
+    it('also keeps the last second visible while watching another player', () => {
+      renderTimers(300, false);
+      expect(screen.getByTestId('hud-decision-time-pressure')).toHaveTextContent(
+        "Time left for Alice's decision: 0:01"
+      );
+    });
+
+    it.each([NaN, Infinity, -Infinity])('omits invalid timers for %s', (ms) => {
+      renderTimers(ms);
+      expect(screen.getByTestId('decision-phase-banner')).toBeVisible();
+      expect(screen.queryByTestId('decision-phase-countdown')).toBeNull();
+      expect(screen.queryByTestId('hud-decision-time-pressure')).toBeNull();
+      expect(screen.queryByTestId('mobile-decision-timer')).toBeNull();
+    });
+  });
+
   it('shows decision timer with server-cap styling and countdown seconds', () => {
     const hud = baseHudViewModel();
     const state = baseGameState();
