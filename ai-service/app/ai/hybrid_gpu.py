@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import random
 import threading
@@ -394,11 +395,12 @@ class HybridGPUEvaluator:
         else:
             scores = np.array([])
 
-        # Build result with invalid moves getting -inf score
+        # Build result with invalid moves getting -inf score (O(1) lookup)
+        valid_index_set = set(valid_indices)
         results = []
         score_idx = 0
         for i, move in enumerate(moves):
-            if i in valid_indices:
+            if i in valid_index_set:
                 results.append((move, float(scores[score_idx])))
                 score_idx += 1
             else:
@@ -525,9 +527,8 @@ class AsyncPipelineEvaluator:
             player_number=player_number,
             callback=callback,
         )
-        self._request_queue.put(request)
 
-        # Submit CPU work
+        # Submit CPU work directly (avoid leaking unbounded references in _request_queue)
         self._cpu_pool.submit(self._process_request, request)
 
     def _process_request(self, request: AsyncEvalRequest) -> None:
@@ -572,9 +573,9 @@ class AsyncPipelineEvaluator:
             except queue.Empty:
                 pass
 
-            # Process batch if ready
+            # Process batch if ready (including all-invalid-move requests so callbacks never hang)
             if len(pending_states) >= self.batch_size or (
-                pending_states and self._gpu_queue.empty()
+                pending_meta and self._gpu_queue.empty()
             ):
                 self._process_gpu_batch(
                     pending_states,
@@ -595,37 +596,39 @@ class AsyncPipelineEvaluator:
         meta_list: list,
     ) -> None:
         """Process a batch on GPU and dispatch callbacks."""
-        if not states:
+        if not meta_list:
             return
 
         # Group states by player_number so each request is evaluated from its
         # own player's perspective even when mixed players share a GPU batch.
-        player_to_state_indices: dict[int, list[int]] = {}
-        state_cursor = 0
-        for indices, meta in zip(indices_list, meta_list, strict=False):
-            pn = meta[0]
-            count = len(indices)
-            if count > 0:
-                player_to_state_indices.setdefault(pn, []).extend(
-                    range(state_cursor, state_cursor + count)
-                )
-                state_cursor += count
-
         scores = np.zeros(len(states), dtype=np.float32)
-        for pn, state_idxs in player_to_state_indices.items():
-            pn_states = [states[idx] for idx in state_idxs]
-            pn_scores = self.evaluator.evaluate_positions(pn_states, pn)
-            for out_idx, val in zip(state_idxs, pn_scores, strict=False):
-                scores[out_idx] = float(val)
+        if states:
+            player_to_state_indices: dict[int, list[int]] = {}
+            state_cursor = 0
+            for indices, meta in zip(indices_list, meta_list, strict=False):
+                pn = meta[0]
+                count = len(indices)
+                if count > 0:
+                    player_to_state_indices.setdefault(pn, []).extend(
+                        range(state_cursor, state_cursor + count)
+                    )
+                    state_cursor += count
+
+            for pn, state_idxs in player_to_state_indices.items():
+                pn_states = [states[idx] for idx in state_idxs]
+                pn_scores = self.evaluator.evaluate_positions(pn_states, pn)
+                for out_idx, val in zip(state_idxs, pn_scores, strict=False):
+                    scores[out_idx] = float(val)
 
         # Dispatch results to callbacks
         score_idx = 0
         for indices, moves, meta in zip(indices_list, moves_list, meta_list, strict=False):
             callback = meta[1]
+            index_set = set(indices)
             results = []
 
             for i, move in enumerate(moves):
-                if i in indices:
+                if i in index_set:
                     results.append((move, float(scores[score_idx])))
                     score_idx += 1
                 else:
@@ -699,7 +702,15 @@ class HybridSelfPlayRunner:
         """
         # Create initial state
         from ..models import BoardType
-        board_type_enum = getattr(BoardType, self.board_type.upper(), BoardType.SQUARE8)
+        bt_raw = self.board_type.value if hasattr(self.board_type, "value") else str(self.board_type)
+        bt_key = bt_raw.strip().lower()
+        board_type_enum = {
+            "square8": BoardType.SQUARE8,
+            "square19": BoardType.SQUARE19,
+            "hex8": BoardType.HEX8,
+            "hex": BoardType.HEXAGONAL,
+            "hexagonal": BoardType.HEXAGONAL,
+        }.get(bt_key, BoardType.SQUARE8)
         game_state = self._create_initial_state(
             board_type=board_type_enum,
             num_players=self.num_players,
@@ -749,9 +760,12 @@ class HybridSelfPlayRunner:
                 self.rules_engine,
             )
 
-            # Select best move
+            # Select best move (sanitize non-finite scores so NaN never wins max())
             if move_scores:
-                best_move = max(move_scores, key=lambda x: x[1])[0]
+                best_move = max(
+                    move_scores,
+                    key=lambda x: x[1] if math.isfinite(x[1]) else float("-inf"),
+                )[0]
             else:
                 best_move = valid_moves[0]
 
@@ -850,7 +864,8 @@ def create_hybrid_evaluator(
     from app.models import BoardType
     from app.rules.core import BOARD_CONFIGS
 
-    board_type_key = board_type.lower()
+    bt_raw = board_type.value if hasattr(board_type, "value") else str(board_type)
+    board_type_key = bt_raw.strip().lower()
     board_type_enum = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
@@ -863,7 +878,7 @@ def create_hybrid_evaluator(
     device = get_device(prefer_gpu=prefer_gpu)
 
     # Get optimized weights for this configuration
-    weights = get_weights_for_board(board_type.lower(), num_players)
+    weights = get_weights_for_board(board_type_enum.value, num_players)
 
     return HybridGPUEvaluator(
         device=device,
@@ -890,19 +905,28 @@ def benchmark_hybrid_evaluation(
     Returns:
         Benchmark results dictionary
     """
+    if num_positions <= 0:
+        stats = evaluator.get_performance_stats()
+        stats["benchmark_positions"] = 0
+        stats["benchmark_time"] = 0.0
+        stats["positions_per_second"] = 0.0
+        return stats
+
     # Create initial state and play some random moves
     game_state = rules_engine.create_initial_state(
         board_type="square8",
         num_players=2,
     )
 
-    # Generate test positions
+    # Generate test positions (ensure at least 1 position even when num_positions < 10)
     test_states = []
-    for _ in range(min(10, num_positions // 10)):
+    for _ in range(min(10, max(1, num_positions // 10))):
         moves = rules_engine.get_valid_moves(game_state, game_state.current_player)
         if moves:
             game_state = rules_engine.apply_move(game_state, moves[0])
             test_states.append(game_state)
+    if not test_states:
+        test_states.append(game_state)
 
     # Replicate to get enough positions
     while len(test_states) < num_positions:
@@ -922,7 +946,7 @@ def benchmark_hybrid_evaluation(
     stats = evaluator.get_performance_stats()
     stats["benchmark_positions"] = num_positions
     stats["benchmark_time"] = elapsed
-    stats["positions_per_second"] = num_positions / elapsed
+    stats["positions_per_second"] = num_positions / elapsed if elapsed > 0 else 0.0
 
     return stats
 
@@ -976,8 +1000,15 @@ class HybridNNValuePlayer:
         self.board_type = board_type
         self.num_players = num_players
         self.player_number = player_number
-        self.top_k = top_k
-        self.temperature = temperature
+        self.top_k = max(1, int(top_k)) if not isinstance(top_k, bool) else 1
+        self.temperature = (
+            float(temperature)
+            if isinstance(temperature, (int, float))
+            and not isinstance(temperature, bool)
+            and math.isfinite(temperature)
+            and temperature > 0
+            else 0.0
+        )
 
         # Per-instance RNGs so this helper doesn't mutate global RNG state.
         self._rng_seed = int(rng_seed or 0) & 0xFFFFFFFF
@@ -1003,6 +1034,7 @@ class HybridNNValuePlayer:
                 difficulty=1,  # Required field
                 nn_model_id=model_path,
                 allow_fresh_weights=True,
+                num_players=num_players,
             )
             self.neural_net = NeuralNetAI(player_number, config)
             logger.info(
@@ -1147,21 +1179,42 @@ class HybridNNValuePlayer:
                     )
                     self.nn_evals += len(next_states)
 
-                    # Pair moves with their values
-                    nn_values = list(zip(valid_top_moves, values))
+                    # Pair moves with their values, sanitizing non-finite values
+                    nn_values = [
+                        (m, float(v) if math.isfinite(float(v)) else float("-inf"))
+                        for m, v in zip(valid_top_moves, values, strict=False)
+                    ]
                     nn_values.sort(key=lambda x: x[1], reverse=True)
 
-                    if self.temperature <= 0:
+                    effective_temp = (
+                        float(self.temperature)
+                        if isinstance(self.temperature, (int, float))
+                        and not isinstance(self.temperature, bool)
+                        and math.isfinite(self.temperature)
+                        and self.temperature > 0
+                        else 0.0
+                    )
+                    if effective_temp <= 0 or not math.isfinite(nn_values[0][1]):
                         # Greedy selection
                         best_move = nn_values[0][0]
                     else:
                         # Numerically stable temperature-based sampling
                         vals = np.array([v for _, v in nn_values], dtype=np.float64)
-                        scaled = (vals - np.max(vals)) / self.temperature
+                        finite_mask = np.isfinite(vals)
+                        max_val = float(np.max(vals[finite_mask]))
+                        scaled = np.where(
+                            finite_mask,
+                            (vals - max_val) / effective_temp,
+                            -np.inf,
+                        )
                         probs = np.exp(scaled)
-                        probs = probs / probs.sum()
-                        idx = int(self._np_rng.choice(len(nn_values), p=probs))
-                        best_move = nn_values[idx][0]
+                        prob_sum = float(probs.sum())
+                        if not math.isfinite(prob_sum) or prob_sum <= 0.0:
+                            best_move = nn_values[0][0]
+                        else:
+                            probs = probs / prob_sum
+                            idx = int(self._np_rng.choice(len(nn_values), p=probs))
+                            best_move = nn_values[idx][0]
                 else:
                     best_move = top_moves[0]
 
@@ -1246,7 +1299,9 @@ class HybridNNAI(BaseAI):
                     [game_state],
                     value_head=value_head,
                 )
-                return float(values[0])
+                val = float(values[0])
+                if math.isfinite(val):
+                    return val
             except (RuntimeError, IndexError, TypeError, ValueError):
                 pass
 
