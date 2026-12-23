@@ -13,7 +13,6 @@
  */
 
 import type { GameState, Position, Move, GamePhase } from '../types/game';
-import { positionToString } from '../types/game';
 import {
   ChainCaptureState,
   ChainCaptureSegment,
@@ -232,20 +231,25 @@ export function processChainCaptureResult(
  * @param chainState - Current chain capture state
  * @returns True if the move is a valid continuation
  */
+function positionsEqual(a: Position, b: Position): boolean {
+  if (a.x !== b.x || a.y !== b.y) return false;
+  if (a.z === undefined && b.z === undefined) return true;
+  const az = a.z ?? (-a.x - a.y || 0);
+  const bz = b.z ?? (-b.x - b.y || 0);
+  return az === bz;
+}
+
 export function validateChainCaptureContinuation(
   move: Move,
   chainState: ChainCaptureState | MinimalChainCaptureState | null | undefined
 ): boolean {
-  if (!chainState) return false;
+  if (!chainState || !isChainCaptureActive(chainState)) return false;
   if (move.type !== 'continue_capture_segment') return false;
   if (move.player !== chainState.playerNumber) return false;
 
-  // Check that the move starts from the current position
+  // Check that the move starts from the current position (supports 2D/3D hex parity)
   if (!move.from) return false;
-  const currentKey = positionToString(chainState.currentPosition);
-  const moveFromKey = positionToString(move.from);
-
-  return currentKey === moveFromKey;
+  return positionsEqual(chainState.currentPosition, move.from);
 }
 
 /**
@@ -260,7 +264,7 @@ export function getChainCaptureMoves(
   gameState: GameState,
   chainState: ChainCaptureState | MinimalChainCaptureState | null | undefined
 ): Move[] {
-  if (!chainState) return [];
+  if (!chainState || !isChainCaptureActive(chainState)) return [];
 
   // If we have cached moves in a full state, use them
   if ('availableMoves' in chainState && chainState.availableMoves.length > 0) {
