@@ -271,10 +271,18 @@ export function TargetArt({ kind }: { kind: 'open' | 'free' | 'marker' | 'stack'
 
 /** A small word on a space: what landing here does. */
 export function SpaceNote({ text }: { text: string }) {
+  const flat = useLook() !== 'tabletop';
   const width = text.length * 11 + 16;
   return (
     <g transform="translate(24 28)">
-      <rect x={-width / 2} y={-14} width={width} height={27} rx={13} fill="#33202f" />
+      <rect
+        x={-width / 2}
+        y={-14}
+        width={width}
+        height={27}
+        rx={flat ? 0 : 13}
+        fill={flat ? 'var(--color-mark)' : '#33202f'}
+      />
       <text
         y={6.5}
         textAnchor="middle"

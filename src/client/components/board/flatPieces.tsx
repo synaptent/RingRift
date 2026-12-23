@@ -129,7 +129,7 @@ export function FlatSpace({
       />
     );
   if (owner) {
-    const { face, side } = pieceColors(owner, mode);
+    const { face } = pieceColors(owner, mode);
     return chart ? (
       <g>
         {ground('var(--color-land)', 'var(--color-cell-edge)')}
@@ -137,7 +137,7 @@ export function FlatSpace({
         <path d={shore(x, y, 30)} fill="none" stroke="#fff" strokeWidth={3} opacity={0.75} />
       </g>
     ) : (
-      ground(face, side)
+      ground(face, '#fff')
     );
   }
   if (chart) {

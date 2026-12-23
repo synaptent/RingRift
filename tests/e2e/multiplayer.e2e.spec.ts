@@ -614,7 +614,7 @@ test.describe('Multiplayer Game E2E', () => {
         await test.step('Wait for auto-resolve after timeout', async () => {
           // The 12s phase timer selects the line. Its elimination choice
           // then has a separate 30s deadline before the result is broadcast.
-          const autoResolved = /Decision timed out - move applied automatically/i;
+          const autoResolved = /Time ran out, so the game made the choice/;
           await Promise.all([
             expect(setup!.player1.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),
             expect(setup!.player2.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),

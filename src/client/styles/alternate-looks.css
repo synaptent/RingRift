@@ -104,9 +104,9 @@ html[data-look='poster'] {
 
 html.light[data-look='poster'] {
   --color-ground: #ffffff;
-  --color-deep: #ece9e4;
-  --color-raised: #f3f1ed;
-  --color-line: #a9a398;
+  --color-deep: #dfe5f4;
+  --color-raised: #eef1f9;
+  --color-line: #8d99b8;
   --color-ink: #15120e;
   --color-soft: #4d483f;
   --color-accent: #24408e;
@@ -233,6 +233,11 @@ html:is([data-look='poster'], [data-look='chart']) {
     letter-spacing: -0.025em;
   }
 
+  /* Figures of one height, because this game is full of scores. */
+  html[data-look='chart'] {
+    font-feature-settings: 'lnum';
+  }
+
   html[data-look='chart'] body {
     font-size: 1.0625rem;
     font-weight: 500;
@@ -247,6 +252,11 @@ html:is([data-look='poster'], [data-look='chart']) {
 html:is([data-look='poster'], [data-look='chart']) .board-space:focus-visible {
   outline-color: var(--color-on-wood);
   box-shadow: 0 0 0 4px #fff;
+}
+
+/* Where a jump lands is white, like every other space on offer. */
+html:is([data-look='poster'], [data-look='chart']) .decision-pulse-capture::before {
+  background: rgb(255 255 255 / 75%);
 }
 
 /* Poster: whoever's turn it is, their colour fills the panel that says what to do. */
@@ -287,6 +297,7 @@ html[data-look='chart'] {
 
 html.light[data-look='chart'] {
   --panel: #f8df7c;
+  --color-slate-700: var(--color-deep);
 }
 
 html:is([data-look='poster'], [data-look='chart']) .game-table-guide {

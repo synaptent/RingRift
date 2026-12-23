@@ -54,7 +54,7 @@ describe('AccessibilitySettingsPanel safety regressions', () => {
       'button'
     );
 
-    const select = screen.getByLabelText(/color vision mode/i);
+    const select = screen.getByLabelText(/color vision/i);
     fireEvent.change(select, { target: { value: 'invalid_mode' } });
     expect(mockSetPreference).not.toHaveBeenCalled();
   });
