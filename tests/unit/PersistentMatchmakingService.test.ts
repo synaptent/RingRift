@@ -14,7 +14,7 @@ const preferences = {
 };
 function setup() {
   const ws = {
-    hasLiveSocket: jest.fn(() => true),
+    hasLiveSocket: jest.fn((_userId: string, _socketId: string) => true),
     getSocketIdForUser: jest.fn(() => 'other'),
     getConnectedUsers: () => ['a', 'b'],
     sendToUser: jest.fn(),
@@ -37,6 +37,14 @@ function setup() {
   const add = (id: string, tab = id, minimum = 600) =>
     service.addToQueue(id, tab, { ...preferences, timeControl: { min: minimum, max: 900 } }, 1200);
   return { ws, tickets, metrics, service, add, db };
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe('rated matchmaking', () => {
@@ -132,6 +140,116 @@ describe('rated matchmaking', () => {
     );
     await service.shutdown();
   });
+  it.each(['game write', 'commit response', 'lost response', 'rollback'])(
+    'does not end an active search when expiry races the %s',
+    async (stage) => {
+      const { db, tickets, service, add, ws } = setup();
+      const reached = deferred();
+      const resume = deferred();
+      const hold = () => {
+        reached.resolve();
+        return resume.promise;
+      };
+      // The direct join can race the periodic cleanup even when ticks are serialized.
+      await service.addToQueue('other', 'tab', { ...preferences, boardType: 'square8' }, 1200);
+      await add('a', 'first');
+      jest.setSystemTime(Date.now() + 119_999);
+      // Claim the pair, expire the unrelated search, then reject any stale cancellation.
+      tickets.updateMany
+        .mockResolvedValueOnce({ count: 2 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValue({ count: 0 });
+      if (stage === 'game write') {
+        db.game.create.mockImplementationOnce(async () => {
+          await hold();
+          return { id: 'new-game' };
+        });
+      } else {
+        db.$transaction.mockImplementation(async (write) => {
+          const result = await write(db);
+          if (result === 'new-game') {
+            await hold();
+            if (stage !== 'commit response') throw new Error(stage);
+          }
+          return result;
+        });
+      }
+      const joining = add('b', 'second');
+      try {
+        await reached.promise;
+        tickets.findMany.mockResolvedValueOnce(
+          tickets.create.mock.calls.slice(1).map(([{ data }]) => ({
+            id: 'id-' + data.userId,
+            serverId: data.serverId,
+            status: stage === 'lost response' ? 'matched' : 'searching',
+            gameId: stage === 'lost response' ? 'new-game' : null,
+          }))
+        );
+        await jest.advanceTimersByTimeAsync(5_000);
+        resume.resolve();
+        await joining;
+        const ended = () =>
+          ws.sendToUser.mock.calls
+            .filter(([, event, status]) => event === 'matchmaking-status' && !status.inQueue)
+            .map(([user]) => user);
+        const notices = ws.sendToUser.mock.calls.filter(([, event]) => event === 'match-found');
+        expect(ended()).toEqual(['other']);
+        expect(tickets.updateMany).toHaveBeenCalledTimes(2);
+        expect(db.game.create).toHaveBeenCalledTimes(1);
+        if (stage === 'rollback') {
+          expect(notices).toEqual([]);
+          expect(service.getQueueStats().queueSize).toBe(2);
+          tickets.updateMany.mockResolvedValue({ count: 1 });
+          await jest.advanceTimersByTimeAsync(5_000);
+          expect(ended()).toEqual(['other', 'a']);
+          expect(service.getQueueStats().queueSize).toBe(1);
+        } else {
+          expect(notices).toHaveLength(2);
+          expect(notices).toContainEqual(['a', 'match-found', { gameId: 'new-game' }, 'first']);
+          expect(notices).toContainEqual(['b', 'match-found', { gameId: 'new-game' }, 'second']);
+          expect(service.getQueueStats().queueSize).toBe(0);
+        }
+      } finally {
+        resume.resolve();
+        await joining;
+        await service.shutdown();
+      }
+    }
+  );
+
+  it.each(['disconnect', 'leave'])('still honors a %s during a match write', async (reason) => {
+    const { db, tickets, service, add, ws } = setup();
+    await add('a');
+    tickets.updateMany.mockResolvedValueOnce({ count: 2 });
+    db.game.create.mockImplementationOnce(async () => {
+      if (reason === 'disconnect') {
+        ws.hasLiveSocket.mockImplementation((user) => user !== 'a');
+        await jest.advanceTimersByTimeAsync(5_000);
+      } else {
+        await service.removeFromQueue('a', 'a');
+        await add('a', 'replacement');
+      }
+      return { id: 'new-game' };
+    });
+    try {
+      await add('b');
+      expect(db.game.create).toHaveBeenCalledTimes(1);
+      expect(tickets.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 'id-a' }),
+          data: expect.objectContaining({ status: 'cancelled' }),
+        })
+      );
+      expect(ws.sendToUser.mock.calls.some(([, event]) => event === 'match-found')).toBe(false);
+      if (reason === 'leave') {
+        await expect(add('a', 'replacement')).resolves.toBeDefined();
+        expect(tickets.create).toHaveBeenCalledTimes(3);
+      }
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it('reports expiration instead of leaving a false active status', async () => {
     const { service, add, ws } = setup();
     await add('a');

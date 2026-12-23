@@ -3,6 +3,7 @@ import { PlayerChoice, PlayerChoiceResponse, positionToString } from '../../shar
 import { PlayerInteractionHandler } from './PlayerInteractionManager';
 import { logger } from '../utils/logger';
 import {
+  type ChoiceCancelReason,
   type ChoiceStatus,
   makePendingChoiceStatus,
   markChoiceCanceled,
@@ -83,7 +84,10 @@ function timeoutDefault(choice: PlayerChoice): { selection: unknown; label: stri
  */
 export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   private readonly pending = new Map<string, PendingChoice>();
-  private readonly inFlightBeforeChoice = new Set<string>();
+  private readonly inFlightBeforeChoice = new Map<
+    string,
+    { playerNumber: number; cancel: (reason: ChoiceCancelReason) => void }
+  >();
 
   /**
    * Diagnostic record of the last known lifecycle state for each choice,
@@ -131,12 +135,31 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
     // RR-FIX-2026-01-18: Call onBeforeChoice callback to broadcast intermediate
     // game state before showing the choice UI. This ensures the client sees the
     // board update (e.g., piece moved) while they're deciding (e.g., territory claim).
-    if (this.onBeforeChoice) {
-      this.inFlightBeforeChoice.add(key);
+    const beforeChoice = this.onBeforeChoice;
+    if (beforeChoice) {
+      // A broadcast can outlive the session. Make it cancellable without
+      // exposing an unannounced choice to reconnect or starting its clock.
+      let cancellation: Error | undefined;
       try {
-        await this.onBeforeChoice(choice);
+        await new Promise<void>((resolve, reject) => {
+          this.inFlightBeforeChoice.set(key, {
+            playerNumber: choice.playerNumber,
+            cancel: (reason) => {
+              this.inFlightBeforeChoice.delete(key);
+              const status = makePendingChoiceStatus(choice, timeoutMs);
+              this.lastChoiceStatuses.set(key, markChoiceCanceled(status, reason));
+              const cause = reason === 'DISCONNECT' ? 'due to player disconnect' : 'by server';
+              cancellation = new Error(`Choice ${choice.id} was cancelled ${cause}`);
+              reject(cancellation);
+            },
+          });
+          Promise.resolve(beforeChoice.call(this, choice)).then(resolve, reject);
+        });
+        // The broadcast may have resolved just before cancellation.
+        if (cancellation) throw cancellation;
       } finally {
-        this.inFlightBeforeChoice.delete(key);
+        // Cancellation released the key synchronously. A retry may own it now.
+        if (!cancellation) this.inFlightBeforeChoice.delete(key);
       }
     }
 
@@ -284,6 +307,7 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    */
   cancelChoice(gameId: string, choiceId: string, playerNumber: number): void {
     const key = this.getKey(gameId, choiceId, playerNumber);
+    this.inFlightBeforeChoice.get(key)?.cancel('SERVER_CANCEL');
     const pending = this.pending.get(key);
     if (!pending) return;
 
@@ -312,6 +336,9 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    * This ensures stale choices don't block game progression.
    */
   cancelAllChoicesForPlayer(playerNumber: number): void {
+    for (const request of this.inFlightBeforeChoice.values()) {
+      if (request.playerNumber === playerNumber) request.cancel('DISCONNECT');
+    }
     const keysToCancel: string[] = [];
 
     for (const [key, pending] of this.pending.entries()) {
@@ -351,6 +378,9 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    * no in-flight decision promises or client UI remain after completion.
    */
   cancelAllChoices(): void {
+    for (const request of this.inFlightBeforeChoice.values()) {
+      request.cancel('SERVER_CANCEL');
+    }
     const pendings = Array.from(this.pending.values());
     for (const pending of pendings) {
       const { choice } = pending;
