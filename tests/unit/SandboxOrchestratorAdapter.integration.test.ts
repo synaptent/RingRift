@@ -12,6 +12,8 @@ import {
   createSandboxAdapter,
   createAISandboxAdapter,
 } from '../../src/client/sandbox/SandboxOrchestratorAdapter';
+import { SandboxOpponents } from '../../src/client/utils/aiOpponent';
+import { getSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDiagnostics';
 import { BOARD_CONFIGS } from '../../src/shared/engine';
 import type {
   GameState,
@@ -124,6 +126,89 @@ function createTestDecisionHandler(): {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('SandboxOrchestratorAdapter', () => {
+  it('labels a nested local decision without inventing a service error', async () => {
+    const state = createTestGameState();
+    state.players[0].type = 'ai';
+    state.players[0].id = 'swapped-ai';
+    const { accessor } = createTestStateAccessor(state);
+    const policy = new SandboxOpponents(true);
+    accessor.getPlayerInfo = () => ({ type: 'ai', aiDifficulty: 7 });
+    accessor.opponents = () => policy;
+    const adapter = new SandboxOrchestratorAdapter({
+      stateAccessor: accessor,
+      decisionHandler: createTestDecisionHandler().handler,
+    });
+    const option: Move = {
+      id: 'choice',
+      type: 'skip_capture',
+      player: 1,
+      to: { x: 1, y: 1 },
+      moveNumber: 1,
+      timestamp: new Date(),
+      thinkTime: 0,
+    };
+    const before = window.__RINGRIFT_SANDBOX_AI_META__;
+    delete window.__RINGRIFT_SANDBOX_AI_META__;
+    try {
+      const delegates = adapter['createProcessingDelegates']();
+      const choice = await delegates.resolveDecision({
+        player: 1,
+        type: 'capture_direction',
+        context: { description: 'Choose capture' },
+        options: [option],
+      });
+      expect(choice).toEqual(option);
+      expect(getSandboxAiDiagnostics()[1]?.source).toBe('local');
+      expect(getSandboxAiDiagnostics()[1]?.error).toBeUndefined();
+    } finally {
+      if (before) window.__RINGRIFT_SANDBOX_AI_META__ = before;
+      else delete window.__RINGRIFT_SANDBOX_AI_META__;
+    }
+  });
+
+  it('keeps an old nested decision out of the new metadata even without a policy', async () => {
+    const state = createTestGameState();
+    state.players[0].type = 'ai';
+    const { accessor } = createTestStateAccessor(state);
+    accessor.getPlayerInfo = () => ({ type: 'ai', aiDifficulty: 7 });
+    const adapter = new SandboxOrchestratorAdapter({
+      stateAccessor: accessor,
+      decisionHandler: createTestDecisionHandler().handler,
+    });
+    const before = window.__RINGRIFT_SANDBOX_AI_META__;
+    const original = globalThis.fetch;
+    const retired = {};
+    try {
+      window.__RINGRIFT_SANDBOX_AI_META__ = retired;
+      globalThis.fetch = jest.fn().mockResolvedValue({ ok: false });
+      const turn = adapter['createProcessingDelegates']().resolveDecision({
+        player: 1,
+        type: 'capture_direction',
+        context: { description: 'Choose capture' },
+        options: [
+          {
+            id: 'choice',
+            type: 'skip_capture',
+            player: 1,
+            to: { x: 1, y: 1 },
+            moveNumber: 1,
+            timestamp: new Date(),
+            thinkTime: 0,
+          },
+        ],
+      });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      window.__RINGRIFT_SANDBOX_AI_META__ = {};
+      await turn;
+      expect(getSandboxAiDiagnostics()).toEqual({});
+      expect(retired).toEqual({});
+    } finally {
+      globalThis.fetch = original;
+      if (before) window.__RINGRIFT_SANDBOX_AI_META__ = before;
+      else delete window.__RINGRIFT_SANDBOX_AI_META__;
+    }
+  });
+
   describe('Construction', () => {
     it('should construct with required dependencies', () => {
       const state = createTestGameState();

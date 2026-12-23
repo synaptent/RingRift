@@ -68,6 +68,7 @@ import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
+import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import {
@@ -123,6 +124,54 @@ interface SandboxAiTimingTotals {
 
 const SANDBOX_SESSION_RECORD_STORAGE_KEY = 'ringrift_sandbox_session_record';
 
+// The navigation entry still reports reload on every route change in this
+// document. Clear the old session only once, before recording new games.
+let resetAfterReload = false;
+
+// SandboxProvider retains the engine across route changes. A rematch or a
+// freshly loaded scenario gets a new engine, even if it reuses a game ID.
+const recordedCompletions = new WeakSet<ClientSandboxEngine>();
+const untimedGames = new WeakSet<ClientSandboxEngine>();
+// Wall time in the result summary includes time away during an active game.
+// The player clock and recorded move times have separate lifecycles.
+const matchTimes = new WeakMap<
+  ClientSandboxEngine,
+  {
+    gameId: string;
+    startedAt: number;
+    durationMs: number | null;
+  }
+>();
+
+// The diagnostics store retains only the latest sample per seat. Accumulate
+// observations alongside the board, outside React's replayable state updaters.
+const aiTimings = new WeakMap<
+  ClientSandboxEngine,
+  {
+    gameId: string;
+    processed: Set<string>;
+    totals: Record<number, SandboxAiTimingTotals>;
+  }
+>();
+// A fresh engine can reuse an ID while the prior diagnostic is still visible.
+const consumedDiagnostics = new WeakSet<object>();
+
+// Explicit review requests are separate from automatic recording. Retain only
+// their status with this board, including while its host is off screen.
+type ReviewRequest = {
+  gameId: string;
+  pending: boolean;
+  receipt: string | null;
+  error: string | null;
+  listeners: Set<() => void>;
+};
+const reviewRequests = new WeakMap<ClientSandboxEngine, ReviewRequest>();
+const noReview: TrainingSubmissionState = {
+  isAvailable: false,
+  isSubmitting: false,
+  wasSubmitted: false,
+};
+
 function loadSandboxSessionRecord(): SandboxSessionRecord {
   if (typeof window === 'undefined') {
     return { wins: 0, losses: 0 };
@@ -134,8 +183,9 @@ function loadSandboxSessionRecord(): SandboxSessionRecord {
       | undefined;
     const navigationEntry = navigationEntries?.[0];
 
-    if (navigationEntry?.type === 'reload') {
+    if (navigationEntry?.type === 'reload' && !resetAfterReload) {
       window.sessionStorage.removeItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
+      resetAfterReload = true;
       return { wins: 0, losses: 0 };
     }
 
@@ -248,6 +298,7 @@ export const SandboxGameHost: React.FC = () => {
     setBackendSandboxError,
     sandboxEngine,
     sandboxPendingChoice,
+    sandboxChoiceResolverRef,
     setSandboxPendingChoice,
     sandboxCaptureChoice,
     setSandboxCaptureChoice,
@@ -272,22 +323,14 @@ export const SandboxGameHost: React.FC = () => {
   const [isSandboxVictoryModalDismissed, setIsSandboxVictoryModalDismissed] = useState(false);
 
   // Optional replay review status
-  const [trainingSubmissionState, setTrainingSubmissionState] = useState<TrainingSubmissionState>({
-    isAvailable: false,
-    isSubmitting: false,
-    wasSubmitted: false,
-    error: null,
-    availabilityNote: null,
-  });
+  const [trainingSubmissionState, setTrainingSubmissionState] =
+    useState<TrainingSubmissionState>(noReview);
   const [sandboxGameDurationMs, setSandboxGameDurationMs] = useState<number | null>(null);
   const [sandboxAiTimingTotalsByPlayer, setSandboxAiTimingTotalsByPlayer] = useState<
     Record<number, SandboxAiTimingTotals>
   >({});
   const [sandboxSessionRecord, setSandboxSessionRecord] =
     useState<SandboxSessionRecord>(loadSandboxSessionRecord);
-  const sandboxActiveGameIdRef = useRef<string | null>(null);
-  const sandboxGameStartedAtRef = useRef<number | null>(null);
-  const processedSandboxAiTimingKeysRef = useRef<Set<string>>(new Set());
 
   // getGameState clones the board. A clock tick or a change in selection
   // must not re-trigger effects that react to changes in the actual game.
@@ -311,7 +354,19 @@ export const SandboxGameHost: React.FC = () => {
     playerTimes: sandboxPlayerTimes,
     resetPlayerTimes: resetSandboxPlayerTimes,
     flaggedPlayer: sandboxFlaggedPlayer,
-  } = useSandboxClock(sandboxGameState);
+  } = useSandboxClock(
+    sandboxGameState,
+    !sandboxEngine || !untimedGames.has(sandboxEngine),
+    sandboxEngine
+  );
+
+  // A route change unmounts the clock, but the same board can resume.
+  // Restore the choice on mount before the clock can charge the human.
+  useEffect(() => {
+    if (!sandboxEngine) return;
+    if (sandboxClockEnabled) untimedGames.delete(sandboxEngine);
+    else untimedGames.add(sandboxEngine);
+  }, [sandboxEngine, sandboxClockEnabled]);
 
   // Selection + valid target highlighting (extracted to useSandboxBoardSelection hook)
   const [boardSelection, boardSelectionActions] = useSandboxBoardSelection();
@@ -349,27 +404,8 @@ export const SandboxGameHost: React.FC = () => {
 
   // Sidebar density: keep replay/diagnostics tools available without
   // overwhelming onboarding and casual sandbox sessions.
-  const sandboxAdvancedSidebarStorageKey = 'ringrift_sandbox_sidebar_show_advanced';
-  const [showAdvancedSidebarPanels, setShowAdvancedSidebarPanels] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem(sandboxAdvancedSidebarStorageKey) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        sandboxAdvancedSidebarStorageKey,
-        showAdvancedSidebarPanels ? 'true' : 'false'
-      );
-    } catch {
-      // Storage might be disabled; ignore.
-    }
-  }, [sandboxAdvancedSidebarStorageKey, showAdvancedSidebarPanels]);
+  const { value: showAdvancedSidebarPanels, change: setShowAdvancedSidebarPanels } =
+    useDisplayPreference('ringrift_sandbox_sidebar_show_advanced', false);
 
   const sound = useSoundOptional();
 
@@ -399,11 +435,6 @@ export const SandboxGameHost: React.FC = () => {
       void document.documentElement.requestFullscreen?.();
     },
   });
-
-  // Ref for resolving pending player choices in sandbox mode
-  const sandboxChoiceResolverRef = useRef<
-    ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
-  >(null);
 
   // Factory for creating interaction handlers for sandbox engine instances
   const createSandboxInteractionHandler = useCallback(
@@ -487,25 +518,41 @@ export const SandboxGameHost: React.FC = () => {
         },
       };
     },
-    [setSandboxCaptureChoice, setSandboxCaptureTargets, setSandboxPendingChoice]
+    [
+      sandboxChoiceResolverRef,
+      setSandboxCaptureChoice,
+      setSandboxCaptureTargets,
+      setSandboxPendingChoice,
+    ]
   );
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SCENARIO/REPLAY STATE - using extracted scenarios hook
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Callback to reset UI state when loading a new scenario
-  const resetGameUIState = useCallback(() => {
-    setSelected(undefined);
-    setValidTargets([]);
+  // A restored board may show a payment without asking for a response.
+  // Its click must never resolve a promise left by the previous board.
+  const clearSandboxChoices = useCallback(() => {
+    sandboxChoiceResolverRef.current = null;
     setSandboxPendingChoice(null);
-    setIsSandboxVictoryModalDismissed(false);
-    setBackendSandboxError(null);
     setSandboxCaptureChoice(null);
     setSandboxCaptureTargets([]);
+  }, [
+    sandboxChoiceResolverRef,
+    setSandboxPendingChoice,
+    setSandboxCaptureChoice,
+    setSandboxCaptureTargets,
+  ]);
+
+  const { clearSelection: clearBoardSelection } = boardSelectionActions;
+  const resetGameUIState = useCallback(() => {
+    clearSandboxChoices();
+    clearBoardSelection();
+    setIsSandboxVictoryModalDismissed(false);
+    setBackendSandboxError(null);
     setSandboxStallWarning(null);
     setSandboxLastProgressAt(null);
-  }, []);
+  }, [clearSandboxChoices, clearBoardSelection, setSandboxStallWarning, setSandboxLastProgressAt]);
 
   useEffect(() => {
     if (sandboxFlaggedPlayer == null || !sandboxEngine) return;
@@ -527,13 +574,25 @@ export const SandboxGameHost: React.FC = () => {
 
   const [launchStage, setLaunchStage] = useState<LaunchStage>(null);
   const launch = useGameLaunch(setLaunchStage);
+  const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
-    (board: GameState['boardType'], count: number, playback = false) =>
+    (
+      board: GameState['boardType'],
+      count: number,
+      { playback = false, fork }: { playback?: boolean; fork?: GameState }
+    ) =>
       launch.run(async (signal) => {
         const levels = scenarioSeats(count, playback).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
-        return checkOpponents(board, count, levels, false, signal);
+        // Only an admitted fork owns cancellation. An older reply must not
+        // release a new check started after the player moved on.
+        if (fork) pendingFork.current = { position: fork, signal };
+        try {
+          return await checkOpponents(board, count, levels, false, signal);
+        } finally {
+          if (pendingFork.current?.signal === signal) pendingFork.current = null;
+        }
       }),
     [launch, scenarioSeats, config.aiDifficulties]
   );
@@ -641,6 +700,14 @@ export const SandboxGameHost: React.FC = () => {
     onUIStateReset: resetGameUIState,
   });
 
+  // A fork is tied to one snapshot, even when another move has the same game id.
+  useEffect(() => {
+    const fork = pendingFork.current;
+    if (fork && !fork.signal.aborted && (!isInReplayMode || replayState !== fork.position)) {
+      launch.cancel();
+    }
+  }, [launch, isInReplayMode, replayState]);
+
   // AI evaluation state - using extracted evaluation hook
   const {
     evaluationHistory: sandboxEvaluationHistory,
@@ -666,11 +733,9 @@ export const SandboxGameHost: React.FC = () => {
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
-        const mode = await checkScenario(
-          scenario.boardType,
-          scenario.playerCount,
-          Boolean(scenario.selfPlayMeta)
-        );
+        const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
+          playback: Boolean(scenario.selfPlayMeta),
+        });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
         if (!engine) return;
@@ -697,7 +762,7 @@ export const SandboxGameHost: React.FC = () => {
   const handleForkFromReplay = useCallback(
     async (state: GameState) => {
       if (state.gameStatus !== 'active' || state.currentPhase === 'game_over') return;
-      const mode = await checkScenario(state.boardType, state.players.length);
+      const mode = await checkScenario(state.boardType, state.players.length, { fork: state });
       if (!mode) return;
       const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
       if (!engine) return;
@@ -734,6 +799,7 @@ export const SandboxGameHost: React.FC = () => {
     numPlayers: config.numPlayers,
     stateVersion: _sandboxStateVersion,
     serverPersistenceEnabled: Boolean(user),
+    accountId: user?.id,
   });
 
   // Screen reader announcements for accessibility - using priority queue (mirrors BackendGameHost)
@@ -777,6 +843,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
+    hasBoard: !!sandboxEngine,
     launch,
     clockEnabled: sandboxClockEnabled,
     timeControl: sandboxTimeControl,
@@ -793,9 +860,7 @@ export const SandboxGameHost: React.FC = () => {
     setBackendSandboxError,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setSandboxStateVersion,
@@ -974,28 +1039,23 @@ export const SandboxGameHost: React.FC = () => {
       .filter(([, stats]) => stats.moveCount > 0)
       .map(([playerNumber, stats]) => [Number(playerNumber), stats.totalMs / stats.moveCount])
   );
-  const effectiveSandboxGameDurationMs =
-    sandboxGameDurationMs ??
-    (sandboxVictoryResult && sandboxGameStartedAtRef.current !== null
-      ? Math.max(0, Date.now() - sandboxGameStartedAtRef.current)
-      : null);
-
   // Derive current player info for announcements
   const currentPlayerForAnnouncements = sandboxGameState?.players.find(
     (p) => p.playerNumber === sandboxGameState.currentPlayer
   );
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${sandboxGameState?.currentPlayer ?? 1}`;
-  // In sandbox, player 1 is typically the local human player
-  const isLocalPlayerTurn = sandboxGameState?.currentPlayer === 1;
+  // Only one human seat gives personal feedback an unambiguous recipient.
+  // Use the current roster, including after a swap, rather than the initial setup.
+  const humanSeats = sandboxGameState?.players.filter((player) => player.type === 'human');
+  const humanSeat = humanSeats?.length === 1 ? humanSeats[0].playerNumber : undefined;
+  const isLocalPlayerTurn =
+    humanSeat !== undefined && sandboxGameState?.currentPlayer === humanSeat;
 
-  // Sound effects for game events (phase changes, turns, moves, game end)
-  // In sandbox mode, player 1 is the local human player
   useGameSoundEffects({
     gameState: sandboxGameState,
     victoryState: sandboxVictoryResult,
-    currentUserId: undefined, // No user auth in sandbox
-    myPlayerNumber: 1, // Local human is always player 1 in sandbox
+    ...(humanSeat !== undefined && { myPlayerNumber: humanSeat }),
   });
 
   // Map victory reason to the type expected by GameAnnouncements
@@ -1029,103 +1089,83 @@ export const SandboxGameHost: React.FC = () => {
     victoryCondition: sandboxVictoryResult
       ? mapVictoryCondition(sandboxVictoryResult.reason)
       : undefined,
-    isWinner: sandboxVictoryResult?.winner === 1, // Player 1 is typically local human
+    isWinner: humanSeat !== undefined && sandboxVictoryResult?.winner === humanSeat,
     announce,
   });
 
   useEffect(() => {
-    if (!isConfigured || !sandboxEngine) {
-      sandboxActiveGameIdRef.current = null;
-      sandboxGameStartedAtRef.current = null;
-      processedSandboxAiTimingKeysRef.current.clear();
+    if (!isConfigured || !sandboxEngine || !sandboxGameState) {
       setSandboxGameDurationMs(null);
-      setSandboxAiTimingTotalsByPlayer({});
-    }
-  }, [isConfigured, sandboxEngine]);
-
-  useEffect(() => {
-    if (!sandboxGameState || sandboxGameState.gameStatus !== 'active') {
       return;
     }
-
-    if (sandboxActiveGameIdRef.current === sandboxGameState.id) {
-      return;
-    }
-
-    sandboxActiveGameIdRef.current = sandboxGameState.id;
-    sandboxGameStartedAtRef.current = Date.now();
-    processedSandboxAiTimingKeysRef.current.clear();
-    setSandboxGameDurationMs(null);
-    setSandboxAiTimingTotalsByPlayer({});
-  }, [sandboxGameState?.gameStatus, sandboxGameState?.id]);
-
-  useEffect(() => {
-    if (!sandboxGameState) {
-      return;
-    }
-
-    const currentGameId = sandboxGameState.id;
-    const diagnostics = Object.values(getSandboxAiDiagnostics());
-    const processedKeys = processedSandboxAiTimingKeysRef.current;
-
-    setSandboxAiTimingTotalsByPlayer((previousTotals) => {
-      let nextTotals = previousTotals;
-
-      for (const entry of diagnostics) {
-        if (entry.gameId !== currentGameId) {
-          continue;
-        }
-        if (typeof entry.thinkingTimeMs !== 'number' || !Number.isFinite(entry.thinkingTimeMs)) {
-          continue;
-        }
-
-        const timingKey = `${entry.playerNumber}:${entry.timestamp}`;
-        if (processedKeys.has(timingKey)) {
-          continue;
-        }
-        processedKeys.add(timingKey);
-
-        const priorPlayerTotals = nextTotals[entry.playerNumber] ?? { totalMs: 0, moveCount: 0 };
-        if (nextTotals === previousTotals) {
-          nextTotals = { ...previousTotals };
-        }
-        nextTotals[entry.playerNumber] = {
-          totalMs: priorPlayerTotals.totalMs + Math.max(0, entry.thinkingTimeMs),
-          moveCount: priorPlayerTotals.moveCount + 1,
-        };
+    const gameId = sandboxGameState.id;
+    let timing = matchTimes.get(sandboxEngine);
+    if (!timing || timing.gameId !== gameId) {
+      // A loaded terminal position has no observed start.
+      if (sandboxGameState.gameStatus !== 'active' || sandboxVictoryResult) {
+        setSandboxGameDurationMs(null);
+        return;
       }
+      timing = { gameId, startedAt: Date.now(), durationMs: null };
+      matchTimes.set(sandboxEngine, timing);
+    }
+    if (sandboxVictoryResult && timing.durationMs === null) {
+      timing.durationMs = Math.max(0, Date.now() - timing.startedAt);
+    }
+    setSandboxGameDurationMs(timing.durationMs);
+  }, [isConfigured, sandboxEngine, sandboxGameState, sandboxVictoryResult]);
 
-      return nextTotals;
-    });
-  }, [sandboxGameState?.history.length, sandboxGameState?.id]);
+  useEffect(() => {
+    if (!sandboxEngine || !sandboxGameState) {
+      setSandboxAiTimingTotalsByPlayer({});
+      return;
+    }
+    const gameId = sandboxGameState.id;
+    let timing = aiTimings.get(sandboxEngine);
+    if (!timing || timing.gameId !== gameId) {
+      timing = { gameId, processed: new Set(), totals: {} };
+      aiTimings.set(sandboxEngine, timing);
+    }
+
+    for (const entry of Object.values(getSandboxAiDiagnostics())) {
+      if (
+        entry.gameId !== gameId ||
+        consumedDiagnostics.has(entry) ||
+        typeof entry.thinkingTimeMs !== 'number' ||
+        !Number.isFinite(entry.thinkingTimeMs)
+      ) {
+        continue;
+      }
+      consumedDiagnostics.add(entry);
+      const key = `${entry.playerNumber}:${entry.timestamp}`;
+      if (timing.processed.has(key)) continue;
+      timing.processed.add(key);
+
+      const prior = timing.totals[entry.playerNumber] ?? { totalMs: 0, moveCount: 0 };
+      timing.totals = {
+        ...timing.totals,
+        [entry.playerNumber]: {
+          totalMs: prior.totalMs + Math.max(0, entry.thinkingTimeMs),
+          moveCount: prior.moveCount + 1,
+        },
+      };
+    }
+    setSandboxAiTimingTotalsByPlayer(timing.totals);
+  }, [sandboxEngine, sandboxGameState]);
 
   // Track victory for onboarding and telemetry (separate from announcements)
-  const prevVictoryRef = useRef<boolean>(false);
   useEffect(() => {
-    if (sandboxVictoryResult && !prevVictoryRef.current) {
-      prevVictoryRef.current = true;
+    if (sandboxEngine && sandboxVictoryResult && !recordedCompletions.has(sandboxEngine)) {
+      recordedCompletions.add(sandboxEngine);
 
-      if (sandboxGameStartedAtRef.current !== null) {
-        setSandboxGameDurationMs(Math.max(0, Date.now() - sandboxGameStartedAtRef.current));
-      }
-
-      const trackedPlayerNumber = (() => {
-        if (!sandboxGameState || sandboxGameState.players.length === 0) {
-          return 1;
-        }
-
-        const humanPlayers = sandboxGameState.players.filter((player) => player.type === 'human');
-        if (humanPlayers.length === 1) {
-          return humanPlayers[0].playerNumber;
-        }
-
-        return 1;
-      })();
-
-      if (sandboxVictoryResult.reason !== 'draw' && sandboxVictoryResult.winner !== undefined) {
+      if (
+        humanSeat !== undefined &&
+        sandboxVictoryResult.reason !== 'draw' &&
+        sandboxVictoryResult.winner !== undefined
+      ) {
         setSandboxSessionRecord((previousRecord) => {
           const nextRecord =
-            sandboxVictoryResult.winner === trackedPlayerNumber
+            sandboxVictoryResult.winner === humanSeat
               ? { wins: previousRecord.wins + 1, losses: previousRecord.losses }
               : { wins: previousRecord.wins, losses: previousRecord.losses + 1 };
 
@@ -1145,86 +1185,92 @@ export const SandboxGameHost: React.FC = () => {
         });
       }
     }
+  }, [sandboxEngine, sandboxVictoryResult, humanSeat, markGameCompleted, lastLoadedScenario]);
 
-    // Reset victory ref when starting a new game
-    if (!sandboxVictoryResult && prevVictoryRef.current) {
-      prevVictoryRef.current = false;
-    }
-  }, [sandboxVictoryResult, sandboxGameState, markGameCompleted, lastLoadedScenario]);
-
-  // Update replay sharing availability when victory occurs
+  // Follow the retained board's request without letting a late completion
+  // mark a rematch as shared. Persistence captures the opening before this effect.
   useEffect(() => {
-    // getGameState() returns an immutable clone for callers. Reading that clone
-    // inside this effect lets the dependency list follow actual engine/version
-    // transitions instead of a new object identity on every host render.
-    const currentGameState = sandboxEngine?.getGameState() ?? null;
-
-    if (!sandboxVictoryResult || !currentGameState) {
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isAvailable: false,
-        wasSubmitted: false,
-        error: null,
-        availabilityNote: null,
-      }));
+    const human = sandboxGameState?.players.find((p) => p.type === 'human');
+    if (
+      !sandboxEngine ||
+      !sandboxGameState ||
+      !sandboxVictoryResult ||
+      !human ||
+      sandboxVictoryResult.winner !== human.playerNumber ||
+      !sandboxGameState.players.some((p) => p.type === 'ai') ||
+      !sandboxGameState.moveHistory.length
+    ) {
+      setTrainingSubmissionState(noReview);
       return;
     }
+    const gameId = sandboxGameState.id;
+    const previous = reviewRequests.get(sandboxEngine);
+    const request: ReviewRequest =
+      previous?.gameId === gameId
+        ? previous
+        : {
+            gameId,
+            pending: false,
+            receipt: null,
+            error: null,
+            listeners: new Set(),
+          };
+    reviewRequests.set(sandboxEngine, request);
 
-    // Check if this was a human vs AI game where human won
-    const players = currentGameState.players;
-    const humanPlayers = players.filter((p) => p.type === 'human');
-    const aiPlayers = players.filter((p) => p.type === 'ai');
-    const isHumanVsAI = humanPlayers.length > 0 && aiPlayers.length > 0;
-
-    if (!isHumanVsAI) {
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isAvailable: false,
-        availabilityNote: null,
-      }));
-      return;
-    }
-
-    // Check if human won (player 1 is typically human in sandbox)
-    const humanPlayer = humanPlayers[0];
-    const humanWon = sandboxVictoryResult.winner === humanPlayer?.playerNumber;
-
-    // Training only accepts human wins and needs move history
-    const hasMoveHistory = currentGameState.moveHistory.length > 0;
-    const replayServiceConfigured = getReplayService().isConfigured();
-    const canSubmitForTraining = humanWon && hasMoveHistory && replayServiceConfigured;
-
-    const availabilityNote =
-      humanWon && hasMoveHistory && !replayServiceConfigured
-        ? 'The replay service is unavailable. You can still review your game here.'
-        : null;
-
-    setTrainingSubmissionState((prev) => ({
-      ...prev,
-      isAvailable: canSubmitForTraining,
-      wasSubmitted: false,
-      error: null,
-      availabilityNote,
-    }));
-  }, [sandboxVictoryResult, sandboxEngine, _sandboxStateVersion]);
+    const reflect = () => {
+      let unavailable: string | null = null;
+      if (!getReplayService().isConfigured()) {
+        unavailable = 'The replay service is unavailable. You can still review your game here.';
+      } else if (initialGameStateRef.current?.id !== gameId) {
+        unavailable = 'The starting position is missing, so this game cannot be shared for review.';
+      }
+      setTrainingSubmissionState({
+        isAvailable: request.pending || !unavailable,
+        isSubmitting: request.pending,
+        wasSubmitted: !!request.receipt,
+        error: unavailable ? null : request.error,
+        availabilityNote: request.receipt ?? unavailable,
+      });
+    };
+    reflect();
+    request.listeners.add(reflect);
+    return () => {
+      request.listeners.delete(reflect);
+    };
+  }, [sandboxVictoryResult, sandboxEngine, sandboxGameState, initialGameStateRef]);
 
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
-    if (!sandboxGameState || !sandboxVictoryResult) return;
+    if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
+    const request = reviewRequests.get(sandboxEngine);
+    const initialState = initialGameStateRef.current;
+    if (
+      !request ||
+      request.gameId !== sandboxGameState.id ||
+      !request.listeners.size ||
+      request.pending ||
+      request.receipt ||
+      !initialState ||
+      initialState.id !== request.gameId ||
+      !getReplayService().isConfigured()
+    )
+      return;
 
     const players = sandboxGameState.players;
-    const humanPlayers = players.filter((p) => p.type === 'human');
-    const aiPlayers = players.filter((p) => p.type === 'ai');
-    const humanPlayer = humanPlayers[0];
-    const aiPlayer = aiPlayers[0];
+    const humanPlayer = players.find((p) => p.type === 'human');
+    const aiPlayer = players.find((p) => p.type === 'ai');
 
-    if (!humanPlayer || !aiPlayer) return;
+    if (
+      !humanPlayer ||
+      !aiPlayer ||
+      sandboxVictoryResult.winner !== humanPlayer.playerNumber ||
+      !sandboxGameState.moveHistory.length
+    )
+      return;
 
-    setTrainingSubmissionState((prev) => ({
-      ...prev,
-      isSubmitting: true,
-      error: null,
-    }));
+    request.pending = true;
+    request.error = null;
+    request.listeners.forEach((reflect) => reflect());
 
     try {
       const replayService = getReplayService();
@@ -1238,10 +1284,6 @@ export const SandboxGameHost: React.FC = () => {
       const opponentType = local
         ? 'local_heuristic'
         : (aiDiagnostics?.aiType ?? aiPlayer.aiProfile?.aiType);
-      const initialState = initialGameStateRef.current;
-      if (!initialState) {
-        throw new Error('Cannot submit game: initial state snapshot is unavailable');
-      }
 
       const result = await replayService.storeGame({
         gameId: sandboxGameState.id,
@@ -1272,32 +1314,18 @@ export const SandboxGameHost: React.FC = () => {
             : result.deduplicated
               ? 'The replay service already had this game. No new copy was submitted.'
               : 'Game saved for replay review. It stays out of AI training.';
-        setTrainingSubmissionState((prev) => ({
-          ...prev,
-          isSubmitting: false,
-          wasSubmitted: true,
-          error: null,
-          availabilityNote: note,
-        }));
-        toast.success(note);
+        request.receipt = note;
+        if (request.listeners.size) toast.success(note);
       } else {
-        setTrainingSubmissionState((prev) => ({
-          ...prev,
-          isSubmitting: false,
-          error: result.message || 'Submission failed',
-          availabilityNote: null,
-        }));
+        request.error = result.message || 'Submission failed';
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      setTrainingSubmissionState((prev) => ({
-        ...prev,
-        isSubmitting: false,
-        error: message,
-        availabilityNote: null,
-      }));
+      request.error = error instanceof Error ? error.message : 'Unknown error';
+    } finally {
+      request.pending = false;
+      request.listeners.forEach((reflect) => reflect());
     }
-  }, [initialGameStateRef, sandboxGameState, sandboxVictoryResult]);
+  }, [initialGameStateRef, sandboxEngine, sandboxGameState, sandboxVictoryResult]);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
@@ -2277,6 +2305,23 @@ export const SandboxGameHost: React.FC = () => {
   // Note: Evaluation state/effects now handled by useSandboxEvaluation hook
   // Note: Persistence state/sync now handled by useSandboxPersistence hook
 
+  const launchProgress = launchStage && (
+    <div className="mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
+      <span role="status">
+        {launchStage === 'checking' ? 'Checking AI opponents…' : 'Creating your game…'}
+      </span>
+      {launchStage === 'checking' && (
+        <button
+          type="button"
+          onClick={launch.cancel}
+          className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          Cancel check
+        </button>
+      )}
+    </div>
+  );
+
   // Pre-game setup view
   if (!isConfigured || !sandboxEngine) {
     return (
@@ -2307,22 +2352,7 @@ export const SandboxGameHost: React.FC = () => {
             backendSandboxError={backendSandboxError}
           />
         </fieldset>
-        {launchStage && (
-          <div className="fixed inset-x-3 bottom-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
-            <span role="status">
-              {launchStage === 'checking' ? 'Checking AI opponents…' : 'Creating your game…'}
-            </span>
-            {launchStage === 'checking' && (
-              <button
-                type="button"
-                onClick={launch.cancel}
-                className="shrink-0 rounded-lg border border-slate-500 px-3 py-2.5 font-medium hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-emerald-400"
-              >
-                Cancel check
-              </button>
-            )}
-          </div>
-        )}
+        {launchProgress && <div className="fixed inset-x-3 bottom-4 z-40">{launchProgress}</div>}
         <ScenarioPickerModal
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
@@ -2352,6 +2382,7 @@ export const SandboxGameHost: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="container mx-auto px-2 sm:px-4 py-2 sm:py-3 space-y-2 sm:space-y-2">
+        {launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
         {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
           queue={announcementQueue}
@@ -2421,9 +2452,9 @@ export const SandboxGameHost: React.FC = () => {
             }
             gameEndExplanation={sandboxGameEndExplanation}
             isSandbox
-            gameDurationMs={effectiveSandboxGameDurationMs}
+            gameDurationMs={sandboxGameDurationMs}
             aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
-            sessionRecord={sandboxSessionRecord}
+            sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
             onClose={() => {
               setIsSandboxVictoryModalDismissed(true);
             }}
@@ -2571,14 +2602,9 @@ export const SandboxGameHost: React.FC = () => {
               onLoadScenario={() => setShowScenarioPicker(true)}
               onResetScenario={handleResetScenario}
               onChangeSetup={() => {
+                if (launchStage === 'checking') launch.cancel();
                 resetSandboxEngine();
-                setSelected(undefined);
-                setValidTargets([]);
-                setBackendSandboxError(null);
-                setSandboxPendingChoice(null);
-                setSandboxStallWarning(null);
-                setSandboxLastProgressAt(null);
-                setIsSandboxVictoryModalDismissed(false);
+                resetGameUIState();
               }}
               onModeChange={setSandboxMode}
             />

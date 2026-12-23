@@ -689,7 +689,7 @@ describe('VictoryModal', () => {
       const props = createDefaultProps({ onRequestRematch: jest.fn(), rematchStatus });
       render(<VictoryModal {...props} />);
 
-      expect(screen.getByText(/Opponent declined the rematch/i)).toBeInTheDocument();
+      expect(screen.getByText(/Rematch declined/i)).toBeInTheDocument();
     });
 
     it('shows expired message and new request button when rematch expires', () => {

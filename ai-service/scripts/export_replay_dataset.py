@@ -77,6 +77,7 @@ import shutil
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -235,6 +236,13 @@ from app.db import GameReplayDB
 from app.models import AIConfig, BoardType, GameState, GameStatus, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.data_quality import embed_checksums_in_save_kwargs
+from app.training.export_source_policy import (
+    _categorize_game_source,
+    _human_or_sandbox_game_is_training_ready,
+    _is_truthy_db_value,
+    _metadata_dict_from_game_meta,
+    source_is_eligible,
+)
 from app.training.mcts_labeling import build_move_key
 
 # Unified game discovery
@@ -605,60 +613,6 @@ def build_encoder(
 # Value computation and encoding functions are now imported from app.training.export_core
 
 
-def _metadata_dict_from_game_meta(meta: dict) -> dict:
-    metadata_json_raw = meta.get("metadata_json")
-    if not metadata_json_raw:
-        return {}
-    try:
-        parsed = json.loads(metadata_json_raw) if isinstance(metadata_json_raw, str) else metadata_json_raw
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _categorize_game_source(source_raw: str) -> str:
-    source = source_raw.lower()
-    if "gauntlet" in source:
-        return "gauntlet"
-    if "tournament" in source:
-        return "tournament"
-    if "human" in source:
-        return "human"
-    if "sandbox" in source:
-        return "sandbox"
-    return "selfplay"
-
-
-def _human_or_sandbox_game_is_training_ready(meta: dict, metadata_dict: dict) -> bool:
-    """Honor the registry's human exclusion and require independent parity for sandbox AI."""
-    if any(
-        _is_truthy_db_value(row.get("excluded_from_training")) for row in (meta, metadata_dict)
-    ):
-        return False
-    sources = [str(row.get("source") or "").lower() for row in (meta, metadata_dict)]
-    if any("quarantine" in source or "human" in source for source in sources):
-        return False
-    types = metadata_dict.get("playerTypes")
-    if isinstance(types, list) and any(str(t).lower() == "human" for t in types):
-        return False
-    players = metadata_dict.get("players")
-    if isinstance(players, list) and any(
-        isinstance(p, dict) and str(p.get("playerType") or p.get("type")).lower() == "human"
-        for p in players
-    ):
-        return False
-    if not any("sandbox" in source for source in sources):
-        return True
-    # Metadata can be submitted by a client. Only a trusted database check counts.
-    return (
-        str(meta.get("parity_status", "")).lower() == "passed"
-        and isinstance(types, list)
-        and len(types) == meta.get("num_players", len(types))
-        and len(types) >= 2
-        and all(str(t).lower() == "ai" for t in types)
-    )
-
-
 def _row_value(row: sqlite3.Row, key: str, default: Any = None) -> Any:
     """Return a row value without assuming every legacy DB has every column."""
     try:
@@ -676,16 +630,6 @@ def _game_metadata_from_row(row: sqlite3.Row) -> dict:
     except (json.JSONDecodeError, TypeError, ValueError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
-
-
-def _is_truthy_db_value(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "y"}
-    return bool(value)
 
 
 def build_provenance_report(
@@ -896,10 +840,14 @@ def export_replay_dataset_multi(
     quality_weighted: bool = False,  # Use quality-weighted sample weights
     # Quality tier filtering (January 2026 - Training Quality Fix)
     quality_tier: str | None = None,  # Filter by engine mode: bootstrap, standard, quality, ultimate
-) -> None:
+    on_published: Callable[[os.stat_result], None] | None = None,
+) -> bool:
     """
     Export training samples from multiple GameReplayDB files into an NPZ dataset
     with automatic deduplication by game_id.
+
+    Return True only after publishing a new output. The optional on_published
+    callback receives the committed file stat under the publication lock when available.
 
     This function processes databases in order, tracking game_ids to skip
     duplicates that appear in multiple sources. This enables aggregated training
@@ -1006,24 +954,25 @@ def export_replay_dataset_multi(
     parity_cutoffs: dict[str, int] = {}
     if parity_fixtures_dir:
         fixtures_path = os.path.abspath(parity_fixtures_dir)
-        if os.path.isdir(fixtures_path):
-            for name in os.listdir(fixtures_path):
-                if not name.endswith(".json"):
-                    continue
-                path = os.path.join(fixtures_path, name)
-                try:
-                    with open(path, encoding="utf-8") as f:
-                        fixture = json.load(f)
-                except (FileNotFoundError, PermissionError, json.JSONDecodeError, OSError):
-                    continue
-                game_id = fixture.get("game_id")
-                diverged_at = fixture.get("diverged_at")
-                if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
-                    continue
-                safe_max_move = diverged_at - 1
-                prev = parity_cutoffs.get(game_id)
-                if prev is None or safe_max_move < prev:
-                    parity_cutoffs[game_id] = safe_max_move
+        if not os.path.isdir(fixtures_path):
+            raise FileNotFoundError(f"Missing parity fixture directory: {fixtures_path}")
+        for name in os.listdir(fixtures_path):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(fixtures_path, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    fixture = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Unreadable parity fixture: {path}") from exc
+            game_id = fixture.get("game_id")
+            diverged_at = fixture.get("diverged_at")
+            if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
+                continue
+            safe_max_move = diverged_at - 1
+            prev = parity_cutoffs.get(game_id)
+            if prev is None or safe_max_move < prev:
+                parity_cutoffs[game_id] = safe_max_move
 
     # Log filter configuration
     filter_desc = []
@@ -1051,20 +1000,11 @@ def export_replay_dataset_multi(
     # Process each database
     for db_idx, db_path in enumerate(db_paths):
         if not os.path.exists(db_path):
-            print(f"  [{db_idx+1}/{len(db_paths)}] Skipping missing: {db_path}")
-            continue
+            raise FileNotFoundError(f"Missing replay source: {db_path}")
 
         print(f"  [{db_idx+1}/{len(db_paths)}] Processing: {os.path.basename(db_path)}...")
-
-        # Dec 27, 2025: Use retry logic for database lock errors during cluster sync
-        try:
-            db = _open_db_with_retry(db_path)
-        except Exception as e:
-            if _is_db_locked_error(e):
-                print(f"    SKIPPED (database locked after retries): {e}")
-            else:
-                print(f"    Error opening database: {e}")
-            continue
+        # A retryable read error must never look like a complete, cacheable export.
+        db = _open_db_with_retry(db_path)
 
         # January 2026: Move data validation gate (Phase 6 Data Integrity)
         # Validate database has no orphan games (games with total_moves > 0 but no move data)
@@ -1102,9 +1042,7 @@ def export_replay_dataset_multi(
                 # Warn and continue - orphan games will be filtered by require_moves
                 print(f"{orphan_msg} (continuing due to --no-strict)")
         elif not validation_result.has_any_move_data:
-            # Database has no move data in any format, skip entirely
-            print(f"    SKIPPED (metadata-only database, no move data)")
-            continue
+            raise ValueError(f"Replay source has no move data: {db_path}")
         elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
             # Database has inline moves only - will use fallback parsing
             print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
@@ -1139,24 +1077,9 @@ def export_replay_dataset_multi(
             # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
             # Filter games by source type (selfplay, gauntlet, tournament, etc.)
             metadata_dict = _metadata_dict_from_game_meta(meta)
-            source_raw = str(meta.get("source") or metadata_dict.get("source") or "").lower()
-            game_source = _categorize_game_source(source_raw)
-
-            if not _human_or_sandbox_game_is_training_ready(meta, metadata_dict):
+            if not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
                 games_skipped += 1
                 continue
-
-            if include_sources is not None or exclude_sources is not None:
-                # Apply inclusion filter
-                if include_sources is not None and "all" not in include_sources:
-                    if game_source not in include_sources:
-                        games_skipped += 1
-                        continue
-
-                # Apply exclusion filter
-                if exclude_sources is not None and game_source in exclude_sources:
-                    games_skipped += 1
-                    continue
 
             # Quality tier filtering (January 2026 - Training Quality Fix)
             # Filter games by engine mode to exclude low-quality heuristic-only data
@@ -1721,7 +1644,7 @@ def export_replay_dataset_multi(
     if not features_list:
         print(f"No samples generated from {len(db_paths)} database(s) "
               f"(board={board_type}, players={num_players}).")
-        return
+        return False
 
     # Stack into arrays
     features_arr = np.stack(features_list, axis=0).astype(np.float32)
@@ -1744,46 +1667,8 @@ def export_replay_dataset_multi(
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
-    write_mp = True
-    if os.path.exists(output_path) and not append:
-        archived = f"{output_path}.archived_{time.strftime('%Y%m%d_%H%M%S')}"
-        try:
-            os.rename(output_path, archived)
-            print(f"[export] archived existing output -> {archived}", file=sys.stderr)
-        except OSError as exc:
-            print(f"[export] Warning: failed to archive {output_path}: {exc}", file=sys.stderr)
-
-    if os.path.exists(output_path) and append:
-        try:
-            with np.load(output_path, allow_pickle=True) as data:
-                if "features" in data:
-                    existing_features = data["features"]
-                    existing_globals = data["globals"]
-                    existing_values = data["values"]
-                    existing_policy_indices = data["policy_indices"]
-                    existing_policy_values = data["policy_values"]
-
-                    has_mp = "values_mp" in data and "num_players" in data
-                    if has_mp:
-                        existing_values_mp = data["values_mp"]
-                        existing_num_players = data["num_players"]
-                        values_mp_arr = np.concatenate([existing_values_mp, values_mp_arr], axis=0)
-                        num_players_arr = np.concatenate([existing_num_players, num_players_arr], axis=0)
-                    else:
-                        write_mp = False
-
-                    features_arr = np.concatenate([existing_features, features_arr], axis=0)
-                    globals_arr = np.concatenate([existing_globals, globals_arr], axis=0)
-                    values_arr = np.concatenate([existing_values, values_arr], axis=0)
-                    policy_indices_arr = np.concatenate([existing_policy_indices, policy_indices_arr], axis=0)
-                    policy_values_arr = np.concatenate([existing_policy_values, policy_values_arr], axis=0)
-                    # Handle victory_types if present in existing data
-                    if "victory_types" in data:
-                        existing_victory_types = data["victory_types"]
-                        victory_types_arr = np.concatenate([existing_victory_types, victory_types_arr], axis=0)
-                    print(f"Appended to existing dataset at {output_path}; new total samples: {values_arr.shape[0]}")
-        except Exception as exc:
-            print(f"Warning: failed to append to existing {output_path}: {exc}")
+    existing_output = os.path.exists(output_path)
+    expected_output = None
 
     # Phase 5: Compute additional metadata for validation
     # Compute max policy index across all samples
@@ -1885,8 +1770,7 @@ def export_replay_dataset_multi(
         "policies_normalized": np.asarray(True),  # All policy values sum to 1.0
         "export_version": np.asarray("2.1"),  # Mark as having V3 encoder metadata
     })
-    if write_mp:
-        save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
+    save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
 
     # Validate spatial dimensions match expected board type
     actual_spatial = features_arr.shape[-1]
@@ -1924,6 +1808,12 @@ def export_replay_dataset_multi(
         "sample_count": len(features_arr),
     })
 
+    if append and existing_output:
+        from app.utils.npz_publication import join_replay_rows
+
+        save_kwargs, expected_output = join_replay_rows(output_path, save_kwargs)
+        features_arr = save_kwargs["features"]
+
     # Add data checksums for integrity verification (December 2025)
     save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
 
@@ -1937,54 +1827,49 @@ def export_replay_dataset_multi(
         )
     print(f"[Disk Space] {space_msg}")
 
-    # Feb 2026: Cross-process lock prevents concurrent exports to the same file.
-    # Without this, auto_export_daemon + manual exports + P2P exports can all
-    # write simultaneously, causing corruption even with atomic writes below.
-    import fcntl
-    _lock_path = str(output_path) + ".lock"
-    _lock_fd = open(_lock_path, "w")
-    try:
-        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print(f"[EXPORT SKIPPED] Another export is writing to {output_path}")
-        _lock_fd.close()
-        return None
+    from app.utils.npz_publication import publish_npz
 
-    # Feb 2026: Atomic write — write to temp file, validate, then rename.
-    # Prevents corrupt NPZ files when process is killed mid-write.
-    import tempfile as _tempfile
-    _fd, _tmp_path = _tempfile.mkstemp(suffix=".npz", dir=str(Path(output_path).parent))
-    os.close(_fd)
-    try:
-        np.savez_compressed(_tmp_path, **save_kwargs)
+    def write(temp: Path) -> None:
+        with temp.open("wb") as stream:
+            np.savez_compressed(stream, **save_kwargs)
 
+    def validate(temp: Path) -> None:
         # December 2025: Validate exported NPZ structure before declaring success
         # This catches corruption issues like the 22 billion element array incident
         try:
             from app.coordination.npz_validation import validate_npz_structure
 
-            validation_result = validate_npz_structure(Path(_tmp_path))
+            validation_result = validate_npz_structure(temp)
+        except ImportError as e:
+            # An append replaces the prior file without archiving it.
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
+            print("[NPZ VALIDATION] Skipped (npz_validation module not available)")
+        except Exception as e:
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
+            print(f"[NPZ VALIDATION] Warning: Validation check failed: {e}")
+        else:
             if not validation_result.valid:
                 print(f"[NPZ VALIDATION FAILED] Export produced corrupted file!")
                 for error in validation_result.errors:
                     print(f"  ERROR: {error}")
                 for warning in validation_result.warnings:
                     print(f"  WARNING: {warning}")
-                os.unlink(_tmp_path)
-                return None  # Signal failure
+                raise ValueError("NPZ structure validation rejected the export")
             else:
                 print(f"[NPZ VALIDATION] Passed: {validation_result.sample_count} samples, "
                       f"{len(validation_result.array_shapes)} arrays")
-        except ImportError:
-            print("[NPZ VALIDATION] Skipped (npz_validation module not available)")
-        except Exception as e:
-            print(f"[NPZ VALIDATION] Warning: Validation check failed: {e}")
 
         # April 2026: Board encoding contract validation
         try:
             from app.training.board_encoding_contract import is_valid_channel_count
             # NPZ files here are trusted local training data generated by this project
-            _exported = np.load(_tmp_path, mmap_mode="r", allow_pickle=True)
+            _exported = np.load(temp, mmap_mode="r", allow_pickle=True)
             if "features" in _exported:
                 _ch = _exported["features"].shape[1]
                 if not is_valid_channel_count(_ch):
@@ -1995,21 +1880,17 @@ def export_replay_dataset_multi(
         except Exception:
             pass  # Contract check is advisory
 
-        # Atomic rename — either the old file stays or the new one replaces it
-        os.replace(_tmp_path, str(output_path))
-    except BaseException:
-        # Clean up temp file on any failure (including KeyboardInterrupt)
-        if os.path.exists(_tmp_path):
-            os.unlink(_tmp_path)
-        raise
-    finally:
-        # Release the cross-process file lock
-        fcntl.flock(_lock_fd, fcntl.LOCK_UN)
-        _lock_fd.close()
-        try:
-            os.unlink(_lock_path)
-        except OSError:
-            pass
+    archived = publish_npz(
+        output_path,
+        write,
+        validate,
+        archive_existing=not append,
+        require_absent=append and not existing_output,
+        expected_output=expected_output,
+        on_published=on_published,
+    )
+    if archived is not None:
+        print(f"[export] archived existing output -> {archived}", file=sys.stderr)
 
     # Log engine mode distribution for sample weighting visibility
     mode_counts = Counter(engine_modes_list)
@@ -2050,6 +1931,7 @@ def export_replay_dataset_multi(
     except Exception as e:
         # Don't fail export if manifest registration fails
         print(f"[ClusterManifest] Warning: Failed to register NPZ: {e}")
+    return True
 
 
 def export_replay_dataset(
@@ -2670,7 +2552,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> int:
     args = _parse_args(argv)
 
     # Automation, cluster topology and environment variables cannot promote data.
@@ -2754,7 +2636,9 @@ def main(argv: list[str] | None = None) -> int:
             print("  Proceeding with specified encoder version...")
 
     # Handle database discovery
-    db_paths = args.db_paths or []
+    # Discovery may add optional candidates. An explicit --db is a required input.
+    required_sources = set(args.db_paths or [])
+    db_paths = list(args.db_paths or [])
 
     if args.use_discovery:
         if not HAS_GAME_DISCOVERY:
@@ -2808,6 +2692,8 @@ def main(argv: list[str] | None = None) -> int:
             num_players=args.num_players,
         )
         if not valid:
+            if db_path in required_sources:
+                raise ValueError(f"Required replay source failed validation: {db_path}: {msg}")
             print(f"  SKIP: {os.path.basename(db_path)}")
             print(f"        {msg}")
         else:
@@ -2912,48 +2798,118 @@ def main(argv: list[str] | None = None) -> int:
     # Determine parallelism: default is parallel unless --single-threaded or --workers=1
     use_parallel = not args.single_threaded and (args.workers is None or args.workers > 1)
 
-    # NOTE: As of Dec 2025, heuristics are now supported in parallel mode!
-    # The parallel encoder extracts heuristics in worker processes (10-20x faster).
+    from app.training.export_source_policy import needs_serial_options
 
-    # Use parallel export by default (10-20x faster on multi-core systems)
+    if use_parallel and needs_serial_options(args) and not args.append:
+        if not os.fspath(args.output).endswith(".npz"):
+            args.output = os.fspath(args.output) + ".npz"
+        print("[EXPORT] Using serial encoding to preserve requested filters and targets.")
+        use_parallel = False
+    elif use_parallel and needs_serial_options(args):
+        raise ValueError("Use --workers 1 for append with serial filters")
+
     if use_parallel:
+        if args.append:
+            # NumPy adds a lowercase suffix even when the supplied name ends in .NPZ.
+            name = os.fspath(args.output)
+            target = Path(name if name.endswith(".npz") else name + ".npz")
+            if target.exists():
+                raise SystemExit(f"Parallel export cannot append to {target}. Choose a new --output path.")
+
         from scripts.export_replay_dataset_parallel import export_parallel
         num_workers = args.workers
         if num_workers is None:
             num_workers = max(1, (os.cpu_count() or 4) - 1)
         print(f"[PARALLEL] Using {num_workers} worker processes for encoding")
-        result = export_parallel(
-            db_paths=db_paths,
-            board_type=board_type,
-            num_players=args.num_players,
-            output_path=args.output,
-            num_workers=num_workers,
-            encoder_version=args.encoder_version,
-            history_length=args.history_length,
-            feature_version=args.feature_version,
-            sample_every=args.sample_every,
-            max_games=args.max_games,
-            max_samples=getattr(args, "max_samples", None),
-            require_completed=args.require_completed,
-            min_moves=args.min_moves,
-            max_moves=args.max_moves,
-            use_board_aware_encoding=args.board_aware_encoding,
-            require_moves=not args.no_require_moves,
-            use_cache=args.use_cache,
-            force_export=args.force_export,
-            include_heuristics=args.include_heuristics,
-            full_heuristics=args.full_heuristics,
-        )
-        # December 2025 fix: result=0 means success, don't treat as falsy
-        return result if result is not None else 1
+        from app.training.export_source_policy import RequiresSerialPolicy
+
+        try:
+            result = export_parallel(
+                archive_existing=archive_existing,
+                require_absent=args.append,
+                include_sources=include_sources,
+                exclude_sources=exclude_sources,
+                db_paths=db_paths,
+                board_type=board_type,
+                num_players=args.num_players,
+                output_path=args.output,
+                num_workers=num_workers,
+                encoder_version=args.encoder_version,
+                history_length=args.history_length,
+                feature_version=args.feature_version,
+                sample_every=args.sample_every,
+                max_games=args.max_games,
+                max_samples=getattr(args, "max_samples", None),
+                require_completed=args.require_completed,
+                min_moves=args.min_moves,
+                max_moves=args.max_moves,
+                use_board_aware_encoding=args.board_aware_encoding,
+                require_moves=not args.no_require_moves,
+                use_cache=args.use_cache,
+                force_export=args.force_export,
+                include_heuristics=args.include_heuristics,
+                full_heuristics=args.full_heuristics,
+            )
+        except RequiresSerialPolicy:
+            # No workers or output writes have begun. Preserve the requested target.
+            if args.append:
+                raise
+            print("[EXPORT] Using serial encoding to preserve stored search probabilities.")
+            if not os.fspath(args.output).endswith(".npz"):
+                args.output = os.fspath(args.output) + ".npz"
+        else:
+            # The exporter returns a sample count, including zero for a cache hit.
+            return 0 if type(result) is int and result >= 0 else 1
 
     # Single-threaded mode (legacy, for debugging or when parallelism causes issues)
     print("[SINGLE-THREADED] Using sequential encoding (use --workers N for parallel mode)")
 
+    # The cache and exporter must agree on every selection and encoding option.
+    options = {
+        "history_length": args.history_length,
+        "feature_version": args.feature_version,
+        "sample_every": args.sample_every,
+        "max_games": args.max_games,
+        "max_samples": getattr(args, "max_samples", None),
+        "require_completed": args.require_completed,
+        "min_moves": args.min_moves,
+        "max_moves": args.max_moves,
+        "max_move_index": args.max_move_index,
+        "use_rank_aware_values": not args.no_rank_aware_values,
+        "parity_fixtures_dir": args.parity_fixtures_dir,
+        "exclude_recovery": args.exclude_recovery,
+        "use_board_aware_encoding": args.board_aware_encoding,
+        "append": bool(args.append),
+        "encoder_version": args.encoder_version,
+        "require_moves": not args.no_require_moves,
+        "min_quality": args.min_quality,
+        "min_elo": args.min_elo,
+        "include_heuristics": args.include_heuristics,
+        "full_heuristics": args.full_heuristics,
+        # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
+        "include_sources": include_sources,
+        "exclude_sources": exclude_sources,
+        # Move data validation (January 2026 - Phase 6 Data Integrity)
+        "fail_on_orphans": args.strict,
+        # Quality-weighted sampling
+        "quality_weighted": args.quality_weighted,
+        # Quality tier filtering (January 2026 - Training Quality Fix)
+        "quality_tier": args.quality_tier,
+    }
+
     # Check cache if enabled
     if args.use_cache:
         cache = get_export_cache()
+        source_snapshot = cache.capture_sources(db_paths)
+        export_context = {
+            **options,
+            "exporter": "serial",
+            "publication_identity_version": 2,
+            "include_sources": sorted(include_sources) if include_sources is not None else None,
+            "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
+        }
         if not cache.needs_export(
+            export_context=export_context,
             db_paths=db_paths,
             output_path=args.output,
             board_type=args.board_type,
@@ -2961,7 +2917,8 @@ def main(argv: list[str] | None = None) -> int:
             history_length=args.history_length,
             feature_version=args.feature_version,
             policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
-            force=args.force_export,
+            # Parity fixture contents can change without modifying the DB.
+            force=args.force_export or args.parity_fixtures_dir is not None,
             # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
             min_quality=args.min_quality,
             require_completed=args.require_completed,
@@ -2990,42 +2947,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("[CACHE MISS] Export needed - source DBs have changed")
 
+        output_identity: list[int] | None = None
+
+        def capture(info: os.stat_result) -> None:
+            nonlocal output_identity
+            output_identity = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+
+        # Add the callback only after copying the serializable cache context.
+        options["on_published"] = capture
+
     # Use multi-source export with deduplication
-    export_replay_dataset_multi(
+    published = export_replay_dataset_multi(
         db_paths=db_paths,
         board_type=board_type,
         num_players=args.num_players,
         output_path=args.output,
-        history_length=args.history_length,
-        feature_version=args.feature_version,
-        sample_every=args.sample_every,
-        max_games=args.max_games,
-        max_samples=getattr(args, "max_samples", None),
-        require_completed=args.require_completed,
-        min_moves=args.min_moves,
-        max_moves=args.max_moves,
-        max_move_index=args.max_move_index,
-        use_rank_aware_values=not args.no_rank_aware_values,
-        parity_fixtures_dir=args.parity_fixtures_dir,
-        exclude_recovery=args.exclude_recovery,
-        use_board_aware_encoding=args.board_aware_encoding,
-        append=bool(args.append),
-        encoder_version=args.encoder_version,
-        require_moves=not args.no_require_moves,
-        min_quality=args.min_quality,
-        min_elo=args.min_elo,
-        include_heuristics=args.include_heuristics,
-        full_heuristics=args.full_heuristics,
-        # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
-        include_sources=include_sources,
-        exclude_sources=exclude_sources,
-        # Move data validation (January 2026 - Phase 6 Data Integrity)
-        fail_on_orphans=args.strict,
-        # Quality-weighted sampling
-        quality_weighted=args.quality_weighted,
-        # Quality tier filtering (January 2026 - Training Quality Fix)
-        quality_tier=args.quality_tier,
+        **options,
     )
+
+    # An empty selection leaves any earlier output intact. Never certify or
+    # announce those bytes as the result of this request.
+    if not published:
+        return 1
 
     # Update cache if enabled
     if args.use_cache:
@@ -3039,24 +2982,30 @@ def main(argv: list[str] | None = None) -> int:
         except (FileNotFoundError, PermissionError, OSError, ValueError, KeyError):
             pass
 
-        cache.record_export(
-            db_paths=db_paths,
-            output_path=args.output,
-            board_type=args.board_type,
-            num_players=args.num_players,
-            history_length=args.history_length,
-            feature_version=args.feature_version,
-            policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
-            samples_exported=samples_exported,
-            games_exported=games_exported,
-            # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
-            min_quality=args.min_quality,
-            require_completed=args.require_completed,
-            encoder_version=args.encoder_version,
-            include_heuristics=args.include_heuristics,
-            full_heuristics=args.full_heuristics,
-        )
-        print(f"[CACHE] Recorded export: {samples_exported} samples")
+        if output_identity is None:
+            print("[CACHE] Skipping record because the published file identity is unavailable", file=sys.stderr)
+        else:
+            cache.record_export(
+                output_identity=output_identity,
+                source_snapshot=source_snapshot,
+                export_context=export_context,
+                db_paths=db_paths,
+                output_path=args.output,
+                board_type=args.board_type,
+                num_players=args.num_players,
+                history_length=args.history_length,
+                feature_version=args.feature_version,
+                policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
+                samples_exported=samples_exported,
+                games_exported=games_exported,
+                # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
+                min_quality=args.min_quality,
+                require_completed=args.require_completed,
+                encoder_version=args.encoder_version,
+                include_heuristics=args.include_heuristics,
+                full_heuristics=args.full_heuristics,
+            )
+            print(f"[CACHE] Submitted export for caching: {samples_exported} samples")
 
     # Emit NPZ_EXPORT_COMPLETE event to trigger training
     try:

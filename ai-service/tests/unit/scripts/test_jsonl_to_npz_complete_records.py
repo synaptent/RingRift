@@ -1,0 +1,75 @@
+"""A failed event must not leave any policy or value rows in a later export."""
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from app.models import BoardType, GameStatus, MoveType
+from scripts import jsonl_to_npz as exporter
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+@pytest.mark.parametrize("seats", [2, 3, 4])
+@pytest.mark.parametrize("case", ["lying_snapshot", "failed_seventh", "unfinished", "late_failure", "bool_winner"])
+def test_all_rows_require_a_verified_outcome(tmp_path, monkeypatch, gpu, seats, case):
+    monkeypatch.setenv("RINGRIFT_MIN_MOVES", "6")
+    players = [
+        SimpleNamespace(player_number=i + 1, eliminated_rings=v, territory_spaces=0)
+        for i, v in enumerate([30, 8, 5, 2][:seats])
+    ]
+
+    def state(step, winner=None):
+        return SimpleNamespace(
+            step=step, winner=winner, current_player=1, current_phase="movement",
+            board=SimpleNamespace(type=BoardType.SQUARE8, size=8), players=players,
+            game_status=GameStatus.COMPLETED if winner else GameStatus.ACTIVE,
+        )
+
+    def apply(s, m, **kwargs):
+        if m.case == "failed_seventh" and s.step == 6:
+            raise ValueError("illegal last move")
+        return state(s.step + 1, 1 if s.step == 6 and m.case != "unfinished" else None)
+
+    def encode(move, board):
+        if move.case == "late_failure" and move.index == 6:
+            raise RuntimeError("encoder error after six valid rows")
+        return 1
+
+    monkeypatch.setattr(exporter, "deserialize_game_state", lambda d: state(7, d["winner"]) if "winner" in d else state(0))
+    monkeypatch.setattr(exporter, "parse_move", lambda m: SimpleNamespace(type=MoveType.MOVE_STACK, **m))
+    monkeypatch.setattr(exporter.GameEngine, "apply_move", apply)
+    monkeypatch.setattr(exporter, "encode_state_with_history", lambda *a: (np.zeros(1), np.zeros(1)))
+    monkeypatch.setattr(exporter, "encode_move_for_board", encode)
+    encoder = SimpleNamespace(_extract_features=lambda s: (np.zeros(1), np.zeros(1)))
+
+    def record(kind):
+        return {
+            "num_players": seats, "initial_state": {"start": True}, "board_type": "square8",
+            "winner": True if kind == "bool_winner" else 1,
+            "final_state": {"winner": 2 if kind == "lying_snapshot" else 1},
+            "moves": [{"case": kind, "index": i} for i in range(7)],
+        }
+
+    source = tmp_path / "games.jsonl"
+    source.write_text("".join(json.dumps(record(k)) + "\n" for k in ("good", case, "good")))
+    *columns, stats = exporter.process_jsonl_file(
+        source, encoder, BoardType.SQUARE8, None, None, None, 1, 3, 0, gpu_selfplay_mode=gpu
+    )
+    # A completed replay overrides stale metadata. No failed or partial game contributes rows.
+    kept = 3 if case == "lying_snapshot" else 2
+    assert (stats.games_processed, stats.games_skipped_error) == (kept, 3 - kept)
+    assert stats.positions_extracted == 7 * kept
+    assert all(len(column) == 7 * kept for column in columns[:-1])
+    assert columns[2] == [1.0] * (7 * kept)
+    assert all(row[0] == 1.0 and row[1] < 1.0 for row in columns[3])
+
+
+@pytest.mark.parametrize("winner", [0, None])
+def test_completed_two_seat_draw_is_neutral_even_with_unequal_scores(winner):
+    state = SimpleNamespace(winner=winner, game_status=GameStatus.COMPLETED, players=[
+        SimpleNamespace(player_number=seat, eliminated_rings=seat, territory_spaces=0) for seat in (1, 2)
+    ])
+    resolved = exporter._verified_jsonl_outcome(state, {"winner": 1}, 2)
+    assert exporter.compute_multi_player_values(resolved, 2) == [0.0] * 4
+    assert exporter._compute_multi_player_values_from_winner(resolved.winner, 2) == [0.0] * 4

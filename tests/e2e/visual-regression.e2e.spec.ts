@@ -196,8 +196,11 @@ test.describe('Visual Regression Tests', () => {
 
       const hudArea = page.getByTestId('game-hud');
 
-      // Wait for HUD to be fully rendered
-      await page.waitForTimeout(500);
+      const notice = hudArea.getByTestId('sandbox-local-only-banner');
+      await expect(notice).toContainText('Guest auto-saves stay in this browser.');
+      await expect(notice).toContainText(
+        'Online AI moves and analysis may send your position to the server.'
+      );
 
       await expect(hudArea).toHaveScreenshot('game-hud.png');
     });
@@ -348,12 +351,21 @@ test.describe('Mobile Viewport Visual Tests', () => {
   });
 
   test('game board on mobile', async ({ page }) => {
+    const start = new Date('2026-01-01T12:00:00.000Z');
+    await page.clock.setFixedTime(start);
     await goToSandbox(page);
     await startSquare8Tutorial(page);
-    await page.waitForTimeout(1000);
 
     await expect(page.getByTestId('board-view')).toBeVisible();
     await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible();
+    // Capture a real change in the active player's clock, independent of runner speed.
+    const human = page.getByTitle('Player 1 (current turn)', { exact: true });
+    const opponent = page.getByTitle('Player 2', { exact: true }).filter({ hasText: 'P2:' });
+    await expect(human).toContainText('P1: 15:00');
+    await expect(opponent).toContainText('P2: 15:00');
+    await page.clock.setFixedTime(new Date(start.getTime() + 2_000));
+    await expect(human).toContainText('P1: 14:58');
+    await expect(opponent).toContainText('P2: 15:00');
     await expect(page).toHaveScreenshot('mobile-game-board.png', {
       fullPage: true,
     });
