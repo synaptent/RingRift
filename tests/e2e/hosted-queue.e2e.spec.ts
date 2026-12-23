@@ -67,37 +67,40 @@ async function checkCells(page: Page, count: number) {
 }
 
 async function checkPlacementPreview(a: Page, b: Page, boardName: string) {
-  const clocks = a.getByTestId('hosted-board-clocks');
-  await expect(clocks).toBeInViewport();
-  await expect(clocks).toContainText('P1');
-  await expect(clocks).toContainText('P2');
-  const actor = (await a.getByTestId('hosted-turn-owner').textContent()) === 'Your turn' ? a : b;
-  await expect(actor.getByTestId('hosted-turn-owner')).toHaveText('Your turn');
+  for (const seat of [1, 2]) await expect(a.getByTestId(`player-clock-${seat}`)).toBeVisible();
+  const guideOf = (page: Page) => page.getByTestId('turn-guide');
+  const actor = (await guideOf(a).textContent())?.startsWith('Your turn') ? a : b;
+  const guide = guideOf(actor);
+  await expect(guide).toContainText('Your turn');
+  await expect(guideOf(actor === a ? b : a)).toContainText('Waiting for');
   const board = actor.getByTestId('board-view');
   const cell =
     boardName === 'hex8'
       ? board.locator('[data-x="0"][data-y="0"]')
       : board.locator('[data-x="3"][data-y="3"]');
-  const preview = actor.getByTestId('placement-preview');
+  const takeBack = guide.getByRole('button', { name: 'Take it back' });
   const startCount = await board.locator('button[aria-label*="valid move" i]').count();
   await cell.click();
-  await expect(preview).toContainText('1 ring selected');
+  await expect(guide).toContainText('Now move 1 or more spaces');
   await cell.press('Escape');
-  await expect(preview).toBeHidden();
+  await expect(takeBack).toBeHidden();
   await expect(board.locator('button[aria-label*="valid move" i]')).toHaveCount(startCount);
   await cell.click();
-  await actor.getByTitle('Keyboard shortcuts', { exact: true }).first().press('Enter');
+  await actor.getByTestId('board-controls-button').press('Enter');
   await expect(actor.getByTestId('board-controls-basic-section')).toBeVisible();
   await actor.keyboard.press('Escape');
-  await expect(preview).toBeVisible();
-  await preview.getByRole('button', { name: 'Cancel' }).press('Enter');
-  await expect(preview).toBeHidden();
+  await expect(takeBack).toBeVisible();
+  await takeBack.press('Enter');
+  await expect(takeBack).toBeHidden();
   for (const page of [a, b])
-    await expect(page.getByText('Move 0 • Active', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('game-hud')).toHaveAttribute('data-moves', '0');
   await cell.click();
-  await preview.getByRole('button', { name: 'Place 1 ring', exact: true }).press('Enter');
+  await guide.getByRole('button', { name: '2', exact: true }).press('Enter');
+  await expect(guide).toContainText('Now move 2 or more spaces');
+  await board.locator('.valid-move-cell').first().click();
+  await expect(guide).toContainText('Waiting for');
   for (const page of [a, b])
-    await expect(page.getByText('Move 1 • Active', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('game-hud')).not.toHaveAttribute('data-moves', '0');
 }
 
 test('keyboard search survives closing a second tab and pairs two players on a usable board', async ({
@@ -335,7 +338,7 @@ test('a private invitation survives host transfer and only offers moves when ful
     await expect(last.getByTestId('board-view')).toBeVisible();
     await expect(guestRoom).toHaveCount(0);
     await expect(guest.getByTestId('board-view')).toBeVisible();
-    await expect(guest.getByTestId('hosted-turn-owner')).toHaveText('Your turn');
+    await expect(guest.getByTestId('turn-guide')).toContainText('Your turn');
     await expect(
       guest.getByTestId('board-view').locator('button[aria-label*="valid move" i]').first()
     ).toBeVisible();

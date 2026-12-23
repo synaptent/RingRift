@@ -101,7 +101,7 @@ test.describe('WebSocket move latency E2E', () => {
  *
  * The RTT is defined as:
  *
- *   performance.now() at placement confirmation → first higher Move # value
+ *   performance.now() at placement confirmation → first higher move count
  *   corresponding to that move's game_state update.
  *
  * The implementation uses a DOM-based detector that:
@@ -140,10 +140,8 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
   const beforeDriver = await page.evaluate(() => performance.now());
   const sample = await exactPlacementTarget.evaluate((cell) => {
     const moveNumber = (): number => {
-      const counter = document.querySelector('[data-testid="game-move-number"]');
-      // The HUD omits the counter until the first move.
-      const match = counter?.textContent?.match(/Move #(\d+)/);
-      return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
+      const table = document.querySelector<HTMLElement>('[data-testid="game-hud"]');
+      return Number(table?.dataset.moves ?? 0);
     };
     const previous = moveNumber();
     const confirmation = new MouseEvent('dblclick', {
@@ -169,7 +167,7 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
         observer.disconnect();
         window.clearTimeout(timeout);
       }
-      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+      observer.observe(document.body, { attributeFilter: ['data-moves'], subtree: true });
       const start = performance.now();
       cell.dispatchEvent(confirmation);
     });

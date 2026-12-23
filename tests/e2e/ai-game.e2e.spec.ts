@@ -36,7 +36,7 @@ test.describe('AI Game E2E Tests', () => {
     await expect(gamePage.boardView).toBeVisible();
 
     // Verify turn indicator shows
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
 
     // Verify connection is established
     await gamePage.assertConnected();
@@ -56,7 +56,7 @@ test.describe('AI Game E2E Tests', () => {
     // Player 1's movement phase so the no-action phases can auto-advance and
     // the AI legitimately receives Player 2's turn.
     await gamePage.assertPlayerMoveLogged(1);
-    await gamePage.assertPhase('Move');
+    await gamePage.assertPhase('movement');
     const movementTarget = gamePage.getValidTargets().first();
     await expect(movementTarget).toBeVisible({ timeout: 10_000 });
     await movementTarget.click();
@@ -143,7 +143,7 @@ test.describe('AI Game E2E Tests', () => {
     await gamePage.waitForReady();
 
     // The canonical ring_placement phase is presented to players as "Place Rings".
-    await gamePage.assertPhase('Place Rings');
+    await gamePage.assertPhase('ring_placement');
   });
 
   test('AI game maintains connection after multiple turns', async ({ page }) => {
@@ -163,7 +163,7 @@ test.describe('AI Game E2E Tests', () => {
     await gamePage.assertConnected();
 
     // Turn indicator should still work
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
   });
 
   test.describe('AI Difficulty Tests', () => {

@@ -7,43 +7,35 @@
  */
 
 import { Page, Locator, expect } from '@playwright/test';
+import type { GamePhase } from '../../../src/shared/types/game';
 
 export class GamePage {
   readonly page: Page;
 
   // Locators for key elements
   readonly boardView: Locator;
-  readonly connectionStatus: Locator;
-  readonly turnIndicator: Locator;
+  /** The table around the board. Carries the connection state and the move count. */
+  readonly table: Locator;
+  /** What the page tells this player to do now. Carries the phase. */
+  readonly turnGuide: Locator;
   readonly gameLogSection: Locator;
   readonly recentMovesSection: Locator;
-  readonly phaseIndicator: Locator;
-  readonly currentPlayerIndicator: Locator;
   readonly chatInput: Locator;
   readonly chatSendButton: Locator;
-  readonly chatMessages: Locator;
 
   constructor(page: Page) {
     this.page = page;
 
     // Initialize locators
     this.boardView = page.getByTestId('board-view');
-    // Narrow connection status to the HUD label ("Connection: …") so that
-    // Playwright strict mode does not match event-log entries like
-    // "Connection restored".
-    this.connectionStatus = page.getByTestId('game-hud').getByText('Connection:', { exact: false });
-    // The score summary also contains an exact "Turn" badge. The progress
-    // label is rendered first within the HUD and remains the interaction target.
-    this.turnIndicator = page.getByTestId('game-hud').getByText('Turn', { exact: true }).first();
+    this.table = page.getByTestId('game-hud');
+    this.turnGuide = page.getByTestId('turn-guide');
     // Scope log assertions to the canonical event-log container. Generic text
     // locators can resolve hidden copies while responsive hosts reflow.
     this.gameLogSection = page.getByTestId('game-event-log');
     this.recentMovesSection = this.gameLogSection.getByText('Recent moves', { exact: true });
-    this.phaseIndicator = page.getByTestId('phase-indicator');
-    this.currentPlayerIndicator = page.locator('text=/Current player/i');
-    this.chatInput = page.locator('input[placeholder*="Type a message"]');
-    this.chatSendButton = page.locator('button:has-text("Send")');
-    this.chatMessages = page.locator('.flex-1.overflow-y-auto');
+    this.chatInput = page.getByLabel('Chat message');
+    this.chatSendButton = page.getByRole('button', { name: 'Send', exact: true });
   }
 
   /**
@@ -58,12 +50,9 @@ export class GamePage {
    */
   async waitForReady(timeout = 20_000): Promise<void> {
     await expect(this.boardView).toBeVisible({ timeout });
-    // Require the HUD connection label to report "Connected" so that we
-    // only proceed once the WebSocket has stabilised at least once.
-    await expect(this.connectionStatus).toContainText('Connection: Connected', {
-      timeout: 20_000,
-    });
-    await expect(this.turnIndicator).toBeVisible({ timeout: 10_000 });
+    // Only proceed once the WebSocket has stabilised at least once.
+    await this.assertConnected(20_000);
+    await expect(this.turnGuide).toBeVisible({ timeout: 10_000 });
   }
 
   /**
@@ -184,6 +173,18 @@ export class GamePage {
   }
 
   /**
+   * Open the panel with the rules, the game log and the board options.
+   */
+  async openMore(): Promise<void> {
+    const more = this.page.getByTestId('backend-advanced-sidebar-panels');
+    await expect(more).toBeVisible();
+    if ((await more.getAttribute('open')) === null) {
+      await more.getByText('More', { exact: true }).click();
+      await expect(more).toHaveAttribute('open', '');
+    }
+  }
+
+  /**
    * Assert that a move was logged.
    */
   async assertMoveLogged(pattern: RegExp | string): Promise<void> {
@@ -206,6 +207,7 @@ export class GamePage {
    * Bring the move-log subsection into view and assert that it is rendered.
    */
   async assertRecentMovesVisible(timeout = 15_000): Promise<void> {
+    await this.openMore();
     await this.gameLogSection.scrollIntoViewIfNeeded();
     await expect(this.gameLogSection).toBeVisible({ timeout });
 
@@ -228,25 +230,23 @@ export class GamePage {
   /**
    * Assert the current game phase.
    */
-  async assertPhase(phase: string): Promise<void> {
-    await this.phaseIndicator.scrollIntoViewIfNeeded();
-    await expect(this.phaseIndicator).toContainText(phase, { timeout: 10_000 });
+  async assertPhase(phase: GamePhase): Promise<void> {
+    await expect(this.turnGuide).toHaveAttribute('data-phase', phase, { timeout: 10_000 });
   }
 
   /**
-   * Assert which player's turn it is.
+   * Assert that the page is connected to the game server.
    */
-  async assertCurrentPlayer(playerNumber: number): Promise<void> {
-    await expect(this.page.locator(`text=/P${playerNumber}/i`)).toBeVisible({ timeout: 5_000 });
+  async assertConnected(timeout = 10_000): Promise<void> {
+    await expect(this.table).toHaveAttribute('data-connection', 'connected', { timeout });
   }
 
   /**
-   * Assert that the connection status shows connected.
+   * Assert that the page knows it has lost the game server.
    */
-  async assertConnected(): Promise<void> {
-    await expect(this.connectionStatus).toContainText('Connection: Connected', {
-      timeout: 10_000,
-    });
+  async assertDisconnected(): Promise<void> {
+    await expect(this.table).toHaveAttribute('data-connection', /reconnecting|disconnected/);
+    await expect(this.turnGuide).toContainText('Moves are paused');
   }
 
   /**
@@ -274,9 +274,10 @@ export class GamePage {
   }
 
   /**
-   * Navigate back to lobby.
+   * Leave a running game for the lobby. The game page has no site menu.
    */
   async goToLobby(): Promise<void> {
+    await this.page.getByRole('link', { name: 'RingRift home' }).click();
     await this.page.getByRole('link', { name: 'Lobby', exact: true }).click();
     await this.page.waitForURL('**/lobby', { timeout: 10_000 });
   }

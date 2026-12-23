@@ -27,7 +27,7 @@ test.describe('Board controls & shortcuts overlay', () => {
   test.setTimeout(120_000);
 
   test.describe('Backend game (desktop)', () => {
-    test('shows help overlay via HUD button and documents click + "?" shortcut', async ({
+    test('shows help overlay via its button and documents click + "?" shortcut', async ({
       page,
     }) => {
       await createBackendGameFromLobby(page);
@@ -35,9 +35,7 @@ test.describe('Board controls & shortcuts overlay', () => {
       const gamePage = new GamePage(page);
       await gamePage.waitForReady(30_000);
 
-      // HUD help button should be present. Scope to the HUD container to
-      // avoid strict mode conflicts with other test IDs.
-      const helpButton = page.getByTestId('game-hud').getByTestId('board-controls-button');
+      const helpButton = page.getByTestId('board-controls-button');
       await expect(helpButton).toBeVisible();
 
       // Clicking the button opens the overlay.

@@ -114,7 +114,8 @@ export function useBackendDiagnosticsLog(
   const roomId = gameState?.id;
   const [logRoom, setLogRoom] = useState(roomId);
   const [eventLog, setEventLog] = useState<string[]>([]);
-  const [showSystemEventsInLog, setShowSystemEventsInLog] = useState(true);
+  // Off until asked for: these lines describe the connection and the engine, not the game.
+  const [showSystemEventsInLog, setShowSystemEventsInLog] = useState(false);
 
   const lastPhaseRef = useRef<string | null>(null);
   const lastCurrentPlayerRef = useRef<number | null>(null);

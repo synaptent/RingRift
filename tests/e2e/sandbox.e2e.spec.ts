@@ -51,7 +51,7 @@ test.describe('Sandbox host E2E', () => {
       // Sanity-check core backend game UI elements.
       await expect(gamePage.boardView).toBeVisible();
       await gamePage.assertConnected();
-      await expect(gamePage.turnIndicator).toBeVisible();
+      await expect(gamePage.turnGuide).toBeVisible();
     } else {
       // Fallback: remain on /sandbox with a local ClientSandboxEngine-backed
       // game. We should still see a playable board and what to do next.
@@ -89,7 +89,7 @@ test.describe('Sandbox host E2E', () => {
 
     await expect(gamePage.boardView).toBeVisible();
     await gamePage.assertConnected();
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
   });
 
   test('sandbox rules lab loads a curated territory scenario with developer tools on', async ({

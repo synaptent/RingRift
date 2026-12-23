@@ -43,9 +43,10 @@ test.describe('Backend game flow E2E', () => {
     await gamePage.assertConnected();
 
     // Turn indicator should be visible
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
 
     // Game log section header
+    await gamePage.openMore();
     await expect(gamePage.gameLogSection).toBeVisible();
   });
 
@@ -102,7 +103,7 @@ test.describe('Backend game flow E2E', () => {
     await gamePage.assertConnected();
 
     // Turn indicator should be restored
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
   });
 
   test('can navigate back to lobby from game page', async ({ page }) => {
@@ -127,6 +128,6 @@ test.describe('Backend game flow E2E', () => {
     await gamePage.waitForReady();
 
     // The canonical ring_placement phase is presented to players as "Place Rings".
-    await gamePage.assertPhase('Place Rings');
+    await gamePage.assertPhase('ring_placement');
   });
 });

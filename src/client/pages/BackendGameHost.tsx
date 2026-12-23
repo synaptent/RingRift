@@ -31,7 +31,7 @@ import { GameTopBar } from '../components/game/GameTopBar';
 import { namePlayers } from '../components/game/playerNames';
 import type { OptionalStep } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
-import { GameState, GameResult, Position, positionToString } from '../../shared/types/game';
+import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
   toBoardViewModel,
   toEventLogViewModel,
@@ -891,18 +891,16 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   return (
     <div className="min-h-screen bg-ground text-ink">
       <GameTopBar title={boardName} onShowControls={() => setShowBoardControls(true)}>
-        {!isPlayer && (
-          <>
-            <span className="text-base text-soft">Watching</span>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="min-h-11!"
-              onClick={() => navigate('/lobby')}
-            >
-              Back to lobby
-            </Button>
-          </>
+        {!isPlayer && <span className="text-base text-soft">Watching</span>}
+        {(!isPlayer || !playing) && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="min-h-11!"
+            onClick={() => navigate('/lobby')}
+          >
+            Back to lobby
+          </Button>
         )}
         {isPlayer && gameState.gameStatus === 'active' && (
           <ResignButton
@@ -920,6 +918,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {hudViewModel.isConnectionStale && playing && (
+          <StatusBanner variant="warning">
+            The game server has been quiet for a while, so this picture may be out of date.
+          </StatusBanner>
+        )}
 
         {!victoryState && aiFallback && (
           <OpponentNotice

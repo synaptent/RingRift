@@ -170,7 +170,7 @@ test.describe('E2E Helpers Smoke Tests', () => {
 
       const gamePage = new GamePage(page);
       await expect(gamePage.boardView).toBeVisible();
-      await expect(gamePage.connectionStatus).toContainText('Connection: Connected');
+      await gamePage.assertConnected();
     });
   });
 

@@ -187,14 +187,9 @@ export async function registerAndLogin(page: Page): Promise<TestUser> {
 
 /**
  * Waits for WebSocket connection to be established.
- * Looks for connection status indicator in the game HUD.
  */
 export async function waitForWebSocketConnection(page: Page, timeout = 15_000): Promise<void> {
-  // The HUD displays "Connection: Connected" when the WebSocket has
-  // successfully established and is not in a reconnecting state.
-  const connectionLabel = page.getByTestId('game-hud').getByText('Connection:', { exact: false });
-
-  await expect(connectionLabel).toContainText('Connection: Connected', { timeout });
+  await new GamePage(page).assertConnected(timeout);
 }
 
 /**

@@ -176,16 +176,9 @@ test.describe('Resignation E2E Tests', () => {
     const gamePage = new GamePage(page);
     await gamePage.waitForReady();
 
-    // Game status should show as 'active' during play
-    // Look for status indicator in the HUD
-    const statusIndicator = page.locator('text=/Status/i');
-
-    // Game should be active/in progress
-    await expect(page.locator('text=/active|in progress|playing/i').first()).toBeVisible({
-      timeout: 10_000,
-    });
-
-    // Verify game HUD is showing game information
-    await expect(page.getByTestId('game-hud')).toBeVisible();
+    // A running game can be resigned, and has no result to show yet.
+    await expect(page.getByTestId('resign-button')).toBeEnabled({ timeout: 10_000 });
+    await expect(gamePage.turnGuide).not.toContainText('Game over');
+    await expect(gamePage.table).toBeVisible();
   });
 });

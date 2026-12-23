@@ -177,11 +177,14 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Verify both players are shown in game state', async () => {
-        for (const page of [player1Page, player2Page]) {
-          for (const player of [player1User, player2User]) {
-            await expect(
-              page.getByRole('article', { name: new RegExp(player.username) })
-            ).toBeVisible({ timeout: 15_000 });
+        for (const [page, opponent] of [
+          [player1Page, player2User],
+          [player2Page, player1User],
+        ] as const) {
+          for (const name of ['You', opponent.username]) {
+            await expect(page.getByRole('region', { name, exact: true })).toBeVisible({
+              timeout: 15_000,
+            });
           }
         }
       });
@@ -387,19 +390,13 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Both players see victory condition explanations', async () => {
-        const victoryHelpP1 = player1Page
-          .locator('[data-testid="victory-conditions-help"]:visible')
-          .first();
-        const victoryHelpP2 = player2Page
-          .locator('[data-testid="victory-conditions-help"]:visible')
-          .first();
-
-        await expect(victoryHelpP1).toBeVisible({ timeout: 15_000 });
-        await expect(victoryHelpP2).toBeVisible({ timeout: 15_000 });
-
-        // Verify content contains victory conditions
-        await expect(victoryHelpP1.getByText('Ring Elimination', { exact: true })).toBeVisible();
-        await expect(victoryHelpP2.getByText('Territory Control', { exact: true })).toBeVisible();
+        for (const page of [player1Page, player2Page]) {
+          await new GamePage(page).openMore();
+          const help = page.getByTestId('victory-conditions-help');
+          for (const way of ['Rings out', 'Territory', 'Last one moving']) {
+            await expect(help.getByText(way, { exact: true })).toBeVisible();
+          }
+        }
       });
     });
 
@@ -459,7 +456,7 @@ test.describe('Multiplayer Game E2E', () => {
           expect(newGameIdP1).not.toBe(originalGameId);
 
           // Basic sanity check that the fresh session rendered its canonical HUD.
-          await expect(setup!.player1.gamePage.phaseIndicator).toBeVisible();
+          await expect(setup!.player1.gamePage.turnGuide).toBeVisible();
         });
       } finally {
         if (setup) {
@@ -587,7 +584,7 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Verify player is in decision phase', async () => {
-          await setup!.player1.gamePage.assertPhase('Line');
+          await setup!.player1.gamePage.assertPhase('line_processing');
         });
 
         await test.step('Wait for timeout warning to appear', async () => {
@@ -619,7 +616,7 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Verify player is in decision phase', async () => {
-          await setup!.player1.gamePage.assertPhase('Line');
+          await setup!.player1.gamePage.assertPhase('line_processing');
         });
 
         await test.step('Wait for auto-resolve after timeout', async () => {
@@ -985,11 +982,14 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Players can see player indicators', async () => {
-        for (const page of [player1Page, player2Page]) {
-          for (const player of [player1User, player2User]) {
-            await expect(
-              page.getByRole('article', { name: new RegExp(player.username) })
-            ).toBeVisible({ timeout: 15_000 });
+        for (const [page, opponent] of [
+          [player1Page, player2User],
+          [player2Page, player1User],
+        ] as const) {
+          for (const name of ['You', opponent.username]) {
+            await expect(page.getByRole('region', { name, exact: true })).toBeVisible({
+              timeout: 15_000,
+            });
           }
         }
       });
@@ -1022,10 +1022,9 @@ test.describe('Multiplayer Game E2E', () => {
           // Spectator should see the board and explicit spectator indicators
           const spectatorBoard = spectatorPage.getByTestId('board-view');
           await expect(spectatorBoard).toBeVisible({ timeout: 20_000 });
-          const spectatorBanner = spectatorPage
-            .getByRole('status')
-            .filter({ hasText: /Spectator Mode.*You are watching this game/i });
-          await expect(spectatorBanner).toBeVisible({ timeout: 10_000 });
+          await expect(spectatorPage.getByText('Watching', { exact: true })).toBeVisible({
+            timeout: 10_000,
+          });
           await expect(spectatorBoard.getByRole('button').first()).toBeDisabled();
         });
 

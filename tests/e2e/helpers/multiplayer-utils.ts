@@ -219,10 +219,9 @@ export async function waitForPlayerReconnectedUI(
 ): Promise<boolean> {
   const { timeout = 15_000 } = options;
   try {
-    // Look for reconnection indicators or connection restoration
-    await expect(
-      page.locator('text=/reconnected|back online|Connection: Connected/i').first()
-    ).toBeVisible({ timeout });
+    await expect(page.getByTestId('game-hud')).toHaveAttribute('data-connection', 'connected', {
+      timeout,
+    });
     return true;
   } catch {
     return false;

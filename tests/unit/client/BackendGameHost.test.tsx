@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { render as renderBare, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type {
   BoardState,
@@ -13,11 +14,6 @@ import type {
 } from '../../../src/shared/types/game';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { inferTotalRingsInPlay } from '../../utils/fixtures';
-
-jest.mock('../../../src/client/hooks/useIsMobile', () => ({
-  __esModule: true,
-  useIsMobile: jest.fn(() => false),
-}));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mocks
@@ -52,7 +48,7 @@ jest.mock('react-hot-toast', () => {
 });
 
 jest.mock('react-router-dom', () => ({
-  // Only mock what we actually use here
+  ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
   useLocation: () => ({
     pathname: '/game/game-123',
@@ -315,11 +311,26 @@ function createGameState(phase: GamePhase = 'movement'): GameState {
   };
 }
 
-function setIsMobile(value: boolean) {
-  const mod = require('../../../src/client/hooks/useIsMobile') as {
-    useIsMobile: jest.Mock;
-  };
-  mod.useIsMobile.mockReturnValue(value);
+const render = (page: React.ReactElement) => renderBare(page, { wrapper: MemoryRouter });
+
+/** What the page tells the player to do now. */
+const guide = () => screen.getByTestId('turn-guide');
+
+const morePanel = () => screen.getByTestId('backend-advanced-sidebar-panels') as HTMLDetailsElement;
+
+function openMore() {
+  const panel = morePanel();
+  if (panel.open) return;
+  panel.open = true;
+  fireEvent(panel, new Event('toggle'));
+}
+
+/** The game log with the lines about the connection and the engine, which are off at first. */
+function technicalLog(): HTMLElement {
+  openMore();
+  const notes = screen.getByLabelText('Include technical notes');
+  if (!(notes as HTMLInputElement).checked) fireEvent.click(notes);
+  return screen.getByTestId('game-event-log');
 }
 
 function setBackendHostState(options: {
@@ -363,8 +374,6 @@ describe('BackendGameHost (React host behaviour)', () => {
     // overrides it explicitly.
     getWeirdStateBanner.mockReturnValue({ type: 'none' });
 
-    setIsMobile(false);
-
     mockRematchLastStatus = null;
     mockRematchGameId = null;
     mockRematchOffer = null;
@@ -397,21 +406,13 @@ describe('BackendGameHost (React host behaviour)', () => {
 
   describe('display preferences', () => {
     const advanced = 'ringrift_backend_sidebar_show_advanced';
-    const targets = 'ringrift_backend_show_valid_targets';
-    const buttons = [
-      ['Movement grid', 'ringrift_backend_show_movement_grid', false],
-      ['Coordinates', 'ringrift_backend_show_coord_labels', true],
-      ['Line overlays', 'ringrift_backend_show_line_overlays', true],
-      ['Territory overlays', 'ringrift_backend_show_territory_overlays', true],
+    const options = [
+      ['Mark the spaces I can use', 'ringrift_backend_show_valid_targets', true],
+      ['Draw the lines stacks move along', 'ringrift_backend_show_movement_grid', false],
+      ['Show the names of rows and columns', 'ringrift_backend_show_coord_labels', true],
     ] as const;
-    const shown = (on: boolean) => (on ? 'On' : 'Off');
-    const keys = [advanced, targets, ...buttons.map(([, key]) => key)];
-    const panel = () => screen.getByTestId('backend-advanced-sidebar-panels') as HTMLDetailsElement;
-    const setting = (name: string) => {
-      const button = screen.getByText(name).parentElement?.querySelector('button');
-      if (!button) throw new Error('Missing control for ' + name);
-      return button;
-    };
+    const keys = [advanced, ...options.map(([, key]) => key)];
+    const setting = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
     const mount = () => render(<BackendGameHost gameId="game-123" />);
     beforeEach(() => {
       mockGameState = createGameState('movement');
@@ -439,7 +440,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       try {
         mount();
         expect(remaining.size).toBe(0);
-        expect(panel().open).toBe(false);
+        expect(morePanel().open).toBe(false);
         expect(keys.map((key) => localStorage.getItem(key))).toEqual(saved);
       } finally {
         get.mockRestore();
@@ -451,31 +452,22 @@ describe('BackendGameHost (React host behaviour)', () => {
       const writes = () => set.mock.calls.filter(([key]) => keys.includes(key));
       try {
         const view = mount();
-        panel().open = true;
-        fireEvent(panel(), new Event('toggle'));
+        openMore();
         expect(writes()).toEqual([[advanced, 'true']]);
-        set.mockClear();
-        const checkbox = screen.getByLabelText('Show valid targets');
-        expect(checkbox).toBeChecked();
-        fireEvent.click(checkbox);
-        expect(checkbox).not.toBeChecked();
-        expect(writes()).toEqual([[targets, 'false']]);
-        for (const [name, key, startsOn] of buttons) {
+        for (const [name, key, startsOn] of options) {
           set.mockClear();
-          const button = setting(name);
-          expect(button).toHaveTextContent(shown(startsOn));
-          fireEvent.click(button);
-          expect(button).toHaveTextContent(shown(!startsOn));
+          expect(setting(name).checked).toBe(startsOn);
+          fireEvent.click(setting(name));
+          expect(setting(name).checked).toBe(!startsOn);
           expect(writes()).toEqual([[key, String(!startsOn)]]);
         }
         view.unmount();
         set.mockClear();
         mount();
-        expect(panel().open).toBe(true);
-        fireEvent(panel(), new Event('toggle'));
-        expect(screen.getByLabelText('Show valid targets')).not.toBeChecked();
-        for (const [name, , startsOn] of buttons) {
-          expect(setting(name)).toHaveTextContent(shown(!startsOn));
+        expect(morePanel().open).toBe(true);
+        fireEvent(morePanel(), new Event('toggle'));
+        for (const [name, , startsOn] of options) {
+          expect(setting(name).checked).toBe(!startsOn);
         }
         expect(writes()).toEqual([]);
       } finally {
@@ -489,9 +481,10 @@ describe('BackendGameHost (React host behaviour)', () => {
         throw new Error('full');
       });
       try {
-        const button = setting('Coordinates');
-        fireEvent.click(button);
-        expect(button).toHaveTextContent('Off');
+        openMore();
+        const names = 'Show the names of rows and columns';
+        fireEvent.click(setting(names));
+        expect(setting(names)).not.toBeChecked();
         expect(set).toHaveBeenCalledWith('ringrift_backend_show_coord_labels', 'false');
       } finally {
         set.mockRestore();
@@ -502,20 +495,6 @@ describe('BackendGameHost (React host behaviour)', () => {
   // ───────────────────────────────────────────────────────────────────────────
   // 1. Happy-path move flow
   // ───────────────────────────────────────────────────────────────────────────
-
-  it('renders MobileGameHUD instead of GameHUD on mobile viewports', () => {
-    const gameState = createGameState('movement');
-    mockGameState = gameState;
-    mockPlayers = gameState.players;
-    mockCurrentPlayer = mockPlayers[0];
-
-    setIsMobile(true);
-
-    const { container } = render(<BackendGameHost gameId="game-123" />);
-
-    // MobileGameHUD root has data-testid="mobile-game-hud"
-    expect(container.querySelector('[data-testid="mobile-game-hud"]')).not.toBeNull();
-  });
 
   describe('AI decision timer', () => {
     beforeEach(() => {
@@ -673,6 +652,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     //
     // For scenarios where mustMoveFrom is NOT set (multiple stacks can move), we'd
     // need to click source then target. This test covers the single-stack case.
+    expect(guide()).toHaveTextContent('Now move 1 or more spaces');
     fireEvent.click(getSquareCell(target.x, target.y));
 
     expect(mockSubmitMove).toHaveBeenCalledTimes(1);
@@ -683,9 +663,6 @@ describe('BackendGameHost (React host behaviour)', () => {
         to: target,
       })
     );
-
-    // Instruction text should reflect movement phase
-    expect(screen.getByText('Select one of your stacks to move.')).toBeInTheDocument();
   });
 
   it('treats non-player connections as spectators, blocks move submission, and shows spectator UX and evaluation panel', () => {
@@ -740,17 +717,66 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     expect(mockSubmitMove).not.toHaveBeenCalled();
 
-    // Selection panel should communicate that moves are disabled while spectating.
-    expect(screen.getByText('Spectating — moves are disabled.')).toBeInTheDocument();
-
-    // HUD should show a prominent spectator banner.
-    expect(screen.getByText(/Spectator Mode/i)).toBeInTheDocument();
+    expect(screen.getByText('Watching')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent(/^Alice to play$/);
+    expect(screen.queryByTestId('resign-button')).toBeNull();
 
     // Evaluation panel should be visible for spectators when evaluation history is present.
     const evalPanel = screen.getByTestId('evaluation-panel');
     expect(evalPanel).toBeInTheDocument();
     expect(evalPanel).toHaveTextContent('AI Evaluation');
     expect(evalPanel).toHaveTextContent('Move 5');
+  });
+
+  it("never puts another player's choice to someone who only watches", () => {
+    setBackendHostState({ phase: 'line_processing', validMoves: [] });
+    mockPlayers = mockPlayers.map((p) => ({ ...p, id: 'other-' + p.id }));
+    mockGameState = { ...mockGameState!, players: mockPlayers };
+    mockPendingChoice = {
+      id: 'choice-1',
+      gameId: 'game-123',
+      playerNumber: 1,
+      type: 'line_reward_option',
+      prompt: 'Choose a reward',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+    };
+    render(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByRole('group', { name: 'Ways to take this line' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(guide()).toHaveTextContent(/^Alice to play$/);
+  });
+
+  it('offers the second player to swap colours once, while connected', () => {
+    setBackendHostState({ phase: 'ring_placement', validMoves: [] });
+    mockPlayers = mockPlayers.map((p) => ({ ...p, id: p.playerNumber === 2 ? 'user-1' : 'x' }));
+    const opened = {
+      ...mockGameState!,
+      players: mockPlayers,
+      currentPlayer: 2,
+      rulesOptions: { swapRuleEnabled: true },
+      moveHistory: [{ id: 'm1', type: 'place_ring', player: 1, to: { x: 1, y: 1 } } as Move],
+    };
+    mockGameState = opened;
+    mockCurrentPlayer = mockPlayers[1];
+    const swap = () => screen.queryByRole('button', { name: 'Swap colours' });
+    const view = render(<BackendGameHost gameId="game-123" />);
+    fireEvent.click(swap()!);
+    expect(mockSubmitMove).toHaveBeenCalledWith(expect.objectContaining({ type: 'swap_sides' }));
+
+    mockConnectionStatus = 'reconnecting';
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(swap()).toBeNull();
+
+    mockConnectionStatus = 'connected';
+    mockGameState = {
+      ...opened,
+      moveHistory: [
+        ...opened.moveHistory,
+        { id: 'm2', type: 'place_ring', player: 2, to: { x: 2, y: 2 } } as Move,
+      ],
+    };
+    view.rerender(<BackendGameHost gameId="game-123" />);
+    expect(swap()).toBeNull();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -779,10 +805,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     const { rerender } = render(<BackendGameHost gameId="game-123" />);
 
-    // Ring placement instruction
-    expect(
-      screen.getByText('Place a ring on an empty space or on top of a stack.')
-    ).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Your turn: place a ring');
 
     // Auto-highlighted placement targets should be visible
     const board = screen.getByTestId('board-view');
@@ -794,7 +817,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockGameState = lineState;
     rerender(<BackendGameHost gameId="game-123" />);
 
-    expect(screen.getByText('You formed a line! Choose how to score it.')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('You made a line');
 
     // Third render: territory_processing phase with a victory result
     const victory: GameResult = {
@@ -809,15 +832,15 @@ describe('BackendGameHost (React host behaviour)', () => {
     const territoryState = { ...baseState, currentPhase: 'territory_processing' as GamePhase };
     mockGameState = territoryState;
     rerender(<BackendGameHost gameId="game-123" />);
-    const claim = 'Territory captured! Choose which region to claim.';
-    expect(screen.getByText(claim)).toBeInTheDocument();
+    const claim = 'You sealed off an area';
+    expect(guide()).toHaveTextContent(claim);
 
     // The last phase can still be in the snapshot after the result arrived.
     mockGameState = { ...territoryState, gameStatus: 'completed' };
     mockVictoryState = victory;
     rerender(<BackendGameHost gameId="game-123" />);
-    expect(screen.queryByText(claim)).toBeNull();
-    expect(screen.getByTestId('hosted-turn-owner')).toHaveTextContent('completed');
+    expect(guide()).not.toHaveTextContent(claim);
+    expect(guide()).toHaveTextContent('Game over');
 
     // Victory modal should be open (Return to Lobby button visible)
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
@@ -827,7 +850,9 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     expect(screen.queryByText('Return to Lobby')).not.toBeInTheDocument();
     // Text comes from getGameOverBannerText; assert the specific banner text for clarity.
-    expect(screen.getByText(/Victory! Territory dominance achieved\./i)).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Territory dominance achieved.');
+    fireEvent.click(screen.getByRole('button', { name: 'See the result' }));
+    expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
   });
 
   it('shows fallback feedback and enables another attempt only after the send fails', () => {
@@ -989,7 +1014,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     it.each([true, false])('starts a new log on rematch (loading gap: %s)', (gap) => {
       setBackendHostState({ phase: 'movement', validMoves: [] });
       const { rerender } = render(<BackendGameHost gameId="game-123" />);
-      expect(screen.getByTestId('game-event-log')).toHaveTextContent('Phase: movement');
+      expect(technicalLog()).toHaveTextContent('Phase: movement');
 
       if (gap) {
         mockGameState = null;
@@ -1000,7 +1025,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
       setBackendHostState({ gameId: 'rematch', phase: 'line_processing', validMoves: [] });
       rerender(<BackendGameHost gameId="rematch" />);
-      const log = screen.getByTestId('game-event-log');
+      const log = technicalLog();
       expect(log).not.toHaveTextContent('movement');
       expect(log).toHaveTextContent('Phase: line_processing');
       expect(log).toHaveTextContent('Current player: P1');
@@ -1014,9 +1039,7 @@ describe('BackendGameHost (React host behaviour)', () => {
         timestamp: '2026-01-01T00:00:00Z',
       };
       render(<BackendGameHost gameId="game-123" />);
-      expect(screen.getByTestId('game-event-log')).not.toHaveTextContent(
-        'Decision timeout warning'
-      );
+      expect(technicalLog()).not.toHaveTextContent('Decision timeout warning');
     });
 
     it('preserves earlier log entries while reconnecting to the same room', () => {
@@ -1026,14 +1049,14 @@ describe('BackendGameHost (React host behaviour)', () => {
       rerender(<BackendGameHost gameId="game-123" />);
       setBackendHostState({ phase: 'capture', validMoves: [] });
       rerender(<BackendGameHost gameId="game-123" />);
-      const log = screen.getByTestId('game-event-log');
+      const log = technicalLog();
       expect(log).toHaveTextContent('Phase: movement');
       expect(log).toHaveTextContent('Connection interrupted');
       expect(log).toHaveTextContent('Phase changed: movement → capture');
     });
   });
 
-  it('logs phase changes for line_processing → chain_capture → territory_processing and updates instructions', () => {
+  it('logs phase changes for line_processing → chain_capture → territory_processing and updates the guide', () => {
     // Initial state: line_processing with no pending choice
     const stateLine = createGameState('line_processing');
     mockGameState = stateLine;
@@ -1044,8 +1067,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     const { rerender } = render(<BackendGameHost gameId="game-123" />);
 
-    // Instruction for line_processing
-    expect(screen.getByText('You formed a line! Choose how to score it.')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('You made a line');
 
     // Transition to chain_capture with a pending capture_direction choice
     const stateChain: GameState = { ...stateLine, currentPhase: 'chain_capture' as GamePhase };
@@ -1060,8 +1082,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     rerender(<BackendGameHost gameId="game-123" />);
 
-    // Instruction for chain_capture
-    expect(screen.getByText('Keep jumping! Select your next capture target.')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Choose where to land');
 
     // Transition to territory_processing and clear choice
     const stateTerritory: GameState = {
@@ -1073,13 +1094,10 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     rerender(<BackendGameHost gameId="game-123" />);
 
-    // Instruction for territory_processing
-    expect(
-      screen.getByText('Territory captured! Choose which region to claim.')
-    ).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('You sealed off an area');
 
     // Event log should reflect the phase progression in order.
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
 
     expect(log).toHaveTextContent(/Phase: line_processing/);
     expect(log).toHaveTextContent(/Phase changed: line_processing → chain_capture/);
@@ -1090,7 +1108,7 @@ describe('BackendGameHost (React host behaviour)', () => {
   // 3. Decision dialog behaviour
   // ───────────────────────────────────────────────────────────────────────────
 
-  it('renders ChoiceDialog for pending choice and responds when an option is selected', () => {
+  it('offers a line choice beside the board, with the time left, and sends the answer', () => {
     setBackendHostState({ phase: 'line_processing', validMoves: [] });
 
     const pending: PlayerChoice = {
@@ -1105,28 +1123,14 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockPendingChoice = pending;
     mockChoiceDeadline = Date.now() + 10_000;
 
-    jest.useFakeTimers();
-
     render(<BackendGameHost gameId="game-123" />);
 
-    // Ensure the line reward options are visible (using actual button text)
-    expect(screen.getByText('Full Collapse + Elimination')).toBeInTheDocument();
-    expect(screen.getByText('Minimum Collapse')).toBeInTheDocument();
+    expect(screen.getByTestId('decision-countdown')).toHaveTextContent('0:10');
+    expect(screen.queryByRole('dialog')).toBeNull();
 
-    // Click the first option
-    fireEvent.click(screen.getByText('Full Collapse + Elimination'));
-
-    // Respond hook should be called with the selected option
+    fireEvent.click(screen.getByRole('button', { name: 'Take all of it for a ring' }));
     expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
     expect(mockRespondToChoice).toHaveBeenCalledWith('option_1_collapse_all_and_eliminate');
-
-    // Countdown copy should be present while choice is pending
-    act(() => {
-      jest.advanceTimersByTime(1000);
-    });
-    expect(screen.getByText(/Respond within/i)).toBeInTheDocument();
-
-    jest.useRealTimers();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1143,7 +1147,6 @@ describe('BackendGameHost (React host behaviour)', () => {
     render(<BackendGameHost gameId="game-connecting" />);
 
     expect(screen.getByText('Connecting to game…')).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: game-connecting/)).toBeInTheDocument();
   });
 
   it('shows reconnection banner when connection is interrupted during an active game', () => {
@@ -1210,20 +1213,16 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     const { rerender } = render(<BackendGameHost gameId="game-123" />);
 
-    // While reconnecting, the HUD connection label should reflect the
-    // reconnecting state and the board interaction helper should indicate that
-    // moves are effectively paused.
-    expect(screen.getByText(/Connection: Reconnecting…/i)).toBeInTheDocument();
-    expect(screen.getByText('Reconnecting to server…')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Moves are paused');
+    expect(screen.getByText(/Connection lost/)).toBeInTheDocument();
 
     // Attempting to click on the board while reconnecting must not submit
     // backend moves, keeping the board effectively read-only.
     fireEvent.click(getSquareCell(0, 0));
     expect(mockSubmitMove).not.toHaveBeenCalled();
 
-    // Decision UI should still reflect the pending choice before the fresh
-    // game_state snapshot is applied.
-    expect(screen.getByText(/How do you want to process this line\?/i)).toBeInTheDocument();
+    // A choice cannot reach the server now, so it is not on offer.
+    expect(screen.queryByRole('group', { name: 'Ways to take this line' })).toBeNull();
 
     // Simulate a successful reconnect with a fresh game_state snapshot that
     // clears any stale pending choices/decision banners.
@@ -1234,13 +1233,10 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     rerender(<BackendGameHost gameId="game-123" />);
 
-    // After the fresh snapshot, the reconnect copy should disappear and the
-    // HUD connection label should return to "Connected".
-    expect(screen.getByText(/Connection: Connected/i)).toBeInTheDocument();
-    expect(screen.queryByText('Reconnecting to server…')).not.toBeInTheDocument();
-
-    // Stale decision UI for the earlier choice must no longer be visible.
-    expect(screen.queryByText(/How do you want to process this line\?/i)).not.toBeInTheDocument();
+    // The fresh snapshot clears both the banner and the earlier choice.
+    expect(guide()).not.toHaveTextContent('Moves are paused');
+    expect(screen.queryByText(/Connection lost/)).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Ways to take this line' })).toBeNull();
   });
 
   it('shows an error view when the backend reports a connection error before any game state', () => {
@@ -1253,7 +1249,6 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     expect(screen.getByText('Unable to load game')).toBeInTheDocument();
     expect(screen.getByText('Game not found')).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: missing-game/)).toBeInTheDocument();
   });
 
   it('keeps selection and surfaces invalid-move feedback when clicking an out-of-range target', () => {
@@ -1304,8 +1299,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    // GameHUD uses a "no recent updates from server" hint when connection is stale
-    expect(screen.getByText(/no recent updates from server/i)).toBeInTheDocument();
+    expect(screen.getByText(/this picture may be out of date/i)).toBeInTheDocument();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1336,7 +1330,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     rerender(<BackendGameHost gameId="game-123" />);
 
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
 
     expect(log).toHaveTextContent(/Phase: ring_placement/);
     expect(log).toHaveTextContent(/Phase changed: ring_placement → movement/);
@@ -1355,7 +1349,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
     expect(log).toHaveTextContent(
       /Active–No–Moves detected for P1 during movement; the engine will apply forced resolution according to the rulebook\./
     );
@@ -1388,7 +1382,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     rerender(<BackendGameHost gameId="game-123" />);
 
-    const logText = screen.getByTestId('game-event-log').textContent ?? '';
+    const logText = technicalLog().textContent ?? '';
 
     expect(logText).toMatch(/Forced elimination sequence started for P1\./);
     expect(logText).toMatch(
@@ -1417,7 +1411,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
     expect(log).toHaveTextContent(
       /Structural stalemate: no legal placements, movements, captures, or forced eliminations remain\. The game ended by plateau auto-resolution\./
     );
@@ -1444,7 +1438,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
     expect(log).toHaveTextContent(
       /Last Player Standing: P2 won after three complete rounds where only they had real moves available\./
     );
@@ -1461,7 +1455,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByText(/Alice:/)).toBeInTheDocument();
     expect(screen.getByText('Hello world')).toBeInTheDocument();
 
-    const input = screen.getByPlaceholderText('Type a message...') as HTMLInputElement;
+    const input = screen.getByPlaceholderText('Type a message') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'New chat message' } });
 
     fireEvent.submit(input.closest('form') as HTMLFormElement);
@@ -1484,19 +1478,8 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    // HUD cue and system log should both render a human-readable auto-resolve summary
-    const autoResolveTexts = screen.getAllByText(
-      /Decision auto-resolved for P1: line reward \(reason: timeout\)/i
-    );
-    expect(autoResolveTexts.length).toBeGreaterThanOrEqual(1);
-
-    // At least one instance should be present in the HUD/banner area, and the
-    // Game Event Log should also contain the same summary text.
-    expect(autoResolveTexts[0]).toBeInTheDocument();
-
-    // System event log should also contain the same summary text
-    const log = screen.getByTestId('game-event-log');
-    expect(log).toHaveTextContent(
+    expect(guide()).toHaveTextContent('Time ran out, so the game chose for you.');
+    expect(technicalLog()).toHaveTextContent(
       /Decision auto-resolved for P1: line reward \(reason: timeout\)/i
     );
   });
@@ -1683,7 +1666,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     const highlightedCell = getSquareCell(0, 0);
     expect(highlightedCell).toHaveAttribute('data-decision-highlight', 'primary');
     expect(highlightedCell.className).toContain('decision-pulse-elimination');
-    expect(screen.getAllByText(/SELF-ELIMINATION REQUIRED/i).length).toBeGreaterThan(0);
+    expect(guide()).toHaveTextContent('Pay for your territory');
 
     fireEvent.click(highlightedCell);
     expect(mockSubmitMoveById).toHaveBeenCalledWith('territory-elimination-1');
@@ -1738,10 +1721,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     }
   });
 
-  it('surfaces skip territory-processing option in HUD and routes skip choice via ChoiceDialog', () => {
-    // Backend territory decisions that include a canonical skip_territory_processing
-    // move should surface a clear skip hint in the HUD and a dedicated skip
-    // option in the ChoiceDialog that routes back through respondToChoice.
+  it('offers to leave a territory claim and answers the pending choice', () => {
     const state = createGameState('territory_processing');
     const board = state.board;
 
@@ -1790,25 +1770,15 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    // HUD should surface an attention-toned status chip and a small skip hint badge.
-    const statusChip = screen.getByTestId('hud-decision-status-chip');
-    expect(statusChip).toHaveTextContent('Territory claimed — choose a region to claim or skip');
+    expect(guide()).toHaveTextContent('You can claim an area');
+    fireEvent.click(screen.getByRole('button', { name: 'Leave it for now' }));
 
-    const skipHint = screen.getByTestId('hud-decision-skip-hint');
-    expect(skipHint).toBeInTheDocument();
-    expect(skipHint).toHaveTextContent('Skip available');
-
-    // Skip button appears in sidebar (not ChoiceDialog, which is hidden for region_order)
-    const skipButton = screen.getByRole('button', { name: 'Skip Territory' });
-    expect(skipButton).toBeInTheDocument();
-
-    // Clicking skip button submits the skip_territory_processing move
-    fireEvent.click(skipButton);
-
-    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
-    expect(mockSubmitMove).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'skip_territory_processing' })
+    // The server is waiting for an answer to its question, not for a separate move.
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+    expect(mockRespondToChoice).toHaveBeenCalledWith(
+      expect.objectContaining({ regionId: 'skip', moveId: 'skip-territory-processing' })
     );
+    expect(mockSubmitMove).not.toHaveBeenCalled();
   });
 
   it('applies hex-board elimination pulses for ring_elimination choices on data-z cells', () => {
@@ -1911,8 +1881,8 @@ describe('BackendGameHost (React host behaviour)', () => {
       timestamp: new Date().toISOString(),
     };
     rerender(<BackendGameHost gameId="game-123" />);
-    expect(screen.queryByText(/This decision will be auto-resolved/i)).not.toBeInTheDocument();
-    expect(screen.getByText('You formed a line! Choose how to score it.')).toBeInTheDocument();
+    expect(guide()).not.toHaveTextContent(/Time is nearly up/);
+    expect(guide()).toHaveTextContent('You made an extra-long line');
   });
 
   it('shows a phase-only decision warning but ignores an expired prompt ID', () => {
@@ -1924,14 +1894,15 @@ describe('BackendGameHost (React host behaviour)', () => {
       timestamp: new Date().toISOString(),
     };
     const { rerender } = render(<BackendGameHost gameId="game-123" />);
-    expect(screen.getByText(/This decision will be auto-resolved/i)).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Time is nearly up.');
 
     mockDecisionPhaseTimeoutWarning = {
       ...mockDecisionPhaseTimeoutWarning,
       data: { ...data, choiceId: 'expired' },
     };
     rerender(<BackendGameHost gameId="game-123" />);
-    expect(screen.getByText('Keep jumping! Select your next capture target.')).toBeInTheDocument();
+    expect(guide()).toHaveTextContent('Keep jumping');
+    expect(guide()).not.toHaveTextContent('Time is nearly up.');
   });
 
   it.each([5000, 1201, 0, Number.NaN])(
@@ -1948,9 +1919,8 @@ describe('BackendGameHost (React host behaviour)', () => {
         const { rerender } = render(<BackendGameHost gameId="game-123" />);
         jest.setSystemTime(Date.now() + 4000);
         rerender(<BackendGameHost gameId="game-123" />);
-        const alert = screen.getByText(/This decision will be auto-resolved/i);
-        expect(alert).not.toHaveTextContent(/seconds?|NaN|Infinity/i);
-        expect(alert).toHaveTextContent(/respond now/i);
+        const alert = screen.getByText(/Time is nearly up/);
+        expect(alert).not.toHaveTextContent(/\d|seconds?|NaN|Infinity/i);
       } finally {
         jest.useRealTimers();
       }
@@ -1978,6 +1948,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       setBackendHostState({ phase: 'chain_capture', validMoves: [] });
       mockDecisionPhaseTimeoutWarning = { ...warning, data: { ...warning.data, remainingMs } };
       render(<BackendGameHost gameId="game-123" />);
+      technicalLog();
       expect(
         screen.getByText('Decision timeout warning: P1 in chain_capture' + suffix)
       ).toBeInTheDocument();
@@ -1987,6 +1958,7 @@ describe('BackendGameHost (React host behaviour)', () => {
       setBackendHostState({ phase: 'chain_capture', validMoves: [] });
       mockDecisionPhaseTimeoutWarning = warning;
       const { rerender } = render(<BackendGameHost gameId="game-123" />);
+      technicalLog();
       const entries = () => screen.getAllByText(/Decision timeout warning: P1 in chain_capture/);
       mockDecisionPhaseTimeoutWarning = { ...warning };
       rerender(<BackendGameHost gameId="game-123" />);
@@ -2025,14 +1997,12 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    // HUD instruction should prioritise the impending timeout warning for the
-    // current player whose decision is at risk of auto-resolution.
-    expect(
-      screen.getByText(/Respond now or this decision will be auto-resolved/i)
-    ).toBeInTheDocument();
+    // The choice shows its own countdown, so the general warning would only repeat it.
+    expect(screen.getByTestId('decision-countdown')).toHaveTextContent('0:05');
+    expect(guide()).not.toHaveTextContent('Time is nearly up.');
 
     // System event log should include a structured timeout warning entry.
-    const log = screen.getByTestId('game-event-log');
+    const log = technicalLog();
     expect(log).toHaveTextContent(
       'Decision timeout warning: P1 in line_processing (~5s remaining)'
     );
@@ -2058,7 +2028,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     // Baseline client countdown (from choiceDeadline) would be ~10s, but the
     // server warning reports a shorter remainingMs, which should cap the
-    // effective countdown used by the HUD and ChoiceDialog.
+    // effective countdown used beside the board.
     mockChoiceDeadline = now + 10_000;
 
     mockDecisionPhaseTimeoutWarning = {
@@ -2075,21 +2045,12 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    // The ChoiceDialog countdown should reflect the *capped* effective
-    // remaining time derived from the server warning (~3s), not the original
-    // ~10s client baseline. The dialog should also surface server-capped
-    // semantics in its copy and data attributes.
-    const countdown = screen.getByTestId('choice-countdown');
-    expect(countdown).toHaveAttribute('data-server-capped', 'true');
-    expect(countdown).toHaveAttribute('data-severity', 'critical');
-
-    expect(screen.getByText('Server deadline – respond within')).toBeInTheDocument();
-    expect(screen.getByText('3s')).toBeInTheDocument();
+    expect(screen.getByTestId('decision-countdown')).toHaveTextContent('0:03');
 
     jest.useRealTimers();
   });
 
-  it('does not treat decision as server-capped when server remainingMs exceeds local baseline', () => {
+  it('keeps the shorter time when the server reports more than this screen had left', () => {
     jest.useFakeTimers();
 
     const now = Date.now();
@@ -2109,7 +2070,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     // Baseline client countdown is ~3s, while the server warning reports a
     // longer remainingMs. In this case the effective countdown should still be
-    // ~3s but the decision must *not* be treated as server-capped.
+    // ~3s.
     mockChoiceDeadline = now + 3_000;
 
     mockDecisionPhaseTimeoutWarning = {
@@ -2126,13 +2087,7 @@ describe('BackendGameHost (React host behaviour)', () => {
 
     render(<BackendGameHost gameId="game-123" />);
 
-    const countdown = screen.getByTestId('choice-countdown');
-    expect(countdown).not.toHaveAttribute('data-server-capped');
-    expect(countdown).toHaveAttribute('data-severity', 'critical');
-
-    // Default (non-server-capped) label should be used.
-    expect(screen.getByText('Respond within')).toBeInTheDocument();
-    expect(screen.getByText('3s')).toBeInTheDocument();
+    expect(screen.getByTestId('decision-countdown')).toHaveTextContent('0:03');
 
     jest.useRealTimers();
   });
