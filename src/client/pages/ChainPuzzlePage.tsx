@@ -5,6 +5,7 @@ import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
+import { useLook, type Look } from '../contexts/ThemeContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
@@ -18,8 +19,14 @@ import {
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 
-const ringNames: Record<ColorVisionMode, readonly [string, string]> = {
-  normal: ['orange', 'teal'],
+const lookRingNames: Record<Look, readonly [string, string]> = {
+  tabletop: ['orange', 'teal'],
+  poster: ['blue', 'yellow'],
+  chart: ['plum', 'blue'],
+};
+
+/** Colour-vision palettes replace the look's own piece colours. */
+const ringNames: Partial<Record<ColorVisionMode, readonly [string, string]>> = {
   deuteranopia: ['blue', 'orange'],
   protanopia: ['blue', 'orange'],
   tritanopia: ['pink', 'cyan'],
@@ -152,9 +159,10 @@ function Challenge({
   next: () => void;
 }) {
   const { colorVisionMode } = useAccessibility();
+  const look = useLook();
   const player = initial.currentPlayer;
   const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
-  const name = (ringNames[colorVisionMode] ?? ringNames.normal)[player - 1];
+  const name = (ringNames[colorVisionMode] ?? lookRingNames[look])[player - 1];
   const [state, setState] = useState(initial);
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
