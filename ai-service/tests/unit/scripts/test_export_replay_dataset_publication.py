@@ -861,6 +861,10 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
             if fail and self.key == "b":
                 raise failure
 
+        def iterate_games_with_probs(self, **kwargs):
+            for record in self.iterate_games(**kwargs):
+                yield *record, {}
+
         def iterate_games(self, **kwargs):
             yield {"game_id": self.key, "source": "selfplay"}, object(), [object()]
 
@@ -1049,7 +1053,7 @@ def test_parallel_cache_without_identity_marker_rebuilds_once(parallel, tmp_path
     (path,) = cache.cache_dir.glob("export_*.json")
     entry = json.loads(path.read_text())
     version, context = json.loads(entry["export_context"])
-    assert context.pop("publication_identity_version") == 1
+    assert context.pop("publication_identity_version") == 2
     entry["export_context"] = json.dumps([version, context], sort_keys=True, separators=(",", ":"))
     path.write_text(json.dumps(entry))
     parallel.encode.reset_mock()
@@ -1409,6 +1413,10 @@ def test_read_error_after_first_row_never_certifies_partial_sources(
         def __init__(self, path):
             self.path = path
 
+        def iterate_games_with_probs(self, **kwargs):
+            for record in self.iterate_games(**kwargs):
+                yield *record, {}
+
         def iterate_games(self, **kwargs):
             conn = sqlite3.connect(self.path)
             try:
@@ -1593,3 +1601,49 @@ def test_full_append_keeps_every_seat_and_metadata_row(publication, tmp_path, ca
         with np.load(live) as data:
             assert data["values"].tolist() == [8, 9, 3, 4, 5]
     assert list(tmp_path.iterdir()) == [live]
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("max_move_index", 0), ("parity_fixtures_dir", "fixtures"), ("exclude_recovery", True),
+    ("no_rank_aware_values", True), ("min_quality", 0), ("min_elo", 900),
+    ("quality_tier", "quality"), ("quality_weighted", True),
+])
+def test_serial_filter_dispatch(flag, value):
+    from app.training.export_source_policy import needs_serial_options
+
+    args = SimpleNamespace(max_move_index=None, parity_fixtures_dir=None, exclude_recovery=False,
+                           no_rank_aware_values=False, min_quality=None, min_elo=None,
+                           quality_tier="bootstrap", quality_weighted=False)
+    assert not needs_serial_options(args)
+    setattr(args, flag, value)
+    assert needs_serial_options(args)
+
+
+def test_search_policy_cannot_become_one_hot(dispatch, parallel, tmp_path):
+    import __future__
+
+    from app.training.export_source_policy import RequiresSerialPolicy
+
+    class Reader:
+        def __init__(self, path):
+            pass
+
+        def iterate_games_with_probs(self, **kwargs):
+            yield {"game_id": "good"}, object(), [object()], {}
+            yield {"game_id": "soft"}, object(), [object()], {1: {"x": 0.2, "y": 0.3, "z": 0.5}}
+
+    scope = parallel.call.__globals__
+    scope.update(GameReplayDB=Reader)
+    script = ROOT / "scripts/export_replay_dataset_parallel.py"
+    body = [n for n in ast.parse(script.read_text()).body if getattr(n, "name", "") == "load_games_from_db"]
+    exec(compile(ast.Module(body, []), str(script), "exec", __future__.annotations.compiler_flag), scope)
+    target = tmp_path / "existing.npz"
+    target.write_bytes(b"good")
+    with pytest.raises(RequiresSerialPolicy, match="--workers 1"):
+        parallel.call([str(script)], SimpleNamespace(value="square8"), 3, str(target), use_cache=False)
+    parallel.encode.assert_not_called()
+    assert target.read_bytes() == b"good"
+    dispatch.exporter.side_effect = RequiresSerialPolicy("policy")
+    # Falling through this isolated branch enters the serial exporter in main().
+    assert dispatch.invoke(target, append=False) is None
+    assert target.read_bytes() == b"good"

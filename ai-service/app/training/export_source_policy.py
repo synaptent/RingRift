@@ -80,3 +80,21 @@ def source_is_eligible(
     if include_sources is not None and "all" not in include_sources and category not in include_sources:
         return False
     return exclude_sources is None or category not in exclude_sources
+
+
+class RequiresSerialPolicy(ValueError):
+    """The requested labels cannot be represented by the one-hot worker."""
+
+
+def needs_serial_options(args: Any) -> bool:
+    """Options handled only by the reference exporter must never be silently dropped."""
+    return bool(
+        args.parity_fixtures_dir is not None
+        or args.max_move_index is not None
+        or args.no_rank_aware_values
+        or args.exclude_recovery
+        or args.min_quality is not None
+        or args.min_elo is not None
+        or args.quality_weighted
+        or args.quality_tier not in (None, "bootstrap")
+    )

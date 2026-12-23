@@ -103,18 +103,31 @@ def load_games_from_db(
     if max_moves is not None:
         query_filters["max_moves"] = max_moves
 
+    def rows(db, **filters):
+        if strict_sources:
+            from app.training.export_source_policy import RequiresSerialPolicy
+
+            for meta, state, moves, probabilities in db.iterate_games_with_probs(**filters):
+                if any(probabilities.values()):
+                    raise RequiresSerialPolicy(
+                        "Stored search probabilities require the serial exporter. Use --workers 1."
+                    )
+                yield meta, state, moves
+        else:
+            yield from db.iterate_games(**filters)
+
     def candidates(db):
         # iterate_games materializes all candidate metadata. Page capped exports
         # so a small quota does not load half a million rows before filtering.
         if max_games is None:
-            yield from db.iterate_games(limit=500_000, **query_filters)
+            yield from rows(db, limit=500_000, **query_filters)
             return
         ceiling = max(500_000, max_games)
         page_size = min(1000, max(100, max_games))
         for offset in range(0, ceiling, page_size):
             size = min(page_size, ceiling - offset)
             count = 0
-            for record in db.iterate_games(limit=size, offset=offset, **query_filters):
+            for record in rows(db, limit=size, offset=offset, **query_filters):
                 count += 1
                 yield record
             # A missing initial state can make a full SQL page yield fewer rows.
@@ -252,7 +265,7 @@ def export_parallel(
         export_context = {
             "exporter": "parallel",
             # Earlier entries could describe a different writer's file.
-            "publication_identity_version": 1,
+            "publication_identity_version": 2,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
             "require_completed": require_completed,

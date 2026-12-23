@@ -954,24 +954,25 @@ def export_replay_dataset_multi(
     parity_cutoffs: dict[str, int] = {}
     if parity_fixtures_dir:
         fixtures_path = os.path.abspath(parity_fixtures_dir)
-        if os.path.isdir(fixtures_path):
-            for name in os.listdir(fixtures_path):
-                if not name.endswith(".json"):
-                    continue
-                path = os.path.join(fixtures_path, name)
-                try:
-                    with open(path, encoding="utf-8") as f:
-                        fixture = json.load(f)
-                except (FileNotFoundError, PermissionError, json.JSONDecodeError, OSError):
-                    continue
-                game_id = fixture.get("game_id")
-                diverged_at = fixture.get("diverged_at")
-                if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
-                    continue
-                safe_max_move = diverged_at - 1
-                prev = parity_cutoffs.get(game_id)
-                if prev is None or safe_max_move < prev:
-                    parity_cutoffs[game_id] = safe_max_move
+        if not os.path.isdir(fixtures_path):
+            raise FileNotFoundError(f"Missing parity fixture directory: {fixtures_path}")
+        for name in os.listdir(fixtures_path):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(fixtures_path, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    fixture = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Unreadable parity fixture: {path}") from exc
+            game_id = fixture.get("game_id")
+            diverged_at = fixture.get("diverged_at")
+            if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
+                continue
+            safe_max_move = diverged_at - 1
+            prev = parity_cutoffs.get(game_id)
+            if prev is None or safe_max_move < prev:
+                parity_cutoffs[game_id] = safe_max_move
 
     # Log filter configuration
     filter_desc = []
@@ -2797,10 +2798,16 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
     # Determine parallelism: default is parallel unless --single-threaded or --workers=1
     use_parallel = not args.single_threaded and (args.workers is None or args.workers > 1)
 
-    # NOTE: As of Dec 2025, heuristics are now supported in parallel mode!
-    # The parallel encoder extracts heuristics in worker processes (10-20x faster).
+    from app.training.export_source_policy import needs_serial_options
 
-    # Use parallel export by default (10-20x faster on multi-core systems)
+    if use_parallel and needs_serial_options(args) and not args.append:
+        if not os.fspath(args.output).endswith(".npz"):
+            args.output = os.fspath(args.output) + ".npz"
+        print("[EXPORT] Using serial encoding to preserve requested filters and targets.")
+        use_parallel = False
+    elif use_parallel and needs_serial_options(args):
+        raise ValueError("Use --workers 1 for append with serial filters")
+
     if use_parallel:
         if args.append:
             # NumPy adds a lowercase suffix even when the supplied name ends in .NPZ.
@@ -2814,34 +2821,45 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         if num_workers is None:
             num_workers = max(1, (os.cpu_count() or 4) - 1)
         print(f"[PARALLEL] Using {num_workers} worker processes for encoding")
-        result = export_parallel(
-            archive_existing=archive_existing,
-            require_absent=args.append,
-            include_sources=include_sources,
-            exclude_sources=exclude_sources,
-            db_paths=db_paths,
-            board_type=board_type,
-            num_players=args.num_players,
-            output_path=args.output,
-            num_workers=num_workers,
-            encoder_version=args.encoder_version,
-            history_length=args.history_length,
-            feature_version=args.feature_version,
-            sample_every=args.sample_every,
-            max_games=args.max_games,
-            max_samples=getattr(args, "max_samples", None),
-            require_completed=args.require_completed,
-            min_moves=args.min_moves,
-            max_moves=args.max_moves,
-            use_board_aware_encoding=args.board_aware_encoding,
-            require_moves=not args.no_require_moves,
-            use_cache=args.use_cache,
-            force_export=args.force_export,
-            include_heuristics=args.include_heuristics,
-            full_heuristics=args.full_heuristics,
-        )
-        # The exporter returns a sample count, including zero for a cache hit.
-        return 0 if type(result) is int and result >= 0 else 1
+        from app.training.export_source_policy import RequiresSerialPolicy
+
+        try:
+            result = export_parallel(
+                archive_existing=archive_existing,
+                require_absent=args.append,
+                include_sources=include_sources,
+                exclude_sources=exclude_sources,
+                db_paths=db_paths,
+                board_type=board_type,
+                num_players=args.num_players,
+                output_path=args.output,
+                num_workers=num_workers,
+                encoder_version=args.encoder_version,
+                history_length=args.history_length,
+                feature_version=args.feature_version,
+                sample_every=args.sample_every,
+                max_games=args.max_games,
+                max_samples=getattr(args, "max_samples", None),
+                require_completed=args.require_completed,
+                min_moves=args.min_moves,
+                max_moves=args.max_moves,
+                use_board_aware_encoding=args.board_aware_encoding,
+                require_moves=not args.no_require_moves,
+                use_cache=args.use_cache,
+                force_export=args.force_export,
+                include_heuristics=args.include_heuristics,
+                full_heuristics=args.full_heuristics,
+            )
+        except RequiresSerialPolicy:
+            # No workers or output writes have begun. Preserve the requested target.
+            if args.append:
+                raise
+            print("[EXPORT] Using serial encoding to preserve stored search probabilities.")
+            if not os.fspath(args.output).endswith(".npz"):
+                args.output = os.fspath(args.output) + ".npz"
+        else:
+            # The exporter returns a sample count, including zero for a cache hit.
+            return 0 if type(result) is int and result >= 0 else 1
 
     # Single-threaded mode (legacy, for debugging or when parallelism causes issues)
     print("[SINGLE-THREADED] Using sequential encoding (use --workers N for parallel mode)")
@@ -2899,7 +2917,8 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             history_length=args.history_length,
             feature_version=args.feature_version,
             policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
-            force=args.force_export,
+            # Parity fixture contents can change without modifying the DB.
+            force=args.force_export or args.parity_fixtures_dir is not None,
             # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
             min_quality=args.min_quality,
             require_completed=args.require_completed,
