@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -84,8 +85,9 @@ def _build_env() -> dict[str, str]:
 
 def _connect_sqlite(db_path: Path, *, readonly: bool) -> sqlite3.Connection:
     if readonly:
+        quoted = urllib.parse.quote(str(db_path), safe="/:")
         return sqlite3.connect(
-            f"file:{db_path}?mode=ro",
+            f"file:{quoted}?mode=ro",
             uri=True,
             timeout=60.0,
         )
@@ -112,11 +114,14 @@ def _list_games(
 ) -> dict[str, dict[str, Any]]:
     conn = _connect_sqlite(db_path, readonly=True)
     try:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(games)").fetchall()}
         query = (
             "SELECT game_id, board_type, num_players, game_status, source "
             "FROM games WHERE 1=1"
         )
         params: list[Any] = []
+        if "excluded_from_training" in cols:
+            query += " AND COALESCE(excluded_from_training, 0) = 0"
         if board_type:
             query += " AND board_type = ?"
             params.append(board_type)
@@ -497,35 +502,37 @@ def _copy_game_rows(
 
     inserted: dict[str, int] = {}
     dest_conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        for table, key_col in tables:
+            if not _table_exists(dest_conn, "main", table) or not _table_exists(dest_conn, src_alias, table):
+                continue
 
-    for table, key_col in tables:
-        if not _table_exists(dest_conn, "main", table) or not _table_exists(dest_conn, src_alias, table):
-            continue
+            dest_cols = _table_columns(dest_conn, "main", table)
+            src_cols = _table_columns(dest_conn, src_alias, table)
+            common_cols = [c for c in dest_cols if c in set(src_cols)]
+            if not common_cols or key_col not in common_cols:
+                continue
 
-        dest_cols = _table_columns(dest_conn, "main", table)
-        src_cols = _table_columns(dest_conn, src_alias, table)
-        common_cols = [c for c in dest_cols if c in set(src_cols)]
-        if not common_cols:
-            continue
+            cols_sql = ", ".join(common_cols)
 
-        cols_sql = ", ".join(common_cols)
+            total = 0
+            batch_size = 250
+            for i in range(0, len(game_ids), batch_size):
+                batch = list(game_ids[i : i + batch_size])
+                placeholders = ", ".join(["?"] * len(batch))
+                sql = (
+                    f"INSERT OR IGNORE INTO {table} ({cols_sql}) "
+                    f"SELECT {cols_sql} FROM {src_alias}.{table} "
+                    f"WHERE {key_col} IN ({placeholders})"
+                )
+                cur = dest_conn.execute(sql, batch)
+                # sqlite3 cursor rowcount is best-effort; OK for reporting.
+                with contextlib.suppress(Exception):
+                    total += int(cur.rowcount or 0)
 
-        total = 0
-        batch_size = 250
-        for i in range(0, len(game_ids), batch_size):
-            batch = list(game_ids[i : i + batch_size])
-            placeholders = ", ".join(["?"] * len(batch))
-            sql = (
-                f"INSERT OR IGNORE INTO {table} ({cols_sql}) "
-                f"SELECT {cols_sql} FROM {src_alias}.{table} "
-                f"WHERE {key_col} IN ({placeholders})"
-            )
-            cur = dest_conn.execute(sql, batch)
-            # sqlite3 cursor rowcount is best-effort; OK for reporting.
-            with contextlib.suppress(Exception):
-                total += int(cur.rowcount or 0)
-
-        inserted[table] = total
+            inserted[table] = total
+    finally:
+        dest_conn.execute("PRAGMA foreign_keys=ON")
 
     return inserted
 
@@ -547,6 +554,10 @@ def _attach_copy_detach(
             stats = _copy_game_rows(dest_conn=conn, src_alias=alias, game_ids=game_ids)
             conn.commit()
             return stats
+        except Exception:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
         finally:
             conn.execute("DETACH DATABASE " + alias)
     finally:
@@ -577,6 +588,12 @@ def build_pool(
         raise SystemExit("--holdout-db must be different from --output-db")
     if quarantine_db is not None and quarantine_db.resolve() == output_db.resolve():
         raise SystemExit("--quarantine-db must be different from --output-db")
+    if (
+        holdout_db is not None
+        and quarantine_db is not None
+        and holdout_db.resolve() == quarantine_db.resolve()
+    ):
+        raise SystemExit("--quarantine-db must be different from --holdout-db")
 
     report: dict[str, Any] = {
         "timestamp": time.time(),
@@ -738,7 +755,17 @@ def build_pool(
 
     if report_json is not None:
         report_json.parent.mkdir(parents=True, exist_ok=True)
-        report_json.write_text(json.dumps(report, indent=2, sort_keys=True))
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=report_json.parent, prefix=f".{report_json.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(report, indent=2, sort_keys=True))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, report_json)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
 
     print(json.dumps(report["totals"], indent=2, sort_keys=True))
     return 0
