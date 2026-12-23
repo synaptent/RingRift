@@ -42,7 +42,12 @@ import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
-import { SandboxBoardSection, SandboxGameSidebar } from '../components/sandbox';
+import {
+  OptionalMoveBar,
+  SandboxBoardSection,
+  SandboxGameSidebar,
+  type OptionalStep,
+} from '../components/sandbox';
 import { useFirstTimePlayer } from '../hooks/useFirstTimePlayer';
 import { useTutorialHints } from '../hooks/useTutorialHints';
 import { TutorialHintBanner } from '../components/tutorial/TutorialHintBanner';
@@ -1504,7 +1509,7 @@ export const SandboxGameHost: React.FC = () => {
     }));
 
   const sandboxCurrentPlayerNumber = sandboxGameState?.currentPlayer ?? 1;
-  const _sandboxCurrentPlayer =
+  const sandboxCurrentPlayer =
     sandboxPlayersList.find((p) => p.playerNumber === sandboxCurrentPlayerNumber) ??
     sandboxPlayersList[0];
 
@@ -2258,16 +2263,61 @@ export const SandboxGameHost: React.FC = () => {
     };
   })();
 
-  // RR-FIX-2026-01-12: Use memoized skipCaptureMoves/skipRecoveryMoves instead of getValidMoves
-  const canSkipCaptureForTouch =
-    !!sandboxGameState &&
-    sandboxGameState.currentPhase === 'capture' &&
-    skipCaptureMoves.length > 0;
+  // The optional step the player at the board may turn down right now. Never
+  // offered during the computer's turn or while looking back at earlier moves.
+  const humanToAct =
+    sandboxCurrentPlayer?.type === 'human' &&
+    sandboxGameState?.gameStatus === 'active' &&
+    !isInReplayMode &&
+    !isViewingHistory;
+  const optionalStep: OptionalStep | null = !humanToAct
+    ? null
+    : sandboxGameState.currentPhase === 'capture' && skipCaptureMoves.length > 0
+      ? 'capture'
+      : sandboxGameState.currentPhase === 'movement' && skipRecoveryMoves.length > 0
+        ? 'recovery'
+        : canSkipTerritoryProcessing
+          ? 'territory'
+          : null;
 
-  const canSkipRecoveryForTouch =
-    !!sandboxGameState &&
-    sandboxGameState.currentPhase === 'movement' &&
-    skipRecoveryMoves.length > 0;
+  const declineTerritory = () => {
+    if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
+    const currentChoice = sandboxPendingChoice;
+    const options = (currentChoice.options ?? []) as Array<{
+      regionId: string;
+      size: number;
+      representativePosition: Position;
+      moveId: string;
+    }>;
+    const skipOption =
+      options.find((opt) => opt.regionId === 'skip' || opt.size <= 0) ?? options[0];
+    const resolver = sandboxChoiceResolverRef.current;
+    if (resolver) {
+      resolver({
+        choiceId: currentChoice.id,
+        playerNumber: currentChoice.playerNumber,
+        choiceType: currentChoice.type,
+        selectedOption: skipOption,
+      } as PlayerChoiceResponseFor<PlayerChoice>);
+      sandboxChoiceResolverRef.current = null;
+    }
+    setSandboxPendingChoice(null);
+    setSandboxStateVersion((v) => v + 1);
+    maybeRunSandboxAiIfNeeded();
+  };
+
+  const declineOptionalStep = async () => {
+    if (optionalStep === 'territory') {
+      declineTerritory();
+      return;
+    }
+    const skipMove = optionalStep === 'capture' ? skipCaptureMoves[0] : skipRecoveryMoves[0];
+    if (!sandboxEngine || !skipMove) return;
+    await sandboxEngine.applyCanonicalMove(skipMove as Move);
+    setSandboxStateVersion((v) => v + 1);
+    clearSandboxSelection();
+    maybeRunSandboxAiIfNeeded();
+  };
 
   // Most global keyboard shortcuts are handled via useGlobalGameShortcuts.
   // Keep a narrow Escape handler here so the overlay closes even if it is
@@ -2637,9 +2687,6 @@ export const SandboxGameHost: React.FC = () => {
             overlays={overlays}
             phaseLabel={sandboxPhaseDetails.label}
             phaseHint={sandboxTouchPhaseHint}
-            canSkipCapture={canSkipCaptureForTouch}
-            canSkipTerritoryProcessing={canSkipTerritoryProcessing}
-            canSkipRecovery={canSkipRecoveryForTouch}
             isRingEliminationChoice={isRingEliminationChoice}
             isInReplayMode={isInReplayMode}
             isViewingHistory={isViewingHistory}
@@ -2691,57 +2738,6 @@ export const SandboxGameHost: React.FC = () => {
             onToggleValidTargets={setShowValidTargets}
             onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
             onToggleTerritoryOverlays={developerToolsEnabled ? setShowTerritoryOverlays : undefined}
-            onSkipCapture={
-              // RR-FIX-2026-01-12: Use memoized skipCaptureMoves instead of getValidMoves
-              canSkipCaptureForTouch && sandboxEngine && sandboxGameState
-                ? async () => {
-                    const skipMove = skipCaptureMoves[0];
-                    if (!skipMove) return;
-                    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-                    setSandboxStateVersion((v) => v + 1);
-                    clearSandboxSelection();
-                    maybeRunSandboxAiIfNeeded();
-                  }
-                : undefined
-            }
-            onSkipTerritoryProcessing={() => {
-              if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
-              const currentChoice = sandboxPendingChoice;
-              const options = (currentChoice.options ?? []) as Array<{
-                regionId: string;
-                size: number;
-                representativePosition: Position;
-                moveId: string;
-              }>;
-              const skipOption =
-                options.find((opt) => opt.regionId === 'skip' || opt.size <= 0) ?? options[0];
-              const resolver = sandboxChoiceResolverRef.current;
-              if (resolver) {
-                resolver({
-                  choiceId: currentChoice.id,
-                  playerNumber: currentChoice.playerNumber,
-                  choiceType: currentChoice.type,
-                  selectedOption: skipOption,
-                } as PlayerChoiceResponseFor<PlayerChoice>);
-                sandboxChoiceResolverRef.current = null;
-              }
-              setSandboxPendingChoice(null);
-              setSandboxStateVersion((v) => v + 1);
-              maybeRunSandboxAiIfNeeded();
-            }}
-            onSkipRecovery={
-              // RR-FIX-2026-01-12: Use memoized skipRecoveryMoves instead of getValidMoves
-              canSkipRecoveryForTouch && sandboxEngine && sandboxGameState
-                ? async () => {
-                    const skipMove = skipRecoveryMoves[0];
-                    if (!skipMove) return;
-                    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-                    setSandboxStateVersion((v) => v + 1);
-                    clearSandboxSelection();
-                    maybeRunSandboxAiIfNeeded();
-                  }
-                : undefined
-            }
             onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
             onToggleAutoSave={setAutoSaveGames}
             onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
@@ -2753,6 +2749,8 @@ export const SandboxGameHost: React.FC = () => {
             onRequestEvaluation={requestSandboxEvaluation}
           />
         </main>
+
+        <OptionalMoveBar step={optionalStep} onDecline={() => void declineOptionalStep()} />
 
         <RingPlacementCountDialog
           isOpen={!!sandboxRingPlacementCountPrompt}

@@ -229,6 +229,54 @@ describe('SandboxGameHost', () => {
       };
     }
 
+    describe('declining an optional step', () => {
+      function renderCapturePhase(kinds: readonly ('ai' | 'human')[]) {
+        const skip = { ...createTestMove(), type: 'skip_capture' as const, player: 1 };
+        const engine = {
+          getGameState: jest.fn(() =>
+            createTestGameState({
+              players: kinds.map((type, index) => createTestPlayer(index + 1, { type })),
+              currentPlayer: 1,
+              currentPhase: 'capture',
+              maxPlayers: kinds.length,
+            })
+          ),
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => null,
+          getValidMoves: () => [skip],
+          getLpsTrackingState: () => undefined,
+          applyCanonicalMove: jest.fn().mockResolvedValue(undefined),
+        };
+        sandboxValue.sandboxEngine = engine;
+        sandboxValue.isConfigured = true;
+        mockedUseSandboxInteractions.mockReturnValue({
+          handleCellClick: jest.fn(),
+          clearSelection: jest.fn(),
+          maybeRunSandboxAiIfNeeded: jest.fn(),
+        } as any);
+        render(
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        return { engine, skip };
+      }
+
+      it('lets a desktop player stop instead of capturing', async () => {
+        const { engine, skip } = renderCapturePhase(['human', 'ai']);
+
+        fireEvent.click(screen.getByTestId('sandbox-skip-capture-button'));
+
+        await waitFor(() => expect(engine.applyCanonicalMove).toHaveBeenCalledWith(skip));
+      });
+
+      it("never offers to skip on the computer's turn", () => {
+        renderCapturePhase(['ai', 'human']);
+
+        expect(screen.queryByTestId('optional-move-bar')).not.toBeInTheDocument();
+      });
+    });
+
     describe('advanced sidebar preference', () => {
       const key = 'ringrift_sandbox_sidebar_show_advanced';
       afterEach(() => localStorage.removeItem(key));
