@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -280,7 +281,7 @@ class MemoryDiskManager:
             # Try direct HTTP request
             url = f"http://{host}:{port}/cleanup"
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, json={}) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json={}) as resp:
                     if resp.status == 200:
                         logger.info(f"[MemoryDisk] Cleanup requested on {node_id}")
                         return True

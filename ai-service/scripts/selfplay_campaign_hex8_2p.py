@@ -194,6 +194,8 @@ def run_cluster_selfplay(
 import asyncio
 import aiohttp
 
+from app.config.cluster_auth import cluster_auth_headers
+
 async def dispatch_selfplay():
     async with aiohttp.ClientSession() as session:
         # Check P2P status first
@@ -217,6 +219,7 @@ async def dispatch_selfplay():
         try:
             async with session.post(
                 "http://localhost:8770/dispatch_selfplay",
+                headers=cluster_auth_headers(),
                 json=payload
             ) as resp:
                 result = await resp.json()

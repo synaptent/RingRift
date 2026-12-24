@@ -1409,7 +1409,7 @@ class PeerNetworkOrchestrator(BaseOrchestrator):
             ip, port_str = raft_address.rsplit(":", 1)
 
             # First, check if this is our own address
-            if ip in (p2p.host, p2p.public_host, getattr(p2p, 'tailscale_ip', None)):
+            if ip in (p2p.advertise_host, p2p.public_host, getattr(p2p, 'tailscale_ip', None)):
                 return p2p.node_id
 
             # Check our IP-to-node mapping

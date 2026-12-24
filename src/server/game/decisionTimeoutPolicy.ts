@@ -56,7 +56,6 @@ export function classifyDecisionSurface(
         candidateTypes: ['choose_line_option'],
       };
     }
-    return null;
   }
 
   if (phase === 'territory_processing') {
@@ -67,6 +66,10 @@ export function classifyDecisionSurface(
         candidateTypes: ['choose_territory_option', 'skip_territory_processing'],
       };
     }
+  }
+
+  // A full line and a territory can each leave a separate ring payment due.
+  if (phase === 'line_processing' || phase === 'territory_processing') {
     if (moves.some((m) => m.type === 'eliminate_rings_from_stack')) {
       return {
         choiceType: 'ring_elimination',
@@ -74,7 +77,6 @@ export function classifyDecisionSurface(
         candidateTypes: ['eliminate_rings_from_stack'],
       };
     }
-    return null;
   }
 
   if (phase === 'chain_capture') {

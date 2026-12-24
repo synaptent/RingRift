@@ -37,6 +37,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from app.config.cluster_auth import load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -195,7 +196,7 @@ class P2PBackend:
         if not HAS_AIOHTTP:
             raise ImportError("aiohttp required for P2P backend: pip install aiohttp")
         self.leader_url = leader_url.rstrip("/")
-        self.auth_token = auth_token or os.environ.get("RINGRIFT_CLUSTER_AUTH_TOKEN", "")
+        self.auth_token = auth_token or load_cluster_auth_token()
         self.timeout = timeout
         self._session: aiohttp.ClientSession | None = None
 
