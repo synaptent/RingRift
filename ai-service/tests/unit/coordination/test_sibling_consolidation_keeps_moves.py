@@ -22,6 +22,7 @@ from app.db import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
+from tests.unit.coordination.test_data_consolidation_keeps_games import _hide_last_moves
 
 SQUARE8_2P = (BoardType.SQUARE8, 2)
 
@@ -216,3 +217,20 @@ def test_canonical_database_that_lost_moves_is_not_touched(kind: str, tmp_path: 
         _merge(kind, daemon, _make_db(tmp_path / "a.db", {"a": SQUARE8_2P}), canonical)
 
     assert canonical.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["cluster", "comprehensive"])
+@pytest.mark.parametrize("damage", ["hidden by an index", "last moves gone"])
+def test_shortened_game_does_not_keep_the_full_copy_out(kind: str, damage: str, tmp_path: Path, caplog) -> None:
+    daemon = _make_daemon(kind, tmp_path)
+    canonical = tmp_path / "canonical" / "canonical_square8_2p.db"
+    source = _make_db(tmp_path / "source.db", {"a": SQUARE8_2P})
+    if damage == "hidden by an index":
+        _hide_last_moves(source)
+    else:
+        _run_sql(source, "DELETE FROM game_moves WHERE move_number > 5")
+    assert _merge(kind, daemon, source, canonical)["merged"] == 0
+    assert ("is damaged" if damage == "hidden by an index" else "Left out game a: it has 6 moves") in caplog.text
+
+    assert _merge(kind, daemon, _make_db(tmp_path / "full.db", {"a": SQUARE8_2P}), canonical)["merged"] == 1
+    assert _moves_by_game(canonical) == {"a": _expected(SQUARE8_2P)}

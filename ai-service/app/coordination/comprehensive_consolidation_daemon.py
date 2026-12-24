@@ -41,6 +41,7 @@ from app.coordination.canonical_schema import (
     copy_game_data,
     ensure_canonical_schema,
     read_moves,
+    refuse_damaged,
 )
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
@@ -591,6 +592,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             min_moves_required = max(5, self._daemon_config.min_moves_for_valid)
 
             now = time.time()
+            checked = False
 
             for row in cursor:
                 stats["scanned"] += 1
@@ -607,6 +609,9 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                     stats["invalid"] += 1
                     continue
 
+                if not checked:  # Only now, as it reads the whole file
+                    refuse_damaged(source_conn, source_db)
+                    checked = True
                 stats["valid"] += 1
 
                 # Insert game and related rows atomically via SAVEPOINT
@@ -666,7 +671,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                 target_conn.rollback()
             stats["merged"] = 0
             stats["new_ids"] = set()
-            logger.debug(f"[ComprehensiveConsolidation] Database error: {e}")
+            logger.warning(f"[ComprehensiveConsolidation] Nothing merged from {source_db}: {e}")
         finally:
             if source_conn:
                 source_conn.close()
