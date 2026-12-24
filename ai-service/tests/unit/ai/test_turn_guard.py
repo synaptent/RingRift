@@ -16,7 +16,7 @@ from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameStatus
 from tests.unit.ai import turn_search_compare as tsc
-from tests.unit.ai.test_fast_turn_search import _load, core, use_core  # noqa: F401 - fixtures
+from tests.unit.ai.test_fast_turn_search import _load, core, use_core
 
 ACTIVE = GameStatus.ACTIVE
 
@@ -52,7 +52,7 @@ def _by_engine(state, move, player, budget):
 
 
 @pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.HEX8])
-def test_first_steps_match_the_engine(use_core, board):  # noqa: F811
+def test_first_steps_match_the_engine(use_core, board):
     seen = {True: 0, False: 0}
     for seed in range(60):
         rng = random.Random(seed)
@@ -87,7 +87,7 @@ def _play_turn(ai, state):
 
 
 @pytest.mark.parametrize("guard", ["win", "full"])
-def test_a_win_this_turn_is_taken(use_core, guard):  # noqa: F811
+def test_a_win_this_turn_is_taken(use_core, guard):
     state = _load("square8_2p_whole_turn_win.json")
     end = _play_turn(_ai(state, guard), state)
     assert end.game_status != ACTIVE and end.winner == state.current_player
@@ -97,7 +97,7 @@ def _hands_over_a_win(state):
     return fts.search(state, state.current_player, float("inf"), 2**62)[0]
 
 
-def test_only_the_full_guard_keeps_the_opponent_from_winning(use_core):  # noqa: F811
+def test_only_the_full_guard_keeps_the_opponent_from_winning(use_core):
     state = _load("square8_2p_turn_safety.json")
     verdicts = {v for _, v in fts.judge_first_steps(state, state.current_player, 60)}
     assert {fts.LOSES, fts.SAFE} <= verdicts
@@ -110,7 +110,7 @@ def test_only_the_full_guard_keeps_the_opponent_from_winning(use_core):  # noqa:
     assert ai.root_choice is None and ai.config.think_time == 60000
 
 
-def test_a_method_that_ignores_the_limit_is_overruled(use_core):  # noqa: F811
+def test_a_method_that_ignores_the_limit_is_overruled(use_core):
     state = _load("square8_2p_turn_safety.json")
     bad = next(m for m, v in fts.judge_first_steps(state, state.current_player, 60) if v == fts.LOSES)
 
@@ -124,7 +124,7 @@ def test_a_method_that_ignores_the_limit_is_overruled(use_core):  # noqa: F811
     assert move != bad
 
 
-def test_off_and_uncovered_positions_are_the_methods_own(use_core, monkeypatch):  # noqa: F811
+def test_off_and_uncovered_positions_are_the_methods_own(use_core, monkeypatch):
     from app.training.initial_state import create_initial_state
 
     asked = []

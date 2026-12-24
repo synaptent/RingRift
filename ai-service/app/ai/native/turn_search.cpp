@@ -32,6 +32,7 @@ const int LINE_LENGTH = 4;  // both boards with two players (RR-CANON-R120)
 const int MAX_ROWS = 12;    // explicit-v2 turn evidence: 2 * rounds + 1
 const int MAX_HEIGHT = 60;
 const int MAX_DEPTH = 400;
+const int LPS_TURNS = 8;   // turns kept in one open round; encode allows 4
 
 enum Phase { PLACEMENT, MOVEMENT, CAPTURE, CHAIN, LINE, TERRITORY, FORCED, GAME_OVER };
 
@@ -60,6 +61,14 @@ struct RtMove {
   u64 collapse;  // cells a line or recovery choice collapses
 };
 
+// app/rules/lps_counts.LpsCount: last-player-standing rounds that start at one seat.
+struct RtLpsTurn { u8 player, real; };
+struct RtLps {
+  u8 seat, player, spent, n;
+  RtLpsTurn turns[8];
+  int32_t rounds;
+};
+
 struct RtState {
   u64 stack_rings[64];
   u64 collapsed[2];
@@ -76,6 +85,8 @@ struct RtState {
   int32_t victory_threshold, territory_minimum, ring_cap, lps_required, explicit_v2, stack_strike;
   int32_t n_rows;
   int32_t rows[MAX_ROWS][6];
+  int32_t n_lps;
+  RtLps lps[2];  // in the order of the engine's dict
 };
 
 }  // extern "C"
@@ -188,7 +199,8 @@ struct State {
   u8 streak_player, streak_recovery, streak_change, last_actor;
   u8 p1_moved, p2_moved, swapped;
   int32_t lps_round, lps_count;
-  u8 lps_first, lps_present, lps_real, lps_completed, lps_player;
+  u8 lps_first, lps_present, lps_real, lps_completed, lps_player, n_lps;
+  RtLps lps[2];
   u8 n_rows;
   int8_t rows[MAX_ROWS][6];
 
@@ -684,8 +696,9 @@ bool check_victory(const Config& C, State& s) {
   for (int p = 0; p < 2; p++) if (land[p] >= C.territory_minimum && land[p] > land[p ^ 1]) { finish(s, p + 1); return true; }
   if (s.stacks()) {
     if (s.ctrl[0] && s.ctrl[1]) return true;
+    // Otherwise the last player with rings still needs three rounds (RR-CANON-R172).
     int p = s.ctrl[0] ? 0 : 1;
-    if (!has_any_rings(s, p ^ 1)) finish(s, p + 1);
+    if (C.explicit_v2 && !has_any_rings(s, p ^ 1)) finish(s, p + 1);
     return true;
   }
   bool hands = s.hand[0] > 0 || s.hand[1] > 0;
@@ -706,34 +719,69 @@ bool check_victory(const Config& C, State& s) {
   return true;
 }
 
-// GameEngine._update_lps_round_tracking_for_current_player
+// GameEngine._update_lps_round_tracking_for_current_player, with
+// app/rules/lps_counts.advance_counts and reported_seat.
 void update_lps(const Config& C, State& s) {
   if (s.completed) return;
   int active = (has_any_rings(s, 0) ? 1 : 0) | (has_any_rings(s, 1) ? 2 : 0);
-  int me = s.cur + 1, mine = 1 << s.cur;
-  if (!(active & mine)) return;
+  int me = s.cur + 1;
   auto in = [&](int player) { return player && (active & (1 << (player - 1))); };
-  if (!in(s.lps_first)) {
-    s.lps_round++;
-    s.lps_first = (u8)me;
-    s.lps_present = s.lps_real = 0;
-    s.lps_completed = 0;
-    if (!in(s.lps_player)) { s.lps_count = 0; s.lps_player = 0; }
-  } else if (me == s.lps_first && s.lps_present) {
-    int real = s.lps_real & active;
-    int only = real == 1 || real == 2 ? real : 0;
-    s.lps_completed = (u8)only;
-    if (only) {
-      if (only == s.lps_player) s.lps_count++;
-      else { s.lps_player = (u8)only; s.lps_count = 1; }
-    } else { s.lps_count = 0; s.lps_player = 0; }
-    s.lps_round++;
-    s.lps_present = s.lps_real = 0;
-    s.lps_first = (u8)me;
+  if (!in(me)) return;
+  RtLpsTurn turn = {(u8)me, (u8)has_real_action(C, s, s.cur)};
+  RtLps next[2] = {};
+  int n = 0;
+  bool mine = false;
+  for (int i = 0; i < s.n_lps; i++) {
+    RtLps c = s.lps[i];
+    if (c.spent) continue;
+    if (c.seat == me && c.n) {
+      int actors = 0;
+      for (int k = 0; k < c.n; k++) if (c.turns[k].real) actors |= c.turns[k].player;
+      int sole = actors == 1 || actors == 2 ? actors : 0;
+      c.rounds = !sole ? 0 : sole == c.player ? c.rounds + 1 : 1;
+      c.player = (u8)sole;
+      c.n = 0;
+    }
+    if (!in(c.seat)) {
+      bool seen = false;
+      for (int k = 0; k < c.n; k++) seen |= c.turns[k].player == c.player;
+      if (!in(c.player) || seen) continue;
+      c.n = 0;
+      c.spent = c.player == me;
+    } else {
+      if (c.player && !in(c.player)) { c.rounds = 0; c.player = 0; }
+      if (c.n == LPS_TURNS) std::memmove(c.turns, c.turns + 1, sizeof(RtLpsTurn) * --c.n);
+      c.turns[c.n++] = turn;
+    }
+    mine |= c.seat == me;
+    next[n++] = c;
   }
-  s.lps_present |= (u8)mine;
-  if (has_real_action(C, s, s.cur)) s.lps_real |= (u8)mine;
-  else s.lps_real &= (u8)~mine;
+  if (!mine) {
+    RtLps c = {};
+    c.seat = (u8)me;
+    c.n = 1;
+    c.turns[0] = turn;
+    next[n++] = c;
+  }
+  // The first of equals, in the order of the engine's dict.
+  auto better = [&](const RtLps& a, const RtLps& b) {
+    if ((a.player == me) != (b.player == me)) return a.player == me;
+    if (a.rounds != b.rounds) return a.rounds > b.rounds;
+    return a.seat == s.lps_first && b.seat != s.lps_first;
+  };
+  const RtLps& shown = n == 2 && better(next[1], next[0]) ? next[1] : next[0];
+  if (shown.seat != s.lps_first || shown.seat == me) s.lps_round++;
+  s.lps_first = shown.seat;
+  s.lps_present = s.lps_real = 0;
+  for (int k = 0; k < shown.n; k++) {
+    u8 p = shown.turns[k].player;
+    s.lps_present |= p;
+    s.lps_real = (u8)(shown.turns[k].real ? s.lps_real | p : s.lps_real & ~p);
+  }
+  s.lps_completed = s.lps_player = shown.player;
+  s.lps_count = shown.rounds;
+  s.n_lps = (u8)n;
+  std::memcpy(s.lps, next, sizeof next);
 }
 
 // GameEngine._maybe_apply_lps_victory_at_turn_start
@@ -1033,7 +1081,9 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
   }
 
   // Move history, reduced to what the rules read back from it.
-  if (s.streak_player != p + 1) { s.streak_player = (u8)(p + 1); s.streak_recovery = s.streak_change = 0; }
+  // rules/turn_history.py: a turn starts with one of these, also when the same player moves again.
+  bool opens = m.type == PLACE_RING || m.type == SKIP_PLACEMENT || m.type == NO_PLACEMENT;
+  if (opens || s.streak_player != p + 1) { s.streak_player = (u8)(p + 1); s.streak_recovery = s.streak_change = 0; }
   if (m.type == RECOVERY_SLIDE) s.streak_recovery = 1;
   if (changes_board(m.type)) s.streak_change = 1;
   if (is_turn_action(m.type)) s.last_actor = (u8)(p + 1);
@@ -1318,6 +1368,12 @@ bool load(const RtState& in, Config& C, State& s) {
   s.lps_completed = (u8)in.lps_completed;
   s.lps_count = in.lps_count;
   s.lps_player = (u8)in.lps_player;
+  if (in.n_lps < 0 || in.n_lps > 2) return false;
+  s.n_lps = (u8)in.n_lps;
+  for (int i = 0; i < in.n_lps; i++) {
+    if (in.lps[i].n > LPS_TURNS) return false;
+    s.lps[i] = in.lps[i];
+  }
   if (in.n_rows < 0 || in.n_rows > MAX_ROWS - 1) return false;
   s.n_rows = (u8)in.n_rows;
   for (int i = 0; i < in.n_rows; i++) for (int k = 0; k < 6; k++) s.rows[i][k] = (int8_t)in.rows[i][k];
@@ -1350,6 +1406,9 @@ void save(const RtState& like, const State& s, RtState& out) {
   r.p1_moved = s.p1_moved; r.p2_moved = s.p2_moved; r.swapped = s.swapped;
   r.lps_round = s.lps_round; r.lps_first = s.lps_first; r.lps_present = s.lps_present; r.lps_real = s.lps_real;
   r.lps_completed = s.lps_completed; r.lps_count = s.lps_count; r.lps_player = s.lps_player;
+  r.n_lps = s.n_lps;
+  std::memset(r.lps, 0, sizeof r.lps);
+  for (int i = 0; i < s.n_lps; i++) r.lps[i] = s.lps[i];
   r.n_rows = s.n_rows;
   std::memset(r.rows, 0, sizeof r.rows);
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) r.rows[i][k] = s.rows[i][k];

@@ -42,7 +42,15 @@ def use_core(core, monkeypatch):
     monkeypatch.delenv("RINGRIFT_FAST_TURN_SEARCH", raising=False)
     monkeypatch.setattr(fts, "_core", core)
     monkeypatch.setattr(fts, "_tried", True)
+    monkeypatch.setattr(turn_tactics, "USE_FAST_SEARCH", True)
     return core
+
+
+def test_levels_keep_the_python_search_by_default(monkeypatch):
+    assert not turn_tactics.USE_FAST_SEARCH
+    monkeypatch.setattr(fts, "search", lambda *_: pytest.fail("the compiled search was used"))
+    state = _load("square8_2p_whole_turn_win.json")
+    turn_tactics._search_turn(state, state.current_player, time.time() + 5, 50)
 
 
 def _load(name: str) -> GameState:

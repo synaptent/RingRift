@@ -27,6 +27,7 @@ from app.ai import fast_turn_search as fts
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType
+from app.rules.lps_counts import LpsCount
 
 _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery", "streak_change",
                    "last_actor", "pending_region", "must_move", "chain_at")
@@ -51,6 +52,7 @@ def engine_view(state: GameState) -> dict:
                 {p: bool(r) for p, r in state.lps_current_round_actor_mask.items()},
                 state.lps_exclusive_player_for_completed_round, state.lps_consecutive_exclusive_rounds,
                 state.lps_consecutive_exclusive_player),
+        "lps counts": fts.lps_counts(state),
         "evidence": [tuple(r) for r in state.turn_evidence or []],
     }
     if not done:
@@ -82,6 +84,8 @@ def core_view(kind: BoardType, s: fts.RtState) -> dict:
         "lps": (s.lps_round, s.lps_first or None,
                 {p: bool(s.lps_real & p) for p in (1, 2) if s.lps_present & p},
                 s.lps_completed or None, s.lps_count, s.lps_player or None),
+        "lps counts": [(c.seat, tuple((p, bool(real)) for p, real in c.turns[:c.n]), c.rounds, c.player or None,
+                        bool(c.spent)) for c in s.lps[:s.n_lps]],
         "evidence": [tuple(s.rows[i]) for i in range(s.n_rows)],
     }
     if not s.completed:
@@ -436,6 +440,13 @@ def random_board(board: BoardType, rng: random.Random, explicit: bool = False) -
                 state.move_history = []
                 state.turn_evidence = None
     else:
+        if rng.random() < 0.7:
+            # One count per seat; without them the engine starts from the single values below.
+            state.lps_counts = {
+                seat: LpsCount(tuple((p, rng.random() < 0.6) for p in (seat, 3 - seat)[:rng.randint(0, 2)]),
+                               rng.choice([0, 1, 2, 2, 3]), rng.choice([None, 1, 2]), rng.random() < 0.15)
+                for seat in rng.choice([(1,), (2,), (1, 2), (2, 1), (1, 2), (2, 1)])
+            }
         state.lps_round_index = rng.randint(0, 9)
         state.lps_current_round_first_player = rng.choice([None, 1, 2])
         state.lps_current_round_actor_mask = {p: rng.random() < 0.5 for p in (1, 2) if rng.random() < 0.6}

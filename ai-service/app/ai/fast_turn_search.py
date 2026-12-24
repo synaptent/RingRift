@@ -61,6 +61,11 @@ _INTS = ("completed", "winner", "must_move", "chain_at", "pending_line", "last_t
          "ring_cap", "lps_required", "explicit_v2", "stack_strike", "n_rows")
 
 
+class RtLps(ctypes.Structure):
+    _fields_ = [("seat", ctypes.c_uint8), ("player", ctypes.c_uint8), ("spent", ctypes.c_uint8),
+                ("n", ctypes.c_uint8), ("turns", (ctypes.c_uint8 * 2) * 8), ("rounds", ctypes.c_int32)]
+
+
 class RtState(ctypes.Structure):
     _fields_ = [
         ("stack_rings", ctypes.c_uint64 * 64), ("collapsed", ctypes.c_uint64 * 2),
@@ -72,6 +77,7 @@ class RtState(ctypes.Structure):
         ("phase", ctypes.c_int32), ("player", ctypes.c_int32),
         *[(name, ctypes.c_int32) for name in _INTS],
         ("rows", (ctypes.c_int32 * 6) * _MAX_ROWS),
+        ("n_lps", ctypes.c_int32), ("lps", RtLps * 2),
     ]
 
 
@@ -126,10 +132,24 @@ def _engine_is_standard() -> bool:
     )
 
 
+def lps_counts(state: GameState) -> list[tuple]:
+    """(seat, turns, rounds, player, spent) of each last-player-standing count, in the engine's order.
+
+    A state saved before counts were kept per seat gets the one the engine would give it.
+    """
+    counts, first = state.lps_counts, state.lps_current_round_first_player
+    if not counts and first is not None:
+        counts = {first: (tuple(state.lps_current_round_actor_mask.items()), state.lps_consecutive_exclusive_rounds,
+                          state.lps_consecutive_exclusive_player, False)}
+    return [(seat, tuple((p, bool(real)) for p, real in turns), rounds, player, bool(spent))
+            for seat, (turns, rounds, player, spent) in counts.items()]
+
+
 def encode(state: GameState) -> RtState:
     """``state`` in the core's form. Raises Unsupported for anything not modelled."""
     from app.rules.core import BOARD_CONFIGS, get_state_territory_victory_minimum
     from app.rules.phase_machine import _NO_BOARD_STATE_CHANGE_MOVES
+    from app.rules.turn_history import _TURN_OPENING
     from app.utils.victory_type import STALEMATE_TURN_ACTIONS
 
     board = state.board
@@ -219,6 +239,8 @@ def encode(state: GameState) -> RtState:
                 break
             out.streak_recovery |= move.type == MoveType.RECOVERY_SLIDE
             out.streak_change |= move.type not in _NO_BOARD_STATE_CHANGE_MOVES
+            if move.type in _TURN_OPENING:
+                break
         out.last_actor = next((m.player for m in reversed(history)
                                if m.player in (1, 2) and m.type.value in STALEMATE_TURN_ACTIONS), 0)
     else:
@@ -240,6 +262,14 @@ def encode(state: GameState) -> RtState:
     out.lps_completed = exclusive or 0
     out.lps_count = state.lps_consecutive_exclusive_rounds
     out.lps_player = consecutive or 0
+    counts = lps_counts(state)
+    out.n_lps = len(counts)
+    for i, (seat, turns, rounds, player, spent) in enumerate(counts):
+        _need(seat in (1, 2) and player in (None, 1, 2) and len(turns) <= 4 and {p for p, _ in turns} <= {1, 2})
+        out.lps[i].seat, out.lps[i].rounds, out.lps[i].player, out.lps[i].spent = seat, rounds, player or 0, spent
+        out.lps[i].n = len(turns)
+        for k, turn in enumerate(turns):
+            out.lps[i].turns[k][:] = turn
     out.lps_required = state.lps_rounds_required
     out.victory_threshold = state.victory_threshold
     out.territory_minimum = get_state_territory_victory_minimum(state)
