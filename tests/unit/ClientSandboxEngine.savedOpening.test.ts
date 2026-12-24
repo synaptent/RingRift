@@ -195,10 +195,57 @@ describe('the opening saved with a custom sandbox game', () => {
       ...finished.getSerializedState(),
       gameStatus: 'active' as const,
       currentPhase: 'ring_placement' as const,
+      winner: undefined,
     };
     const loaded = load(live, finished.getSerializedOpening());
     expect(loaded.getGameState().gameStatus).toBe('active');
     expect(boards(loaded)).toEqual(boards(finished));
+
+    // Undo after playing on returns to the live position, not to the old ending.
+    const reopened = loaded.getGameState();
+    const place = loaded
+      .getValidMoves(reopened.currentPlayer)
+      .find((move) => move.type === 'place_ring');
+    if (!place) throw new Error('no ring to place');
+    await loaded.applyCanonicalMove(place);
+    const length = reopened.moveHistory.length;
+    expect(loaded.getGameState().moveHistory.length).toBeGreaterThan(length);
+    expect(loaded.getStateAtMoveIndex(length)?.gameStatus).toBe('active');
+    const back = undo(loaded);
+    const { gameStatus, currentPlayer, currentPhase, winner, moveHistory } = back.getGameState();
+    expect({ gameStatus, currentPlayer, currentPhase, winner }).toEqual({
+      gameStatus: 'active',
+      currentPlayer: reopened.currentPlayer,
+      currentPhase: 'ring_placement',
+      winner: undefined,
+    });
+    expect(moveHistory).toHaveLength(length);
+    expect(getSerializedState(back.getGameState()).board).toEqual(
+      getSerializedState(reopened).board
+    );
+    expect(back.getValidMoves(currentPlayer).length).toBeGreaterThan(0);
+  });
+
+  it('plays on by the rules of the saved game, not those in an edited opening', async () => {
+    const original = customGame();
+    await original.handleHumanCellClick({ x: 3, y: 4 });
+    const opening = original.getSerializedOpening();
+    if (!opening) throw new Error('no opening');
+    const saved = original.getSerializedState();
+    const atStart = undo(
+      load(saved, {
+        ...opening,
+        victoryThreshold: 1,
+        territoryVictoryThreshold: 1,
+        lpsRoundsRequired: 1,
+        rulesOptions: { ...opening.rulesOptions, ringsPerPlayer: 5 },
+      })
+    ).getSerializedState();
+    expect(atStart.moveHistory).toEqual([]);
+    expect(atStart.victoryThreshold).toBe(saved.victoryThreshold);
+    expect(atStart.territoryVictoryThreshold).toBe(saved.territoryVictoryThreshold);
+    expect(atStart.lpsRoundsRequired).toBe(saved.lpsRoundsRequired);
+    expect(atStart.rulesOptions).toEqual(saved.rulesOptions);
   });
 
   it('puts the players back in their first seats if they swapped sides', () => {

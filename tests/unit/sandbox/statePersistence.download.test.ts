@@ -106,10 +106,28 @@ describe('file-only scenario export', () => {
       expect(await importScenarioFromFile(file(saved))).not.toHaveProperty('opening');
     });
 
-    it('is left out if it cannot be read, and the saved position still opens', async () => {
+    it.each([
+      ['cannot be read', { players: [] }],
+      [
+        'has moves of its own',
+        {
+          moveHistory: [
+            {
+              id: 'm1',
+              type: 'place_ring',
+              player: 1,
+              to: { x: 0, y: 0 },
+              moveNumber: 1,
+              thinkTime: 0,
+              timestamp: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      ],
+    ])('is left out if it %s, and the saved position still opens', async (_reason, damage) => {
       const saved = saveCurrentGameState(game, { name: 'Damaged' });
       const loaded = await importScenarioFromFile(
-        file({ ...saved, opening: { ...opening, players: [] } })
+        file({ ...saved, opening: { ...opening, ...damage } })
       );
       expect(loaded).not.toHaveProperty('opening');
       expect(loaded.state).toEqual(JSON.parse(JSON.stringify(saved.state)));

@@ -457,9 +457,10 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     source: 'custom',
     state: obj.state as LoadableScenario['state'],
   };
-  // The history needs the opening, the position does not. Leave out one that cannot be read.
+  // The history needs the opening, the position does not. Leave out one that cannot be used.
   if (obj.opening && !scenarioPositionError(obj.opening, scenario.boardType, playerCount)) {
-    scenario.opening = obj.opening as SerializedGameState;
+    const opening = obj.opening as SerializedGameState;
+    if (opening.moveHistory.length === 0) scenario.opening = opening;
   }
 
   // Downloading an imported fixture writes a LoadableScenario. Its moves

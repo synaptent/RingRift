@@ -107,6 +107,7 @@ import {
 // Phase 1 decomposition: History and State managers
 import {
   type HistoryManagerHooks,
+  cloneGameState,
   appendHistoryEntry as appendHistoryEntryFromManager,
   recordHistorySnapshotsOnly as recordHistorySnapshotsOnlyFromManager,
   getStateAtMoveIndex as getStateAtMoveIndexFromManager,
@@ -1316,6 +1317,13 @@ export class ClientSandboxEngine {
     // and the line-reward flag from the state.
     this.rebuildLpsStateFromSnapshots();
     this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
+
+    // A finished game can be opened as a live one. Undo must come back to the live
+    // position, not to the replay's own ending. The rounds above still count the replay.
+    const lastSnapshot = this._stateSnapshots[this._stateSnapshots.length - 1];
+    if (!playback && lastSnapshot && lastSnapshot.gameStatus !== gameState.gameStatus) {
+      this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), cloneGameState(gameState)];
+    }
 
     // A save between placement clicks must still amend the same recorded action.
     // Only restore the editor when the entire preceding turn is available.

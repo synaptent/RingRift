@@ -248,7 +248,25 @@ export function restoreOpening(
     });
     if (players.length !== opening.players.length || players.length !== finalState.players.length)
       return null;
-    return { ...opening, id: finalState.id, players };
+    // The game goes on by its own rules after Undo, whatever an edited file says here.
+    const {
+      id,
+      rulesOptions,
+      victoryThreshold,
+      territoryVictoryThreshold,
+      territoryVictoryMinimum,
+      lpsRoundsRequired,
+    } = finalState;
+    return {
+      ...opening,
+      id,
+      players,
+      rulesOptions,
+      victoryThreshold,
+      territoryVictoryThreshold,
+      territoryVictoryMinimum,
+      lpsRoundsRequired,
+    };
   } catch {
     return null;
   }

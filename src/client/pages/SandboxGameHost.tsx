@@ -640,6 +640,7 @@ export const SandboxGameHost: React.FC = () => {
               gameStatus: 'active',
               currentPhase: 'ring_placement',
               chainCapturePosition: undefined,
+              winner: undefined,
             }
           : scenarioState;
 
