@@ -111,6 +111,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const navigate = useNavigate();
   const { user } = useAuth();
   const {
+    boardSession,
     respondToAIFallback,
     pendingRematchRequest,
     requestRematch,
@@ -190,6 +191,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // ================== Extracted Hook: Game Status ==================
   const gameStatus = useBackendGameStatus({
+    boardSession,
     gameId,
     viewerId: user?.id,
     gameState,
@@ -206,6 +208,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     isVictoryModalDismissed,
     dismissVictoryModal,
     showVictoryModal,
+    canResign,
+    watchingAfterElimination,
     isResigning,
     hasResigned,
     isResignConfirmOpen,
@@ -321,7 +325,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       setShowBoardControls((prev) => !prev);
     },
     onResign: () => {
-      if (!isPlayer || hasLeft || !gameState || gameState.gameStatus !== 'active') {
+      if (!isPlayer || hasLeft || !canResign) {
         return;
       }
       setIsResignConfirmOpen(true);
@@ -983,7 +987,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     <div className="min-h-screen bg-ground text-ink">
       <GameTopBar title={boardName} onShowControls={() => setShowBoardControls(true)}>
         {!isPlayer && <span className="text-base text-soft">Watching</span>}
-        {(!isPlayer || !playing) && (
+        {(!isPlayer || !playing || watchingAfterElimination) && (
           <Button
             variant="secondary"
             size="sm"
@@ -993,7 +997,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             Back to lobby
           </Button>
         )}
-        {isPlayer && gameState.gameStatus === 'active' && !hasLeft && (
+        {isPlayer && !hasLeft && canResign && (
           <ResignButton
             othersPlayOn={playsOnAfterDeparture(gameState)}
             onResign={handleResign}

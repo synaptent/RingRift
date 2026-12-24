@@ -79,6 +79,8 @@ function cancelFallbackWait(pending: LiveFallback | null) {
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
+  /** Active snapshots since the last successful join. Aborted immediately on loss. */
+  boardSession: AbortSignal | null;
   /**
    * Optional list of valid moves for the current player, as provided by the
    * backend GameEngine in the latest game_state payload. Currently this is
@@ -145,7 +147,7 @@ interface GameContextType {
   // Opponent connection state (Wave 2.2)
   /**
    * List of players who have disconnected from the game but may still reconnect.
-   * Cleared on loss of the room connection, game end, or player_reconnected.
+   * Cleared on room connection loss, game end, or the player returning to the room.
    */
   disconnectedOpponents: DisconnectedPlayer[];
   /**
@@ -266,6 +268,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Submissions belong to the rendered board. The socket is reused across
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
+  // The socket connects before join_game returns. Keep the previous board
+  // visible, but retire its actions even if React batches the whole reconnect.
+  const liveSession = useRef<AbortController | null>(null);
+  const [boardSession, setBoardSession] = useState<AbortSignal | null>(null);
+  const retireSession = useCallback(() => {
+    liveSession.current?.abort();
+    liveSession.current = null;
+    setBoardSession(null);
+  }, []);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
   const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -331,6 +342,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // manual actions until the server sends the next authoritative snapshot.
   const retireLiveBoard = useCallback(() => {
     activeBoard.current = null;
+    retireSession();
     setValidMoves(null);
     // Presence is event-only. A return can be missed while offline, so
     // discard old notices before the new connection delivers fresh ones.
@@ -339,7 +351,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     // The server reissues any surviving choice after its fresh snapshot.
     updateChoice(null);
     setDecisionPhaseTimeoutWarning(null);
-  }, [updateChoice]);
+  }, [retireSession, updateChoice]);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
     null
   );
@@ -389,6 +401,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
         activeBoard.current = board.gameStatus === 'active' ? board : null;
+        if (!activeBoard.current) {
+          retireSession();
+        } else if (!liveSession.current) {
+          liveSession.current = new AbortController();
+          setBoardSession(liveSession.current.signal);
+        }
         if (
           board.gameStatus === 'completed' ||
           board.gameStatus === 'finished' ||
@@ -624,6 +642,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         activeRematch.current = null;
         setPendingRematchRequest(null);
       },
+      onPlayerJoined: (payload) => {
+        // After grace expires the server announces an ordinary join. Clear
+        // a matching absence silently, including when other seats are away.
+        if (!isCurrentGame(payload?.data?.gameId)) return;
+        const id = payload.data.player?.id;
+        if (!isNonBlankId(id)) return;
+        setDisconnectedOpponents((prev) =>
+          prev.some((p) => p.id === id) ? prev.filter((p) => p.id !== id) : prev
+        );
+      },
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
         const { data } = payload || ({} as PositionEvaluationPayload);
         if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
@@ -671,7 +699,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, updateFallback, matchesRematch, retireLiveBoard]);
+  }, [updateChoice, updateFallback, matchesRematch, retireLiveBoard, retireSession]);
 
   const disconnect = useCallback(() => {
     retireLiveBoard();
@@ -740,6 +768,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
+      liveSession.current?.abort();
+      liveSession.current = null;
       requestedGame.current = null;
       if (connectionRef.current) {
         connectionRef.current.disconnect();
@@ -900,6 +930,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value: GameContextType = {
+    boardSession,
     gameId,
     gameState,
     isConnecting,

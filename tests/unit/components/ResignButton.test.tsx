@@ -14,11 +14,13 @@ jest.mock('react-hot-toast', () => ({ toast: { success: jest.fn(), error: jest.f
 
 describe('resign intent', () => {
   const leave = jest.mocked(gameApi.leaveGame);
+  const boardSession = new AbortController().signal;
   const first = { gameId: 'first', viewerId: 'viewer', routeGameId: 'first' };
   const second = { ...first, gameId: 'second', routeGameId: 'second' };
   function useStatus(props: typeof first) {
     return useBackendGameStatus({
       ...props,
+      boardSession,
       gameState: createTestGameState({ id: props.gameId }),
       victoryState: null,
       weirdStateType: 'none',
