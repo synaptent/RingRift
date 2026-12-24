@@ -1763,9 +1763,9 @@ and is limited to the domain in `EMAIL_FROM`, which must be verified in Resend.
 | Default  | `90`     |
 | Required | No       |
 
-Most emails sent through Resend per UTC day. Confirmation emails may use up to two
-thirds of it; the rest is kept for password resets. Resend's free plan allows 100; it does
-not queue what goes over.
+Most emails sent per UTC day across configured email providers (Resend and AWS SES).
+Confirmation emails may use up to two thirds of it; the rest is kept for password resets.
+Resend's free plan allows 100; it does not queue what goes over.
 
 ### `EMAIL_MONTHLY_LIMIT`
 
@@ -1775,8 +1775,8 @@ not queue what goes over.
 | Default  | `2800`   |
 | Required | No       |
 
-Most emails sent through Resend per UTC month, shared out like the daily limit.
-Resend's free plan allows 3,000.
+Most emails sent per UTC month across configured email providers (Resend and AWS SES),
+shared out like the daily limit. Resend's free plan allows 3,000.
 
 ### `EMAIL_RECIPIENT_DAILY_LIMIT`
 
@@ -1786,9 +1786,9 @@ Resend's free plan allows 3,000.
 | Default  | `5`      |
 | Required | No       |
 
-Most emails sent through Resend to one address per UTC day. Past it, one
-password reset an hour is still sent, so that others requesting resets cannot lock
-the owner out.
+Most emails sent to one address per UTC day across configured email providers (Resend and
+AWS SES). Past it, one password reset an hour is still sent, so that others requesting
+resets cannot lock the owner out.
 
 ### `AWS_SES_REGION`
 
