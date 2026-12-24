@@ -300,7 +300,7 @@ This section ties each text block in this spec to its implementation surface.
 - `scenario.learn.capture.chain.rulesSnippet` → `learn.capture.chain` in [`curated.json`](../../src/client/public/scenarios/curated.json).
 - `scenario.learn.lines.formation.rulesSnippet` → `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`](../../src/client/public/scenarios/curated.json).
 
-**Curated sandbox rules‑concept mapping (runtime `public/scenarios/curated.json`)**
+**Curated sandbox rules‑concept mapping (`src/client/public/scenarios/curated.json`)**
 
 Each curated sandbox scenario loaded by [`loadCuratedScenarios()`](../../src/client/sandbox/scenarioLoader.ts) declares a `rulesConcept` and optional `uxSpecAnchor`:
 
