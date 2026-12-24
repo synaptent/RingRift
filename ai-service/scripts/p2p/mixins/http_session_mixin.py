@@ -123,6 +123,11 @@ class HttpSessionMixin(P2PMixinBase):
             if h in request.headers:
                 forward_headers[h] = request.headers[h]
         no_token_headers = {h: v for h, v in forward_headers.items() if h == "Content-Type"}
+        if forward_headers != no_token_headers:
+            # Any answer ends the search, also the 401 from an address that gets no token
+            candidate_urls = sorted(
+                candidate_urls, key=may_receive_cluster_token, reverse=True
+            )
 
         body: bytes | None = None
         if request.method not in ("GET", "HEAD", "OPTIONS"):
