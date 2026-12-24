@@ -1309,8 +1309,8 @@ def main():
         type=str,
         choices=[
             "mixed",
-            "diverse",           # GPU-optimized diverse AI (all 11 types)
-            "diverse-cpu",       # CPU-optimized diverse AI
+            "diverse",           # Mix of eight players, Minimax on the GPU
+            "diverse-cpu",       # The same mix, Minimax on the CPU
             "descent-only",
             "heuristic-only",
             "minimax-only",
