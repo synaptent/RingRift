@@ -245,20 +245,37 @@ function checkOwner(owner: number | undefined) {
 
 // All tabs share one refresh cookie, and the server takes a second use of it for
 // theft: it then signs the account out everywhere. So one tab at a time renews
-// or ends the session. Without the Web Locks API each tab is on its own.
-async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+// or ends the session. A closed tab gives up its turn, but a frozen one may not,
+// so no tab waits longer than `patience`. If a browser lacks or blocks the Web
+// Locks API, each tab is on its own.
+const RENEWAL_PATIENCE_MS = 15_000; // One slow renewal and one slow sign-out.
+const SIGN_OUT_PATIENCE_MS = 4_000;
+async function inTurn<T>(patience: number, work: () => Promise<T>): Promise<T> {
   if (typeof navigator === 'undefined' || !navigator.locks) return work();
+  const wait = new AbortController();
+  const timer = setTimeout(() => wait.abort(), patience);
+  let started = false;
   let result!: T;
-  await navigator.locks.request('ringrift-session', async () => {
-    result = await work();
-  });
-  return result;
+  try {
+    await navigator.locks.request('ringrift-session', { signal: wait.signal }, async () => {
+      started = true;
+      clearTimeout(timer);
+      result = await work();
+    });
+    return result;
+  } catch (error) {
+    if (started) throw error;
+    return work();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The refresh cookie rotates. Share a single request across the HTTP client
 // and all open sockets. A late response must never restore a signed-out user.
 let refreshOwner: number | undefined;
 let pendingRefresh: Promise<string | null> | undefined;
+let refreshRequest: Promise<unknown> | undefined;
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
     const owner = readSession();
@@ -267,15 +284,17 @@ export function refreshAccessToken(): Promise<string | null> {
     if (!old) return Promise.resolve(null);
     const account = tokenAccount(old);
     refreshOwner = owner.id;
-    pendingRefresh = inTurn(async () => {
+    pendingRefresh = inTurn(RENEWAL_PATIENCE_MS, async () => {
       // While this tab waited, another one may have ended or renewed the session.
       if (readSession() !== owner) return null;
       if (owner.token !== old) return owner.token;
-      const response = await axios.post(
+      const request = axios.post(
         `${API_BASE_URL}/auth/refresh`,
         {},
         { withCredentials: true, timeout: 10000 }
       );
+      refreshRequest = request.catch(() => undefined);
+      const response = await request;
       const next = response.data?.data?.accessToken;
       if (typeof next !== 'string' || !next || readSession() !== owner) return null;
       // A sign-in that lost a race can leave its cookie behind. Never go on
@@ -291,6 +310,7 @@ export function refreshAccessToken(): Promise<string | null> {
       .catch(() => null)
       .finally(() => {
         pendingRefresh = undefined;
+        refreshRequest = undefined;
         refreshOwner = undefined;
       });
   }
@@ -300,12 +320,13 @@ export function refreshAccessToken(): Promise<string | null> {
 // The sign-out reply clears the refresh cookie by name. A new sign-in waits for
 // it, or a late reply would clear the new account's cookie.
 let pendingSignOut: Promise<void> = Promise.resolve();
-function endServerSession(refresh: Promise<unknown> | undefined, previous: Promise<void>) {
+function endServerSession(previous: Promise<void>) {
   // Queue at once, ahead of a sign-in that another tab starts after this.
-  return inTurn(async () => {
+  return inTurn(SIGN_OUT_PATIENCE_MS, async () => {
     await previous;
-    // A refresh already under way still sets a new cookie. End that one too.
-    await refresh;
+    // A refresh already sent still sets a new cookie. End that one too. One that
+    // still waits for its turn finds the session gone and sends nothing.
+    await refreshRequest;
     // The cookie alone names the session: the access token may have expired.
     // This bypasses `api`, whose requests belong to the stored session.
     await axios.post(`${API_BASE_URL}/auth/logout`, {}, { withCredentials: true, timeout: 5000 });
@@ -316,7 +337,7 @@ function endServerSession(refresh: Promise<unknown> | undefined, previous: Promi
 
 async function signOutsFinished() {
   await pendingSignOut;
-  await inTurn(async () => {});
+  await inTurn(SIGN_OUT_PATIENCE_MS, async () => {});
 }
 
 // Add auth token to requests
@@ -443,7 +464,7 @@ export const authApi = {
 
   /** Ends the session on the server. Never rejects: the caller has signed the page out. */
   logout(): Promise<void> {
-    pendingSignOut = endServerSession(pendingRefresh, pendingSignOut);
+    pendingSignOut = endServerSession(pendingSignOut);
     return pendingSignOut;
   },
 

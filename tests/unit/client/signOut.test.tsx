@@ -97,6 +97,14 @@ describe('signing out', () => {
     api.defaults.adapter = apiAdapter;
   });
 
+  const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+  const setLocks = (locks: unknown) =>
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+  function restoreLocks() {
+    if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
+    else Reflect.deleteProperty(navigator, 'locks');
+  }
+
   const openTab = () => renderHook(() => useAuth(), { wrapper: AuthProvider }).result;
   const signIn = async (tab: ReturnType<typeof openTab>, name: string) =>
     act(() => tab.current.login(name, 'password'));
@@ -204,26 +212,39 @@ describe('signing out', () => {
   });
 
   describe('with two tabs that share one cookie', () => {
-    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
     let alarms: number;
     let spent: Set<string>;
+    let request: (
+      name: string,
+      options: { signal: AbortSignal },
+      work: () => Promise<unknown>
+    ) => Promise<unknown>;
 
     beforeEach(() => {
       // One queue for the whole browser, first come first served.
       let last: Promise<unknown> = Promise.resolve();
-      const request = (_name: string, work: () => Promise<unknown>) => {
-        const turn = last.then(work);
-        last = turn.catch(() => undefined);
-        return turn;
-      };
-      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+      request = (_name, { signal }, work) =>
+        new Promise((resolve, reject) => {
+          let waiting = true;
+          signal.addEventListener('abort', () => {
+            if (!waiting) return;
+            waiting = false;
+            reject(new DOMException('Gave up waiting', 'AbortError'));
+          });
+          last = last.then(async () => {
+            if (!waiting) return;
+            waiting = false;
+            await work().then(resolve, reject);
+          });
+        });
+      setLocks({ request });
       alarms = 0;
       spent = new Set();
     });
 
     afterEach(() => {
-      if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
-      else Reflect.deleteProperty(navigator, 'locks');
+      jest.useRealTimers();
+      restoreLocks();
     });
 
     // A second copy of the page's code, on the same storage and the same server.
@@ -316,6 +337,94 @@ describe('signing out', () => {
       release();
       await next;
       expect(sessions.get(cookie ?? '')).toBe('ben');
+    });
+
+    describe('when a frozen tab never gives up its turn', () => {
+      const freezeAnotherTab = () => {
+        jest.useFakeTimers();
+        void request('ringrift-session', new AbortController(), () => new Promise(() => {}));
+      };
+
+      it('signs out, and in again, within a few seconds', async () => {
+        const tab = openTab();
+        await signIn(tab, 'ann');
+        freezeAnotherTab();
+        act(() => tab.current.logout());
+        expect(tab.current.user).toBeNull();
+        await act(() => jest.advanceTimersByTimeAsync(4_100));
+        expect(calls).toEqual(['/auth/login', '/auth/logout']);
+        expect(sessions.size).toBe(0);
+
+        const next = authApi.login('ben', 'password');
+        await act(() => jest.advanceTimersByTimeAsync(4_100));
+        await next;
+        expect(sessions.get(cookie ?? '')).toBe('ben');
+      });
+
+      it('a sign-out does not wait for a renewal that has not been sent', async () => {
+        const tab = openTab();
+        await signIn(tab, 'ann');
+        freezeAnotherTab();
+        const renewal = refreshAccessToken();
+        act(() => tab.current.logout());
+        await act(() => jest.advanceTimersByTimeAsync(4_100));
+        expect(calls).toEqual(['/auth/login', '/auth/logout']);
+        await act(() => jest.advanceTimersByTimeAsync(20_000));
+        await expect(renewal).resolves.toBeNull();
+        expect(calls).toEqual(['/auth/login', '/auth/logout']);
+        expect(sessions.size).toBe(0);
+      });
+
+      it('still renews the sign-in', async () => {
+        const tab = openTab();
+        await signIn(tab, 'ann');
+        freezeAnotherTab();
+        const renewal = refreshAccessToken();
+        await act(() => jest.advanceTimersByTimeAsync(15_100));
+        await expect(renewal).resolves.toBe(localStorage.getItem('token'));
+        expect(calls).toEqual(['/auth/login', '/auth/refresh']);
+      });
+    });
+  });
+
+  describe.each([
+    ['lacks the Web Locks API', undefined],
+    [
+      'blocks the Web Locks API',
+      { request: () => Promise.reject(new DOMException('Denied', 'SecurityError')) },
+    ],
+  ])('in a browser that %s', (_name, locks) => {
+    beforeEach(() => setLocks(locks));
+    afterEach(restoreLocks);
+
+    it('signs in, renews, signs out and signs in again', async () => {
+      const tab = openTab();
+      await signIn(tab, 'ann');
+      const renewed = await refreshAccessToken();
+      expect(renewed).not.toBeNull();
+      expect(localStorage.getItem('token')).toBe(renewed);
+      act(() => tab.current.logout());
+      await settle();
+      expect(calls).toEqual(['/auth/login', '/auth/refresh', '/auth/logout']);
+      expect(sessions.size).toBe(0);
+      expect(cookie).toBeNull();
+      await signIn(tab, 'ben');
+      expect(sessions.get(cookie ?? '')).toBe('ben');
+    });
+
+    it('ends a session whose refresh is still under way', async () => {
+      const tab = openTab();
+      await signIn(tab, 'ann');
+      const release = hold('/auth/refresh');
+      const renewal = refreshAccessToken();
+      await settle();
+      act(() => tab.current.logout());
+      await settle();
+      release();
+      await expect(renewal).resolves.toBeNull();
+      await settle();
+      expect(calls).toEqual(['/auth/login', '/auth/refresh', '/auth/logout']);
+      expect(sessions.size).toBe(0);
     });
   });
 
