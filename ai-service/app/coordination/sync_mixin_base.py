@@ -331,9 +331,9 @@ class SyncMixinBase(ABC):
         version, refused_at = refused
         return version == import_version(source) and time.monotonic() - refused_at < REFUSED_PUSH_PAUSE
 
-    def _remember_refused_push(self, source: Path, target_id: str) -> None:
-        refused = vars(self).setdefault("_refused_pushes", {})
-        refused[source, target_id] = import_version(source), time.monotonic()
+    def _remember_refused_push(self, source: Path, target_id: str, version: tuple[int, ...] | None) -> None:
+        """Remember what was refused. version is from before the push, as a game may be new since."""
+        vars(self).setdefault("_refused_pushes", {})[source, target_id] = version, time.monotonic()
 
     # Abstract methods - centralized declarations for all mixins
     @abstractmethod

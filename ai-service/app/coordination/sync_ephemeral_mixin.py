@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
 from app.coordination import sync_integrity
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
@@ -642,12 +643,13 @@ class SyncEphemeralMixin(SyncMixinBase):
             return False
 
         success = False
+        version = import_version(source)
         try:
             success = await self._direct_rsync(db_path, target_node, remote_path)
         except DatabaseReplacementRefusedError as e:
             # The node works, so this isn't a failure for the circuit breaker
             logger.warning(f"[AutoSyncDaemon] {target_node} keeps its own copy of {db_path}: {e}")
-            self._remember_refused_push(source, target_node)
+            self._remember_refused_push(source, target_node, version)
             return False
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")

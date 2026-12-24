@@ -1237,6 +1237,50 @@ def test_copy_without_a_table_for_moves_is_refused(tmp_path):
     assert check_database_replacement(str(target), str(staged)) is None
 
 
+def _make_moves_db(path: Path, columns: str, *rows: str) -> Path:
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+        conn.execute("INSERT INTO games VALUES ('g', 2)")
+        conn.execute(f"CREATE TABLE game_moves (game_id TEXT, {columns})")
+        conn.executemany("INSERT INTO game_moves VALUES ('g', ?)", [(row,) for row in rows])
+        conn.commit()
+    return path
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "allowed"),
+    [
+        (("move_json", "{}", "{}"), ("move_json", "{}", "{}"), True),
+        (("move_json", "{}", "{}"), ("move_json", "{}", ""), False),
+        (("move_json", "{}", "{}"), ("move_json", None, None), False),
+        (("move_json", "{}", "{}"), ("other", "{}", "{}"), False),
+        (("move_json", "", None), ("move_json", "", None), True),
+        (("other", "{}", "{}"), ("move_json", "{}", "{}"), True),
+        (("other", "{}", "{}"), ("other", "{}"), False),
+    ],
+)
+def test_rows_without_a_move_do_not_count(tmp_path, old, new, allowed):
+    target = _make_moves_db(tmp_path / "old.db", *old)
+    staged = _make_moves_db(tmp_path / "new.db", *new)
+    assert (check_database_replacement(str(staged), str(target)) is None) is allowed
+
+
+@needs_rsync
+def test_killed_check_is_not_a_refusal(remote_home, tmp_path):
+    """bash prints the whole command then, with the source of the check in it."""
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    source = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    assert REPLACEMENT_REFUSED_PREFIX not in install_command(str(target), file_md5(source))
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(ssh.read_text().replace("exec /bin/sh -c", "exec /bin/bash -c"))
+    (tmp_path / "tools" / "python3").write_text("#!/bin/sh\nkill -9 $$\n")
+    returncode, stderr = asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert returncode
+    assert b"check_database_replacement" in stderr
+    assert set(files_in(remote_home)) == {target, Path(staged_path(str(target), file_md5(source)))}
+
+
 def test_replace_database_refuses_a_damaged_copy(tmp_path):
     """The table of the games can still be readable, so comparing the games is not enough."""
     target = _make_games_db(tmp_path / "target.db", {"g1": 10})
@@ -1298,15 +1342,35 @@ def test_broadcast_refusal_logs_once_and_skips_repeat_until_content_changes(remo
         ) as push_spy,
     ):
         res1 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
-        res2 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
+        # The first push compacted the file, so it counts as changed once
+        for _ in range(3):
+            res2 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
 
     assert not res1["success"]
     assert REPLACEMENT_REFUSED_PREFIX in res1["error"]
     assert not res2["success"]
-    assert push_spy.await_count == 1  # Not retried in sync_to_target_with_retry nor on 2nd call
+    assert push_spy.await_count == 2
     assert target.read_bytes() == before
     refusal_warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
-    assert len(refusal_warnings) == 1
+    assert len(refusal_warnings) == 2
+
+    # A game saved during a push that is refused goes with the next one
+    def save_game(database):
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("INSERT INTO games SELECT 'new' || COUNT(*), 5 FROM games")
+            connection.commit()
+
+    async def save_during_push(database, *args):
+        try:
+            return await push_database(database, *args)
+        finally:
+            save_game(database)
+
+    save_game(smaller)
+    with patch("app.coordination.sync_push_mixin.push_database", side_effect=save_during_push) as push_spy:
+        for _ in range(2):
+            assert not asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))["success"]
+    assert push_spy.await_count == 2
 
     # The games there may have been collected in the meantime
     with (
@@ -1325,4 +1389,4 @@ def test_broadcast_refusal_logs_once_and_skips_repeat_until_content_changes(remo
 
     res3 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
     assert res3["success"], res3
-    assert rows_in(target) == [("g1",), ("g2",), ("g3",)]
+    assert {("g1",), ("g2",), ("g3",)} < set(rows_in(target))

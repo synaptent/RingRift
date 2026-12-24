@@ -112,9 +112,12 @@ def check_database_replacement(staged: str, target: str, check_staged: bool = Fa
         if "game_status" in both:
             lost += f" OR n.game_status IN {unfinished}"
         if "game_moves" in old_tables:
-            count = "(SELECT game_id, COUNT(*) AS moves FROM {}.game_moves GROUP BY game_id)"
+            # Rows can stay when the moves in them are lost, see LostMovesError
+            has_json = "move_json" in columns("old.game_moves")
+            moves = "COUNT(NULLIF(move_json, ''))" if has_json else "COUNT(*)"
+            count = f"(SELECT game_id, {moves} AS moves FROM {{}}.game_moves GROUP BY game_id)"
             joins += f" LEFT JOIN {count.format('old')} AS om ON om.game_id = o.game_id"
-            if "game_moves" in new_tables:
+            if "game_moves" in new_tables and (not has_json or "move_json" in columns("new.game_moves")):
                 joins += f" LEFT JOIN {count.format('new')} AS nm ON nm.game_id = o.game_id"
                 lost += " OR COALESCE(nm.moves, 0) < COALESCE(om.moves, 0)"
             else:
@@ -136,8 +139,10 @@ def check_database_replacement(staged: str, target: str, check_staged: bool = Fa
 _REMOTE_CHECK_SCRIPT = (
     "from __future__ import annotations\n"
     "import os, pathlib, sqlite3, sys\n"
-    f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX!r}\n"
-    f"CANNOT_CHECK_PREFIX = {CANNOT_CHECK_PREFIX!r}\n"
+    # In two parts, as a shell can print this whole command, for example if it was killed.
+    # That must not look like a refusal
+    f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX[:9]!r} {REPLACEMENT_REFUSED_PREFIX[9:]!r}\n"
+    f"CANNOT_CHECK_PREFIX = REPLACEMENT_REFUSED_PREFIX + {CANNOT_CHECK_PREFIX.removeprefix(REPLACEMENT_REFUSED_PREFIX)!r}\n"
     + inspect.getsource(check_database_replacement)
     + "\n"
     "refusal = check_database_replacement(sys.argv[1], sys.argv[2])\n"
@@ -254,7 +259,7 @@ def install_command(target: str, digest: str) -> str:
     staged = staged_path(target, digest)
     quoted_staged = quote_remote_path(staged)
     old = " ".join([quoted, *(f"{quoted}{suffix}" for suffix in SIDE_FILES)])
-    missing_py = shlex.quote(f"{CANNOT_CHECK_PREFIX} python3 not found on remote node")
+    missing_py = f"'{CANNOT_CHECK_PREFIX[:9]}''{CANNOT_CHECK_PREFIX[9:]} python3 not found on remote node'"
     return (
         # The connection may have dropped after an earlier try already installed it
         f"if [ ! -e {quoted_staged} ] && {_is_in_place(target, digest)}; then :; "

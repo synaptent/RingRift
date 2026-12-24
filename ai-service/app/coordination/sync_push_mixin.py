@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
 from app.coordination import sync_integrity
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
@@ -295,6 +296,7 @@ class SyncPushMixin(SyncMixinBase):
                 "error": "Refused before, and nothing has changed since",
             }
 
+        version = import_version(source) if source.exists() else None
         # Use base class retry helper
         result = await self._retry_with_backoff(
             self.broadcast_sync_to_target,
@@ -311,7 +313,7 @@ class SyncPushMixin(SyncMixinBase):
             operation_name=f"Sync to {target_id}",
         )
         if REPLACEMENT_REFUSED_PREFIX in str(result.get("error")):
-            self._remember_refused_push(source, target_id)
+            self._remember_refused_push(source, target_id, version)
         return result
 
     async def _try_aria2_chunked_pull(
