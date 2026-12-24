@@ -482,6 +482,93 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move');
   });
 
+  describe('player panels follow the board being viewed', () => {
+    function openBoard() {
+      const opening = createSandboxGameState({ currentPhase: 'ring_placement' });
+      opening.board.stacks.clear();
+      const live = createSandboxGameState({
+        currentPlayer: 2,
+        moveHistory: [
+          { type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+        ] as GameState['moveHistory'],
+      });
+      live.players[0].ringsInHand = 17;
+      const engine = {
+        getGameState: jest.fn(() => live),
+        getStateAtMoveIndex: (index: number) => (index === 0 ? opening : live),
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      return { live, opening };
+    }
+
+    it('shows all recorded seats, scores and the recorded turn without assigning You', () => {
+      const { live } = openBoard();
+      const record = createSandboxGameState({ id: 'archive', currentPlayer: 3, maxPlayers: 3 });
+      record.players[0].username = 'First visitor';
+      record.players.push({
+        ...record.players[0],
+        id: 'visitor',
+        playerNumber: 3,
+        username: 'Third visitor',
+        ringsInHand: 12,
+        eliminatedRings: 5,
+      });
+      record.victoryThreshold = 24;
+      record.territoryVictoryMinimum = 22;
+      record.board.collapsedSpaces.set('1,2', 3);
+      record.board.collapsedSpaces.set('3,2', 3);
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('You');
+      act(() => {
+        replayPanelProps.onStateChange(record);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      expect(lastBoardViewProps.board).toBe(record.board);
+      const third = screen.getByTestId('player-panel-3');
+      expect(third).toHaveAttribute('aria-current', 'true');
+      expect(third).toHaveTextContent('Third visitor');
+      expect(third).toHaveTextContent('12 rings to place');
+      expect(third).toHaveTextContent(/Territory\s*2 of 22/);
+      expect(third).toHaveTextContent(/Rings out\s*5 of 24/);
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('First visitor');
+      expect(screen.queryByTestId('player-clock-1')).toBeNull();
+
+      act(() => {
+        replayPanelProps.onStateChange({ ...record, currentPlayer: 1 });
+      });
+      expect(screen.getByTestId('player-panel-1')).toHaveAttribute('aria-current', 'true');
+      act(() => {
+        replayPanelProps.onReplayModeChange(false);
+        replayPanelProps.onStateChange(null);
+      });
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(screen.queryByTestId('player-panel-3')).toBeNull();
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('You');
+      expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    });
+
+    it('rewinds the hand and turn with the history slider and restores both on exit', () => {
+      const { live, opening } = openBoard();
+      const first = () => screen.getByTestId('player-panel-1');
+      expect(first()).toHaveTextContent('17 rings to place');
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
+      expect(lastBoardViewProps.board).toBe(opening.board);
+      expect(first()).toHaveTextContent('18 rings to place');
+      expect(first()).toHaveAttribute('aria-current', 'true');
+      expect(screen.queryByTestId('player-clock-1')).toBeNull();
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '1' } });
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(first()).toHaveTextContent('17 rings to place');
+      expect(first()).not.toHaveAttribute('aria-current');
+    });
+  });
+
   it('uses the replay state board type when in replay mode', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
