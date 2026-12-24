@@ -1068,41 +1068,41 @@ def cleanup_temp_files() -> int:
 
 
 def cleanup_old_games(keep_days: int = 30) -> tuple[int, int]:
-    """Clean up old game databases beyond retention period.
+    """Report old synced game databases beyond retention period without deleting them.
 
     Args:
-        keep_days: Keep games from the last N days
+        keep_days: Age threshold in days for reporting old synced databases
 
     Returns:
-        Tuple of (files_deleted, bytes_freed)
+        Tuple of (0, 0) since game databases are never deleted
     """
-    import time
     games_dir = get_ai_service_root() / "data" / "games"
     if not games_dir.exists():
         return 0, 0
 
     cutoff_time = time.time() - (keep_days * SECONDS_PER_DAY)
-    files_deleted = 0
-    bytes_freed = 0
+    old_files = 0
+    old_bytes = 0
 
-    # Only clean up synced subdirectories, not main databases
     synced_dir = games_dir / "synced"
     if synced_dir.exists():
         for db_file in synced_dir.glob("**/*.db"):
             try:
-                if db_file.stat().st_mtime < cutoff_time:
-                    size = db_file.stat().st_size
-                    db_file.unlink()
-                    files_deleted += 1
-                    bytes_freed += size
+                stat = db_file.stat()
+                if stat.st_mtime < cutoff_time:
+                    old_files += 1
+                    old_bytes += stat.st_size
             except (OSError, PermissionError):
-                # File access/deletion failure
+                # File access failure
                 pass
 
-    if files_deleted > 0:
-        logger.info(f"Deleted {files_deleted} old game files ({bytes_freed / 1024 / 1024:.1f}MB)")
+    if old_files > 0:
+        logger.info(
+            f"Found {old_files} old game database(s) in {synced_dir} "
+            f"({old_bytes / 1024 / 1024:.1f}MB, older than {keep_days}d); left in place"
+        )
 
-    return files_deleted, bytes_freed
+    return 0, 0
 
 
 def trigger_disk_cleanup(level: int, dry_run: bool = False) -> int:

@@ -461,18 +461,17 @@ class TestSafeCleanup:
 
     @pytest.mark.asyncio
     async def test_cleanup_with_sufficient_copies(self, daemon, temp_data_dir, mock_manifest):
-        """Test cleanup proceeds with sufficient verified copies."""
+        """Test cleanup reports space and never deletes databases even with sufficient receipts."""
         test_file = temp_data_dir / "selfplay_001.db"
         assert test_file.exists()
 
-        # Safe to delete
+        # Even when manifest reports sufficient receipts, databases are left in place
         mock_manifest.is_safe_to_delete.return_value = True
 
         deleted = await daemon._safe_cleanup()
 
-        # File should be deleted
-        assert not test_file.exists()
-        assert deleted >= 1
+        assert test_file.exists()
+        assert deleted == 0
 
     @pytest.mark.asyncio
     async def test_cleanup_skips_canonical_files(self, daemon, temp_data_dir, mock_manifest):
@@ -490,7 +489,7 @@ class TestSafeCleanup:
 
     @pytest.mark.asyncio
     async def test_cleanup_removes_wal_and_shm(self, daemon, temp_data_dir, mock_manifest):
-        """Test cleanup removes associated WAL and SHM files."""
+        """Test cleanup preserves database and associated WAL/SHM files."""
         test_file = temp_data_dir / "selfplay_001.db"
         wal_file = temp_data_dir / "selfplay_001.db-wal"
         shm_file = temp_data_dir / "selfplay_001.db-shm"
@@ -498,14 +497,15 @@ class TestSafeCleanup:
         wal_file.write_text("wal data")
         shm_file.write_text("shm data")
 
-        # Safe to delete
+        # Even when manifest reports sufficient receipts, DB and sidecars stay untouched
         mock_manifest.is_safe_to_delete.return_value = True
 
-        await daemon._safe_cleanup()
+        deleted = await daemon._safe_cleanup()
 
-        # WAL and SHM should also be removed if main file is deleted
-        assert not test_file.exists()
-        # Note: The actual implementation may or may not clean these up
+        assert deleted == 0
+        assert test_file.exists()
+        assert wal_file.exists()
+        assert shm_file.exists()
 
 
 # =============================================================================
@@ -710,19 +710,18 @@ class TestIntegration:
 
     @pytest.mark.asyncio
     async def test_full_cleanup_cycle(self, daemon, temp_data_dir, mock_manifest):
-        """Test complete cleanup cycle."""
+        """Test complete cleanup cycle leaves all databases in place."""
         # Set up disk at cleanup threshold
         with patch.object(daemon, "_get_disk_usage", return_value=78.0):
-            # Mock sufficient copies for cleanup
+            # Mock sufficient receipts in manifest
             mock_manifest.is_safe_to_delete.return_value = True
 
-            # Non-canonical files should be cleaned
             before_count = len(list(temp_data_dir.glob("selfplay_*.db")))
 
             await daemon._run_cycle()
 
             after_count = len(list(temp_data_dir.glob("selfplay_*.db")))
-            assert after_count < before_count
+            assert after_count == before_count
 
             # Canonical should remain
             assert (temp_data_dir / "canonical_hex8_2p.db").exists()

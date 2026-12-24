@@ -2666,65 +2666,78 @@ class ClusterManifest:
 
             conn = None
             try:
-                conn = sqlite3.connect(db_path)
-                cursor = conn.cursor()
+                resolved = db_path.resolve()
+                has_sidecar = any(
+                    Path(f"{resolved}{suffix}").exists() for suffix in ("-wal", "-journal")
+                )
+                if not has_sidecar and stat.st_size > 0:
+                    uri = resolved.as_uri()
+                    with open(resolved, "rb") as f:
+                        header = f.read(20)
+                    wal_mode = len(header) >= 20 and header[18:20] == b"\x02\x02"
+                    if wal_mode:
+                        conn = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
+                    else:
+                        conn = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+                    conn.execute("PRAGMA query_only=ON")
+                    cursor = conn.cursor()
 
-                # Get schema version
-                try:
-                    cursor.execute(
-                        "SELECT value FROM schema_info WHERE key = 'version'"
-                    )
-                    row = cursor.fetchone()
-                    if row:
-                        schema_version = int(row[0])
-                except sqlite3.Error:
-                    # Try alternative schema location
+                    # Get schema version
                     try:
-                        cursor.execute("PRAGMA user_version")
-                        schema_version = cursor.fetchone()[0]
+                        cursor.execute(
+                            "SELECT value FROM schema_info WHERE key = 'version'"
+                        )
+                        row = cursor.fetchone()
+                        if row:
+                            schema_version = int(row[0])
+                    except sqlite3.Error:
+                        # Try alternative schema location
+                        try:
+                            cursor.execute("PRAGMA user_version")
+                            schema_version = cursor.fetchone()[0]
+                        except sqlite3.Error:
+                            pass
+
+                    # Get game count
+                    try:
+                        cursor.execute("SELECT COUNT(*) FROM games")
+                        game_count = cursor.fetchone()[0]
                     except sqlite3.Error:
                         pass
 
-                # Get game count
-                try:
-                    cursor.execute("SELECT COUNT(*) FROM games")
-                    game_count = cursor.fetchone()[0]
-                except sqlite3.Error:
-                    pass
-
-                # Get board type and num_players from first game
-                try:
-                    cursor.execute(
-                        "SELECT board_type, num_players FROM games LIMIT 1"
-                    )
-                    row = cursor.fetchone()
-                    if row:
-                        board_type = row[0] or ""
-                        num_players = row[1] or 0
-                except sqlite3.Error:
-                    pass
-
-                # Estimate quality from metadata if available
-                try:
-                    cursor.execute("""
-                        SELECT AVG(
-                            CASE
-                                WHEN json_extract(metadata_json, '$.quality_score') IS NOT NULL
-                                THEN json_extract(metadata_json, '$.quality_score')
-                                ELSE 0.5
-                            END
+                    # Get board type and num_players from first game
+                    try:
+                        cursor.execute(
+                            "SELECT board_type, num_players FROM games LIMIT 1"
                         )
-                        FROM games
-                        WHERE metadata_json IS NOT NULL
-                        LIMIT 100
-                    """)
-                    row = cursor.fetchone()
-                    if row and row[0] is not None:
-                        parsed_quality = float(row[0])
-                        if math.isfinite(parsed_quality):
-                            quality_score = max(0.0, min(1.0, parsed_quality))
-                except (sqlite3.Error, ValueError, TypeError):
-                    pass
+                        row = cursor.fetchone()
+                        if row:
+                            board_type = row[0] or ""
+                            num_players = row[1] or 0
+                    except sqlite3.Error:
+                        pass
+
+                    # Estimate quality from metadata if available
+                    try:
+                        cursor.execute("""
+                            SELECT AVG(
+                                CASE
+                                    WHEN json_extract(metadata_json, '$.quality_score') IS NOT NULL
+                                    THEN json_extract(metadata_json, '$.quality_score')
+                                    ELSE 0.5
+                                END
+                            )
+                            FROM games
+                            WHERE metadata_json IS NOT NULL
+                            LIMIT 100
+                        """)
+                        row = cursor.fetchone()
+                        if row and row[0] is not None:
+                            parsed_quality = float(row[0])
+                            if math.isfinite(parsed_quality):
+                                quality_score = max(0.0, min(1.0, parsed_quality))
+                    except (sqlite3.Error, ValueError, TypeError):
+                        pass
 
             except sqlite3.Error as e:
                 logger.debug(f"Error reading {db_path}: {e}")
@@ -2917,8 +2930,17 @@ class ClusterManifest:
             f"(target: {policy.target_usage_percent}% usage)"
         )
 
-        # Delete candidates until we reach target or run out
+        # Report game databases without deleting them; delete eligible non-DB files (.npz)
         for candidate in candidates:
+            if candidate.data_type == DataType.GAME or candidate.path.suffix == ".db":
+                logger.info(
+                    f"Reporting database {candidate.path} "
+                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB, "
+                    f"{candidate.game_count} games, "
+                    f"priority={candidate.cleanup_priority:.1f}); left in place"
+                )
+                continue
+
             if result.bytes_freed >= bytes_to_free:
                 break
 
@@ -2929,31 +2951,16 @@ class ClusterManifest:
                     f"priority={candidate.cleanup_priority:.1f})"
                 )
                 result.bytes_freed += candidate.size_bytes
-                if candidate.data_type == DataType.GAME:
-                    result.databases_deleted += 1
-                    result.games_deleted += candidate.game_count
-                elif candidate.data_type == DataType.NPZ:
+                if candidate.data_type == DataType.NPZ:
                     result.npz_deleted += 1
                 continue
 
             try:
-                # Delete the file
+                # Delete non-database file (e.g., replicated training .npz)
                 candidate.path.unlink()
 
-                # Also delete associated WAL/SHM files for databases
-                if candidate.data_type == DataType.GAME:
-                    wal_path = candidate.path.with_suffix(".db-wal")
-                    shm_path = candidate.path.with_suffix(".db-shm")
-                    if wal_path.exists():
-                        wal_path.unlink()
-                    if shm_path.exists():
-                        shm_path.unlink()
-
                 result.bytes_freed += candidate.size_bytes
-                if candidate.data_type == DataType.GAME:
-                    result.databases_deleted += 1
-                    result.games_deleted += candidate.game_count
-                elif candidate.data_type == DataType.NPZ:
+                if candidate.data_type == DataType.NPZ:
                     result.npz_deleted += 1
 
                 logger.info(
