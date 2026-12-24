@@ -1496,7 +1496,8 @@ async def get_ai_move(request: MoveRequest, response: Response):
     try:
         with observe_search() as evidence:
             result = await _get_ai_move(request, response, evidence, slot)
-            reusable = result.fallback_reason is None and result.evaluation is not None
+            scored = result.evaluation is not None or evidence.no_search is not None
+            reusable = result.fallback_reason is None and scored
             return result
     finally:
         try:
@@ -1962,9 +1963,12 @@ async def _get_ai_move(
 
         # Read all search evidence before the optional diagnostic. A late
         # evaluator may still own this tree after the HTTP response is sent.
+        # A move that needed no search gets no score. Scoring could be the
+        # first use of its network, and loading that holds the seat for seconds
+        # after the reply, so the next decision of the same turn is refused.
         with observe_search() as diagnostic:
             try:
-                evaluation = await asyncio.wait_for(
+                evaluation = None if evidence.no_search else await asyncio.wait_for(
                     slot.run(ai.evaluate_position, request.game_state),
                     timeout=min(2.0, AI_OPERATION_TIMEOUT),
                 )
