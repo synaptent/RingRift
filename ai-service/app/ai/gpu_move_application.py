@@ -19,7 +19,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from .gpu_game_types import MAX_RING_STACK_DEPTH, GamePhase, MoveType
+from .gpu_game_types import (
+    MAX_RING_STACK_DEPTH,
+    GamePhase,
+    MoveType,
+    get_required_line_length,
+    is_hex_board,
+)
 from .gpu_move_generation import compute_cap_from_ring_stack, refresh_stack_metadata
 
 if TYPE_CHECKING:
@@ -625,6 +631,87 @@ def apply_movement_moves_vectorized(
         state.marker_owner[g, from_y, from_x] = player
 
 
+# (dy, dx) line axes in the order the rules engines try them for a recovery slide
+# (app.board_manager.BoardManager._get_line_directions); the order settles ties.
+_RECOVERY_LINE_AXES = ((0, 1), (1, 1), (1, 0), (1, -1))
+_HEX_RECOVERY_LINE_AXES = ((0, 1), (1, -1), (1, 0))
+
+
+def _collapse_recovery_lines(
+    state: BatchGameState,
+    game_indices: torch.Tensor,
+    players: torch.Tensor,
+    to_y: torch.Tensor,
+    to_x: torch.Tensor,
+) -> None:
+    """Collapse the line each recovery slide completed, as part of the slide itself.
+
+    A line-forming recovery bundles its line (RR-CANON-R115): the whole line
+    collapses at once, the buried ring extracted for the recovery is its only
+    cost, and no separate line move is recorded. When two crossing lines are
+    completed the longest collapses, and the first direction wins between equal
+    lengths, as in ``app.rules.recovery``.
+    """
+    board_size = state.board_size
+    required = get_required_line_length(board_size, state.num_players)
+    axes = _HEX_RECOVERY_LINE_AXES if is_hex_board(board_size) else _RECOVERY_LINE_AXES
+    markers = state.marker_owner[game_indices].cpu().numpy()
+    blocked = ((state.stack_owner[game_indices] != 0) | state.is_collapsed[game_indices]).cpu().numpy()
+    moves = zip(game_indices.tolist(), players.tolist(), to_y.tolist(), to_x.tolist(), strict=True)
+    for i, (g, player, start_y, start_x) in enumerate(moves):
+        best: list[tuple[int, int]] = []
+        for dy, dx in axes:
+            line = [(start_y, start_x)]
+            for sign in (1, -1):
+                y, x = start_y + sign * dy, start_x + sign * dx
+                while (
+                    0 <= y < board_size
+                    and 0 <= x < board_size
+                    and markers[i, y, x] == player
+                    and not blocked[i, y, x]
+                ):
+                    line.append((y, x))
+                    y, x = y + sign * dy, x + sign * dx
+            if len(line) >= required and len(line) > len(best):
+                best = line
+        for y, x in best:
+            state.marker_owner[g, y, x] = 0
+            state.territory_owner[g, y, x] = player
+            state.is_collapsed[g, y, x] = True
+        state.territory_count[g, player] += len(best)
+
+
+def _pay_with_uncovered_ring(
+    state: BatchGameState,
+    game_indices: torch.Tensor,
+    players: torch.Tensor,
+    to_y: torch.Tensor,
+    to_x: torch.Tensor,
+) -> None:
+    """Pay for stack-strikes that uncovered the player's only buried ring.
+
+    A stack-strike always costs one ring besides the struck one (RR-CANON-R112,
+    R115), and the paying stack is chosen before the strike. When the strike
+    brings the player's last buried ring to the top, that ring is the payment.
+    The caller refreshes the stack's owner and cap afterwards.
+    """
+    for g, player, y, x in zip(
+        game_indices.tolist(), players.tolist(), to_y.tolist(), to_x.tolist(), strict=True
+    ):
+        height = int(state.stack_height[g, y, x])
+        if height <= 0 or int(state.stack_owner[g, y, x]) != player:
+            continue
+        state.stack_height[g, y, x] = height - 1
+        if height <= MAX_RING_STACK_DEPTH:
+            state.ring_stack[g, y, x, height - 1] = 0
+        state.eliminated_rings[g, player] += 1
+        state.rings_caused_eliminated[g, player] += 1
+        record = int(state.move_count[g]) - 1
+        if 0 <= record < state.max_history_moves:
+            state.move_history[g, record, 7] = y
+            state.move_history[g, record, 8] = x
+
+
 def apply_recovery_moves_vectorized(
     state: BatchGameState,
     selected_local_idx: torch.Tensor,
@@ -803,6 +890,7 @@ def apply_recovery_moves_vectorized(
         nr_to_x = to_x[is_normal]
         nr_players = players[is_normal]
         state.marker_owner[nr_games, nr_to_y, nr_to_x] = nr_players.to(state.marker_owner.dtype)
+        _collapse_recovery_lines(state, nr_games, nr_players, nr_to_y, nr_to_x)
 
     # A stack-strike can bring the player's own ring to the top, so count again
     # before choosing the buried ring that pays for the recovery (RR-CANON-R113).
@@ -811,6 +899,11 @@ def apply_recovery_moves_vectorized(
     # Deduct buried ring cost - only if player has buried rings
     current_buried = state.buried_rings[game_indices, players.long()]
     has_buried = current_buried > 0
+    uncovered = is_stack_strike & ~has_buried
+    if uncovered.any():
+        _pay_with_uncovered_ring(
+            state, game_indices[uncovered], players[uncovered], to_y[uncovered], to_x[uncovered]
+        )
     if has_buried.any():
         hb_games = game_indices[has_buried]
         hb_players = players[has_buried].long()
