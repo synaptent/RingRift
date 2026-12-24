@@ -402,8 +402,10 @@ jobs:
           context: .
           push: false
           tags: ringrift:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Each image has its own scope, or the two jobs overwrite each other's cache.
+          # Only main saves: pull requests can read that cache, not each other's.
+          cache-from: type=gha,scope=app
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=app' || '' }}
 
   ai-service-docker-smoke:
     name: AI Service Docker Build & Torch Import Smoke
@@ -426,11 +428,10 @@ jobs:
           push: false
           load: true
           tags: ringrift-ai-service:test
-          cache-from: type=gha
-          # The ai-service image installs the full AI stack; exporting the full
-          # build cache can consume several minutes after a successful build.
-          # Keep CI signal focused on buildability + Torch import smoke.
-          cache-to: type=gha,mode=min
+          cache-from: type=gha,scope=ai-service
+          # The image installs the full AI stack, and uploading its cache can take
+          # over six minutes after a successful build, so only main saves it.
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=ai-service' || '' }}
 
       - name: Smoke test Torch/TorchVision inside ai-service image
         run: |
