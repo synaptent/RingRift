@@ -692,6 +692,15 @@ def run_data_server(port: int = DEFAULT_DATA_PORT):
 # Node Discovery
 # ============================================
 
+# What build_local_inventory() lists in each category
+_INVENTORY_SUFFIXES = {
+    "games": (".db",),
+    "models": (".pth", ".onnx"),
+    "training": (".npz",),
+    "elo": (".db",),
+}
+
+
 def _is_inventory_path(path: str) -> bool:
     """Whether a path from another node looks like what build_local_inventory() lists.
 
@@ -700,10 +709,9 @@ def _is_inventory_path(path: str) -> bool:
     """
     category, _, name = path.partition("/")
     return (
-        category in ("games", "models", "training", "elo")
-        and "/" not in name
+        "/" not in name
         and is_safe_relative_path(name)
-        and Path(name).suffix in (".db", ".pth", ".onnx", ".npz")
+        and Path(name).suffix in _INVENTORY_SUFFIXES.get(category, ())
     )
 
 
@@ -726,12 +734,14 @@ def check_data_node(url: str, timeout: int = 10) -> NodeDataInventory | None:
                 if not _is_inventory_path(path):
                     logger.warning(f"Ignoring unexpected path from {url}: {path!r}")
                     continue
+                # Take these from the checked path, not from what the node claims
+                category, _, name = path.partition("/")
                 inventory.files[path] = DataFile(
-                    name=info.get("name", path),
+                    name=name,
                     path=path,
                     size_bytes=info.get("size_bytes", 0),
                     mtime=info.get("mtime", 0),
-                    category=info.get("category", "unknown"),
+                    category=category,
                     sources=[f"{url.rstrip('/')}/{path}"],
                 )
 

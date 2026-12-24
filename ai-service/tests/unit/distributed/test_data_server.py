@@ -457,9 +457,11 @@ def test_script_commands_get_in_without_showing_the_token(server, token, tmp_pat
 
 def test_script_ignores_paths_that_would_leave_the_node(token):
     """A node's inventory must not choose where the token goes or where files land."""
-    entry = {"name": "a.db", "category": "games"}
+    entry = {"name": "claimed.db", "category": "elo"}
     paths = [
         "games/a.db",
+        "games/m.pth",
+        "training/x.db",
         "http://elsewhere/x.db",
         "//elsewhere/x.db",
         "/etc/x.db",
@@ -482,6 +484,7 @@ def test_script_ignores_paths_that_would_leave_the_node(token):
     assert {source for f in files.values() for source in f.sources} == {
         "http://node:8766/games/a.db"
     }
+    assert [(f.name, f.category) for f in files.values()] == [("a.db", "games")]
 
 
 def test_model_distribution_uses_the_token_of_the_instance(token):
