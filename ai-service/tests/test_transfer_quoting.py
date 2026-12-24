@@ -2194,3 +2194,70 @@ def test_large_file_arrives_by_rsync_without_waiting_on_unavailable_transports(r
     assert result.retries == 0
     assert sleep_mock.await_count == 0
     assert target.read_bytes() == source.read_bytes()
+
+
+# =============================================================================
+# Item 3 (Batch 22): Cancelled _robust_pull_fallback leaves nothing in incoming
+# =============================================================================
+
+
+@needs_rsync
+def test_cancelled_robust_pull_fallback_leaves_nothing_in_incoming_and_next_round_fetches(
+    remote_home, tmp_path, sample_played_game
+):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+
+    # Make the fallback's rsync/ssh transfer stay in flight for 0.6s while cancelled
+    delay_flag = tmp_path / "delay_ssh"
+    delay_flag.touch()
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace(
+            "exec /bin/sh",
+            f'if [ -e "{delay_flag}" ]; then sleep 0.6; fi; exec /bin/sh',
+        )
+    )
+
+    daemon = _make_sender(tmp_path)
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    incoming_dir = tmp_path / "data" / "games" / "pulled" / "node" / "incoming"
+    node_dir = tmp_path / "data" / "games" / "pulled" / "node"
+    started = threading.Event()
+    orig_robust_pull = transfer.robust_pull
+
+    def spy_robust_pull(*args, **kwargs):
+        started.set()
+        return orig_robust_pull(*args, **kwargs)
+
+    async def timeout_direct_rsync(cmd, timeout):
+        if cmd and cmd[0] == "rsync":
+            raise asyncio.TimeoutError
+        return await _run_command(cmd, timeout)
+
+    async def run_and_cancel():
+        task = asyncio.create_task(daemon._pull_from_node("node", base_dir=tmp_path))
+        await asyncio.to_thread(started.wait, 10)
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node": node}),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+        patch.object(sync_pull_mixin, "_run_command", new=timeout_direct_rsync),
+        patch("scripts.lib.transfer.robust_pull", side_effect=spy_robust_pull),
+    ):
+        asyncio.run(run_and_cancel())
+
+    assert started.is_set()
+    time.sleep(2.0)
+    assert list(incoming_dir.iterdir()) == []
+    assert list(node_dir.glob("older-*")) == []
+
+    # Next round fetches and merges the database with nothing set aside
+    delay_flag.unlink()
+    assert _run_pull_round(daemon, tmp_path) == 1
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",)]
+    assert list(node_dir.glob("older-*")) == []
