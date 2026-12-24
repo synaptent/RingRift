@@ -29,6 +29,7 @@ import { AIPersonaPicker, personasFeatureEnabled } from '../components/AIPersona
 import { useGameLaunch } from '../hooks/useGameLaunch';
 import { prepareAIRequest } from '../utils/aiOpponent';
 import { type PersonaId } from '../config/aiQuickPlay';
+import { BrandMark } from '../components/ui/BrandMark';
 
 interface FormState {
   boardType: BoardType;
@@ -123,7 +124,7 @@ function GameCard({
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="font-semibold text-white break-all">
+          <h4 className="font-semibold text-ink break-all">
             {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
           {game.isRated && (
@@ -221,7 +222,7 @@ function LobbyFilters({
 }) {
   return (
     <div className="bg-slate-800/70 rounded-xl shadow-md p-4 space-y-4 border border-slate-700 sticky top-4">
-      <h3 className="font-semibold text-lg text-white">Filters</h3>
+      <h3 className="font-semibold text-lg text-ink">Filters</h3>
 
       {/* Board Type Filter */}
       <div>
@@ -776,7 +777,7 @@ export default function LobbyPage() {
       <header className="flex flex-col gap-4 lg:flex-row lg:justify-between lg:items-center">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50 flex items-center gap-2">
-            <img src="/ringrift-icon.png" alt="RingRift" className="w-8 h-8" />
+            <BrandMark className="w-8 h-8" title="RingRift" />
             Game Lobby
           </h1>
           <p className="text-sm text-slate-400 mt-1">Find and join games in real-time</p>
@@ -860,7 +861,7 @@ export default function LobbyPage() {
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Find a Match</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Find a Match</h2>
           <p className="text-sm text-slate-300 mb-6">
             Find an opponent of similar skill for a rated game. Each player starts with 5 to 30
             minutes and no increment.
@@ -900,7 +901,7 @@ export default function LobbyPage() {
 
       {showCreateForm ? (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Create Backend Game</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Create Backend Game</h2>
           <p className="text-sm text-slate-300 mb-6">
             Choose board size, time control, and optional AI opponents. This creates a server-side
             game.
@@ -1158,7 +1159,7 @@ export default function LobbyPage() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 id="difficulty-info-title" className="text-lg font-semibold text-white">
+                <h3 id="difficulty-info-title" className="text-lg font-semibold text-ink">
                   About AI difficulty levels
                 </h3>
                 <p id="difficulty-info-description" className="text-xs text-slate-300">
@@ -1208,7 +1209,7 @@ export default function LobbyPage() {
               aria-labelledby="active-heading"
               className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"
             >
-              <h2 id="active-heading" className="text-lg font-semibold text-white">
+              <h2 id="active-heading" className="text-lg font-semibold text-ink">
                 Games in progress
               </h2>
               <ul className="mt-1 max-h-64 divide-y divide-slate-700 overflow-y-auto">
@@ -1263,7 +1264,7 @@ export default function LobbyPage() {
 
             {/* Games List */}
             <div className="lg:col-span-3">
-              <h2 className="text-lg font-semibold text-white mb-4">Open Games (Multiplayer)</h2>
+              <h2 className="text-lg font-semibold text-ink mb-4">Open Games (Multiplayer)</h2>
               <div className="flex justify-between items-center mb-4">
                 <div className="text-slate-400 text-sm">
                   {filteredGames.length} game

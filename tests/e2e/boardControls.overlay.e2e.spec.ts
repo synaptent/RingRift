@@ -1,5 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { createBackendGameFromLobby, goToSandbox } from './helpers/test-utils';
+import {
+  createBackendGameFromLobby,
+  goToSandbox,
+  startSharedDeviceGame,
+} from './helpers/test-utils';
 import { GamePage } from './pages';
 
 /**
@@ -89,7 +93,7 @@ test.describe('Board controls & shortcuts overlay', () => {
       await goToSandbox(page);
 
       // Launch Game: this may fall back to local sandbox engine.
-      await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+      await startSharedDeviceGame(page);
 
       // Wait for sandbox board + touch controls to appear.
       await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });

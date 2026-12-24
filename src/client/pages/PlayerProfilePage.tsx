@@ -157,7 +157,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
           {user.username.charAt(0).toUpperCase()}
         </div>
         <div>
-          <h1 className="text-2xl font-bold text-white">{user.username}</h1>
+          <h1 className="text-2xl font-bold text-ink">{user.username}</h1>
           <p className="text-sm text-slate-400">
             Member since {new Date(user.memberSince).toLocaleDateString()}
           </p>
@@ -180,7 +180,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
       {/* Rating history chart */}
       {ratingHistory.length > 1 && (
         <section className="bg-slate-800 rounded-xl border border-slate-700 p-5">
-          <h2 className="text-lg font-semibold text-white mb-4">Rating History</h2>
+          <h2 className="text-lg font-semibold text-ink mb-4">Rating History</h2>
           <RatingHistoryChart
             history={ratingHistory.map((e) => ({
               date: e.date,
@@ -196,7 +196,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
       {/* Recent games */}
       <section className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-700">
-          <h2 className="text-lg font-semibold text-white">Recent Games</h2>
+          <h2 className="text-lg font-semibold text-ink">Recent Games</h2>
         </div>
         {profile.recentGamesAvailable === false || recentGames.length === 0 ? (
           <div className="px-5 py-8 text-center text-slate-400">
@@ -236,7 +236,7 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                       </span>
                     )}
                     <div>
-                      <span className="text-sm text-white">
+                      <span className="text-sm text-ink">
                         {BOARD_LABELS[game.boardType] || game.boardType}
                       </span>
                       {opponents.length > 0 && (
@@ -279,7 +279,7 @@ function StatCard({
   return (
     <div className="bg-slate-800 rounded-xl border border-slate-700 p-4 text-center">
       <p className="text-xs uppercase tracking-wide text-slate-400 mb-1">{label}</p>
-      <p className={`text-xl font-bold ${accent ? 'text-emerald-400' : 'text-white'}`}>{value}</p>
+      <p className={`text-xl font-bold ${accent ? 'text-emerald-400' : 'text-ink'}`}>{value}</p>
       {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
     </div>
   );

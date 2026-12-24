@@ -252,7 +252,7 @@ describe('MoveHistory', () => {
 
       const playerIndicator = screen.getByLabelText('Player 1');
       expect(playerIndicator).toBeInTheDocument();
-      expect(playerIndicator).toHaveClass('bg-emerald-500');
+      expect(playerIndicator).toHaveClass('bg-p1');
     });
 
     it('should display player 2 indicator', () => {
@@ -262,7 +262,7 @@ describe('MoveHistory', () => {
 
       const playerIndicator = screen.getByLabelText('Player 2');
       expect(playerIndicator).toBeInTheDocument();
-      expect(playerIndicator).toHaveClass('bg-sky-500');
+      expect(playerIndicator).toHaveClass('bg-p2');
     });
   });
 

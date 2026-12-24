@@ -585,15 +585,16 @@ describe('accessible names on the main client screens', () => {
           onQuickStartPreset={jest.fn()}
           onShowScenarioPicker={jest.fn()}
           onShowSelfPlayBrowser={jest.fn()}
+          onShowIntro={jest.fn()}
           isBeginnerMode={false}
           onModeChange={jest.fn()}
           developerToolsEnabled
-          isFirstTimePlayer={false}
           isLoggedIn
           backendSandboxError={null}
         />
       </MemoryRouter>
     );
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     expect(findAllProblems()).toEqual([]);
   });
 

@@ -53,9 +53,9 @@ describe('playerTheme safety regressions', () => {
   it('falls back to normal palette instead of crashing on Object.prototype mode names', () => {
     for (const protoMode of ['constructor', 'toString', 'valueOf', '__proto__']) {
       const badMode = protoMode as unknown as ColorVisionMode;
-      expect(getPlayerColorHex(0, badMode)).toBe('#10b981');
-      expect(getPlayerColorClass(1, badMode, 'bg')).toBe('bg-sky-500');
-      expect(getPlayerTheme(1, badMode).hex).toBe('#10b981');
+      expect(getPlayerColorHex(0, badMode)).toBe('#f0603a');
+      expect(getPlayerColorClass(1, badMode, 'bg')).toBe('bg-p2');
+      expect(getPlayerTheme(1, badMode).hex).toBe('#f0603a');
     }
   });
 });

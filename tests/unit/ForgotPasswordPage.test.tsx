@@ -3,6 +3,11 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import ForgotPasswordPage from '../../src/client/pages/ForgotPasswordPage';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={['/forgot-password']}>
@@ -17,7 +22,7 @@ function typeEmail(email: string) {
 
 function submit(email: string) {
   typeEmail(email);
-  fireEvent.click(screen.getByRole('button', { name: 'Send Reset Link' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
 }
 
 function jsonResponse(ok: boolean, body: unknown) {
@@ -43,18 +48,18 @@ describe('ForgotPasswordPage', () => {
 
   async function expectIdleForm() {
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Send Reset Link' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Send reset link' })).toBeEnabled()
     );
   }
 
   describe('input validation', () => {
     it('asks for an email and sends no request when the field is empty', () => {
       renderPage();
-      fireEvent.click(screen.getByRole('button', { name: 'Send Reset Link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
 
       expect(screen.getByText('Please enter your email address.')).toBeInTheDocument();
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(screen.getByRole('button', { name: 'Send Reset Link' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Send reset link' })).toBeEnabled();
     });
 
     it('sends an address the browser accepts but the server refuses and shows the server text for it', async () => {
@@ -72,7 +77,7 @@ describe('ForgotPasswordPage', () => {
       renderPage();
       typeEmail('a@b');
       fireEvent.submit(
-        screen.getByRole('button', { name: 'Send Reset Link' }).closest('form') as HTMLFormElement
+        screen.getByRole('button', { name: 'Send reset link' }).closest('form') as HTMLFormElement
       );
 
       expect(await screen.findByText('Invalid request')).toBeInTheDocument();
@@ -96,9 +101,12 @@ describe('ForgotPasswordPage', () => {
       expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
       expect(init.body).toBe('{"email":"player@example.com"}');
 
-      expect(screen.getByRole('link', { name: 'Back to login' })).toHaveAttribute('href', '/login');
+      expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
+        'href',
+        '/login'
+      );
       expect(screen.queryByLabelText('Email')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Send Reset Link' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Send reset link' })).not.toBeInTheDocument();
     });
   });
 
@@ -247,15 +255,15 @@ describe('ForgotPasswordPage', () => {
 
       submit('player@example.com');
 
-      expect(await screen.findByRole('button', { name: 'Sending...' })).toBeDisabled();
-      expect(screen.queryByRole('button', { name: 'Send Reset Link' })).not.toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Sending…' })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Send reset link' })).not.toBeInTheDocument();
 
       await act(async () => {
         resolveFetch(jsonResponse(false, { error: { code: 'SOMETHING_NEW', message: 'Nope.' } }));
       });
 
       expect(screen.getByText('Nope.')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Send Reset Link' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Send reset link' })).toBeEnabled();
     });
 
     it('clears the previous error when the user submits again', async () => {
@@ -272,9 +280,9 @@ describe('ForgotPasswordPage', () => {
           resolveFetch = resolve;
         })
       );
-      fireEvent.click(screen.getByRole('button', { name: 'Send Reset Link' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
 
-      expect(await screen.findByRole('button', { name: 'Sending...' })).toBeDisabled();
+      expect(await screen.findByRole('button', { name: 'Sending…' })).toBeDisabled();
       expect(screen.queryByText('Nope.')).not.toBeInTheDocument();
 
       await act(async () => {

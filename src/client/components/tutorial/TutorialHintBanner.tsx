@@ -77,7 +77,7 @@ function PhaseHint({ hint, onDismiss, onLearnMore, onDisableHints }: TutorialHin
                 <span className="text-xs uppercase tracking-wide text-emerald-400 font-medium">
                   Tutorial
                 </span>
-                <h3 className="text-sm sm:text-base font-semibold text-white">{hint.title}</h3>
+                <h3 className="text-sm sm:text-base font-semibold text-ink">{hint.title}</h3>
               </div>
               <p className="text-sm text-slate-300 leading-relaxed">{hint.message}</p>
             </div>

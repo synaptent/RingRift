@@ -207,13 +207,13 @@ function MoveItem({
   const playerColorClass = (() => {
     switch (move.player) {
       case 1:
-        return 'bg-emerald-500';
+        return 'bg-p1';
       case 2:
-        return 'bg-sky-500';
+        return 'bg-p2';
       case 3:
-        return 'bg-amber-500';
+        return 'bg-p3';
       case 4:
-        return 'bg-fuchsia-500';
+        return 'bg-p4';
       default:
         return 'bg-slate-500';
     }
