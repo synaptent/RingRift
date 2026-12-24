@@ -653,6 +653,58 @@ describe('Game HTTP routes', () => {
 });
 
 describe('persisted history', () => {
+  describe('stored action payloads', () => {
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    const action = {
+      type: 'move_stack',
+      player: 1,
+      from: { x: 2, y: 3 },
+      to: { x: 2, y: 5 },
+      decisionAutoResolved: { reason: 'timeout', choiceKind: 'movement' },
+    };
+
+    function history(moveData: unknown) {
+      mockAuthUser = { id: 'user-123' };
+      mockAuthError = null;
+      mockGameFindUnique.mockResolvedValue({ ...mockGame, id: gameId, status: 'active' });
+      mockMoveFindMany.mockResolvedValue([
+        {
+          playerId: 'user-123',
+          player: { username: 'sample' },
+          moveNumber: 1,
+          moveType: 'move_stack',
+          moveData,
+          timestamp: new Date('2025-01-01'),
+        },
+      ]);
+      return request(createTestApp()).get('/api/games/' + gameId + '/history');
+    }
+
+    it('returns the same replay coordinates and timeout badge for JSON text and objects', async () => {
+      const direct = await history(action).expect(200);
+      expect(direct.body.data.moves[0]).toMatchObject({
+        moveData: action,
+        autoResolved: action.decisionAutoResolved,
+      });
+      const encoded = await history(JSON.stringify(action)).expect(200);
+      expect(encoded.body.data).toEqual(direct.body.data);
+    });
+
+    it.each(['{', '[]', 'null', '42', '"text"'])(
+      'withholds invalid stored action %s',
+      async (raw) => {
+        const result = await history(raw).expect(409);
+        expect(result.body.error.code).toBe('HISTORY_CONFLICT');
+        expect(result.body.data).toBeUndefined();
+      }
+    );
+
+    it('keeps the empty payload for legacy rows without move data', async () => {
+      const result = await history(null).expect(200);
+      expect(result.body.data.moves[0].moveData).toEqual({});
+    });
+  });
+
   it('does not publish a mixture of old metadata and a newer action', async () => {
     mockAuthUser = { id: 'user-123' };
     mockAuthError = null;

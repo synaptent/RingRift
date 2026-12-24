@@ -1749,23 +1749,31 @@ router.get(
       },
     });
 
+    const historyConflict = () =>
+      createError(
+        'Game history is inconsistent. Reload the game to try again.',
+        409,
+        'HISTORY_CONFLICT'
+      );
     try {
       await verifyHostedHistory(game, moves);
     } catch (error) {
-      if (error instanceof HostedHistoryConflict)
-        throw createError(
-          'Game history is inconsistent. Reload the game to try again.',
-          409,
-          'HISTORY_CONFLICT'
-        );
+      if (error instanceof HostedHistoryConflict) throw historyConflict();
       throw error;
     }
 
     // Format response according to the API specification
     // Player names are transformed to show "Deleted Player" for anonymized users
     const formattedMoves = moves.map((move) => {
-      const moveData = move.moveData as Prisma.JsonObject | null;
-      const rawAutoResolved = moveData?.decisionAutoResolved as Prisma.JsonObject | undefined;
+      // Older saves can contain JSON text. Use the same object shape for
+      // replay and the badge, after verifying the original rows.
+      let moveData: Record<string, unknown>;
+      try {
+        moveData = readGameSnapshot(move.moveData);
+      } catch {
+        throw historyConflict();
+      }
+      const rawAutoResolved = moveData.decisionAutoResolved as Prisma.JsonObject | undefined;
 
       // Project any persisted decisionAutoResolved metadata into a compact
       // autoResolved badge payload for the history API. This intentionally
@@ -1784,7 +1792,7 @@ router.get(
         playerId: move.playerId,
         playerName: getDisplayUsername(move.player?.username),
         moveType: move.moveType,
-        moveData: moveData || {},
+        moveData,
         timestamp: move.timestamp.toISOString(),
         ...(autoResolved && { autoResolved }),
       };
