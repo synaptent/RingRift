@@ -8,6 +8,7 @@ import { AuthenticatedRequest, getAuthUserId } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
 import { adaptiveRateLimiter, sandboxAiRateLimiter } from '../middleware/rateLimiter';
 import { logger } from '../utils/logger';
+import { routeParam } from '../utils/routeParam';
 import { ErrorCodes, ErrorCodeMessages } from '../errors';
 import {
   GameIdParamSchema,
@@ -776,7 +777,7 @@ router.get(
   '/invite/:inviteCode',
   validateParams(InviteCodeParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { inviteCode } = req.params;
+    const inviteCode = routeParam(req, 'inviteCode');
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -849,7 +850,7 @@ router.post(
   '/invite/:inviteCode/join',
   validateParams(InviteCodeParamSchema),
   asyncHandler((req: AuthenticatedRequest, res: Response) =>
-    joinGame(req, res, routeContext, { inviteCode: req.params.inviteCode })
+    joinGame(req, res, routeContext, { inviteCode: routeParam(req, 'inviteCode') })
   )
 );
 
@@ -1154,7 +1155,7 @@ router.post(
   '/:gameId/join',
   validateParams(GameIdParamSchema),
   asyncHandler((req: AuthenticatedRequest, res: Response) =>
-    joinGame(req, res, routeContext, { id: req.params.gameId })
+    joinGame(req, res, routeContext, { id: routeParam(req, 'gameId') })
   )
 );
 
@@ -1303,7 +1304,7 @@ router.get(
   '/:gameId/moves',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();
@@ -1691,7 +1692,7 @@ router.get(
   '/:gameId/history',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();
@@ -1981,7 +1982,7 @@ router.get(
   '/:gameId/diagnostics/session',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();

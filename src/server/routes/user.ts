@@ -30,6 +30,7 @@ import {
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
 import { config } from '../config';
+import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
 
 // Module-level reference to the WebSocket server for session termination
@@ -1122,7 +1123,7 @@ router.get(
   '/:userId/rating',
   userRatingRateLimiter,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { userId } = req.params;
+    const userId = routeParam(req, 'userId');
 
     // Validate userId format to prevent enumeration with invalid IDs
     const userIdResult = DatabaseIdSchema.safeParse(userId);
@@ -1201,7 +1202,7 @@ router.get(
   '/:userId/public-profile',
   userRatingRateLimiter,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { userId } = req.params;
+    const userId = routeParam(req, 'userId');
 
     const userIdResult = DatabaseIdSchema.safeParse(userId);
     if (!userIdResult.success) {
