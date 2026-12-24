@@ -35,6 +35,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s"
@@ -547,6 +552,264 @@ def aggregate_database(
     return stats
 
 
+_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
+
+
+class OutputInstallError(RuntimeError):
+    """Raised when the new aggregated DB cannot safely replace the existing output DB.
+
+    The existing output DB (and its sidecars) are left untouched, and the newly built
+    database stays on disk under its temporary path.
+    """
+
+
+def _has_open_handles_in_process(paths: list[Path]) -> tuple[bool, str]:
+    """Return (True, reason) if any open fd in this process references ``paths``."""
+    target_inodes: set[tuple[int, int]] = set()
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError as e:
+            return True, f"cannot stat {path}: {e}"
+        target_inodes.add((st.st_dev, st.st_ino))
+
+    max_fd = 4096
+    try:
+        import resource
+
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft_limit > 0:
+            max_fd = min(soft_limit, 4096)
+    except (ImportError, OSError, ValueError):
+        pass
+
+    for fd in range(3, max_fd):
+        try:
+            fd_st = os.fstat(fd)
+        except OSError:
+            continue
+        if (fd_st.st_dev, fd_st.st_ino) in target_inodes:
+            return True, f"open in current process (fd {fd})"
+    return False, ""
+
+
+def _acquire_exclusive_file_locks(paths: list[Path]) -> list[int]:
+    """Acquire non-blocking exclusive POSIX lockf (plus flock on Linux) on ``paths``."""
+    if fcntl is None:
+        raise RuntimeError("fcntl locking unavailable on this platform")
+
+    fds: list[int] = []
+    try:
+        for path in paths:
+            fd = os.open(str(path), os.O_RDWR)
+            fds.append(fd)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if sys.platform.startswith("linux"):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fst = os.fstat(fd)
+            pst = path.stat()
+            if (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino):
+                raise OSError(f"{path} was replaced while locking")
+        return fds
+    except OSError as e:
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise RuntimeError(f"file is open or locked by another program ({e})") from e
+
+
+def _fold_existing_output_wal(output_path: Path) -> None:
+    """Bring any -wal of ``output_path`` into the .db and verify it is idle and closed.
+
+    Raises RuntimeError if checkpointing fails, another program has the database open,
+    or -wal/-journal remains behind. Never unlinks -wal or -journal by hand.
+    """
+    wal_path = output_path.with_name(f"{output_path.name}-wal")
+    shm_path = output_path.with_name(f"{output_path.name}-shm")
+    journal_path = output_path.with_name(f"{output_path.name}-journal")
+    write_lock_path = output_path.parent / f"{output_path.name}.writing"
+
+    if write_lock_path.exists():
+        raise RuntimeError(f"active write lock present: {write_lock_path}")
+    if journal_path.exists():
+        raise RuntimeError(f"rollback journal present: {journal_path}")
+
+    existing_group = [p for p in (output_path, wal_path, shm_path) if p.exists()]
+    is_open, open_reason = _has_open_handles_in_process(existing_group)
+    if is_open:
+        raise RuntimeError(f"existing output is in use ({open_reason})")
+
+    # Probe exclusive locks before touching SQLite so a locked file is left byte-identical.
+    probe_fds = _acquire_exclusive_file_locks(existing_group)
+    for fd in probe_fds:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+    if wal_path.exists():
+        try:
+            with open(output_path, "rb") as f:
+                header = f.read(20)
+        except OSError as e:
+            raise RuntimeError(f"cannot read header of {output_path}: {e}") from e
+        if (
+            len(header) < 20
+            or header[:16] != _SQLITE_HEADER_MAGIC
+            or header[18:20] != b"\x02\x02"
+        ):
+            raise RuntimeError(
+                f"stray WAL file {wal_path} exists next to non-WAL or empty database {output_path}"
+            )
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(output_path), timeout=0.0, isolation_level=None)
+        ckpt_row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if not ckpt_row or len(ckpt_row) != 3:
+            raise RuntimeError(f"WAL checkpoint returned unexpected result: {ckpt_row!r}")
+        busy, log_frames, checkpointed = ckpt_row
+        if busy != 0 or checkpointed != log_frames:
+            raise RuntimeError(
+                f"WAL checkpoint incomplete (busy={busy}, log={log_frames}, "
+                f"checkpointed={checkpointed}); another program may have the database open"
+            )
+        if wal_path.exists() and wal_path.stat().st_size > 0:
+            raise RuntimeError(
+                f"WAL file {wal_path} still has uncheckpointed bytes after TRUNCATE checkpoint"
+            )
+        if wal_path.exists() or shm_path.exists():
+            mode_row = conn.execute("PRAGMA journal_mode = DELETE").fetchone()
+            if not mode_row or str(mode_row[0]).lower() != "delete":
+                raise RuntimeError(
+                    f"could not switch {output_path} out of WAL mode "
+                    f"(journal_mode={mode_row!r})"
+                )
+    except sqlite3.Error as e:
+        raise RuntimeError(f"WAL checkpoint failed: {e}") from e
+    finally:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error, OSError):
+                conn.close()
+
+    remaining_wal_or_journal = [
+        p for p in (wal_path, journal_path) if p.exists()
+    ]
+    if remaining_wal_or_journal:
+        names = ", ".join(str(p) for p in remaining_wal_or_journal)
+        raise RuntimeError(
+            f"SQLite sidecar file(s) still present after WAL checkpoint ({names}); "
+            "another program may have the database open"
+        )
+    if write_lock_path.exists():
+        raise RuntimeError(f"write lock appeared during checkpoint: {write_lock_path}")
+
+
+def _install_output_database(tmp_output: Path, output_path: Path) -> Path | None:
+    """Safely back up any existing ``output_path`` (folding its -wal first) and install ``tmp_output``.
+
+    If folding -wal fails or another program has ``output_path`` open, leaves ``output_path``
+    untouched, keeps ``tmp_output`` under its temporary path, and raises ``OutputInstallError``
+    containing ``tmp_output``'s path.
+    """
+    wal_path = output_path.with_name(f"{output_path.name}-wal")
+    shm_path = output_path.with_name(f"{output_path.name}-shm")
+    journal_path = output_path.with_name(f"{output_path.name}-journal")
+
+    existing_sidecars = [
+        p for p in (wal_path, shm_path, journal_path) if p.exists()
+    ]
+
+    if not output_path.exists():
+        if existing_sidecars:
+            names = ", ".join(str(p) for p in existing_sidecars)
+            raise OutputInstallError(
+                f"Refusing to install {output_path}: orphaned SQLite sidecar(s) exist ({names}). "
+                f"Existing files left untouched; new database kept at: {tmp_output}"
+            )
+        os.replace(tmp_output, output_path)
+        return None
+
+    try:
+        _fold_existing_output_wal(output_path)
+    except RuntimeError as e:
+        raise OutputInstallError(
+            f"Cannot safely replace existing output {output_path}: {e}. "
+            f"Existing output left untouched; new database kept at: {tmp_output}"
+        ) from e
+
+    lock_targets = [output_path, shm_path] if shm_path.exists() else [output_path]
+    is_open, open_reason = _has_open_handles_in_process(lock_targets)
+    if is_open:
+        raise OutputInstallError(
+            f"Cannot safely replace existing output {output_path}: {open_reason}. "
+            f"Existing output left untouched; new database kept at: {tmp_output}"
+        )
+
+    try:
+        lock_fds = _acquire_exclusive_file_locks(lock_targets)
+    except RuntimeError as e:
+        raise OutputInstallError(
+            f"Cannot safely replace existing output {output_path}: {e}. "
+            f"Existing output left untouched; new database kept at: {tmp_output}"
+        ) from e
+
+    try:
+        write_lock_path = output_path.parent / f"{output_path.name}.writing"
+        active_sidecars = [
+            p for p in (wal_path, journal_path, write_lock_path) if p.exists()
+        ]
+        if active_sidecars:
+            found = ", ".join(str(p) for p in active_sidecars)
+            raise OutputInstallError(
+                f"Cannot safely replace existing output {output_path}: writer sidecar appeared ({found}). "
+                f"Existing output left untouched; new database kept at: {tmp_output}"
+            )
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = output_path.with_suffix(f".backup_{ts}.db")
+        counter = 1
+        while backup_path.exists():
+            backup_path = output_path.with_suffix(f".backup_{ts}_{counter}.db")
+            counter += 1
+
+        logger.info(f"Backing up existing output to {backup_path}")
+        try:
+            os.link(str(output_path), str(backup_path))
+        except OSError as e:
+            raise OutputInstallError(
+                f"Failed to back up existing output {output_path} to {backup_path}: {e}. "
+                f"Existing output left untouched; new database kept at: {tmp_output}"
+            ) from e
+        try:
+            output_path.unlink()
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                backup_path.unlink(missing_ok=True)
+            raise OutputInstallError(
+                f"Failed to move existing output {output_path} aside: {e}. "
+                f"Existing output left untouched; new database kept at: {tmp_output}"
+            ) from e
+
+        if shm_path.exists():
+            shm_path.unlink(missing_ok=True)
+
+        try:
+            os.replace(tmp_output, output_path)
+        except OSError as e:
+            if not output_path.exists():
+                with contextlib.suppress(OSError):
+                    os.replace(backup_path, output_path)
+            raise OutputInstallError(
+                f"Failed to install new output at {output_path}: {e}. "
+                f"New database kept at: {tmp_output}"
+            ) from e
+        return backup_path
+    finally:
+        for fd in lock_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Aggregate cluster game databases")
     parser.add_argument("--input-dir", required=True,
@@ -648,16 +911,16 @@ def main():
                 str(stats["games_skipped_dup"])
             ))
             output_conn.commit()
-
-        if output_path.exists():
-            backup_path = output_path.with_suffix(f".backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
-            logger.info(f"Backing up existing output to {backup_path}")
-            output_path.rename(backup_path)
-        os.replace(tmp_output, output_path)
     except Exception:
         with contextlib.suppress(OSError):
             tmp_output.unlink(missing_ok=True)
         raise
+
+    try:
+        _install_output_database(tmp_output, output_path)
+    except OutputInstallError as e:
+        logger.error(str(e))
+        sys.exit(1)
 
     # Summary
     logger.info("\n" + "="*60)
