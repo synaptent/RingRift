@@ -837,6 +837,16 @@ Time-to-live in seconds for cached AI instances.
 
 Maximum number of cached AI instances before eviction.
 
+### `RINGRIFT_MCTS_TABLE_MB`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `1024`   |
+| Required | No       |
+
+Megabytes that the network results kept by all MCTS players of one AI service process may take together. Each worker process has its own limit. When it is reached, the results unused for longest are dropped and computed again if needed. It does not cover the players' search trees.
+
 ### `RINGRIFT_AI_SERVICE_URL`
 
 | Property | Value                              |

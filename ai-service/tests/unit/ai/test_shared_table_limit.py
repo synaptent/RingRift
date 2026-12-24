@@ -155,13 +155,26 @@ def test_searches_in_several_threads_share_the_limit() -> None:
     assert limit.used_bytes() == sum(len(t) for t in held) * ENTRY <= limit.limit_bytes
 
 
-def test_a_copied_player_shares_the_same_limit() -> None:
-    limit = ProcessTableLimit(NO_OWN_LIMIT)
+def test_a_copied_table_counts_too() -> None:
+    limit = ProcessTableLimit(5 * ENTRY)
     table = SharedLimitTable(NO_OWN_LIMIT, limit)
     table.put("a", result())
+    table.put("b", result())
     twin = copy.deepcopy(table)
-    assert twin._shared is limit
-    assert twin.get("a")[0] == 0.5
+    assert twin in limit.tables
+    assert limit.used_bytes() == 4 * ENTRY
+    for i in range(10):
+        twin.put(i, result())
+        assert limit.used_bytes() == (len(table) + len(twin)) * ENTRY <= limit.limit_bytes
+
+
+def test_copying_at_the_limit_makes_room() -> None:
+    limit = ProcessTableLimit(3 * ENTRY)
+    table = SharedLimitTable(NO_OWN_LIMIT, limit)
+    for i in range(3):
+        table.put(i, result())
+    twin = copy.deepcopy(table)
+    assert limit.used_bytes() == (len(table) + len(twin)) * ENTRY <= limit.limit_bytes
 
 
 @pytest.mark.parametrize(("raw", "megabytes"), [("", 1024), ("300", 300), ("0", 1024), ("-5", 1024), ("1.5g", 1024)])

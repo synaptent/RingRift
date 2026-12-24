@@ -192,6 +192,13 @@ class SharedLimitTable(BoundedTranspositionTable):
         with shared.lock:
             shared.tables.add(self)
 
+    def __setstate__(self, state: dict) -> None:
+        """A copy takes memory of its own, so it joins the limit too."""
+        self.__dict__.update(state)
+        with self._shared.lock:
+            self._shared.tables.add(self)
+            self._shared.make_room(self)
+
     def oldest_use(self) -> int:
         return next(iter(self._table.values()))[2]
 
