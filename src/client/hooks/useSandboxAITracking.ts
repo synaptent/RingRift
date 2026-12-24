@@ -105,6 +105,16 @@ export function useSandboxAITracking(
   const [aiLadderHealth, setAiLadderHealth] = useState<Record<string, unknown> | null>(null);
   const [aiLadderHealthError, setAiLadderHealthError] = useState<string | null>(null);
   const [aiLadderHealthLoading, setAiLadderHealthLoading] = useState(false);
+  const isMountedRef = useRef(true);
+  const ladderHealthRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      ladderHealthRequestIdRef.current += 1;
+    };
+  }, []);
 
   /**
    * Track AI thinking state for progress bar.
@@ -208,6 +218,7 @@ export function useSandboxAITracking(
       return;
     }
 
+    const requestId = ++ladderHealthRequestIdRef.current;
     setAiLadderHealthLoading(true);
     setAiLadderHealthError(null);
     try {
@@ -216,21 +227,38 @@ export function useSandboxAITracking(
         numPlayers: String(gameState.players.length),
       });
       const response = await fetch(apiPath(`/games/sandbox/ai/ladder/health?${params.toString()}`));
+      if (!isMountedRef.current || ladderHealthRequestIdRef.current !== requestId) {
+        return;
+      }
       if (!response.ok) {
         const details = await response.text().catch(() => '');
+        if (!isMountedRef.current || ladderHealthRequestIdRef.current !== requestId) {
+          return;
+        }
         throw new Error(details || `HTTP ${response.status}`);
       }
 
-      const data = (await response.json()) as Record<string, unknown>;
-      setAiLadderHealth(data);
+      const data: unknown = await response.json();
+      if (!isMountedRef.current || ladderHealthRequestIdRef.current !== requestId) {
+        return;
+      }
+      if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+        throw new Error('Invalid AI ladder health response payload');
+      }
+      setAiLadderHealth(data as Record<string, unknown>);
       toast.success('AI ladder health loaded');
     } catch (err) {
+      if (!isMountedRef.current || ladderHealthRequestIdRef.current !== requestId) {
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Failed to load AI ladder health';
       setAiLadderHealthError(message);
       toast.error('Failed to load AI ladder health; see console for details.');
       console.error('Failed to load AI ladder health', err);
     } finally {
-      setAiLadderHealthLoading(false);
+      if (isMountedRef.current && ladderHealthRequestIdRef.current === requestId) {
+        setAiLadderHealthLoading(false);
+      }
     }
   }, [gameState]);
 
