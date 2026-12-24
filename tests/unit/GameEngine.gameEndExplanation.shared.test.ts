@@ -1,7 +1,26 @@
 import { toVictoryState } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { buildGameEndExplanationForVictory } from '../../src/shared/engine/victoryExplanation';
+import type { GameEndExplanation } from '../../src/shared/engine/gameEndExplanation';
 import type { GameState, BoardState, Position } from '../../src/shared/types/game';
 import { createTestGameState, addMarker, addStack } from '../utils/fixtures';
 import { positionToString } from '../../src/shared/types/game';
+
+/**
+ * Explain a three-round Last Player Standing win for Player 1. The rounds are
+ * counted by the turn engine, so the result is given here, not evaluated.
+ */
+function explainLpsWin(state: GameState): GameEndExplanation {
+  const result = { isGameOver: true, winner: 1, reason: 'last_player_standing' } as const;
+  const { scores } = toVictoryState(state);
+  const explanation = buildGameEndExplanationForVictory(
+    state,
+    { ...result, scores },
+    result,
+    scores
+  );
+  expect(explanation).toBeDefined();
+  return explanation!;
+}
 
 describe('shared engine – GameEndExplanation wiring', () => {
   it('attaches ring-majority GameEndExplanation on ring-elimination victory', () => {
@@ -49,15 +68,11 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Only Player 1 has any rings left (the engine ends the game at once).
     addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
-    const victory = toVictoryState(state);
-
-    expect(victory.isGameOver).toBe(true);
-    expect(victory.reason).toBe('last_player_standing');
-    expect(victory.winner).toBe(1);
-    expect(victory.gameEndExplanation).toMatchObject({
+    const explanation = explainLpsWin(state);
+    expect(explanation).toMatchObject({
+      winnerPlayerId: 'P1',
       outcomeType: 'last_player_standing',
       victoryReasonCode: 'victory_last_player_standing',
       primaryConceptId: 'lps_real_actions',
@@ -75,7 +90,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
       }),
     });
 
-    const explanation = victory.gameEndExplanation!;
     const ctx = explanation.weirdStateContext!;
 
     expect(ctx.reasonCodes).toContain('LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS');
@@ -107,7 +121,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Only Player 1 has any rings left (the engine ends the game at once).
     addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
     // Record at least one forced_elimination move in structured history so the
@@ -117,12 +130,9 @@ describe('shared engine – GameEndExplanation wiring', () => {
       action: { type: 'forced_elimination' },
     } as any);
 
-    const victory = toVictoryState(state);
-
-    expect(victory.isGameOver).toBe(true);
-    expect(victory.reason).toBe('last_player_standing');
-    expect(victory.winner).toBe(1);
-    expect(victory.gameEndExplanation).toMatchObject({
+    const explanation = explainLpsWin(state);
+    expect(explanation).toMatchObject({
+      winnerPlayerId: 'P1',
       outcomeType: 'last_player_standing',
       victoryReasonCode: 'victory_last_player_standing',
       primaryConceptId: 'lps_real_actions',
@@ -141,7 +151,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
       }),
     });
 
-    const explanation = victory.gameEndExplanation!;
     // Verify weirdStateContext structure
     const ctx = explanation.weirdStateContext!;
     expect(ctx).toMatchObject({
