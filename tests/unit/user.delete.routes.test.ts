@@ -5,7 +5,9 @@ import userRoutes, {
   DELETED_USER_DISPLAY_NAME,
   isDeletedUserUsername,
   getDisplayUsername,
+  setWebSocketServer,
 } from '../../src/server/routes/user';
+import { withDisplayName } from '../../src/server/utils/deletedUsers';
 import authRoutes, { __testResetLoginLockoutState } from '../../src/server/routes/auth';
 import { errorHandler, createError } from '../../src/server/middleware/errorHandler';
 import * as authModule from '../../src/server/middleware/auth';
@@ -173,6 +175,42 @@ describe('User account deletion HTTP route', () => {
     expect(remainingForUser).toHaveLength(0);
     const remainingForOthers = mockDb.refreshTokens.filter((rt) => rt.userId === 'other-user');
     expect(remainingForOthers).toHaveLength(1);
+  });
+
+  it('hides the name in loaded games before the sockets close, and only if it succeeds', async () => {
+    // Not the account that the other tests delete: the server remembers that one.
+    const player = { id: 'auth-user-2', username: 'user2' };
+    let nameAtClose: string | undefined;
+    const terminateUserSessions = jest.fn(() => {
+      nameAtClose = withDisplayName(player).username;
+      return 1;
+    });
+    setWebSocketServer({ terminateUserSessions } as never);
+    mockedAuth.authenticate.mockImplementation(async (req: any, _res: any, next: any) => {
+      req.user = { ...player, email: 'user2@example.com', role: 'USER' };
+      next();
+    });
+    try {
+      const app = createTestApp();
+      await request(app).delete('/api/users/me').send({}).expect(404);
+      expect(withDisplayName(player)).toEqual(player);
+
+      mockDb.users.push({ ...player, email: 'user2@example.com', tokenVersion: 0 } as any);
+      await request(app).delete('/api/users/me').send({}).expect(200);
+      expect(nameAtClose).toBe(DELETED_USER_DISPLAY_NAME);
+      expect(terminateUserSessions).toHaveBeenCalledTimes(1);
+    } finally {
+      setWebSocketServer(null);
+      mockedAuth.authenticate.mockImplementation(async (req: any, _res: any, next: any) => {
+        req.user = {
+          id: 'auth-user-1',
+          email: 'user1@example.com',
+          username: 'user1',
+          role: 'USER',
+        };
+        next();
+      });
+    }
   });
 
   it('is idempotent when deleting an already-deleted account', async () => {

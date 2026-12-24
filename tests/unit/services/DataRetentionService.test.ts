@@ -27,6 +27,7 @@ jest.mock('../../../src/server/utils/logger', () => ({
   },
 }));
 
+import { withDisplayName } from '../../../src/server/utils/deletedUsers';
 import { logger } from '../../../src/server/utils/logger';
 
 describe('DataRetentionService', () => {
@@ -297,6 +298,19 @@ describe('DataRetentionService', () => {
       expect(data).toMatchObject({ deletedAt: expect.any(Date), isActive: false });
       expect(data).not.toHaveProperty('email');
       expect(data).not.toHaveProperty('username');
+    });
+
+    it('hides the name in loaded games, but not of an account confirmed meanwhile', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'unconfirmed' }, { id: 'confirmed' }]);
+      mockPrisma.user.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      await new DataRetentionService(mockPrisma as any).cleanupUnverifiedAccounts();
+
+      const shown = (id: string) => withDisplayName({ id, username: 'Name' }).username;
+      expect(shown('unconfirmed')).toBe('Deleted Player');
+      expect(shown('confirmed')).toBe('Name');
     });
 
     it('reports any other database error', async () => {

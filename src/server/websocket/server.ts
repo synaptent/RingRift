@@ -13,6 +13,7 @@ import {
   sweepExpiredInMemoryRateLimitCounters,
 } from './rateLimits';
 export { sweepExpiredInMemoryRateLimitCounters, __testInMemoryCounters } from './rateLimits';
+import { withDisplayName } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
 import { PlayerChoiceResponse, GameState } from '../../shared/types/game';
 import { GameSaveError } from '../game/GameSaveError';
@@ -1147,7 +1148,7 @@ export class WebSocketServer {
         type: 'player_disconnected',
         data: {
           gameId,
-          player: { id: player.id, username: player.username },
+          player: withDisplayName({ id: player.id, username: player.username }),
           reconnectionWindowMs: presence.deadlineAt - now,
         },
         timestamp: new Date(now).toISOString(),
@@ -1968,7 +1969,11 @@ export class WebSocketServer {
 
     room.emit('player_disconnected', {
       type: 'player_disconnected',
-      data: { gameId, player: { id: userId, username }, reconnectionWindowMs: timeoutMs },
+      data: {
+        gameId,
+        player: withDisplayName({ id: userId, username }),
+        reconnectionWindowMs: timeoutMs,
+      },
       timestamp: new Date().toISOString(),
     });
 
