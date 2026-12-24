@@ -524,7 +524,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isJoining, setIsJoining] = useState(false);
-  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState<{ message: string } | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [filters, setFilters] = useState<LobbyFilters>({});
   const [sortBy, setSortBy] = useState<SortOption>('created');
@@ -708,9 +708,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       setIsJoining(true);
       setJoinError(null);
       let stopWaitingForSeat: (() => void) | undefined;
+      const timeout = new Error(
+        'Could not confirm your seat. Check your games before trying again.'
+      );
       const stopWaiting = new Promise<never>((_, reject) => {
-        const stop = () =>
-          reject(new Error('Could not confirm your seat. Check your games before trying again.'));
+        const stop = () => reject(timeout);
         signal.addEventListener('abort', stop, { once: true });
         const timer = setTimeout(stop, SEAT_CONFIRMATION_MS);
         stopWaitingForSeat = () => {
@@ -718,15 +720,32 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
           signal.removeEventListener('abort', stop);
         };
       });
+      let request: Promise<Game> | undefined;
       try {
         // Only stop waiting locally. A lost response may follow a committed
         // seat, so refresh the lobby without posting again or leaving it.
-        await Promise.race([gameApi.joinGame(gameId), stopWaiting]);
+        request = gameApi.joinGame(gameId);
+        await Promise.race([request, stopWaiting]);
         if (!signal.aborted) navigate(`/game/${gameId}`);
       } catch (error: unknown) {
         if (signal.aborted) return;
-        setJoinError(extractErrorMessage(error, 'Failed to join game'));
+        const notice = { message: extractErrorMessage(error, 'Failed to join game') };
+        setJoinError(notice);
         fetchAvailableGames();
+        if (error === timeout && request) {
+          // The first refresh can beat the server commit. Recover the seat even
+          // without a socket, but never navigate or erase a newer error.
+          void request.then(
+            () => {
+              if (!lobbyActive.current) return;
+              setJoinError((current) => (current === notice ? null : current));
+              fetchAvailableGames();
+            },
+            () => {
+              // A late rejection adds no seat to recover.
+            }
+          );
+        }
       } finally {
         stopWaitingForSeat?.();
         if (!signal.aborted) setIsJoining(false);
@@ -749,7 +768,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       if (lobbyActive.current) removeGame(gameId);
     } catch (error: unknown) {
       if (!lobbyActive.current) return;
-      setJoinError(extractErrorMessage(error, 'Failed to cancel game'));
+      setJoinError({ message: extractErrorMessage(error, 'Failed to cancel game') });
       await fetchAvailableGames();
     } finally {
       pendingCancelGamesRef.current.delete(gameId);
@@ -1335,7 +1354,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
 
               {joinError && (
                 <InlineAlert variant="error" className="mb-4">
-                  {joinError}
+                  {joinError.message}
                 </InlineAlert>
               )}
 
