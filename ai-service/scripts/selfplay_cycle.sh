@@ -153,8 +153,10 @@ run_aws_batch() {
     " 2>&1
 }
 
-# Copy this batch's files from one folder of an instance to Lambda. Deletes nothing, and
-# an existing file on Lambda is never replaced (tar -k).
+# Copy this batch's files from one folder of an instance to Lambda. The instance keeps them,
+# and an existing file on Lambda is never replaced. An instance is a rented computer, so its
+# archive is unpacked in a new folder of its own, and only complete plain files with the
+# expected names leave that folder.
 copy_to_lambda() {
     local name=$1
     local files=$2   # For example logs/selfplay/batch_x_*.jsonl
@@ -166,10 +168,18 @@ copy_to_lambda() {
         return 1
     fi
     if $ssh_cmd "cd ~/ringrift/ai-service && tar czf - $files" |
-        ssh $LAMBDA_HOST "tar xzkf - --strip-components=2 -C $LAMBDA_DATA_DIR/$target"; then
+        ssh $LAMBDA_HOST "
+            new=\$(mktemp -d $LAMBDA_DATA_DIR/.incoming.XXXXXX) || exit 1
+            trap 'rm -rf \"\$new\"' EXIT
+            tar xzf - -C \"\$new\" || exit 1
+            expected() { find \"\$new\" -type f -name '${files##*/}'; }
+            [ -n \"\$(expected)\" ] || exit 1
+            find \"\$new\" -type f -name '${files##*/}' -exec mv -n {} $LAMBDA_DATA_DIR/$target/ \;
+            [ -z \"\$(expected)\" ]
+        "; then
         log "Copied $target files from $name to Lambda"
     else
-        log "ERROR: copying $target files from $name failed. They are kept on $name; the copy on Lambda may be incomplete."
+        log "ERROR: copying $target files from $name failed. They are kept on $name."
         return 1
     fi
 }

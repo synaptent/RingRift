@@ -236,11 +236,24 @@ def test_full_disk_removes_only_old_logs(tmp_path: Path) -> None:
 SSH = """#!/bin/bash
 while [[ "$1" == -* ]]; do shift 2; done
 export HOME="$FAKE_ROOT/${1#root@}"
-if [ "${1#root@}" = "$BROKEN_TARGET" ] && [[ "$2" == *tar* ]]; then cat >/dev/null; exit 1; fi
+if [ "${1#root@}" = "$BROKEN_TARGET" ] && [[ "$2" == *"tar xzf"* ]]; then cat >/dev/null; exit 1; fi
 mkdir -p "$HOME/ringrift/ai-service"
+if [ "${1#root@}" = "$CUT_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then
+  # In the middle of a file
+  cd "$HOME" && for file in ringrift/ai-service/${2##* }; do head -c 600000 /dev/urandom >> "$file"; done
+  bash -c "$2" | head -c 400000; exit
+fi
+if [ "${1#root@}" = "$BAD_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then
+  bad=$(mktemp -d) && mkdir -p "$bad/logs/selfplay" && cd "$bad" || exit 1
+  name=${2##*/}
+  echo bad > logs/selfplay/other.jsonl
+  ln -s "$FAKE_ROOT/secret" "logs/selfplay/${name/\\*/98}"
+  if [ -n "$WITH_GAME" ]; then echo game > "logs/selfplay/${name/\\*/99}"; fi
+  tar czf - logs; exit
+fi
 cd "$HOME" && bash -c "$2"
 status=$?
-if [ "${1#root@}" = "$BROKEN_SOURCE" ] && [[ "$2" == *tar* ]]; then exit 1; fi
+if [ "${1#root@}" = "$BROKEN_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then exit 1; fi
 exit $status
 """
 # Stands in for the program that plays the games
@@ -307,6 +320,43 @@ def test_failed_copy_keeps_the_games_and_says_so(tmp_path: Path, broken: dict[st
     assert "They are kept on aws_extra" in result.stdout
     assert f"{failures} copies failed" in result.stdout
     assert len(_played(tmp_path)) == 2 * (28 + 2 + 2)
+
+
+def test_cut_off_copy_leaves_no_half_file(tmp_path: Path) -> None:
+    result = _collect(tmp_path, "--cycles", "1", CUT_SOURCE="ringrift-selfplay-extra")
+    assert result.returncode == 1
+    assert "2 copies failed" in result.stdout
+    copied = [path.name for path in (tmp_path / "lambda").rglob("*") if not path.is_dir()]
+    assert len(copied) == 28 + 1 + 1
+    assert not [name for name in copied if "aws_extra" in name]
+    assert not list((tmp_path / "lambda").glob(".incoming*"))
+
+
+@pytest.mark.parametrize("with_game", ["", "yes"])
+def test_a_computer_can_only_send_plain_files_with_expected_names(tmp_path: Path, with_game: str) -> None:
+    result = _collect(tmp_path, "--cycles", "1", BAD_SOURCE="ssh3.vast.ai", WITH_GAME=with_game)
+    assert result.returncode == (0 if with_game else 1)
+    arrived = [path for path in (tmp_path / "lambda").rglob("*") if "4x5090" in path.name or path.name == "other.jsonl"]
+    assert [path.read_text() for path in arrived] == (["game\n"] if with_game else [])
+    assert not [path for path in (tmp_path / "lambda").rglob("*") if path.is_symlink()]
+
+
+def test_a_file_that_is_already_there_is_not_replaced(tmp_path: Path) -> None:
+    _tool(tmp_path / "bin", "date", "#!/bin/sh\necho same\n")
+    folder = tmp_path / "lambda/jsonl"
+    folder.mkdir(parents=True)
+    _tool(
+        tmp_path / "bin",
+        "mktemp",
+        "#!/bin/bash\n"
+        f'for i in {{1..12}}; do n=$(ls "$FAKE_ROOT/ssh3.vast.ai/ringrift/ai-service/logs/selfplay" | grep "_$i.jsonl");'
+        f' [ -e "{folder}/$n" ] || echo first > "{folder}/$n"; done\n'
+        f'exec {shutil.which("mktemp")} "$@"\n',
+    )
+    result = _collect(tmp_path, "--cycles", "1")
+    assert result.returncode == 1
+    assert "They are kept on vast4x5090" in result.stdout
+    assert [path.read_text() for path in folder.glob("*4x5090*")] == ["first\n"] * 12
 
 
 def test_full_computers_get_no_batch_and_keep_their_games(tmp_path: Path) -> None:
