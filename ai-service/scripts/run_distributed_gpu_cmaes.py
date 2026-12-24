@@ -49,6 +49,7 @@ from app.ai.gpu_parallel_games import (
     benchmark_parallel_games,
     evaluate_candidate_fitness_gpu,
 )
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
 from app.ai.multi_opponent_fitness import (
     evaluate_multi_opponent,
     MultiOpponentResult,
@@ -111,16 +112,8 @@ logger = setup_script_logging("run_distributed_gpu_cmaes")
 # Default Configuration
 # =============================================================================
 
-DEFAULT_WEIGHTS = {
-    "material_weight": 1.0,
-    "ring_count_weight": 0.5,
-    "stack_height_weight": 0.3,
-    "center_control_weight": 0.4,
-    "territory_weight": 0.8,
-    "mobility_weight": 0.2,
-    "line_potential_weight": 0.6,
-    "defensive_weight": 0.3,
-}
+# Tune only what the GPU games read: other weights would have no effect
+DEFAULT_WEIGHTS = dict(GPU_TUNABLE_WEIGHTS)
 
 WEIGHT_NAMES = list(DEFAULT_WEIGHTS.keys())
 
@@ -499,7 +492,7 @@ def run_distributed_cmaes(
             "popsize": population_size,
             "seed": seed,
             "verbose": -1,
-            "bounds": [0.0, 5.0],
+            "bounds": [0.0, 10.0],
         },
     )
 

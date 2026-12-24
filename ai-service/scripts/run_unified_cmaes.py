@@ -139,6 +139,7 @@ try:
         evaluate_candidate_fitness_gpu,
     )
     from app.ai.gpu_batch import clear_gpu_memory, get_device
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     GPU_GAMES_AVAILABLE = True
 except ImportError:
     GPU_GAMES_AVAILABLE = False
@@ -222,11 +223,6 @@ def tensor_to_weights(tensor: "torch.Tensor") -> HeuristicWeights:
     return {k: float(values[i]) for i, k in enumerate(HEURISTIC_WEIGHT_KEYS)}
 
 
-def weights_to_gpu_format(weights: HeuristicWeights) -> dict[str, float]:
-    """Convert to format expected by GPU evaluator (lowercase, no WEIGHT_ prefix)."""
-    return {k.replace("WEIGHT_", "").lower(): v for k, v in weights.items()}
-
-
 def load_weights_from_file(path: str) -> HeuristicWeights:
     """Load weights from JSON file."""
     with open(path) as f:
@@ -281,14 +277,10 @@ def evaluate_fitness_gpu(
 
     board_size = BOARD_CONFIGS[board_enum].size
 
-    # Convert weights to GPU format
-    candidate_gpu = weights_to_gpu_format(candidate_weights)
-    baseline_gpu = weights_to_gpu_format(baseline_weights)
-
     # Use the existing evaluate_candidate_fitness_gpu function
     win_rate = evaluate_candidate_fitness_gpu(
-        candidate_weights=candidate_gpu,
-        opponent_weights=baseline_gpu,
+        candidate_weights=candidate_weights,
+        opponent_weights=baseline_weights,
         num_games=games_per_eval,
         board_size=board_size,
         num_players=num_players,
@@ -1518,6 +1510,12 @@ Examples:
         eval_boards=eval_boards,
         multi_board=args.multi_board or bool(eval_boards),
     )
+
+    if config.use_gpu and GPU_GAMES_AVAILABLE and CUDA_AVAILABLE:
+        logger.warning(
+            f"GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Results for the other "
+            f"{NUM_WEIGHTS - len(GPU_TUNABLE_WEIGHTS)} weights mean nothing; use --no-gpu to tune them."
+        )
 
     # Worker mode doesn't need CMA-ES backend - run immediately
     if config.mode == "worker":
