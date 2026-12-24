@@ -190,7 +190,8 @@ def test_review_reads_final_seats_without_promoting_a_substitute():
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["human-games/export", "online-learning/learn_from_game"]
+    "endpoint",
+    ["human-games/export", "online-learning/learn_from_game", "online-learning/validate_merge/hex8/2"],
 )
 def test_training_paths_block_before_body_processing(offline, endpoint):
     client, discovery, update = offline
