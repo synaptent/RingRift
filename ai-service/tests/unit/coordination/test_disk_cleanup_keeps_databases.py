@@ -133,10 +133,10 @@ async def test_sync_push_daemon_never_deletes_db_even_with_manifest_receipts(
         reset_sync_push_daemon()
 
 
-def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_deletes_replicated_npz(
+def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_training_files(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """run_disk_cleanup must never delete .db files (or -wal/-shm), while still deleting replicated .npz."""
+    """run_disk_cleanup must never delete .db files (or -wal/-shm) or .npz training files."""
     reset_cluster_manifest()
     manifest = ClusterManifest(db_path=tmp_path / "data" / "coordination" / "cluster_manifest.db")
     try:
@@ -164,10 +164,8 @@ def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_deletes_replicate
 
         policy = DiskCleanupPolicy(
             trigger_usage_percent=70.0,
-            target_usage_percent=50.0,
             min_age_days=1,
             min_replicas_before_delete=2,
-            dry_run=False,
         )
 
         high_capacity = NodeCapacity(
@@ -185,8 +183,7 @@ def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_deletes_replicate
             result = manifest.run_disk_cleanup(policy=policy, data_dir=games_dir)
 
         assert result.triggered is True
-        assert result.databases_deleted == 0
-        assert result.games_deleted == 0
+        assert result.databases_reported == 1
         assert old_db.exists() and old_db.read_bytes() == orig_db_bytes
         assert wal_path.exists() and wal_path.read_bytes() == b"wal-data"
         assert shm_path.exists() and shm_path.read_bytes() == b"shm-data"
@@ -195,10 +192,10 @@ def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_deletes_replicate
         # The -wal file keeps the database from being read, so no game count may be claimed
         assert "0 games" not in caplog.text
 
-        # Non-database (.npz) cleanup still operates as before
-        assert not old_npz.exists()
-        assert result.npz_deleted == 1
-        assert result.bytes_freed == 8192
+        # A training file can come from games whose moves are lost, so it stays too
+        assert old_npz.read_bytes() == b"N" * 8192
+        assert result.npz_reported == 1
+        assert "old_hex8_2p.npz" in caplog.text
     finally:
         manifest.close()
         reset_cluster_manifest()

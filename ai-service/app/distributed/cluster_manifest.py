@@ -359,44 +359,30 @@ SyncTarget = SyncCandidateNode
 
 @dataclass
 class DiskCleanupPolicy:
-    """Policy for disk cleanup when usage exceeds threshold.
+    """Which files to report when disk usage exceeds the threshold.
 
-    Cleanup prioritizes removing data that is:
+    Nothing is deleted. Listed first is data that is:
     1. Old and not recently accessed
     2. Uses outdated schemas (older than current)
     3. Low quality (poor training value)
     4. Already replicated elsewhere
     """
     trigger_usage_percent: float = MAX_DISK_USAGE_PERCENT  # Trigger at 70%
-    target_usage_percent: float = 60.0  # Clean down to 60%
-    min_age_days: int = 7  # Don't delete data newer than this
+    min_age_days: int = 7  # Skip data newer than this
     # Phase 9 (Dec 2025): Increased from 2 to 3 for better data safety
-    min_replicas_before_delete: int = 3  # Only delete if replicated to 3+ places
-    prefer_low_quality: bool = True  # Prefer deleting low-quality games
-    prefer_old_schema: bool = True  # Prefer deleting games with old schema
-    preserve_canonical: bool = True  # Never delete canonical databases
-    dry_run: bool = False  # If True, report what would be deleted without deleting
+    min_replicas_before_delete: int = 3  # Only list data recorded in 3+ places
+    prefer_low_quality: bool = True  # List low-quality games first
+    prefer_old_schema: bool = True  # List games with an old schema first
+    preserve_canonical: bool = True  # Leave canonical databases out of the list
 
 
 @dataclass
 class DiskCleanupResult:
-    """Result of a disk cleanup operation."""
-    triggered: bool = False  # Whether cleanup was triggered
-    initial_usage_percent: float = 0.0
-    final_usage_percent: float = 0.0
-    bytes_freed: int = 0
-    games_deleted: int = 0
-    databases_deleted: int = 0
-    npz_deleted: int = 0
-    errors: list[str] = field(default_factory=list)
-    dry_run: bool = False
-
-    @property
-    def success(self) -> bool:
-        """Check if cleanup succeeded (reached target or made progress)."""
-        return len(self.errors) == 0 and (
-            not self.triggered or self.bytes_freed > 0
-        )
+    """What a full disk check found. No file is deleted."""
+    triggered: bool = False  # Whether usage was above the threshold
+    usage_percent: float = 0.0
+    databases_reported: int = 0
+    npz_reported: int = 0
 
 
 @dataclass
@@ -2877,122 +2863,48 @@ class ClusterManifest:
         policy: DiskCleanupPolicy | None = None,
         data_dir: Path | None = None,
     ) -> DiskCleanupResult:
-        """Run disk cleanup to free space.
+        """Report the old, replicated files that use a full disk, and delete none.
+
+        Replica counts come from the manifest and are not checked against real
+        copies. A database can hold the only record of a game, and a training
+        file can come from games whose moves are lost.
 
         Args:
             policy: Cleanup policy (uses defaults if None)
             data_dir: Data directory (uses default if None)
 
         Returns:
-            DiskCleanupResult with cleanup statistics
+            DiskCleanupResult with the number of files reported
         """
         if policy is None:
             policy = DiskCleanupPolicy()
 
-        result = DiskCleanupResult(dry_run=policy.dry_run)
-
-        # Check initial capacity
         capacity = self.update_local_capacity()
-        result.initial_usage_percent = capacity.usage_percent
-
-        # Check if cleanup needed
-        if capacity.usage_percent < policy.trigger_usage_percent:
-            result.triggered = False
-            result.final_usage_percent = capacity.usage_percent
+        result = DiskCleanupResult(
+            triggered=capacity.usage_percent >= policy.trigger_usage_percent,
+            usage_percent=capacity.usage_percent,
+        )
+        if not result.triggered:
             return result
 
-        result.triggered = True
-        logger.info(
-            f"Disk cleanup triggered: {capacity.usage_percent:.1f}% usage "
-            f"(threshold: {policy.trigger_usage_percent}%)"
-        )
-
-        # Get cleanup candidates
-        candidates = self.get_cleanup_candidates(policy, data_dir)
-
-        if not candidates:
-            logger.warning("No cleanup candidates found")
-            result.final_usage_percent = capacity.usage_percent
-            return result
-
-        # Calculate how much space we need to free
-        target_free_bytes = int(
-            capacity.total_bytes * (100 - policy.target_usage_percent) / 100
-        )
-        bytes_to_free = target_free_bytes - capacity.free_bytes
-
-        if bytes_to_free <= 0:
-            result.final_usage_percent = capacity.usage_percent
-            return result
-
-        logger.info(
-            f"Need to free {bytes_to_free / 1024 / 1024:.1f} MB "
-            f"(target: {policy.target_usage_percent}% usage)"
-        )
-
-        # Report game databases without deleting them; delete eligible non-DB files (.npz)
-        for candidate in candidates:
-            if candidate.data_type == DataType.GAME or candidate.path.suffix == ".db":
-                logger.info(
-                    f"Reporting database {candidate.path} "
-                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB); left in place"
-                )
-                continue
-
-            if result.bytes_freed >= bytes_to_free:
-                break
-
-            if policy.dry_run:
-                logger.info(
-                    f"[DRY RUN] Would delete {candidate.path} "
-                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB, "
-                    f"priority={candidate.cleanup_priority:.1f})"
-                )
-                result.bytes_freed += candidate.size_bytes
-                if candidate.data_type == DataType.NPZ:
-                    result.npz_deleted += 1
-                continue
-
-            try:
-                # Delete non-database file (e.g., replicated training .npz)
-                candidate.path.unlink()
-
-                result.bytes_freed += candidate.size_bytes
-                if candidate.data_type == DataType.NPZ:
-                    result.npz_deleted += 1
-
-                logger.info(
-                    f"Deleted {candidate.path} "
-                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB, "
-                    f"{result.bytes_freed / 1024 / 1024:.1f} MB freed total)"
-                )
-
-            except OSError as e:
-                error_msg = f"Failed to delete {candidate.path}: {e}"
-                logger.error(error_msg)
-                result.errors.append(error_msg)
-
-        # Update final capacity
-        if not policy.dry_run:
-            capacity = self.update_local_capacity()
-
-        if policy.dry_run:
-            if capacity.total_bytes > 0:
-                projected = result.initial_usage_percent - (
-                    result.bytes_freed / capacity.total_bytes * 100.0
-                )
+        reported_bytes = 0
+        for candidate in self.get_cleanup_candidates(policy, data_dir):
+            logger.info(
+                f"Left in place: {candidate.path} "
+                f"({candidate.size_bytes / 1024 / 1024:.1f} MB)"
+            )
+            reported_bytes += candidate.size_bytes
+            if candidate.data_type == DataType.NPZ:
+                result.npz_reported += 1
             else:
-                projected = result.initial_usage_percent
-            result.final_usage_percent = max(0.0, min(100.0, projected))
-        else:
-            result.final_usage_percent = capacity.usage_percent
+                result.databases_reported += 1
 
-        logger.info(
-            f"Disk cleanup complete: freed {result.bytes_freed / 1024 / 1024:.1f} MB, "
-            f"deleted {result.databases_deleted} DBs + {result.npz_deleted} NPZ files, "
-            f"usage {result.initial_usage_percent:.1f}% -> {result.final_usage_percent:.1f}%"
+        logger.warning(
+            f"Disk at {capacity.usage_percent:.1f}% "
+            f"(threshold: {policy.trigger_usage_percent}%). Nothing was deleted; "
+            f"{result.databases_reported} old databases and {result.npz_reported} old "
+            f"training files listed as replicated use {reported_bytes / 1024 / 1024:.1f} MB"
         )
-
         return result
 
     # =========================================================================

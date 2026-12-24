@@ -49,10 +49,10 @@ def manifest(tmp_path: Path):
     reset_cluster_manifest()
 
 
-def test_run_disk_cleanup_dry_run_guards_zero_total_bytes_and_negative_usage(
+def test_run_disk_cleanup_reports_without_deleting_even_with_broken_capacity(
     manifest: ClusterManifest, tmp_path: Path
 ) -> None:
-    """run_disk_cleanup(dry_run=True) must never divide by zero, report negative usage, or count DB deletes."""
+    """run_disk_cleanup must report databases and training files and keep both."""
     games_dir = tmp_path / "games"
     games_dir.mkdir(parents=True, exist_ok=True)
     old_db = games_dir / "old_selfplay.db"
@@ -72,47 +72,25 @@ def test_run_disk_cleanup_dry_run_guards_zero_total_bytes_and_negative_usage(
 
     policy = DiskCleanupPolicy(
         trigger_usage_percent=70.0,
-        target_usage_percent=50.0,
         min_age_days=1,
         min_replicas_before_delete=3,
-        dry_run=True,
     )
 
-    # Case 1: total_bytes == 0 with negative free_bytes would previously ZeroDivisionError
-    with patch.object(
-        manifest,
-        "update_local_capacity",
-        return_value=NodeCapacity(
+    for total, used, free, usage in ((0, 0, -1, 85.0), (1000, 800, 200, 80.0)):
+        capacity = NodeCapacity(
             node_id=manifest.node_id,
-            total_bytes=0,
-            used_bytes=0,
-            free_bytes=-1,
-            usage_percent=85.0,
-        ),
-    ):
-        res_zero = manifest.run_disk_cleanup(policy=policy, data_dir=games_dir)
-    assert res_zero.triggered is True
-    assert res_zero.databases_deleted == 0
-    assert res_zero.npz_deleted == 1
-    assert 0.0 <= res_zero.final_usage_percent <= 100.0
-
-    # Case 2: bytes_freed > total_bytes must clamp final_usage_percent to >= 0.0
-    with patch.object(
-        manifest,
-        "update_local_capacity",
-        return_value=NodeCapacity(
-            node_id=manifest.node_id,
-            total_bytes=1000,
-            used_bytes=800,
-            free_bytes=200,
-            usage_percent=80.0,
-        ),
-    ):
-        res_clamp = manifest.run_disk_cleanup(policy=policy, data_dir=games_dir)
-    assert res_clamp.databases_deleted == 0
-    assert res_clamp.npz_deleted == 1
-    assert res_clamp.bytes_freed >= 4096
-    assert res_clamp.final_usage_percent == 0.0
+            total_bytes=total,
+            used_bytes=used,
+            free_bytes=free,
+            usage_percent=usage,
+        )
+        with patch.object(manifest, "update_local_capacity", return_value=capacity):
+            result = manifest.run_disk_cleanup(policy=policy, data_dir=games_dir)
+        assert result.triggered is True
+        assert result.usage_percent == usage
+        assert (result.databases_reported, result.npz_reported) == (1, 1)
+    assert old_db.read_bytes() == b"x" * 4096
+    assert old_npz.read_bytes() == b"z" * 4096
 
 
 def test_replication_count_and_torrent_lookup_escape_like_wildcards_and_boundary(
