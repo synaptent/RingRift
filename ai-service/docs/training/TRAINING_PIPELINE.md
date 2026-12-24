@@ -226,10 +226,10 @@ Host gpu-node-*
 
 ### Database Corruption
 
-Run health check:
+Run the report-only health check to identify affected databases (it leaves all files in place):
 
 ```bash
-python3 scripts/db_health_check.py --repair --quarantine
+python3 scripts/db_health_check.py
 ```
 
 ## Cron Jobs (Training Node)
