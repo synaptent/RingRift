@@ -136,7 +136,7 @@ DEFAULT_HEALTH_PROBE_PORTS = {
     "data": (8780, "/health"),      # Data distribution
     "ssh": None,                    # SSH uses subprocess, no HTTP probe
     "rsync": None,                  # rsync uses subprocess
-    "aria2": (6800, "/jsonrpc"),    # aria2 RPC
+    "aria2": (8766, "/health"),     # Data server that aria2c downloads from
 }
 DEFAULT_HEALTH_PROBE_TIMEOUT = 5.0
 

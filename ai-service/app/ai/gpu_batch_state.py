@@ -675,15 +675,12 @@ class BatchGameState:
                     # Check for is_eliminated attribute (may not exist in all versions)
                     if hasattr(player, 'is_eliminated'):
                         batch.is_eliminated[g, p] = player.is_eliminated
-                    # eliminated_rings may not exist in older states
-                    if hasattr(player, 'eliminated_rings'):
-                        batch.eliminated_rings[g, p] = player.eliminated_rings
                     if hasattr(player, 'buried_rings'):
                         batch.buried_rings[g, p] = player.buried_rings
-                    if hasattr(player, 'rings_caused_eliminated'):
-                        batch.rings_caused_eliminated[g, p] = player.rings_caused_eliminated
                     if hasattr(player, 'territory_spaces'):
                         batch.territory_count[g, p] = player.territory_spaces
+
+            batch.set_eliminated_rings(g, game_state)
 
             # Copy game metadata
             batch.current_player[g] = game_state.current_player
@@ -790,6 +787,26 @@ class BatchGameState:
                     batch.move_history[g, i, 6] = move_phase_map.get(cpu_phase, GamePhase.RING_PLACEMENT)
 
         return batch
+
+    def set_eliminated_rings(self, game_idx: int, game_state: GameState) -> None:
+        """Fill both elimination counts of one game from the engine's state.
+
+        The engine's ``eliminated_rings`` is the victory count: rings this player
+        removed, whoever owned them. It keeps no count of rings a player lost, so
+        those are the rings that are neither on the board nor in hand.
+        """
+        from app.rules.core import get_rings_per_player
+
+        supply = get_rings_per_player(game_state.board.type)
+        on_board: dict[int, int] = {}
+        for stack in game_state.board.stacks.values():
+            for owner in stack.rings or ():
+                on_board[owner] = on_board.get(owner, 0) + 1
+        for player in game_state.players:
+            p = player.player_number
+            if 1 <= p <= self.num_players:
+                self.rings_caused_eliminated[game_idx, p] = player.eliminated_rings
+                self.eliminated_rings[game_idx, p] = max(0, supply - player.rings_in_hand - on_board.get(p, 0))
 
     def to_game_state(self, game_idx: int) -> GameState:
         """Convert a single game from the batch back to a CPU GameState.
@@ -912,7 +929,8 @@ class BatchGameState:
         )
 
         # Pre-extract player arrays and scalar values in batched transfers
-        eliminated_rings_np = self.eliminated_rings[game_idx].cpu().numpy()
+        # The engine's eliminated_rings is the victory count (rings this player removed).
+        eliminated_rings_np = self.rings_caused_eliminated[game_idx].cpu().numpy()
         rings_in_hand_np = self.rings_in_hand[game_idx].cpu().numpy()
         territory_count_np = self.territory_count[game_idx].cpu().numpy()
         lps_action_mask_np = self.lps_current_round_real_action_mask[game_idx].cpu().numpy()
@@ -1855,11 +1873,11 @@ class BatchGameState:
         if opp_count > 0:
             globals_vec[:, 6] = ((total_rings - my_rings) / opp_count) / rings_per_player
 
-        # Eliminated rings (indices 7-8)
-        globals_vec[:, 7] = self.eliminated_rings[batch_indices, my_player_clamped].float() / rings_per_player
+        # Rings removed by each player (indices 7-8), as in training/encoding.py
+        globals_vec[:, 7] = self.rings_caused_eliminated[batch_indices, my_player_clamped].float() / rings_per_player
         # Opponent eliminated (average)
-        total_elim = self.eliminated_rings[:, 1:self.num_players + 1].sum(dim=1).float()
-        my_elim = self.eliminated_rings[batch_indices, my_player_clamped].float()
+        total_elim = self.rings_caused_eliminated[:, 1:self.num_players + 1].sum(dim=1).float()
+        my_elim = self.rings_caused_eliminated[batch_indices, my_player_clamped].float()
         if opp_count > 0:
             globals_vec[:, 8] = ((total_elim - my_elim) / opp_count) / rings_per_player
 

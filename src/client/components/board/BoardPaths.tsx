@@ -123,6 +123,8 @@ export function ChainPath({ layout, path }: { layout: BoardLayout; path: readonl
 }
 
 const HOP_MS = 420;
+/** How long after its due time a stack is put in place without the slide. */
+const LATE_MS = 200;
 
 /** The stack that just moved, carried along its path before it settles. */
 export function MovingStack({
@@ -168,7 +170,13 @@ export function MovingStack({
       else arrive.current();
     };
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    // A browser may stop drawing frames for a page it thinks nobody is looking at.
+    // Until the stack arrives the board shows it where it no longer is, so it always does.
+    const late = setTimeout(() => arrive.current(), (places.length - 1) * HOP_MS + LATE_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(late);
+    };
   }, [places]);
 
   if (places.length < 2) return null;

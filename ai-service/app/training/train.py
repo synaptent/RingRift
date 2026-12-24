@@ -638,6 +638,10 @@ def train_model(
         num_players=num_players,
     )
 
+    from app.training.training_exclusions import check_trainer_inputs
+
+    check_trainer_inputs(data_path)
+
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):
         data_path_str = data_path[0] if data_path else ""

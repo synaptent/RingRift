@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.training.training_exclusions import has_reserved_id, source_is_reserved
+
 
 def _is_truthy_db_value(value: Any) -> bool:
     if isinstance(value, bool):
@@ -35,6 +37,8 @@ def _categorize_game_source(source_raw: str) -> str:
         return "tournament"
     if "human" in source:
         return "human"
+    if source_is_reserved(source):
+        return "evaluation"
     if "sandbox" in source:
         return "sandbox"
     return "selfplay"
@@ -76,10 +80,17 @@ def source_is_eligible(
     """Source selection cannot override a training exclusion or missing sandbox parity."""
     if not _human_or_sandbox_game_is_training_ready(meta, metadata):
         return False
-    category = _categorize_game_source(str(meta.get("source") or metadata.get("source") or ""))
-    if include_sources is not None and "all" not in include_sources and category not in include_sources:
+    # Either source can veto a row. A selfplay label must not hide a
+    # tournament origin in the embedded metadata or a known held-out ID.
+    if has_reserved_id(meta) or has_reserved_id(metadata):
         return False
-    return exclude_sources is None or category not in exclude_sources
+    categories = {
+        _categorize_game_source(str(row["source"]))
+        for row in (meta, metadata) if row.get("source")
+    } or {"selfplay"}
+    if include_sources is not None and "all" not in include_sources and not categories <= include_sources:
+        return False
+    return exclude_sources is None or categories.isdisjoint(exclude_sources)
 
 
 class RequiresSerialPolicy(ValueError):

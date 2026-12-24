@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 
+from app.training.training_exclusions import TrainingExclusion, check_training_input
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
 
@@ -75,6 +76,7 @@ class FileHandle:
         if not os.path.exists(self.path):
             raise FileNotFoundError(f"Data file not found: {self.path}")
 
+        check_training_input(self.path)
         ext = os.path.splitext(self.path)[1].lower()
 
         try:
@@ -726,6 +728,9 @@ class StreamingDataLoader:
                 logger.info(
                     f"Loaded file: {path} ({handle.num_samples} samples)"
                 )
+            except TrainingExclusion:
+                self.close()
+                raise
             except Exception as e:  # noqa: BLE001 - one unreadable file must not stop the run
                 logger.warning(f"Failed to open {path}: {e}")
 
@@ -1921,6 +1926,14 @@ def merge_data_files(
             f"limit: {LIMITS.MEMORY_MAX_PERCENT}%)"
         )
 
+    from app.training.training_exclusions import check_export_path
+
+    check_export_path(output_path, noncanonical=False)
+    all_ids: list[str] = []
+    multiplayer: bool | None = None
+    seats: list[int] = []
+    targets: list[np.ndarray] = []
+    tagged: bool | None = None
     # Collect all data
     all_features: list[np.ndarray] = []
     all_globals: list[np.ndarray] = []
@@ -1936,6 +1949,17 @@ def merge_data_files(
             continue
 
         handle = FileHandle(path, filter_empty_policies=True)
+        ids = handle._read_game_ids()
+        if multiplayer is None:
+            multiplayer = handle.has_multi_player_values
+        if multiplayer != handle.has_multi_player_values:
+            handle.close()
+            raise ValueError("Incomplete multiplayer targets in data merge")
+        if tagged is None:
+            tagged = ids is not None
+        if tagged != (ids is not None) or (ids is not None and len(ids) != handle._total_samples):
+            handle.close()
+            raise ValueError("Incomplete game IDs in data merge")
 
         for i in range(handle.num_samples):
             if max_samples is not None and total_count >= max_samples:
@@ -1953,7 +1977,15 @@ def merge_data_files(
                 # Return with samples collected so far rather than crashing
                 break
 
-            feat, glob, val, pol_idx, pol_val = handle.get_sample(i)
+            feat, glob, val, pol_idx, pol_val, values_mp, players = handle.get_sample_with_mp(i)
+            if multiplayer:
+                if players is None or values_mp is None:
+                    handle.close()
+                    raise ValueError("Missing multiplayer targets in data merge")
+                targets.append(values_mp)
+                seats.append(players)
+            if ids is not None:
+                all_ids.append(str(ids[handle._valid_indices[i]]))
             all_features.append(feat)
             all_globals.append(glob)
             all_values.append(val)
@@ -1987,6 +2019,11 @@ def merge_data_files(
             raise ImportError("h5py is required for HDF5 output")
 
         with h5py.File(output_path, 'w') as f:
+            if multiplayer:
+                f.create_dataset("values_mp", data=np.stack(targets))
+                f.create_dataset("num_players", data=np.asarray(seats))
+            if tagged:
+                f.create_dataset("game_ids", data=all_ids, dtype=h5py.string_dtype(encoding="utf-8"))
             f.create_dataset(
                 'features', data=features_arr, compression='gzip'
             )
@@ -2016,6 +2053,8 @@ def merge_data_files(
     else:
         np.savez_compressed(
             output_path,
+            **({"game_ids": np.asarray(all_ids)} if tagged else {}),
+            **({"values_mp": np.stack(targets), "num_players": np.asarray(seats)} if multiplayer else {}),
             features=features_arr,
             globals=globals_arr,
             values=values_arr,

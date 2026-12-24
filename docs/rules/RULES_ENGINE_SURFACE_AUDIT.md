@@ -2,15 +2,15 @@
 
 > **SSoT alignment:** This document is an audit/diagnostic view over the rules engine surfaces. It defers to:
 
-- **Rules semantics SSoT:** `RULES_CANONICAL_SPEC.md` together with `COMPLETE_RULES.md` / `COMPACT_RULES.md` as the single source of truth for RingRift rules and invariants, and the shared TypeScript rules engine under `src/shared/engine/**` (helpers → aggregates → turn orchestrator → contracts plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`) as their primary executable implementation. This combined spec + implementation is the **Rules/invariants semantics SSoT** for RingRift.
+- **Rules semantics SSoT:** `RULES_CANONICAL_SPEC.md` as the single source of truth for RingRift rules and invariants, and the shared TypeScript rules engine under `src/shared/engine/**` (helpers → aggregates → turn orchestrator → contracts plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`) as their primary executable implementation. This combined spec + implementation is the **Rules/invariants semantics SSoT** for RingRift.
   > - **Lifecycle/API SSoT:** `docs/architecture/CANONICAL_ENGINE_API.md` and the shared TS/WebSocket types (`src/shared/types/game.ts`, `src/shared/engine/orchestration/types.ts`, `src/shared/types/websocket.ts`, `src/shared/validation/websocketSchemas.ts`) for the executable Move + orchestrator + WebSocket lifecycle.
-  > - **Precedence:** Backend (`GameEngine`, `RuleEngine`, `BoardManager`, `TurnEngineAdapter`), client sandbox (`ClientSandboxEngine`, `SandboxOrchestratorAdapter`), and Python rules engine (`ai-service/app/game_engine/__init__.py`, `ai-service/app/rules/*`) are **hosts/adapters** over those SSoTs. If this audit ever conflicts with the shared TS engine, orchestrator/contracts, WebSocket schemas, or tests, **code + tests win** and this document must be updated to match.
+  > - **Precedence:** Backend (`GameEngine`, `RuleEngine`, `BoardManager`, `TurnEngineAdapter`), client sandbox (`ClientSandboxEngine`, `SandboxOrchestratorAdapter`), and Python rules engine (`ai-service/app/game_engine/__init__.py`, `ai-service/app/rules/*`) are **hosts/adapters** over those SSoTs. `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
   >
   > This file inventories and critiques surfaces around the canonical TS rules engine; it is not itself a semantics SSoT.
 
 **Doc Status (2025-11-26): Active (with historical/diagnostic analysis)**
 
-- Canonical rules semantics SSoT is the written rules spec (`RULES_CANONICAL_SPEC.md` + complete/compact rules) together with its **shared TypeScript engine** implementation under `src/shared/engine/`, specifically: helpers → domain aggregates → turn orchestrator → contracts (`schemas.ts`, `serialization.ts`, `testVectorGenerator.ts` + v2 vectors under `tests/fixtures/contract-vectors/v2/`).
+- Canonical rules semantics SSoT is the written rules spec (`RULES_CANONICAL_SPEC.md`, explained by the complete/compact rules) together with its **shared TypeScript engine** implementation under `src/shared/engine/`, specifically: helpers → domain aggregates → turn orchestrator → contracts (`schemas.ts`, `serialization.ts`, `testVectorGenerator.ts` + v2 vectors under `tests/fixtures/contract-vectors/v2/`).
 - Move/decision/WebSocket lifecycle semantics are documented in `docs/architecture/CANONICAL_ENGINE_API.md` and the shared TS/WebSocket types (`src/shared/types/game.ts`, `src/shared/engine/orchestration/types.ts`, `src/shared/types/websocket.ts`, `src/shared/validation/websocketSchemas.ts`).
 - Backend (`GameEngine`, `RuleEngine`, `BoardManager`, `TurnEngineAdapter`), client sandbox (`ClientSandboxEngine`, `SandboxOrchestratorAdapter`), and Python rules engine (`ai-service/app/game_engine/__init__.py`, `ai-service/app/rules/*`) are **hosts/adapters** over this SSoT. This audit treats them as consumers of the shared engine, not as independent rules engines.
 - Sections that describe a fully-populated TS `validators/*` / `mutators/*` tree should be read as **semantic boundary diagrams** and partially historical; the implemented canonical surface is helpers + aggregates + orchestrator + contracts.
@@ -99,7 +99,7 @@ Before introducing or changing rules behaviour:
 
 #### Responsibilities
 
-- **Game Phases:** Ring placement, movement, capture, chain capture, line processing, territory processing
+- **Game Phases:** Ring placement, movement, capture, chain capture, line processing, territory processing, forced elimination
 - **State Transitions:** Turn advancement via `advanceTurnAndPhase()`, phase normalization
 - **Invariants:** Board exclusivity (stack/marker/collapsed mutual exclusion), cap height computation, victory thresholds
 
@@ -509,12 +509,12 @@ graph TB
 
 ### 5.2 Known Divergence Risks
 
-| Area                   | Risk                           | Mitigation                                    |
-| ---------------------- | ------------------------------ | --------------------------------------------- |
-| **Python core.py**     | Manual sync with TS core.ts    | Shadow contracts + parity tests               |
-| **Python validators**  | Reimplemented validation logic | Parity test fixtures                          |
-| **Python geometry.py** | Partial duplication of core.ts | Some functions duplicated within Python       |
-| **LPS tracking**       | Per-host implementation        | Eventually converging on shared state machine |
+| Area                   | Risk                           | Mitigation                              |
+| ---------------------- | ------------------------------ | --------------------------------------- |
+| **Python core.py**     | Manual sync with TS core.ts    | Shadow contracts + parity tests         |
+| **Python validators**  | Reimplemented validation logic | Parity test fixtures                    |
+| **Python geometry.py** | Partial duplication of core.ts | Some functions duplicated within Python |
+| **LPS tracking**       | Per-host implementation        | Done: shared `lpsTracking.ts`           |
 
 ### 5.3 Authoritative Source
 
@@ -547,7 +547,7 @@ Both Server Game and Client Sandbox documentation explicitly reference shared mo
 
 **Proposed Additions:**
 
-- `lpsTracker.ts` - Extract LPS tracking from per-host implementations
+- `lpsTracker.ts` - Done: `lpsTracking.ts`
 - `gameStateMachine.ts` - Unified game lifecycle state machine
 
 ### 6.2 What Should Be in Adapter Layers
@@ -576,7 +576,7 @@ Both Server Game and Client Sandbox documentation explicitly reference shared mo
 
 ### 7.1 Short-Term (T1 Tasks)
 
-1. **Extract LPS tracking** to shared engine (currently duplicated in Server and Sandbox)
+1. **Extract LPS tracking** to shared engine (done: `lpsTracking.ts`)
 2. **Document canonical boundary** in `RULES_ENGINE_ARCHITECTURE.md`
 3. **Add eslint rule** to prevent rules logic in orchestration layers
 4. **Clean up deprecated code** in sandboxTerritory.ts

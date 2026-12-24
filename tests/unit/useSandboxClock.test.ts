@@ -7,7 +7,7 @@
  */
 import { StrictMode, useEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { useSandboxClock } from '../../src/client/hooks/useSandboxClock';
+import { continueClock, useSandboxClock } from '../../src/client/hooks/useSandboxClock';
 
 function state(currentPlayer: number, moves: number, id = 'sandbox-local'): any {
   return {
@@ -39,6 +39,40 @@ describe('useSandboxClock', () => {
     act(() => result.current.setClockEnabled(true));
     act(() => jest.advanceTimersByTime(1000));
     expect(result.current.playerTimes[1]).toBe(result.current.timeControl.initialTimeMs - 1000);
+  });
+
+  it('goes back with a taken-back game, also after a loss on time', () => {
+    const boards = [{}, {}, {}];
+    const { result, rerender } = renderHook(({ board, key }) => useSandboxClock(board, true, key), {
+      initialProps: { board: state(1, 0), key: boards[0] },
+      wrapper: StrictMode,
+    });
+    const { initialTimeMs, incrementMs } = result.current.timeControl;
+    act(() => jest.advanceTimersByTime(60_000));
+    rerender({ board: state(2, 1), key: boards[0] });
+    const afterFirst = initialTimeMs - 60_000 + incrementMs;
+    act(() => jest.advanceTimersByTime(30_000));
+    rerender({ board: state(1, 2), key: boards[0] });
+    expect(result.current.playerTimes).toEqual({
+      1: afterFirst,
+      2: initialTimeMs - 30_000 + incrementMs,
+    });
+
+    // Player 1 runs out of time. The clock must not flag the resumed board at once.
+    act(() => jest.advanceTimersByTime(initialTimeMs + 1000));
+    expect(result.current.flaggedPlayer).toBe(1);
+    rerender({ board: { ...state(1, 2), gameStatus: 'completed' }, key: boards[0] });
+    continueClock(boards[0], boards[1]);
+    rerender({ board: state(2, 1, 'resumed'), key: boards[1] });
+    expect(result.current.flaggedPlayer).toBeNull();
+    expect(result.current.playerTimes).toEqual({ 1: afterFirst, 2: initialTimeMs });
+    act(() => jest.advanceTimersByTime(2000));
+    expect(result.current.playerTimes).toEqual({ 1: afterFirst, 2: initialTimeMs - 2000 });
+
+    // A second step back returns to the full clocks, and no increment is paid for it.
+    continueClock(boards[1], boards[2]);
+    rerender({ board: state(1, 0, 'resumed'), key: boards[2] });
+    expect(result.current.playerTimes).toEqual({ 1: initialTimeMs, 2: initialTimeMs });
   });
 
   describe('retained local clock', () => {

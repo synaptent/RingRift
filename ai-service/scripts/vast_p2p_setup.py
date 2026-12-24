@@ -3,7 +3,7 @@
 
 This module sets up comprehensive P2P networking on Vast instances using:
 1. Tailscale userspace networking with SOCKS5 proxy (for containers without CAP_NET_ADMIN)
-2. aria2 data servers for parallel multi-source model/data distribution
+2. Data servers for parallel multi-source model/data distribution with aria2
 3. Cloudflare quick tunnels for NAT traversal (optional)
 
 Usage:
@@ -15,7 +15,8 @@ Architecture:
     Each Vast instance runs:
     - tailscaled in userspace mode with --socks5-server=localhost:1055
     - P2P orchestrator with RINGRIFT_SOCKS_PROXY=socks5://localhost:1055
-    - aria2c RPC server for high-speed parallel downloads
+    - scripts/aria2_data_sync.py serve, on loopback and Tailscale only. It asks for
+      the cluster token, which must already be on the instance
     - (optional) cloudflared quick tunnel for NAT bypass
 
 Integration with existing systems:
@@ -46,8 +47,7 @@ def run_vast_ssh_command(host: str, port: int, command: str, **kwargs) -> tuple[
 # P2P Configuration
 P2P_PORT = 8770
 SOCKS_PORT = 1055
-ARIA2_RPC_PORT = 6800
-ARIA2_DATA_PORT = 8766
+DATA_PORT = 8766
 
 def _load_known_peers() -> list[str]:
     """Load bootstrap peers from config/distributed_hosts.yaml."""
@@ -203,80 +203,76 @@ def setup_tailscale_socks(host: str, port: int, name: str) -> tuple[str, bool, s
 
 
 # =============================================================================
-# aria2 Data Server Setup
+# Data Server Setup
 # =============================================================================
 
-ARIA2_SERVER_SETUP = '''#!/bin/bash
+DATA_SERVER_SETUP = r'''#!/bin/bash
 set -e
 
-# Install aria2 if not present
+# Install aria2, which this instance downloads with
 if ! command -v aria2c &> /dev/null; then
     apt-get update -qq && apt-get install -y -qq aria2 2>/dev/null
 fi
 
-# Stop existing aria2
-pkill -f "aria2c.*--rpc" || true
+# Stop a running data server, and the two services that earlier versions of this
+# script started. The patterns are anchored so that they do not match the shell
+# that carries this text in its own command line.
+pkill -f '^aria2c .*--enable-rpc' || true
+pkill -f '^[^ ]*python[0-9.]* -m http\.server {DATA_PORT}' || true
+pkill -f '^[^ ]*python[0-9.]* [^ ]*aria2_data_sync\.py serve' || true
 sleep 1
 
-# Create data directory
 RINGRIFT_PATH=$(ls -d ~/ringrift/ai-service /root/ringrift/ai-service /root/RingRift/ai-service 2>/dev/null | head -1)
 if [ -z "$RINGRIFT_PATH" ]; then
     echo "RingRift not found"
     exit 1
 fi
+cd "$RINGRIFT_PATH"
+if [ -f venv/bin/activate ]; then
+    source venv/bin/activate
+fi
+mkdir -p /var/log/ringrift
 
-DATA_DIR="$RINGRIFT_PATH/data"
-mkdir -p "$DATA_DIR/aria2" /var/log/ringrift
-
-# Start aria2c RPC server for parallel downloads
-nohup aria2c \\
-    --enable-rpc \\
-    --rpc-listen-port={ARIA2_RPC_PORT} \\
-    --rpc-listen-all=true \\
-    --rpc-allow-origin-all \\
-    --dir="$DATA_DIR" \\
-    --max-concurrent-downloads=10 \\
-    --split=16 \\
-    --max-connection-per-server=16 \\
-    --min-split-size=1M \\
-    --continue=true \\
-    --auto-file-renaming=false \\
-    --allow-overwrite=true \\
-    --check-certificate=false \\
-    --daemon=true \\
-    > /var/log/ringrift/aria2c.log 2>&1
-
-# Also start simple HTTP server for data serving
-cd "$DATA_DIR"
-pkill -f "python3.*SimpleHTTPServer\\|python3.*http.server.*{ARIA2_DATA_PORT}" || true
-nohup python3 -m http.server {ARIA2_DATA_PORT} --bind 0.0.0.0 > /var/log/ringrift/data_server.log 2>&1 &
-
-sleep 2
-
-# Verify
-if curl -s "http://localhost:{ARIA2_RPC_PORT}/jsonrpc" -d '{"jsonrpc":"2.0","method":"aria2.getVersion","id":1}' > /dev/null 2>&1; then
-    echo "aria2 RPC on :{ARIA2_RPC_PORT}, data server on :{ARIA2_DATA_PORT}"
-else
-    echo "aria2 RPC not responding"
+if ! PYTHONPATH=. python3 -c 'from app.config.cluster_auth import require_cluster_auth_token as t; t()' 2>/dev/null; then
+    echo "No cluster auth token on this instance: put it in /etc/ringrift/cluster_auth_token"
     exit 1
 fi
+
+# Serves on loopback and Tailscale, to callers with the cluster token
+nohup python3 scripts/aria2_data_sync.py serve --port {DATA_PORT} > /var/log/ringrift/data_server.log 2>&1 &
+SERVER_PID=$!
+
+for _ in $(seq 1 30); do
+    if curl -fsS --max-time 3 "http://127.0.0.1:{DATA_PORT}/health" > /dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+
+# A checkout from before the data server asked for the token must not stay up
+STATUS=$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' "http://127.0.0.1:{DATA_PORT}/inventory.json" || true)
+if [ "$STATUS" != 401 ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    echo "Data server did not start or does not ask for the token (status $STATUS): update RingRift here, then see /var/log/ringrift/data_server.log"
+    exit 1
+fi
+echo "Data server on :{DATA_PORT}"
 '''
 
 
-def setup_aria2_server(host: str, port: int, name: str) -> tuple[str, bool, str]:
-    """Setup aria2 RPC and data server on a Vast instance."""
-    script = ARIA2_SERVER_SETUP.replace("{ARIA2_RPC_PORT}", str(ARIA2_RPC_PORT))
-    script = script.replace("{ARIA2_DATA_PORT}", str(ARIA2_DATA_PORT))
+def setup_data_server(host: str, port: int, name: str) -> tuple[str, bool, str]:
+    """Install aria2 and start the token-protected data server on a Vast instance."""
+    script = DATA_SERVER_SETUP.replace("{DATA_PORT}", str(DATA_PORT))
 
     success, output = run_vast_ssh_command(
         host, port,
         f"cat > /tmp/setup_aria2.sh << 'EOFSCRIPT'\n{script}\nEOFSCRIPT\n"
         f"chmod +x /tmp/setup_aria2.sh && /tmp/setup_aria2.sh",
-        timeout=60,
+        timeout=120,
     )
 
     if success:
-        return name, True, f"aria2 RPC:{ARIA2_RPC_PORT}, data:{ARIA2_DATA_PORT}"
+        return name, True, f"data:{DATA_PORT}"
     return name, False, output
 
 
@@ -423,8 +419,7 @@ def check_instance_status(host: str, port: int, name: str) -> dict:
         "reachable": False,
         "tailscale_socks": False,
         "tailscale_ip": None,
-        "aria2_rpc": False,
-        "aria2_data": False,
+        "data_server": False,
         "p2p_running": False,
         "cloudflare_tunnel": None,
     }
@@ -449,19 +444,11 @@ def check_instance_status(host: str, port: int, name: str) -> dict:
     if success and output.startswith("100."):
         status["tailscale_ip"] = output.strip()
 
-    # Check aria2 RPC
+    # Check data server
     success, _ = run_vast_ssh_command(
-        host, port,
-        f"curl -s http://localhost:{ARIA2_RPC_PORT}/jsonrpc -d '{{\"jsonrpc\":\"2.0\",\"method\":\"aria2.getVersion\",\"id\":1}}' | grep -q version",
-        timeout=10,
+        host, port, f"curl -fsS --max-time 3 http://127.0.0.1:{DATA_PORT}/health", timeout=10
     )
-    status["aria2_rpc"] = success
-
-    # Check aria2 data server
-    success, _ = run_vast_ssh_command(
-        host, port, f"curl -s --connect-timeout 3 http://localhost:{ARIA2_DATA_PORT}/ | head -1", timeout=10
-    )
-    status["aria2_data"] = success
+    status["data_server"] = success
 
     # Check P2P
     success, output = run_vast_ssh_command(host, port, "pgrep -f p2p_orchestrator | head -1", timeout=10)
@@ -534,7 +521,7 @@ def deploy_to_all_vast(components: list[str] | None = None):
         if component == "tailscale":
             setup_func = setup_tailscale_socks
         elif component == "aria2":
-            setup_func = setup_aria2_server
+            setup_func = setup_data_server
         elif component == "cloudflare":
             setup_func = setup_cloudflare_tunnel
         elif component == "p2p":
@@ -579,18 +566,18 @@ def check_all_status():
     results.sort(key=lambda x: x["name"])
 
     # Print table
-    print(f"{'Instance':<18} {'Reach':^5} {'SOCKS':^5} {'TS IP':^14} {'aria2':^5} {'P2P':^5} {'CF Tunnel'}")
+    print(f"{'Instance':<18} {'Reach':^5} {'SOCKS':^5} {'TS IP':^14} {'Data':^5} {'P2P':^5} {'CF Tunnel'}")
     print("-" * 80)
 
     for r in results:
         reach = "✓" if r["reachable"] else "✗"
         socks = "✓" if r["tailscale_socks"] else "✗"
         ts_ip = r["tailscale_ip"][:14] if r["tailscale_ip"] else "-"
-        aria2 = "✓" if r["aria2_rpc"] else "✗"
+        data = "✓" if r["data_server"] else "✗"
         p2p = "✓" if r["p2p_running"] else "✗"
         cf = r["cloudflare_tunnel"][:30] if r["cloudflare_tunnel"] else "-"
 
-        print(f"{r['name']:<18} {reach:^5} {socks:^5} {ts_ip:<14} {aria2:^5} {p2p:^5} {cf}")
+        print(f"{r['name']:<18} {reach:^5} {socks:^5} {ts_ip:<14} {data:^5} {p2p:^5} {cf}")
 
     # Summary
     total = len(results)

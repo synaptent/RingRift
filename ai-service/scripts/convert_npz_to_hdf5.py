@@ -78,6 +78,10 @@ def convert_npz_to_hdf5(
     start_time = time.time()
     logger.info(f"Converting {npz_path} -> {hdf5_path}")
 
+    from app.training.training_exclusions import check_original, check_training_input
+
+    check_training_input(npz_path)
+    check_original(hdf5_path)
     # Load NPZ file
     npz_data = np.load(npz_path, allow_pickle=True)
     keys = list(npz_data.keys())
@@ -108,6 +112,8 @@ def convert_npz_to_hdf5(
 
         for key in keys:
             arr = npz_data[key]
+            if key == "game_ids":
+                arr = arr.astype(str)
 
             # Handle string arrays (like board_type, policy_encoding)
             if arr.dtype.kind in ('U', 'S'):  # Unicode or byte string

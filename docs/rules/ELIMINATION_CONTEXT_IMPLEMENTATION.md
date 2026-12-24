@@ -12,12 +12,12 @@ This document tracks the implementation and validation of the elimination contex
 
 The elimination cost for processing lines vs territories differs:
 
-| Context                  | Cost            | Eligible Stacks                           | Canonical Reference |
-| ------------------------ | --------------- | ----------------------------------------- | ------------------- |
-| **Line Processing**      | 1 ring from top | Any controlled stack (including height-1) | RR-CANON-R122       |
-| **Territory Processing** | Entire cap      | Any controlled stack (including height-1) | RR-CANON-R145       |
-| **Forced Elimination**   | Entire cap      | Any controlled stack (including height-1) | RR-CANON-R100       |
-| **Recovery Move**        | 1 buried ring   | Stacks with buried rings                  | RR-CANON-R082       |
+| Context                  | Cost            | Eligible Stacks                                                                          | Canonical Reference |
+| ------------------------ | --------------- | ---------------------------------------------------------------------------------------- | ------------------- |
+| **Line Processing**      | 1 ring from top | Any controlled stack (including height-1)                                                | RR-CANON-R122       |
+| **Territory Processing** | Entire cap      | Any controlled stack (including height-1)                                                | RR-CANON-R145       |
+| **Forced Elimination**   | Entire cap      | Any controlled stack (including height-1)                                                | RR-CANON-R100       |
+| **Recovery Move**        | 1 buried ring   | Any stack holding a buried ring of the player (outside the region for a territory claim) | RR-CANON-R113       |
 
 ### Key Definitions (RR-CANON-R022)
 
@@ -104,7 +104,7 @@ The `eliminationContext` field was added to `EliminateStackAction` to explicitly
 
 - Explicit over implicit - the context is preserved through serialization
 - Debuggable - can trace exactly which elimination type was requested
-- Extensible - can add new contexts (e.g., 'recovery') if needed
+- Extensible - can add new contexts (as was done for 'recovery')
 
 **Cons:**
 

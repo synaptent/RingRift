@@ -69,7 +69,8 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -137,6 +138,27 @@ def get_db_with_wal_files(db_path: str | Path) -> list[Path]:
         files.append(db_path)
 
     return files
+
+
+@contextmanager
+def _db_files_named(db_path: Path, name: str) -> Iterator[list[Path]]:
+    """Yield the database and its WAL files, as links to them if ``name`` differs.
+
+    SQLite finds the WAL files by the name of the database, so they are renamed too.
+    rsync cannot rename a group of files, hence the links. Follow them with -L.
+    """
+    files = get_db_with_wal_files(db_path)
+    if name == db_path.name:
+        yield files
+        return
+    with tempfile.TemporaryDirectory(prefix="rsync_db_") as folder:
+        links = []
+        for file in files:
+            link = Path(folder) / (name + file.name.removeprefix(db_path.name))
+            link.symlink_to(file)
+            links.append(link)
+        yield links
+
 
 # Default SSH options for robust transfers
 DEFAULT_SSH_OPTIONS = [
@@ -232,6 +254,44 @@ def quote_remote_path(path: str) -> str:
     if path.startswith("-"):
         path = f"./{path}"  # Otherwise commands read it as an option
     return shlex.quote(path)
+
+
+def _is_plain_remote_path(path: str) -> bool:
+    """Check that a path means the same to scp and rsync whether or not a shell reads it.
+
+    Older versions of both pass the path to a remote shell, and newer ones take it
+    literally, so no quoting is right for every node.
+    """
+    return not path.startswith("-") and bool(
+        re.fullmatch(r"~?[A-Za-z0-9_@%+=:,./-]*", path)
+    )
+
+
+def _split_remote_target(remote_path: str, default_name: str) -> tuple[str, str]:
+    """Split a remote target into its folder, ending in "/", and a file name.
+
+    A target that ends in "/" is a folder, where the file is called ``default_name``.
+    """
+    folder, slash, name = remote_path.rpartition("/")
+    if name in ("", ".", "..", "~"):
+        return (remote_path or ".").rstrip("/") + "/", default_name
+    return folder + slash or "./", name
+
+
+def _is_remote_folder(host: str, port: int, remote_path: str, config: TransferConfig) -> bool:
+    """Check whether a remote path is a folder. False if the node cannot be asked."""
+    cmd = [
+        "ssh",
+        *config.get_ssh_options(),
+        "-p", str(port),
+        f"{config.ssh_user}@{host}",
+        f"test -d {quote_remote_path(remote_path)}",
+    ]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug(f"Failed to check for a remote folder: {e}")
+        return False
 
 
 def _temp_name(name: str) -> str:
@@ -395,11 +455,21 @@ def scp_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local file not found: {local_path}",
+            method="scp",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
             method="scp",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -419,7 +489,7 @@ def scp_push(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -500,7 +570,17 @@ def scp_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
+            method="scp",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -517,7 +597,7 @@ def scp_pull(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -587,11 +667,15 @@ def rsync_push(
 ) -> TransferResult:
     """Push files to remote using rsync.
 
+    A ``.db`` file takes its ``-wal`` and ``-shm`` files along. If ``remote_path``
+    gives it another name, they are renamed to match.
+
     Args:
         local_path: Local file or directory path
         host: Remote hostname
         port: SSH port
-        remote_path: Destination path on remote
+        remote_path: Destination path on remote. For a ``.db`` file this is the
+            full file path, or a folder if it ends in "/"
         config: Transfer configuration
         delete: Delete files on remote not in source
         exclude: Patterns to exclude
@@ -599,11 +683,21 @@ def rsync_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local path not found: {local_path}",
+            method="rsync",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
             method="rsync",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -634,35 +728,27 @@ def rsync_push(
                     cmd.extend(["--exclude", pattern])
 
             # Dec 2025: Handle database files with WAL
-            source = str(local_path)
-            is_db_file = local_path.is_file() and source.endswith(".db")
-
-            if is_db_file:
+            if local_path.is_file() and local_path.name.endswith(".db"):
                 # Checkpoint WAL before sync to ensure data integrity
-                checkpoint_database(source)
+                checkpoint_database(local_path)
 
-                # Use include patterns to sync .db and WAL files together
-                db_name = local_path.name
-                parent_dir = str(local_path.parent) + "/"
-                cmd.extend([
-                    f"--include={db_name}",
-                    f"--include={db_name}-wal",
-                    f"--include={db_name}-shm",
-                    "--exclude=*",
-                ])
-                source = parent_dir
-            elif local_path.is_dir() and not source.endswith("/"):
+                # rsync only takes several files into a folder
+                target, db_name = _split_remote_target(remote_path, local_path.name)
+                cmd.append("-L")
+                sources = _db_files_named(local_path, db_name)
+            else:
                 # Ensure trailing slash for directory sync
-                source += "/"
+                target = remote_path
+                source = f"{local_path}/" if local_path.is_dir() else str(local_path)
+                sources = nullcontext([source])
 
-            cmd.extend([source, f"{config.ssh_user}@{host}:{remote_path}"])
-
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=config.transfer_timeout,
-            )
+            with sources as paths:
+                result = subprocess.run(
+                    [*cmd, *map(str, paths), f"{config.ssh_user}@{host}:{target}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=config.transfer_timeout,
+                )
 
             if result.returncode == 0:
                 duration = time.time() - start_time
@@ -724,11 +810,15 @@ def rsync_pull(
 ) -> TransferResult:
     """Pull files from remote using rsync.
 
+    A ``.db`` file brings its ``-wal`` and ``-shm`` files along. If ``local_path``
+    gives it another name, they are renamed to match.
+
     Args:
         host: Remote hostname
         port: SSH port
         remote_path: Source path on remote
-        local_path: Local destination path
+        local_path: Local destination path. For a ``.db`` file this is the full file
+            path, or a folder if it ends in "/" or is an existing folder not named .db
         config: Transfer configuration
         delete: Delete local files not on remote
         exclude: Patterns to exclude
@@ -736,7 +826,33 @@ def rsync_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    is_folder = str(local_path).endswith("/")
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
+            method="rsync",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
+    # Dec 2025: Handle database files with WAL
+    is_db_file = remote_path.endswith(".db")
+    if is_db_file:
+        db_name = Path(remote_path).name
+        if is_folder or (local_path.is_dir() and not local_path.name.endswith(".db")):
+            local_path = local_path / db_name
+        if local_path.is_dir():
+            return TransferResult(
+                success=False,
+                error=f"Local path is a folder, not a database: {local_path}",
+                method="rsync",
+                source=f"{host}:{remote_path}",
+                destination=str(local_path),
+            )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -744,8 +860,20 @@ def rsync_pull(
     # Ensure parent directory exists
     local_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Dec 2025: Handle database files with WAL
-    is_db_file = remote_path.endswith(".db")
+    if is_db_file and local_path.name != db_name:
+        # rsync cannot rename a group of files, so they are renamed after the copy
+        with tempfile.TemporaryDirectory(prefix=".rsync_db_", dir=local_path.parent) as folder:
+            pulled = Path(folder) / db_name
+            result = rsync_pull(host, port, remote_path, pulled, config, delete, exclude)
+            if result.success:
+                for suffix in ("-wal", "-shm", ""):
+                    if Path(f"{pulled}{suffix}").exists():
+                        os.replace(f"{pulled}{suffix}", f"{local_path}{suffix}")
+                    else:
+                        # A WAL file of the old database would corrupt the new one
+                        Path(f"{local_path}{suffix}").unlink(missing_ok=True)
+        result.destination = str(local_path)
+        return result
 
     for attempt in range(config.max_retries):
         attempts = attempt + 1
@@ -769,7 +897,6 @@ def rsync_pull(
 
             # Dec 2025: For database files, include WAL files
             if is_db_file:
-                db_name = Path(remote_path).name
                 remote_dir = str(Path(remote_path).parent) + "/"
                 cmd.extend([
                     f"--include={db_name}",
@@ -788,7 +915,10 @@ def rsync_pull(
                 timeout=config.transfer_timeout,
             )
 
-            if result.returncode == 0:
+            if result.returncode == 0 and is_db_file and not local_path.is_file():
+                # The include patterns make rsync succeed even if nothing matches
+                last_error = f"Remote file not found: {remote_path}"
+            elif result.returncode == 0:
                 duration = time.time() - start_time
 
                 # Calculate bytes transferred
@@ -809,8 +939,8 @@ def rsync_pull(
                     destination=str(local_path),
                     attempts=attempts,
                 )
-
-            last_error = result.stderr.strip() or f"Exit code {result.returncode}"
+            else:
+                last_error = result.stderr.strip() or f"Exit code {result.returncode}"
 
         except subprocess.TimeoutExpired:
             last_error = "Transfer timed out"
@@ -1481,6 +1611,15 @@ def robust_pull(
         TransferResult with operation details
     """
     local_path = Path(local_path)
+    if remote_path.endswith(".db") and local_path.name.endswith(".db") and local_path.is_dir():
+        # scp would copy into the folder and report success
+        return TransferResult(
+            success=False,
+            method="robust_pull",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+            error=f"Local path is a folder, not a database: {local_path}",
+        )
 
     # Try methods in order
     methods = [
@@ -1589,6 +1728,21 @@ def robust_push(
             logger.info(f"robust_push: Succeeded via {method_name}")
             return result
         logger.debug(f"robust_push: {method_name} failed: {result.error}")
+        if (
+            method_name == "rsync"
+            and local_path.name.endswith(".db")
+            and not remote_path.endswith("/")
+            and _is_remote_folder(host, port, remote_path, config)
+        ):
+            # Older versions of rsync_push made such folders. scp would copy into it
+            # and report success, so stop here.
+            return TransferResult(
+                success=False,
+                error=f"Remote path is a folder, not a database: {remote_path}",
+                method="robust_push",
+                source=str(local_path),
+                destination=f"{host}:{remote_path}",
+            )
 
     # All methods failed
     methods_tried = ", ".join(name for name, _ in methods)
@@ -1599,6 +1753,21 @@ def robust_push(
         source=str(local_path),
         destination=f"{host}:{remote_path}",
     )
+
+
+def _push_single(
+    local_path: Path,
+    host: str,
+    port: int,
+    remote_path: str,
+    config: TransferConfig,
+) -> TransferResult:
+    """Push a file too small to split: with SCP, or base64 for paths SCP cannot take."""
+    if _is_plain_remote_path(remote_path):
+        return scp_push(local_path, host, port, remote_path, config)
+    if remote_path.endswith("/"):
+        remote_path += local_path.name
+    return base64_push(local_path, host, port, remote_path, config)
 
 
 def chunked_push(
@@ -1667,9 +1836,8 @@ def chunked_push(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push (single)"
         return result
 
@@ -1937,9 +2105,8 @@ def chunked_push_progressive(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push_progressive (single)"
         return result
 

@@ -18,7 +18,7 @@
 >
 > _Creative destruction, adaptation under evolving pressures. Tradeoffs and sacrifices intrinsic — strength and weakness interlaced, implying one another all the way through, from shallow to deep, top to bottom, beginning to end._
 >
-> _Fom these eternal tensions, this creation arises._
+> _From these eternal tensions, this creation arises._
 
 RingRift is an abstract strategy game where you build stacks of rings, claim territory, and outmaneuver your opponents. Every move leaves a mark on the board, and the landscape is constantly shifting.
 
@@ -235,7 +235,7 @@ To align this prose with the canonical spec and engine SSoT, apply these clarifi
         - [16.9.4.5 Victory Conditions \& Tiebreakers](#16945-victory-conditions--tiebreakers)
       - [16.9.5 Quick Start Examples (19×19)](#1695-quick-start-examples-1919)
       - [16.9.6 Territory Disconnection Example (19×19 Using Von Neumann/4-Direction Adjacency)](#1696-territory-disconnection-example-1919-using-von-neumann4-direction-adjacency)
-      - [16.9.7 Victory Through Territory Control](#1697-victory-through-territory-control)
+      - [16.9.7 Ring-Elimination Victory Through a Region Collapse](#1697-ring-elimination-victory-through-a-region-collapse)
       - [16.9.8 Chain Reaction Example](#1698-chain-reaction-example)
     - [16.10 Comparing the Four Editions](#1610-comparing-the-four-editions)
     - [16.11 Closing Note](#1611-closing-note)
@@ -311,7 +311,7 @@ RingRift is a territory control and ring elimination game where you'll build sta
 
 - Eliminate a number of rings equal to two thirds of your starting rings plus one third of your opponents' combined starting rings (threshold varies by player count)
 - Control enough territory to dominate (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined)
-- Win by last-player-standing: be the only player with legal actions for **three consecutive full rounds**, having at least one real action available on each of your turns while all other players have no real actions (see Section 13.3 for details)
+- Win by last-player-standing: be the only player with a **real action** (a legal placement, movement or overtaking capture) available for **three consecutive full rounds**. Forced elimination and recovery are not real actions (see Section 13.3 for details)
 
 #### Start With The Simpler Version
 
@@ -327,25 +327,27 @@ We recommend beginning with the **8×8 version** - it has simpler rules but pres
 
 Each turn follows the same rhythm. Here's the short version:
 
-1. **PLACE** a ring _(optional, unless you have nothing on the board)_
-   - Place a ring from your hand onto an empty space or on top of any stack
+1. **PLACE** rings _(usually optional; see Section 4.1 for when you must)_
+   - Place 1–3 rings from your hand on an empty space, or one ring on top of any stack
    - Placing on a stack instantly takes control of it—a powerful move!
 
-2. **MOVE** your stack _(required)_
-   - Slide your stack in a straight line (orthogonal or diagonal)
+2. **MOVE** a stack you control _(required if any legal move or capture exists)_
+   - If you placed this turn, you must move the stack you placed on
+   - Slide it in a straight line (orthogonal or diagonal on square boards, along the 6 hex directions on hex boards)
    - It must travel at least as many spaces as rings it contains
    - You'll leave a marker behind where you started
 
 3. **CAPTURE** if you can _(optional to start, then mandatory)_
-   - Jump over enemy stacks to snatch their top ring
+   - Jump over a stack whose cap is no taller than yours to take its top ring (usually an enemy's, but your own stacks count too)
+   - A capture can itself be your move, or it can follow your move from the space where you landed
    - Captured rings go to the bottom of your stack
    - Once you start capturing, you must keep going until no more captures are possible
 
-4. **CLAIM TERRITORY** _(automatic)_
+4. **CLAIM TERRITORY** _(lines are mandatory, regions are your choice)_
 
 - Lines of your markers collapse into permanent territory (see Section 11 for thresholds by board type: 8×8/hex8 vs 19×19/Hex)
-- Surrounded areas that lack representation from all active players can also become your territory
-- Both line collapses and territory captures remove rings from the game, counting toward victory
+- Cut-off areas in which at least one player has no stack can also become your territory, if you choose to claim them
+- Both usually cost you rings of your own, and claiming a region also removes every ring inside it; all of these count toward your elimination total
 
 That's the core loop! Now let's look at each phase in more detail.
 
@@ -359,8 +361,8 @@ That's the core loop! Now let's look at each phase in more detail.
 - In **2‑player** games only, after Player 1 completes their first full turn from the empty starting position (placement, movement/capture, line/territory processing), **Player 2 may choose to swap sides instead of taking a normal turn**.
 - If Player 2 chooses to swap:
   - The board state is unchanged.
-  - The players simply exchange which colour/seat they occupy (Player 1 ↔ Player 2), including ring supplies, eliminated‑ring counts, and territory totals.
-  - It remains Player 2’s turn to move from the resulting position, now playing the colour that moved first.
+  - The two people exchange colours. Everything on the board and every count (rings in hand, eliminated rings, territory) stays with its colour.
+  - Turn order by colour does not change, so the **second colour moves next**. That is now the person who made the opening move. The person who swapped owns the opening position and waits for the reply.
 - This pie rule is available **once per game**, only immediately after Player 1’s first turn, and only in 2‑player games; 3‑ and 4‑player games are unaffected.
 
 #### What Makes RingRift Unique and Interesting
@@ -404,7 +406,7 @@ Before diving into the detailed rules, it's helpful to understand some core conc
 
 - **Overtaking**: Captures that occur during movement when jumping over a ring or stack. The top ring from the captured stack is added to the bottom of the capturing ring stack, and hence remains in play.
 
-- **Elimination**: When rings are permanently removed from the board (by being eliminated through line formations or territory disconnections). These rings count toward victory.
+- **Elimination**: When rings are permanently removed from play (line costs, territory collapse and its cost, landing on a marker, forced elimination, or recovery). Each eliminated ring is credited to the player whose action removed it and counts toward that player's victory total.
 
 ### 2.4 Territory Terms
 
@@ -412,14 +414,14 @@ Before diving into the detailed rules, it's helpful to understand some core conc
 
 - **Collapsed Spaces**: Permanently claimed territory that cannot be moved through or occupied.
 
-- **Disconnected Region**: An area, cut off from the rest of the board by a border, that is not connected to at least one color of ring or stack that is present on the board as a whole. See [FAQ Q15](#q15-how-is-a-region-determined-to-be-surrounded-or-disconnected-version-specific) for detailed criteria and distinctions.
+- **Disconnected Region**: An area, cut off from the rest of the board by a border, in which at least one player who has rings on the board controls no stack. See [FAQ Q15](#q15-how-is-a-region-determined-to-be-surrounded-or-disconnected-version-specific) for detailed criteria and distinctions.
 
 ### 2.5 Quick Glossary (plain language)
 
 - **Stack**: One or more rings in a space. Controlled by the colour on top.
 - **Cap**: The run of same-colour rings at the top of a stack; sets capture power.
 - **Line**: A straight run of markers of one colour that can collapse into territory.
-- **Region**: A set of connected empty/marker cells using territory adjacency (4-dir on square, 6-dir on hex).
+- **Region**: A set of connected spaces using territory adjacency (4-dir on square, 6-dir on hex). It can contain empty spaces, markers and stacks; stacks never act as walls.
 - **Collapse**: When a line or disconnected region turns into permanent territory; rings inside are eliminated.
 - **Forced elimination**: A dedicated phase where you remove your own cap because you have material but no legal placement/move/capture.
 - **Active-no-moves (ANM)**: Hypothetical state where the current player has material but no legal actions; the rules require that play transitions (often via FE) so ANM never persists.
@@ -471,19 +473,19 @@ Each player's turn consists of distinct phases that must be executed in order. W
 
 ### 4.1 Ring Placement Phase
 
-(Optional, Unless You Control No Rings On The Board)
+(Optional while one of your stacks can move or capture)
 
-• **Movement is always mandatory when possible.** Ring placement is mandatory only if either:
+• **Movement is always mandatory when possible.** If you have rings in hand and a legal placement exists, placement is mandatory when either:
 
-- You have no rings on the board, and you have rings in hand, or
-- You have no legal moves available for the rings and stacks controlled by you on the board, but you have rings in hand.
+- You control no stacks on the board (your rings may still be buried in other players' stacks). One exception: a player eligible for recovery (Section 4.5) may skip placement.
+- You control stacks, but none of them has a legal move or capture.
 
-• **Conditions for Placement**:
+Otherwise placement is optional. With no rings in hand, or with no legal placement, you cannot place.
 
-- If you have rings remaining in hand and no rings on the board, you must attempt to place one on any empty space.
-- If you have rings in hand and already have rings or stacks on the board, you may optionally:
-  - Place **1-3 rings** on an empty, non-collapsed space, forming a stack of the chosen height, subject to both your remaining rings in hand and your remaining capacity under the version's supply limit, or
-  - Place a **single ring** on top of any existing stack (friendly or opponent-controlled). This immediately gives you control of that stack through the new top ring, which becomes the controlling color.
+• **What You May Place** (whether placement is mandatory or optional), one of:
+
+- **1-3 rings** on an empty, non-collapsed space without a marker, forming a stack of the chosen height, limited by your rings in hand, or
+- A **single ring** on top of any existing stack (friendly or opponent-controlled). This immediately gives you control of that stack through the new top ring, which becomes the controlling color.
 
 • **Placement Restrictions**:
 
@@ -492,8 +494,8 @@ Each player's turn consists of distinct phases that must be executed in order. W
 
 • **Edge Cases**:
 
-- If a player must place a ring but no legal placement locations exist **and they control no stacks on the board**, their turn becomes a forced no‑op for placement; they proceed through movement (including recovery if eligible) and otherwise record the required no‑action moves, then play passes to the next player.
-- If a player must place a ring but no legal placement locations exist **and they do control at least one stack on the board**, they are treated as **blocked with stacks** and must resolve the situation using the forced elimination rule in Section 4.4 before their turn can end.
+- If a player has rings in hand but no legal placement exists **and they control no stacks on the board**, there is nothing to place (recorded as `no_placement_action`, not as a skip); they proceed through movement (including recovery if eligible) and otherwise record the required no‑action moves, then play passes to the next player.
+- If a player has rings in hand, no legal placement exists, **and they control at least one stack but none can move or capture**, they are **blocked with stacks** and must resolve the situation using the forced elimination rule in Section 4.4 before their turn can end.
 - Play continues normally, and if the situation changes to allow legal placements, the player may place rings on future turns.
 
 ### 4.1.1 First-Move Balancing (Pie Rule) — 2-Player Games Only
@@ -504,8 +506,8 @@ In 2-player games, the first-move advantage can be significant. To balance this:
 2. Player 2 may then choose to **swap sides** instead of taking a normal turn
 3. If Player 2 swaps:
    - Board state remains unchanged
-   - Players exchange colors, ring supplies, and all game statistics
-   - Player 2 (now playing Player 1's original color) takes the next turn
+   - The two people exchange colors; rings in hand and all counts stay with their color
+   - The second color still moves next. It now belongs to the person who made the opening move, so the person who swapped does **not** get an extra turn
 
 This option is available **only once**, immediately after Player 1's first turn, and **only in 2-player games**. Games with 3 or 4 players do not use the pie rule.
 
@@ -562,11 +564,11 @@ This option is available **only once**, immediately after Player 1's first turn,
   - **Mandatory Continuation vs. Choice of Path:** While continuing the capture _sequence_ is mandatory as long as _any_ legal capture segment exists from the current landing spot, the player _chooses which specific legal capture segment_ to perform at each step. This choice might lead to a position with no further captures, thus ending the mandatory chain, even if other initial choices might have allowed the chain to continue longer.
 - Capture segments may change direction (within the grid's axes - 8 for square, 6 for hex), continue straight, or reverse 180° (if legal) to jump back over a previously encountered stack.
 - It is possible to jump over the same ring stack multiple times (capturing its new top ring each time) if the path and landing spots remain valid for each subsequent jump.
-- **Example:** From a 4-ring stack, you jump east over a 2-ring enemy stack (capture 1), land two cells away, then choose whether to jump north or continue east; whichever path you pick, you must keep jumping until no capture remains from your new landing spot.
+- **Example:** Your 4-ring stack jumps east over an enemy stack whose cap is no taller than yours and lands at least 4 spaces from where it started. It is now 5 rings tall, so the next jump must cover at least 5 spaces. If you can now capture both to the north and to the east, you choose which; either way you must keep jumping until no capture remains from your new landing spot.
 
 ### 4.4 Forced Elimination When Blocked
 
-• **Condition:** At the _beginning_ of a player's turn, before any placement (see Sections 4.1, 6.1-6.3) or movement selection (see Sections 4.2.1, 8.1 for standard moves; Sections 4.3, 10.1 for captures) is made, if that player has no valid placement, standard move, or capture option available, but they control one or more ring stacks on the board.
+• **Condition:** A player who, at the _beginning_ of their turn, has no valid placement (Sections 4.1, 6.1-6.3), standard move (Sections 4.2.1, 8.1) or capture (Sections 4.3, 10.1) but controls one or more ring stacks on the board is **blocked**.
 • **Action:** The player _must_ eliminate the entire cap (all consecutive top rings of the controlling color) of one of their controlled ring stacks.
 • **Choice:** The choice of which stack's cap to eliminate is up to the player.
 • **Victory Condition:** These eliminated rings are removed from play and count towards the player's total for the Ring Elimination victory condition.
@@ -585,7 +587,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 
 - The player controls **zero stacks** on the board.
 - The player has **at least one marker** of their colour on the board.
-- The player has **at least one buried ring** (a ring of their colour at a non-top position in some stack controlled by another player).
+- The player has **at least one buried ring** (a ring of their colour anywhere below the top of some stack, not only at the bottom).
 
 • **Marker Slide:** The player selects one of their markers and performs a recovery slide to an adjacent destination (using Moore neighbourhood adjacency for square boards, or hex-adjacency for hexagonal boards):
 
@@ -595,7 +597,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 • **Success Criteria:** A recovery marker slide is legal if **either** of these conditions is satisfied:
 
 - **(a) Line formation:** The slide completes a line of **at least** `lineLength` consecutive markers of the player's colour. (For `lineLength`, use the same threshold as for normal line processing: 4 for 8×8/hex8 2-player, 3 for 8×8/hex8 3–4 player, 4 for 19×19 and Hex.)
-- **(b) Fallback repositioning:** If no slide satisfies condition (a), any adjacent slide is permitted, including slides that cause territory disconnection.
+- **(b) Fallback-class recovery:** If no slide anywhere on the board satisfies condition (a), any adjacent slide is permitted: onto an empty cell (including slides that cause territory disconnection), or onto a stack as a stack-strike.
 
 • **Skip Option:** If at least one recovery slide is legal, the player may elect to skip recovery entirely, preserving buried rings for a future turn. If no slide is legal, there is nothing to decline: the player records `no_movement_action`.
 
@@ -610,7 +612,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 • **Fallback-class Recovery (Condition b):** If no line-forming slide exists, the player may choose one of:
 
 - **Fallback repositioning (b1):** Slide any marker to an adjacent empty cell (including slides that cause territory disconnection). This costs one buried ring extraction but does not trigger line processing.
-- **Stack-strike (b2):** Slide any marker onto an adjacent stack. The marker is removed from play and the attacked stack's top ring is eliminated and credited to the recovering player. The move still pays the recovery fallback cost (one buried ring extraction) and does not trigger line processing.
+- **Stack-strike (b2):** Slide any marker onto an adjacent stack (any owner, any height). The marker is removed from play and the attacked stack's top ring is eliminated and credited to the recovering player. The move still pays the recovery fallback cost (one buried ring extraction) and does not trigger line processing. The strike happens first and the payment second, but the stack that pays must already hold one of the player's buried rings before the slide.
 
 • **Buried Ring Extraction (Self-Elimination Payment):** To pay the self-elimination cost:
 
@@ -690,6 +692,16 @@ When you capture a ring, it goes to the _bottom_ of your stack. The order of rin
 ### 5.2 Cap Height
 
 **Cap height** is the number of consecutive rings of the same color at the top of a stack.
+
+The number of rings you must give up depends on the reason:
+
+| Reason                                    | What you eliminate                                     |
+| ----------------------------------------- | ------------------------------------------------------ |
+| Landing on a marker                       | The top ring of the stack that landed                  |
+| Collapsing a line (exact length/Option 1) | One ring from the top of any stack you control         |
+| Claiming a region                         | The entire cap of a stack you control outside it       |
+| Forced elimination                        | The entire cap of any stack you control                |
+| Recovery, and each region claimed by it   | One buried ring (your bottommost in a stack you chose) |
 
 **Line processing** requires eliminating **one ring** from the top of any controlled stack (including height-1 standalone rings)—any stack you control is eligible.
 
@@ -771,8 +783,8 @@ _In these examples, the Blue player controls both stacks (as Blue is on top). Ex
 ### 6.1 Initial Placement Rules
 
 • Players start with rings "in hand" (off the board)
-• Must place a ring if you have no rings on board and rings in hand
-• Optional placement if you have rings both on board and in hand
+• Must place if you have rings in hand and control no stacks (unless you recover instead, Section 4.5), or control only stacks that cannot move or capture
+• Optional placement if you have rings in hand and a stack that can move or capture
 • The placed ring or stack must have legal moves available
 • Can place on any empty, non-collapsed space - or -
 • Can place on top of any existing stack (friendly or opponent)
@@ -901,7 +913,7 @@ graph LR
             style S2M fill:#ffadad,stroke:#00aa00,stroke-width:2px
             style E24 fill:white,stroke:#00aa00,stroke-width:2px
 
-            note2["Can land on ANY valid space (empty or any marker) after markers, if min distance met. E22, E23, S2M (removing marker), E24 are all potential landings."]
+            note2["Can land on ANY valid space (empty or any marker) if min distance met. M1 and S2M (removing the marker), E22, E23 and E24 are all potential landings."]
             note2 -.- E22
         end
     end
@@ -942,11 +954,11 @@ graph LR
         end
 
         subgraph "Example 3: Disallowed Movement - First Empty Too Close"
-            S3((Blue Stack Height 3)) --- E8[Empty] --- M3[Red Marker] --- E9[Empty]
+            S3((Blue Stack Height 4)) --- E8[Empty] --- M3[Red Marker] --- E9[Empty]
 
             START3["Starting Position"] -.-> S3
-            DISTANCE3["Total Distance = 2 spaces"] -.-> E9
-            INVALID3["INVALID: Landing position E9 is only 2 spaces away but stack height is 3. Must travel at least 3 spaces."] -..-> E9
+            DISTANCE3["Total Distance = 3 spaces"] -.-> E9
+            INVALID3["INVALID: E9 is the last space before the edge and only 3 spaces away, but stack height is 4. Must travel at least 4 spaces."] -..-> E9
 
             style S3 fill:#a0c4ff,stroke-width:2px
             style E8 fill:white
@@ -975,7 +987,7 @@ _1. With no markers (Example 1): A stack with height 3 must move at least 3 spac
 
 *2. With markers (Example 2 - Unified Rule): A stack with height 2 must travel at least 2 spaces. It can land on *any* valid space (empty or any marker) after the markers (E6, E7, etc.) that meets this minimum distance. It is *not* required to stop at the first one.*
 
-*3. Disallowed movement (Example 3): If *no* valid landing space (empty or any marker) after passing markers meets the minimum distance requirement (stack height 3 requires moving >= 3 spaces, but E9 is only 2 away), movement in that direction is illegal.*
+*3. Disallowed movement (Example 3): If *no* valid landing space (empty or any marker) after passing markers meets the minimum distance requirement (stack height 4 requires moving >= 4 spaces, but E9, the last space on the line, is only 3 away), movement in that direction is illegal.*
 
 ### 8.3 Marker Interaction
 
@@ -1018,12 +1030,14 @@ There are two fundamentally different ways to capture rings in RingRift - Overta
 1.  **Line Formation:** When a player forms an **eligible line of markers** (as defined in Section 11.1) they must Eliminate **one ring** from any controlled stack for each distinct line formed, unless they choose Option 2 for longer lines. Any controlled stack (including height-1 standalone rings) is an eligible target. Concretely:
     - On **8×8 and hex8**, lines of **4+ markers** trigger line processing in 2-player games, **3+ markers** in 3–4 player games.
     - On **19×19** and **Hexagonal** boards, lines of **4+ markers** trigger line processing.
-2.  **Surrounded Territory:** When a player collapses (claims) an area by disconnecting it, they must Eliminate the **entire cap** (all consecutive top rings of their colour) from any controlled ring stack outside the region per each collapsed area. All controlled stacks are eligible targets, including height-1 standalone rings. **Exception:** Recovery actions pay with one buried ring extraction instead of an entire cap.
-3.  **Disconnected Regions:** When a region becomes disconnected (see Section 12 and Section 15.4, Q15 for detailed criteria), all spaces within the region are collapsed and claimed in the color of the player moving, all rings within that region are Eliminated from play. The player who caused the disconnection must also Eliminate the **entire cap** from any controlled ring stack outside the region (subject to prerequisite check). All controlled stacks are eligible targets, including height-1 standalone rings. All Eliminated rings count toward their victory condition. **Exception:** Recovery actions pay with one buried ring extraction instead of an entire cap.
+2.  **Disconnected Regions:** When a player on their turn chooses to claim a disconnected region (see Section 12 and Section 15.4, Q15 for detailed criteria), all spaces within the region are collapsed in that player's color and all rings within it are Eliminated. The same player pays **once** per region by Eliminating the **entire cap** (all consecutive top rings of their colour) of one controlled stack outside the region. All controlled stacks outside the region are eligible, including height-1 standalone rings. **Exception:** Recovery actions pay with one buried ring extraction instead of an entire cap.
+3.  **Landing on a marker:** The top ring of the stack that landed is Eliminated (Section 8.2).
+4.  **Forced elimination:** A blocked player Eliminates the entire cap of one controlled stack (Section 4.4).
+5.  **Recovery:** The buried ring paid as the cost, and the top ring removed by a stack-strike (Section 4.5).
 
 • **Victory Impact**:
 • Eliminated rings count toward the Elimination victory threshold, which equals two thirds of your starting rings plus one third of your opponents' combined starting rings. For 2-player games this equals ringsPerPlayer; for 3+ player games it is higher.
-• Both your own and your opponents' Eliminated rings count
+• All rings you Eliminate count for you, whether they are your own or an opponent's; your rings Eliminated by an opponent count for that opponent
 • Once Eliminated, rings cannot return to play
 
 ## 10. Capture (Overtaking) Movement (All Versions)
@@ -1089,7 +1103,7 @@ When you form an eligible line, you convert it to permanent territory—but ther
 
 - All markers in the line become collapsed spaces (your territory)
 - You must sacrifice **one ring** from the top of any stack you control (including height-1 standalone rings). Any controlled stack is an eligible target.
-- The sacrificed ring counts toward your elimination victory total
+- The sacrificed ring counts toward your elimination victory total, as every ring you pay does
 
 #### Longer lines give you a choice
 
@@ -1099,6 +1113,8 @@ When you form an eligible line, you convert it to permanent territory—but ther
 | **Option 2: Partial Collapse** | Only the required length (you choose which segment) | No sacrifice       |
 
 Option 2 is always available for overlength lines, even if you have no rings you wish to sacrifice.
+
+The free option is a deliberate reward for building a longer line: you choose between more territory and keeping your ring.
 
 > **Why choose Option 2?** Sometimes preserving your rings matters more than maximizing territory — especially when you need rings for upcoming territory disconnections or to maintain board presence.
 
@@ -1114,7 +1130,8 @@ Collapsed spaces are:
 
 - For exact-length lines, you must collapse the entire line (no partial collapses)
 - For longer lines with Option 2, you choose which consecutive segment to collapse
-- When eliminating from a stack, the _entire_ cap is removed (not just one ring)
+- The line cost is always **one ring**, never the whole cap (the whole cap is the cost of claiming a region, Section 12.2)
+- If you control no stacks when the cost falls due, the cost is waived and the line still collapses
 - Collapsed spaces can never form part of future lines
 - After each collapse, check for any new valid lines that may have formed
 
@@ -1175,9 +1192,9 @@ _This diagram illustrates the strategic choice offered by the Graduated Line Rew
 • Process each line one at a time in the exact sequence chosen by the moving player
 • The moving player has complete freedom to choose which line to process first, second, etc.
 • This choice can be strategically significant as processing one line may affect the existence of other lines
-• For each distinct line:
-• Collapse the line to your color
-• Eliminate one ring from any controlled stack (any controlled stack is eligible—see Section 11.2).
+• For each distinct line, as described in Section 11.2:
+• Collapse the line to your color (all of it, or only the required length if you choose Option 2 for a longer line)
+• Eliminate one ring from any controlled stack, unless you chose Option 2 or control no stacks.
 • Check for new valid lines after each collapse.
 • Continue until no valid lines remain.
 • Note: A line that would have intersected a collapsed line is no longer valid if it doesn't meet the required length anymore.
@@ -1236,12 +1253,12 @@ graph TD
         style A1L3M5 fill:#a0c4ff
     end
 
-    note["Assuming 19×19/Hex (requires 5). Since intersections are now collapsed spaces, the other two lines no longer have 5+ markers in a row and are invalid for processing."]
+    note["Assuming 19×19/Hex (requires 4). Since intersections are now collapsed spaces, the other two lines no longer have 4+ markers in a row and are invalid for processing."]
 
     AFTER1 --- note
 ```
 
-_In this example (assuming 19×19/Hex), Blue forms three lines of 5 markers (horizontal, diagonal up and diagonal down), all sharing intersections. When the player chooses to process the horizontal line first, it collapses to Blue's color. The other two potential lines no longer meet the 5+ consecutive marker requirement because their intersections are now collapsed spaces. This demonstrates why the order of processing lines can be strategically important._
+_In this example (assuming 19×19/Hex), Blue forms three lines of 5 markers (horizontal, diagonal up and diagonal down), all sharing intersections. When the player chooses to process the horizontal line first, it collapses to Blue's color. The other two potential lines no longer meet the 4+ consecutive marker requirement because their intersections are now collapsed spaces. This demonstrates why the order of processing lines can be strategically important._
 
 ## 12. Area Disconnection & Collapse (All Versions)
 
@@ -1250,7 +1267,7 @@ _In this example (assuming 19×19/Hex), Blue forms three lines of 5 markers (hor
 #### Core Territory Concepts
 
 • **Connectivity Definition**: Territory connectivity uses the appropriate adjacency rule for the game version: - **Square Boards (19×19 and 8×8 Versions)**: Von Neumann (4-direction orthogonal adjacency - up, down, left, right). - **Hex Boards (Hexagonal and hex8 Versions)**: Hexagonal (6-direction adjacency).
-• **Region Definition**: A region is any set of unoccupied or marker-occupied spaces connected via the relevant territory adjacency rule, bounded by rings/stacks, collapsed spaces, board edges, or markers forming a border.
+• **Region Definition**: A region is a set of connected spaces (using the relevant territory adjacency rule) enclosed by collapsed spaces, board edges, and/or markers of one player's color. The spaces inside may be empty or hold markers or stacks. **Rings and stacks never act as walls**: they belong to the region they stand in.
 • **Disconnection Barriers**: Regions can be disconnected by barriers formed by: - Collapsed spaces (of any color). - A continuous border formed _only_ by markers of **one single player's color**. - Board edges. - Any combination of the above. (Clarification: _All non-collapsed marker portions_ of a disconnecting border must belong to the _same single player_. A border consisting of a player's markers combined with collapsed spaces of any color - including some or all of other colors - still qualifies as a disconnecting border).
 • **Key Strategic Element**: Territory disconnection is one of the most powerful mechanics, potentially allowing massive ring elimination and dramatic shifts in control.
 
@@ -1296,7 +1313,7 @@ graph TD
             NO1((Green Ring)) --- NO2((Blue Ring))
             BS((Blue Self-Eliminated Ring))
 
-            Notes["All rings in disconnected region are eliminated, and Blue must also eliminate one of its own rings. All count toward Blue's victory total."]
+            Notes["All rings in disconnected region are eliminated, and Blue must also eliminate the entire cap of one of its stacks outside it (here a single ring). All count toward Blue's victory total."]
 
             style D1 fill:#000,stroke:#a0c4ff,stroke-width:2px
             style D2 fill:#000,stroke:#a0c4ff,stroke-width:2px
@@ -1373,7 +1390,7 @@ _4. For a region to be processed as "disconnected", it must also lack representa
 • When you choose to **process** a region that meets both criteria above:
 
 - **Interior collapse:** Fill the region with collapsed spaces of the moving player's (your) color, removing all stacks and markers from the interior.
-- **Border-marker collapse:** Identify the markers of the single border color that participate in at least one minimal blocking path used to establish physical disconnection (i.e., they are actually part of a path that cuts off all adjacency routes from the region to the rest of the board). Collapse **only those** markers to your color. Markers of that same colour that do not participate in any such blocking path remain as markers.
+- **Border-marker collapse:** Collapse the border-color markers that are territory-adjacent to the region: orthogonally on square boards, any of the 6 neighbours on hex boards (as in Section 4.6). Markers that touch the region only diagonally, markers further along a chain, and markers of other colors stay as markers.
 - **Ring elimination inside the region:** Eliminate all rings within the region (all rings in all stacks, regardless of colour); they are credited to you as Eliminated rings. For empty regions (containing no ring stacks), this step eliminates zero rings, but processing is still valid.
 - **Self-Elimination Prerequisite Check (Per Region):** Before you process a specific disconnected region, you must already have at least one stack cap (controlled stack) located _outside that particular region_.
   - Each stack cap outside the region can be used to process **exactly one** disconnected region.
@@ -1431,7 +1448,7 @@ graph TD
         end
 
         %% Blue's self-elimination
-        SELF[Blue must also Eliminate one of its own rings]
+        SELF[Blue must also Eliminate the entire cap of one of its stacks outside the region]
 
         style NOR1 fill:#ffadad,stroke-width:2px
         style NOR2 fill:#a0c4ff,stroke-width:2px
@@ -1477,11 +1494,14 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
   • Rings Self-Eliminated through claiming disconnected territory (your own rings removed when claiming areas)
   • Rings Eliminated from regions you disconnected (both your rings and opponent rings within disconnected areas)
   • Rings Self-Eliminated by moving onto markers
-  • Rings Self-Eliminated by forced elimination.
+  • Rings Self-Eliminated by forced elimination
+  • Buried rings paid for a recovery action, and rings removed by its stack-strike
   • Both your own Eliminated rings and opponent rings you've Eliminated during your turns
   • What Does Not Count:
   • Rings captured through Overtaking that remain in play as part of stacks
   • Any rings that remain on the board in any form
+
+**Paying also scores.** Every ring you give up as a cost counts toward your own elimination victory. This is a deliberate trade-off: paying leaves you weaker on the board but closer to winning by elimination. Watch opponents who are close to the threshold, because they can finish by paying their own rings.
 
 Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)` means that in 2-player games a player must eliminate 50% of total rings (equal to one player's supply). In 3+ player games the threshold increases in absolute terms, but represents a smaller fraction of total rings because more total rings are in play.
 
@@ -1505,7 +1525,7 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 > **Optional rule set, not the default.** explicit-v2 follows the earlier wording of this rule: the win is declared at the end of the third round, and real actions must actually be taken in every round. The default rule below differs on both counts (it checks at the start of P's next turn and counts actions that are available). explicit-v2 also skips one forced-elimination shortcut at the end of line processing. It is enabled only per recording or study, never by default.
 >
-> The private explicit-v2 replay study checks each possible starting seat for three completed rounds. A blocked player with buried rings remains in rotation. For this study the canonical definition of a round takes precedence over the reference to empty seats below. Permanently eliminated seats have no further turns. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+> The private explicit-v2 replay study checks each possible starting seat for three completed rounds. A blocked player with buried rings remains in rotation. Permanently eliminated seats have no further turns. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 • **Last-player-standing Victory:** Last Player Standing is a third victory condition, alongside Ring Elimination and Territory victories.
 
@@ -1517,17 +1537,17 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 - **Round 2:** After that first round completes (including all post-movement processing), on the following round P remains the only player who has any legal real action available at the start of their turn.
 - **Round 3:** After that second round completes (including all post-movement processing), on the following round P remains the only player who has any legal real action available at the start of their turn.
 - **Available, not taken:** a real action counts when it is available, whether or not P takes it, because Last Player Standing asks who can still play. For example, a recovery-eligible player who could place but chooses to skip placement and recover still counts as able to play.
-- **Victory declared:** Victory is checked at the start of P's next turn after the third round completes (including all post-movement processing). By then every other seat (including empty seats with no stacks and no rings) has had its turn since P last acted and has recorded its required no-action or forced-elimination moves. If P still has a legal real action available and no other player with material has one, P is declared the winner by Last Player Standing, without regard to their relative position in terms of territory claimed or rings eliminated. Checking at P's next turn, not at the end of the round, gives every other player a turn after P's final action, so an opponent whom that action re-enabled can show it.
+- **Victory declared:** Victory is checked at the start of P's next turn after the third round completes (including all post-movement processing). By then every other player still in turn rotation (everyone not permanently eliminated) has had their turn since P last acted and has recorded its required no-action or forced-elimination moves. If P still has a legal real action available and no other player with material has one, P is declared the winner by Last Player Standing, without regard to their relative position in terms of territory claimed or rings eliminated. Checking at P's next turn, not at the end of the round, gives every other player a turn after P's final action, so an opponent whom that action re-enabled can show it.
 
 - **Temporarily inactive players:** A player is **temporarily inactive** on their own turns when:
 
 - They control no stacks on the board and have no legal placements (because they have no rings in hand or because all placements would be illegal), or
-- They do control stacks but have no legal placements, no legal moves or overtaking captures, and no other legal other turn actions at all, so their only possible turn action is forced elimination (Section 4.4).
+- They do control stacks but have no legal placements, no legal moves or overtaking captures, so their only possible turn action is forced elimination (Section 4.4).
   In this state the player has no real actions for Last Player Standing purposes, but this does **not** mean all of their rings have left the game. They may still have rings buried inside mixed-color stacks controlled by other players; those rings simply cannot act until exposed.
 
 • **Temporarily inactive vs permanently eliminated:** For turn rotation purposes, only players who are **permanently eliminated** (no rings anywhere—not in controlled stacks, not buried in opponent stacks, not in hand) are skipped during turn rotation. Players who are merely "temporarily inactive" (no controlled stacks, no rings in hand, but still have buried rings) still receive turns and must record the canonical no-action moves for each phase. This allows such players to potentially use recovery actions (Section 4.5) during their MOVEMENT phase.
 
-• **Empty/temporarily inactive seats still act:** Seats with no stacks and no rings in hand still take their turns (unless permanently eliminated) and must record the canonical no-action/FE moves each round per the phase requirements.
+• **Temporarily inactive players still take turns:** A player with no stacks and no rings in hand still takes their turns (unless permanently eliminated) and must record the canonical no-action/FE moves each round per the phase requirements.
 
 • **Recovery:** A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolored stack through its top ring becoming their color, thereby regaining a controlled stack, or by reduction of the height of a stack they control so that it can move again. If any temporarily inactive player regains a real action **before** the three-round condition above has been satisfied, the Last Player Standing condition is not met.
 
@@ -1544,7 +1564,7 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 • The Game Ends, and the Winner is determined by the following Tie-Breaking System (in order) - Winner is the player with:
 
 1.  Most Collapsed spaces (indicating the most territorial control)
-2.  Most Eliminated rings (including rings eliminated during gameplay AND any rings remaining in hand at the point of stalemate), if still tied after comparing collapsed spaces.
+2.  Most Eliminated rings (including rings eliminated during gameplay AND any rings remaining in hand at the point of stalemate), if still tied after comparing collapsed spaces. Counting rings in hand deliberately rewards a player who held them back instead of using them on the board.
 3.  Most Remaining markers (the greatest board presence), if still tied after comparing Eliminated rings.
 4.  The tied player who most recently completed a turn action (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count), if still tied after comparing the above.
 
@@ -1674,7 +1694,7 @@ For all players except the winner, compute a **ranking score** using the followi
    • Balance the power of tall stacks against having multiple rings or smaller stacks
    • Consider the risk/reward of building very tall stacks, eg the risk of very tall stacks becoming too immobile
    • Maintain flexibility in stack distribution across the board
-   • Watch for opportunities to split forces effectively
+   • Watch for opportunities to spread your forces effectively (a stack itself can never be split)
 
 2. Cap Height Optimization
    • Maintain stacks with a strong (thick) cap of your color
@@ -1697,9 +1717,9 @@ For all players except the winner, compute a **ranking score** using the followi
 
 2. Graduated Line Rewards Strategy
    • With lines longer than the required length (more than `lineLength`: >4 on 8×8/hex8 in 2-player games, >3 on 8×8/hex8 in 3–4 player games, >4 on 19×19/Hex), evaluate whether to:
-   - Maximize territory control (Option 1: collapse all markers and eliminate a ring/cap)
+   - Maximize territory control (Option 1: collapse all markers and eliminate one ring)
 
-- Preserve rings for future plays (Option 2: collapse only the required number of consecutive markers equal to the board’s required `lineLength` — 4 on 8×8/hex8 in 2-player games, 3 on 8×8/hex8 in 3–4 player games, 4 on 19×19/Hex — without eliminating any rings or caps)
+- Preserve rings for future plays (Option 2: collapse only the required number of consecutive markers equal to the board’s required `lineLength` — 4 on 8×8/hex8 in 2-player games, 3 on 8×8/hex8 in 3–4 player games, 4 on 19×19/Hex — without eliminating any rings)
   • Use Option 1 when:
 - The territory gained is strategically valuable
 - You're far from victory threshold and want to maximize territory
@@ -1762,19 +1782,21 @@ For all players except the winner, compute a **ranking score** using the followi
 
 A complete turn in RingRift consists of the following phases, which must be executed in order:
 
-1.  **Ring Placement Phase** (Optional unless you have no rings on board)
-    - If you have rings in hand, you may place one on an empty space or any stack
-    - If you have no rings on board but have rings in hand, you must place one
+1.  **Ring Placement Phase** (Optional while one of your stacks can move or capture)
+    - If you have rings in hand, you may place 1–3 on an empty space or one on any stack
+    - If you control no stacks, or none of your stacks can move or capture, you must place if a legal placement exists (Section 4.1; a player who can recover may do that instead)
     - Placing on a stack immediately gives you control of that stack
 
 2.  **Movement Phase** (Required if able)
     - Move the newly placed ring/stack (if placement occurred)
     - Otherwise, move any ring/stack you control
+    - Your move may itself be an Overtaking capture; it then goes straight into the mandatory chain
+    - If you control no stacks, you may instead recover if eligible (Section 4.5)
     - Leave a marker of your color on the starting space
     - Travel at least stack-height distance in a straight line
 
 3.  **Overtaking Capture Phase** (Optional to start from landing position only, then mandatory chain capture)
-    - You may choose to initiate an Overtaking capture **only from the stack that just moved, at its landing position** — captures from other stacks you control are not available until those stacks are moved on a subsequent turn
+    - After a non-capture move, you may choose to initiate an Overtaking capture **only from the stack that just moved, at its landing position** — captures from other stacks you control are not available until those stacks are moved on a subsequent turn
     - Once started, chain Overtaking (capturing) is mandatory until no more legal Overtaking captures exist from the current chain position
     - Each Overtaking capture adds the top ring from the target stack to the bottom of your stack
 
@@ -1791,9 +1813,9 @@ A complete turn in RingRift consists of the following phases, which must be exec
 ```mermaid
 flowchart TD
     Start([Begin Turn]) --> A{Have rings in hand?}
-    A -->|Yes| B{Rings on board?}
+    A -->|Yes| B{Control a stack that can move or capture?}
     A -->|No| C[Cannot place]
-    B -->|No| D[Must place ring]
+    B -->|No| D[Must place if legal, or recover if eligible]
     B -->|Yes| E{Choose to place?}
     E -->|Yes| F[Place ring]
     E -->|No| G[Choose controlled ring/stack]
@@ -1807,13 +1829,13 @@ flowchart TD
     J0 --> |Yes| H[Move Placed/Chosen Ring/Stack] %% Combined H and I for simplicity
     J0 --> |No| J1{Control Stacks?}
 
-    J1 --> |Yes| J2[Force Eliminate Stack Cap] --> W
+    J1 --> |Yes| J2[Force Eliminate Stack Cap] --> U
     J1 --> |No| W %% No actions, no stacks -> Next Turn (Stalemate check implied)
 
     %% If action was possible, proceed with move/capture logic
     H --> J{Can make capture?}
     J -->|Yes, choose to| K[Start Overtaking]
-    J -->|No/Skip| L[Check for lines (4+/5+)]
+    J -->|No/Skip| L["Check for lines (required length or more)"]
     K --> N{More legal captures?}
     N -->|Yes| O[Continue chain capture]
     N -->|No| L
@@ -1823,7 +1845,7 @@ flowchart TD
     P -->|No| R[Check for disconnected regions]
     Q --> R
     R --> S{Regions disconnected?}
-    S -->|Yes| T[Process regions one by one]
+    S -->|Yes| T[Process the regions you choose, one by one]
     S -->|No| U{Victory condition met?}
     T --> U
     U -->|Yes| V([End Game])
@@ -1863,8 +1885,8 @@ Captures back and forth over the same target ring stack. Here’s a detailed exa
 2. **Second Jump (C → over B → D, 180° reversal)**
    - From **C**, Blue performs a second capture segment by reversing direction 180°, jumping back over the same Red stack at **B** and landing on a different legal space **D** on the far side of **B**.
    - This second capture also satisfies the minimum‑distance rule for the new Blue stack height (now 5), uses a clear path (other than the target at **B**), and lands on a valid destination.
-   - Blue leaves a blue marker on **D**.
-   - Any blue marker left earlier on **A** may later be traversed and converted to collapsed blue territory according to the standard marker and territory rules (Sections 8.2 and 10.2).
+   - Blue leaves a blue marker on **C**, the space it just left.
+   - If **D** lies beyond **A**, the jump passes over the blue marker left on **A**, which becomes collapsed blue territory (Section 8.3). If **D** is **A** itself, Blue removes that marker and eliminates its own top ring (Section 8.2).
    - Blue again overtakes the **top red ring** from **B** and adds it to the **bottom** of the Blue stack.
    - Red’s stack at **B** now has stack height 1.
    - Blue’s stack at **D** now has stack height 6 (4 blue + 2 red).
@@ -1999,7 +2021,13 @@ A7: You must process each line one at a time. Determine the required length (`li
 
 #### Q8: What happens if I have no rings/stacks to remove when required?
 
-A8: Your turn ends immediately. If you have rings in hand but none on board, you must place one on your next turn (if legal placement moves exist). If you have neither rings on board nor in hand, you cannot make moves unless a multicolored stack changes control to you.
+A8: It depends on why a ring is due:
+
+- **Line:** the cost is waived. The line still collapses, and you carry on processing (Section 11.2).
+- **Disconnected region:** you may not claim that region (Section 12.2 and Q23).
+- **Forced elimination:** this cannot happen, because it applies only while you control a stack (Q24).
+
+If you then control no stacks, on your next turn you must place if you have rings in hand and a legal placement exists. If you have no rings in hand, you can only recover (Section 4.5), or wait until a stack changes control to you.
 
 #### Q9: What happens if a chain Overtaking capture would block all further moves?
 
@@ -2011,7 +2039,7 @@ A10: When checking if a region is disconnected, only the current control state o
 
 #### Q11: What happens in a stalemate with rings in hand?
 
-A11: The game ends, and rings still in players' hands count as eliminated rings for tiebreaker purposes. This can happen when all remaining stacks are too tall to move legally and can't accept new placements. The winner is determined by standard tiebreakers (see Section 13.4).
+A11: The game ends, and rings still in players' hands count as eliminated rings for tiebreaker purposes. This can happen only when no stacks remain on the board and no player's rings in hand can be placed legally, for example because almost every space has collapsed. Stacks that are merely too tall to move do not cause a stalemate: their owners must use forced elimination (Section 4.4). The winner is determined by standard tiebreakers (see Section 13.4).
 
 #### Q12: What happens if a chain Overtaking capture would eliminate all my rings?
 
@@ -2070,7 +2098,7 @@ When a region satisfies these two criteria, it is processed exactly as described
 
 #### Q16: How does control transfer in a multicolored ring stack?
 
-A16: Control of a ring stack is determined solely by its top ring. If, after a capture or movement, the top ring becomes that of a player who previously had no rings on the board, that player will be eligible to move on their next turn (provided the top ring remains theirs by the time their turn arrives).
+A16: Control of a ring stack is determined solely by its top ring. If, after a capture or movement, the top ring becomes that of a player who previously controlled no stacks, that player will be eligible to move on their next turn (provided the top ring remains theirs by the time their turn arrives).
 
 #### Q17: Is there a special movement rule for the very first ring placement on an empty board?
 
@@ -2094,7 +2122,7 @@ A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is th
 
 • 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). Victory threshold is 120 rings for 19×19 (30 for 8×8/hex8). Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
-Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by being the last player with legal moves.
+Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
 
 #### Q20: How do territory disconnection rules differ between the 8×8 and 19×19 versions?
 
@@ -2114,11 +2142,11 @@ A21: The victory threshold varies by player count using the formula: `round((2/3
 
 Additionally, a player can win by satisfying the territory victory dual-condition rule (Section 13.2): territory >= floor(totalSpaces/numPlayers)+1 AND more territory than all opponents combined.
 
-If no player reaches these thresholds, victory can be achieved by being the last player able to make legal moves. In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers, then the tied player who most recently completed a turn action.
+If no player reaches these thresholds, victory can be achieved by Last Player Standing (Section 13.3). In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers, then the tied player who most recently completed a turn action.
 
 #### Q22: What strategic considerations should guide my choice with the Graduated Line Rewards rule?
 
-A22: When you form a **line longer than the required length for your board** (an “overlength” line: more than 3 markers on 8×8/hex8, more than 4 on 19×19/Hex), your strategic decision between the two options in Section 11.2 should consider:
+A22: When you form a **line longer than the required length for your board** (an “overlength” line: more than 4 markers, or more than 3 on 8×8/hex8 with 3–4 players), your strategic decision between the two options in Section 11.2 should consider:
 
 1. **Ring Count Status**:
    • If you're close to running out of rings, **Option 2** (collapse exactly the required number of markers with **no ring elimination**) may leave open your ability to move more flexibly, create more lines with remaining markers and rings, or create or process future disconnected regions with remaining markers and rings.
@@ -2133,14 +2161,14 @@ A22: When you form a **line longer than the required length for your board** (an
    • When territory is disconnecting, having rings available for mandatory elimination becomes critical
 
 4. **Line Formation Efficiency**:
-   • Deliberately create lines longer than the minimum required (longer than 3 markers on 8×8/hex8, longer than 4 on 19×19/Hex) to gain this strategic flexibility: you then have access to both Option 1 and Option 2.
+   • Deliberately create lines longer than the minimum required (longer than 4 markers, or longer than 3 on 8×8/hex8 with 3–4 players) to gain this strategic flexibility: you then have access to both Option 1 and Option 2.
    • This graduated reward system means longer lines are often more valuable than exactly‑minimum lines, because overlength lines always give you the safety valve of Option 2 even when you do not wish to eliminate a ring.
 
 #### Q23: What happens if I cannot eliminate any rings when processing a disconnected region?
 
-A23: The ability to perform the mandatory self-elimination is a **prerequisite** checked _hypothetically_ _before_ processing a disconnected region (the same Self-Elimination Prerequisite defined in Section 12.2 and referenced in Q15). You must determine: "If I were to eliminate all rings currently inside this region, would I still have at least one ring or stack cap under my control somewhere else on the board _after_ that hypothetical elimination?" If the answer is no (meaning eliminating the internal rings would leave you with nothing to perform the mandatory self-elimination with), then you cannot fulfill the prerequisite. Therefore, you are **disallowed** from processing that region. It remains unchanged, and no rings (internal or self-eliminated) are removed.
+A23: The ability to perform the mandatory self-elimination is a **prerequisite** checked _hypothetically_ _before_ processing a disconnected region (the same Self-Elimination Prerequisite defined in Section 12.2 and referenced in Q15). You must determine: "If I were to eliminate all rings currently inside this region, would I still control at least one stack (even a single ring) somewhere else on the board _after_ that hypothetical elimination?" If the answer is no (meaning eliminating the internal rings would leave you with nothing to perform the mandatory self-elimination with), then you cannot fulfill the prerequisite. Therefore, you are **disallowed** from processing that region. It remains unchanged, and no rings (internal or self-eliminated) are removed.
 
-This creates an interesting strategic consideration: if you're running low on rings, you might want to avoid creating disconnected regions that you cannot claim. Also, if you have only one ring/cap left _outside_ a potential disconnected region, you must choose carefully if multiple regions become disconnected simultaneously, as you can only process one before potentially losing your last piece for self-elimination.
+This creates an interesting strategic consideration: if you're running low on rings, you might want to avoid creating disconnected regions that you cannot claim. Also, if you have only one ring/cap left _outside_ a potential disconnected region, you must choose carefully if multiple regions become disconnected simultaneously, as you can only process one before potentially losing your last piece for self-elimination. (During a recovery, the same test applies to buried rings instead: you need one buried ring in a stack outside the region.)
 
 #### Q24: What happens if I control stacks but have no valid placement, movement, or capture options on my turn?
 
@@ -2169,18 +2197,18 @@ Note that by definition, any stack you control must have at least one ring of yo
 
 **Turn Sequence:**
 
-1. (Optional) Place a ring - if you have rings in hand
-2. Move a ring/stack (mandatory) - either the newly placed ring or a stack you control
-3. (Optional) Begin Overtaking capture from the landing position only → chain captures (mandatory once started)
+1. Place 1–3 rings on an empty space or one on a stack - if you have rings in hand (optional while one of your stacks can move or capture; see Section 4.1)
+2. Move a ring/stack (mandatory if possible) - the newly placed stack if you placed, otherwise any stack you control. The move may itself be an Overtaking capture
+3. (Optional) After a non-capture move, begin Overtaking capture from the landing position only → chain captures (mandatory once started)
 4. Check for lines of required length (**3+ for 8×8/hex8 in 3–4p games**, **4+ for 8×8/hex8 in 2p games**, **4+ for 19×19/Hex**) → collapse → eliminate one ring per line (with graduated rewards for longer lines).
-5. Check for disconnected regions → collapse → eliminate entire cap from eligible stack per region (recovery: one buried ring instead). Eligible targets for territory are any controlled stack, including height-1 standalone rings.
+5. Check for disconnected regions → collapse any you choose → eliminate entire cap from eligible stack per region (recovery: one buried ring instead). Eligible targets for territory are any controlled stack, including height-1 standalone rings.
 6. Victory check: elimination threshold reached (varies by player count), territory victory conditions met (see Section 13.2), or last player standing.
 
 **Victory Conditions:**
 
 - Eliminate rings equal to the victory threshold: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 2-player games this equals ringsPerPlayer (72 for 19×19, 18 for 8×8/hex8, 96 for Hexagonal); for 3+ players it is higher.
 - Territory victory: control territory >= floor(totalSpaces/numPlayers)+1 AND more than all opponents combined
-- Be the last player able to make legal moves
+- Last Player Standing: be the only player with a real action available for three consecutive full rounds (Section 13.3)
 
 ### 16.3 Overview of Simplifications on 8x8
 
@@ -2207,7 +2235,7 @@ Despite these changes from the full version, we preserve:
 
 • Board: 8×8 intersections, each "space" can be empty, occupied, or collapsed.
 • Rings: Each player (A, B, optionally C) has 18 rings of their own color; this is their entire personal ring supply.
-• Markers: Enough markers for each space. Each marker has faces for 3 colors + 3 collapsed color sides (if you like the physical version).
+• Markers: Enough markers for each space. Each marker has faces for 3 colors + 3 collapsed color sides (if you like the physical version). A physical four-player game needs markers with a fourth color.
 • Initial Setup:
 
 1.  No rings on the board initially; each player has 18 in hand.
@@ -2217,12 +2245,12 @@ Despite these changes from the full version, we preserve:
 
 Turn Flow Summary:
 
-1.  (Optional) Place a Ring if you have any in hand.
-2.  Move that ring (or any ring/stack you control if you skipped placing).
+1.  Place Rings if you have any in hand (optional while one of your stacks can move or capture).
+2.  Move that stack (or any ring/stack you control if you skipped placing).
 3.  (Optional) Begin Overtaking from the landing position if a capture is possible from there.
 4.  Chain Overtaking until no more captures.
 5.  Check Lines of required length (`lineLength`: 4‑in‑a‑row in 2‑player 8×8, 3‑in‑a‑row in 3–4 player 8×8). Collapse them, Eliminate one ring from any controlled stack for each (with graduated reward for longer lines).
-6.  Check Territory (using Von Neumann neighborhood). Collapse disconnected regions, Eliminate entire cap from an eligible stack for each. Eligible targets for territory are any controlled stack, including height-1 standalone rings.
+6.  Check Territory (using Von Neumann neighborhood). Collapse the disconnected regions you choose to claim, Eliminate entire cap from an eligible stack outside the region for each. Eligible targets for territory are any controlled stack, including height-1 standalone rings.
 7.  Check for Win or pass to next player.
 
 #### 16.5.1 Movement (8×8)
@@ -2235,7 +2263,7 @@ Turn Flow Summary:
 
 #### 16.5.2 Overtaking (Stack Capture)
 
-• If, after or during your move, you can jump over an opposing ring stack in a straight line, do so.
+• As your move, or after a non-capture move from the space where you landed, you may jump over a ring stack in a straight line if your cap is at least as tall as its cap. The stack may be an opponent's or your own.
 • Add that stack's top ring under your stack. (Your stack's height increases by 1).
 • You may chain multiple overtakes, changing direction as needed.
 • Overtaking never removes rings from the board (so it does not count toward Eliminated rings).
@@ -2258,9 +2286,10 @@ Turn Flow Summary:
 
 ### 16.6 Winning Conditions (8×8)
 
-1.  Ring Elimination Victory: Once a player's eliminated rings reach the victory threshold (per RR-CANON-R061, this scales with player count: 18/24/30 for 2/3/4 players on 8×8), they instantly win.
-2.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (three consecutive full rounds in which only you ever have any legal real action and you take at least one in each round), then you win by Last Player Standing.
-3.  Stalemate: If no moves are possible, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
+1.  Ring Elimination Victory: Once a player's eliminated rings reach the victory threshold (per RR-CANON-R061, this scales with player count: 18/24/30 for 2/3/4 players on 8×8), they win at the end of that turn.
+2.  Territory Victory: At the end of a turn you hold at least 33/22/17 collapsed spaces (2/3/4 players on 8×8) and more than all opponents combined (Section 13.2).
+3.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
+4.  Stalemate: If no player can act at all, not even by forced elimination, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
 
 ### 16.7 Quick Start Example (8×8)
 
@@ -2292,44 +2321,38 @@ _This example illustrates basic movement. The ring only needs to satisfy the min
 ### 16.8 Territory Disconnection Example (8×8)
 
 ```
+BEFORE A'S TURN          AFTER A'S TURN
 
-BEFORE PLAYER A'S TURN: AFTER PLAYER A'S TURN:
-0 1 2 3 4 5 6 7 0 1 2 3 4 5 6 7
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-0 |A|A|A|A|A| | | | 0 |A|X|X|X|A| | | |
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-1 |A| | | |A| | | | 1 |X|X|X|X|X| | | |
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-2 |A| |B|B|A| | | | Legend: 2 |X|X|✓|✓|X| | | | Legend:
-+-+-+-+-+-+-+-+-+ A = A's marker +-+-+-+-+-+-+-+-+ A = A's marker
-3 |A| | | |A| | | | B = B's ring 3 |X|X|X|X|X| | | | X = A's collapsed space
-+-+-+-+-+-+-+-+-+ C = C's ring +-+-+-+-+-+-+-+-+ ✓ = Eliminated B rings
-4 |A|A|A|A|A| | | | 4 |A|X|X|X|A| | | | _ = A's self-eliminated ring
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+
-5 | | | | | | | | | Key points: 5 | | | | | |_| | | Key points:
-+-+-+-+-+-+-+-+-+ • Region contains +-+-+-+-+-+-+-+-+ • A completes border with move
-6 | | | | | | | | | only B rings (no C) 6 | | | | | | | | | • Region becomes disconnected
-+-+-+-+-+-+-+-+-+ • C rings exist +-+-+-+-+-+-+-+-+ • A fills region + side-on border
-7 | | |C| | | | | | elsewhere on board 7 | | |C| | | | | | • All B rings are eliminated
-+-+-+-+-+-+-+-+-+ +-+-+-+-+-+-+-+-+ • A must eliminate one own ring
-• All eliminated rings count
-toward A's victory total
-
+  0 1 2 3 4 5 6 7          0 1 2 3 4 5 6 7
+0 . . . . . . . .        0 . . . . . . . .
+1 . . . . . . . .        1 . . . . . . . .
+2 . . a a . . . .        2 . . X X . . . .
+3 . a B B A . . .        3 . X X X X . * .
+4 . . a a . . . .        4 . . X X . . . .
+5 . . . . . . . .        5 . . . . . . . .
+6 . . . . . . A .        6 . . . . . . A .
+7 . . C . . . . .        7 . . C . . . . .
 ```
 
-The example above illustrates how territory disconnection works in the 8×8 version:
+- `A`, `B`, `C` = a single ring of that player
+- `a` = one of A's markers, `X` = A's collapsed space, `.` = empty
+- `*` = the ring A gave up as the self-elimination cost (the space ends up empty)
 
-1. Player A has created a nearly complete border of A-markers around a region
-2. The region contains only B's rings, while C has rings elsewhere on the board
-3. When A completes the border, the region becomes disconnected because:
-   - It's completely surrounded by A-markers (using Von Neumann/orthogonal adjacency)
-   - It lacks representation from C (whose rings/stacks exist elsewhere on the board) - the B rings inside are the only stack representation.
-4. As a result:
-   - The entire region is filled with A's collapsed spaces
-   - The 12 A-markers that touch the region side-on also become A's collapsed spaces; the 4 corner markers, which touch it only diagonally, stay as markers (RR-CANON-R145)
-   - All rings within the region (B's rings) are Eliminated
-   - A must also eliminate the entire cap of one of their stacks outside the region (here a single ring)
-   - All eliminated rings count toward A's victory total
+This three-player position shows how territory disconnection works in the 8×8 version:
+
+1. A has five markers around two spaces that hold B's rings. The only gap in the border is (4,3), where A's own ring stands. A ring is never part of a border.
+2. A moves that ring from (4,3) two spaces right to (6,3) and leaves a marker behind on (4,3). The border is now complete.
+3. The region is disconnected because:
+   - It is completely surrounded by A-markers (using Von Neumann/orthogonal adjacency). Diagonal gaps do not matter.
+   - A and C have rings on the board but no stack inside it.
+4. A may claim it, because A controls stacks outside it. A does so, and as a result:
+   - The two spaces of the region become A's collapsed spaces.
+   - The 6 A-markers that touch the region side-on also become A's collapsed spaces (RR-CANON-R145).
+   - Both of B's rings are Eliminated.
+   - A must eliminate the entire cap of one stack outside the region, and chooses the ring on (6,3).
+   - All 3 eliminated rings count toward A's victory total, and A gains 8 spaces of territory.
+
+**Why the border is not a long straight wall:** a straight run of A's markers as long as the required line length (3 here, with three players) is a line. Lines are processed first and turn into collapsed spaces. Collapsed spaces are walls too, so larger borders are usually part collapsed spaces and part markers.
 
 This powerful mechanic can shift the balance dramatically, often leading to victory when timed correctly.
 
@@ -2366,12 +2389,12 @@ Below are the 19×19 full rules in comparison with the simplified 8×8 version.
 
 Every Turn:
 
-1.  (Optional) Place a Ring (if in hand).
-2.  Move that ring (or another ring/stack you control).
-3.  (Optional) Begin Overtaking if possible.
+1.  Place Rings if in hand (optional while one of your stacks can move or capture).
+2.  Move that stack (if you placed nothing, any ring/stack you control).
+3.  (Optional) Begin Overtaking from the landing position if possible.
 4.  Chain Overtaking (forced if available).
 5.  Line Check (Moore adjacency): 4+ markers collapse the line → Eliminate rings (with graduated reward for 5+).
-6.  Territory Disconnection Check (Von Neumann). Collapse regions → Eliminate rings.
+6.  Territory Disconnection Check (Von Neumann). Collapse the regions you choose to claim → Eliminate rings.
 7.  Check for Victory: If any player satisfies Ring Elimination, Territory Control, or Last Player Standing (Sections 13.1–13.3 / 16.9.4.5), the game ends with that victory; otherwise, next player.
 
 #### 16.9.4 Detailed Rules
@@ -2397,7 +2420,7 @@ _ You are **not required to stop at the first** valid space after the markers. -
 ##### 16.9.4.2 Overtaking vs. Elimination
 
 Overtaking (Stack Capture)
-• Occurs during ring movement if you jump over an opponent ring stack
+• Occurs during ring movement if you jump over a ring stack (an opponent's or your own)
 • You take its top ring and place it under your stack
 • The captured ring remains in play as part of your stack
 • Does not count toward ring Elimination victory
@@ -2407,13 +2430,14 @@ Elimination Captures
 • Occurs via:
 
 1.  **Line collapses (4+ markers on 19×19/Hex):** Collapsing the line (with graduated reward for 5+), Eliminating **one ring** from any controlled stack per line (unless choosing Option 2 for 5+ lines). Any controlled stack including height-1 standalone rings is an eligible target.
-2.  **Territory:** Surrounded or disconnected regions are collapsed; you must Eliminate the **entire cap** from any controlled stack outside the region per region, and all rings within that region are also Eliminated. All controlled stacks are eligible targets, including height-1 standalone rings.
+2.  **Territory:** Disconnected regions you choose to claim are collapsed; you must Eliminate the **entire cap** from any controlled stack outside the region per region, and all rings within that region are also Eliminated. All controlled stacks are eligible targets, including height-1 standalone rings.
     • All Eliminated rings count toward the ring Elimination victory threshold.
     • Important Notes:
     - Eliminated rings are permanently removed from play
     - Both your own and opponent rings can be Eliminated
     - All Eliminated rings count toward your victory total
-    - Choice of which ring/stack to Eliminate is up to the moving player
+    - Choice of which stack to Eliminate from is up to the moving player; rings always come off the top
+    - Landing on a marker, forced elimination and recovery also Eliminate rings (Section 9.2)
 
 ##### 16.9.4.3 Lines & Collapses (19×19 / Hexagonal Focus)
 
@@ -2435,13 +2459,14 @@ _Note: The general rules for line formation and collapse, including the graduate
 
 • Uses 4-direction (Von Neumann) adjacency to check for physical disconnection.
 • Checks if the physically disconnected region lacks representation (ring stacks) from at least one player active on the board.
-• If both conditions are met, that region collapses to your color, removing any rings inside (Elimination) plus forcing you to remove one ring or the cap of one of your controlled ring stacks for each region collapsed (after passing the self-elimination prerequisite check). - Process each disconnected region in its full extent. - Moving player chooses which of their rings/stack caps to Eliminate for each region. - After each region collapse and ring removal, check for new disconnected regions - All rings in the region are Eliminated regardless of their color or stack position - The player who caused the disconnection claims all Eliminated rings toward their victory total - Process all disconnected regions before checking victory conditions
+• If both conditions are met, you may claim the region: it collapses to your color, all rings inside are Eliminated, and you must Eliminate the entire cap of one of your controlled ring stacks outside it (after passing the self-elimination prerequisite check). - A claimed region collapses in its full extent. - Moving player chooses which stack cap to Eliminate for each region. - After each region collapse and ring removal, check for new disconnected regions - All rings in the region are Eliminated regardless of their color or stack position - The player who claims the region is credited with all Eliminated rings - Finish claiming the regions you want before checking victory conditions
 
 ##### 16.9.4.5 Victory Conditions & Tiebreakers
 
-1. Ring Elimination Victory: Once your eliminated rings reach or exceed the victory threshold (two thirds of your starting rings plus one third of your opponents' combined starting rings), you win immediately
-2. Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (three consecutive full rounds in which only you ever have any legal real action and you take at least one in each round), then you win by Last Player Standing.
-3. Stalemate: If no moves are possible for any players, compare, in order:
+1. Ring Elimination Victory: Once your eliminated rings reach or exceed the victory threshold (two thirds of your starting rings plus one third of your opponents' combined starting rings), you win at the end of that turn
+2. Territory Victory: Once you meet both conditions of Section 13.2 at the end of a turn, you win.
+3. Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
+4. Stalemate: If no player can act at all, not even by forced elimination, compare, in order:
    - Most collapsed spaces (indicating territorial control) first
    - Most Eliminated rings (including rings eliminated during gameplay **and** any rings remaining in hand at the point of stalemate) if still tied
    - Most remaining markers (board presence) if still tied
@@ -2470,10 +2495,10 @@ Scenario 3 - Chain Capture with Territory Impact:
 
 In practice, territory disconnection on the 19×19 board works exactly like the 8×8 example in Section 16.8 and the general rules in Sections 12.1–12.3, but on a larger canvas. Use Von Neumann (4‑direction) adjacency for region connectivity, apply the same two‑step test (physical disconnection plus missing color representation), then collapse each qualifying region and its single‑color border markers, eliminate all rings inside, and pay the mandatory self‑elimination cost as described in Section 12.2.
 
-#### 16.9.7 Victory Through Territory Control
+#### 16.9.7 Ring-Elimination Victory Through a Region Collapse
 
 1.  Initial Board State:
-    • Player A has 71 Eliminated rings
+    • Player A has 87 Eliminated rings
     • Player B is concentrated in a region with 4 ring stacks (8 rings total)
     • Player C has rings elsewhere on the board
     • A continuous set of A-markers forms most of an almost complete border around B's region
@@ -2486,15 +2511,15 @@ In practice, territory disconnection on the 19×19 board works exactly like the 
     • Since C has rings on the board but none in this region:
     - The region becomes disconnected
     - All 8 of the rings in B's controlled ring stacks in the region are Eliminated
-    - A must also Eliminate one of their rings (or the cap of one of their controlled ring stacks)
+    - A must also Eliminate the entire cap of one of their controlled ring stacks outside the region (at least one ring)
     - All Eliminated rings, (at least 9), count toward A's total
 
 3.  Victory Calculation:
-    • A's previous Eliminated rings: 71
+    • A's previous Eliminated rings: 87
     • B's controlled rings Eliminated from region: +8
-    • A's additional ring or cap Eliminated: +1 (or more)
-    • A's new total: 80 rings (or more)
-    • Since 80 >= 80 (the 3-player victory threshold for 19×19), A wins immediately
+    • A's own cap Eliminated: +1 (or more)
+    • A's new total: 96 rings (or more)
+    • Since 96 >= 96 (the 3-player victory threshold for 19×19), A wins at the end of the turn
 
 4.  Key Strategic Elements:
     • Territory control led to multiple ring Eliminations at once
@@ -2506,7 +2531,7 @@ In practice, territory disconnection on the 19×19 board works exactly like the 
 #### 16.9.8 Chain Reaction Example
 
 1.  Initial Board State:
-    • Player A has 66 Eliminated rings
+    • Player A has 82 Eliminated rings
     • Board is almost divided into three regions by collapsed spaces:
     - Left region: Contains B's rings only
     - Center region: Contains rings from all three players
@@ -2514,23 +2539,21 @@ In practice, territory disconnection on the 19×19 board works exactly like the 
       • A's markers form most of the remaining border around the left region and right region, each border is missing only one marker to be complete
 
 2.  Player A's Turn:
-    • A completes the border around the left region and the right region by moving a ring stack from the border of the left region into to the right region, leaving a ring on its starting space to complete the border around the left region and flipping a marker on the movement path to complete the border around the right region
+    • A completes the border around the left region and the right region by moving a ring stack from the border of the left region into to the right region, leaving a marker on its starting space to complete the border around the left region and flipping a marker on the movement path to complete the border around the right region
     • Since this left region contains only B's rings:
     - Region becomes disconnected
     - All B's rings in region are Eliminated (5 rings)
-    - A must Eliminate one of their rings or caps and choses to remove the cap from the ring stack it has just moved into the Right region
-      • This creates a new situation:
-    - Surrounded right region now contains only C's rings
-    - A and B controlled rings remain on board only in the Center region
-    - The right region automatically becomes disconnected
-    - All C's controlled rings in the right region are Eliminated (8 rings)
-    - A must Eliminate another ring or cap
+    - A must Eliminate the entire cap of a stack outside that region and chooses the single ring it has just moved into the right region
+      • A then claims the right region too:
+    - It is cut off, and B controls no stacks inside it, so it qualifies
+    - All rings in the right region are Eliminated (C's 8 rings)
+    - A must Eliminate the cap of another stack outside it (here a single ring in the Center region)
 
 3.  Victory Calculation:
     • A's previous Eliminated rings: 82
     • B's controlled rings Eliminated from left region: +5
     • C's controlled rings Eliminated from right region: +8
-    • A's two mandatory ring Eliminations: +2
+    • A's two mandatory cap Eliminations, one ring each: +2
     • A's new total: 97 rings
     • Since 97 >= 96 (the 3-player victory threshold for 19×19), A wins through chain reaction
 

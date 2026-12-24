@@ -299,6 +299,8 @@ def test_extract_move_history_and_to_game_state_parity(device: torch.device) -> 
     state_cpu.rings_in_hand[0, 1] = 14
     state_cpu.rings_in_hand[0, 2] = 15
     state_cpu.eliminated_rings[0, 1] = 2
+    state_cpu.rings_caused_eliminated[0, 1] = 1
+    state_cpu.rings_caused_eliminated[0, 2] = 1
     state_cpu.stack_owner[0, 4, 4] = 1
     state_cpu.stack_height[0, 4, 4] = 2
     state_cpu.cap_height[0, 4, 4] = 1
