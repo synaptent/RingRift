@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.coordination.canonical_schema import _open_read_only, ensure_canonical_schema
 from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
 from app.db import GameReplayDB
 from app.game_engine import GameEngine
@@ -90,7 +91,7 @@ def test_new_canonical_database_keeps_the_moves(daemon, tmp_path):
 
 def test_canonical_database_of_an_earlier_version_keeps_new_moves(daemon, tmp_path):
     canonical = tmp_path / "canonical_square8_2p.db"
-    daemon._ensure_canonical_schema(canonical)
+    ensure_canonical_schema(canonical)
     for column in ("move_json", "turn_number", "phase", "timestamp", "think_time_ms"):
         _run_sql(canonical, f"ALTER TABLE game_moves DROP COLUMN {column}")
     _make_db(tmp_path / "selfplay" / "a.db", {"a": SQUARE8_2P})
@@ -98,6 +99,68 @@ def test_canonical_database_of_an_earlier_version_keeps_new_moves(daemon, tmp_pa
     assert _consolidate(daemon).games_merged == 1
 
     assert _moves_by_game(canonical) == {"a": _expected(SQUARE8_2P)}
+
+
+def _lose_moves(path):
+    """Leave a database as the versions without move_json made it."""
+    _run_sql(path, "ALTER TABLE game_moves DROP COLUMN move_json")
+
+
+@pytest.mark.parametrize("empty_column", [False, True])
+def test_canonical_database_that_lost_moves_is_not_touched(daemon, tmp_path, empty_column):
+    """Nor is an import with the good copies."""
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"lost": SQUARE8_2P})
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"lost": SQUARE8_2P, "a": SQUARE8_2P})
+    _lose_moves(canonical)
+    if empty_column:
+        _run_sql(canonical, "ALTER TABLE game_moves ADD COLUMN move_json TEXT")
+    before = canonical.read_bytes()
+
+    stats = _consolidate(daemon)
+
+    assert not stats.success
+    assert "1 games whose moves were lost" in stats.error
+    assert canonical.read_bytes() == before
+    assert source.exists()
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        "UPDATE game_moves SET move_json = json_set(move_json, '$.to.x', 7) WHERE move_number = 6 AND game_id = 'a'",
+        "UPDATE game_moves SET player = 2 WHERE move_number = 0 AND game_id = 'a'",
+        "DELETE FROM game_moves WHERE move_number = 7 AND game_id = 'a'",
+        "UPDATE game_moves SET move_json = json_object('move_number', 6, 'move_json', move_json) "
+        "WHERE move_number = 6 AND game_id = 'a'",
+    ],
+)
+def test_import_stays_while_a_move_differs(daemon, tmp_path, difference):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P})
+    _run_sql(canonical, difference)
+    assert _consolidate(daemon).games_merged == 1
+    assert source.exists()
+
+    copy = _make_db(tmp_path / "owc_imports" / "b.db", {"b": SQUARE8_2P})
+    assert _consolidate(daemon).games_duplicate == 3
+    assert not copy.exists()
+
+
+def test_import_with_an_unfinished_game_stays(daemon, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P})
+    _run_sql(source, "UPDATE games SET game_status = 'active' WHERE game_id = 'b'")
+    assert _consolidate(daemon).games_merged == 1
+    assert source.exists()
+
+
+def test_import_that_lost_its_moves_is_neither_merged_nor_deleted(daemon, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _lose_moves(source)
+
+    assert _consolidate(daemon).games_merged == 0
+
+    assert source.exists()
+    assert _moves_by_game(tmp_path / "canonical_square8_2p.db") == {}
 
 
 def test_import_goes_only_after_its_last_config(daemon, tmp_path):
@@ -123,7 +186,7 @@ def test_folder_with_a_similar_name_is_left_alone(daemon, tmp_path):
 def test_game_that_cannot_be_copied_stays_in_its_import(daemon, tmp_path, table):
     """Nothing of it is kept, the other games are, and a later attempt succeeds."""
     canonical = tmp_path / "canonical_square8_2p.db"
-    daemon._ensure_canonical_schema(canonical)
+    ensure_canonical_schema(canonical)
     column = "move_number = 5 AND NEW.game_id" if table == "game_moves" else "game_id"
     _run_sql(
         canonical,
@@ -145,8 +208,8 @@ def test_game_that_cannot_be_copied_stays_in_its_import(daemon, tmp_path, table)
 
 def test_locked_canonical_database_keeps_the_import(daemon, tmp_path, monkeypatch):
     canonical = tmp_path / "canonical_square8_2p.db"
-    daemon._ensure_canonical_schema(canonical)
-    monkeypatch.setattr(daemon, "_ensure_canonical_schema", lambda path: None)
+    ensure_canonical_schema(canonical)
+    monkeypatch.setattr("app.coordination.data_consolidation_daemon.ensure_canonical_schema", lambda path: None)
     monkeypatch.setattr("app.coordination.data_consolidation_daemon.SQLITE_TIMEOUT", 0.1)
     source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
 
@@ -188,3 +251,16 @@ def test_config_in_its_cooldown_stays_queued(daemon):
     with patch("app.utils.resource_guard.coordinator_resource_gate", return_value=True):
         asyncio.run(daemon._process_pending_consolidations())
     assert daemon._pending_configs == {"hex8_2p"}
+
+
+def test_closed_wal_database_can_be_checked(tmp_path):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    assert _run_sql(canonical, "PRAGMA journal_mode") == [("wal",)]
+    for suffix in ("-wal", "-shm"):
+        canonical.with_name(canonical.name + suffix).unlink(missing_ok=True)
+    before = canonical.read_bytes()
+    with _open_read_only(canonical) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (1,)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("DELETE FROM games")
+    assert canonical.read_bytes() == before

@@ -33,7 +33,6 @@ Fixes the critical handoff failure between distributed selfplay and training.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import shutil
@@ -46,6 +45,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.canonical_schema import (
+    CREATE_MOVES_TRIGGER,
+    DROP_MOVES_TRIGGER,
+    copy_game_data,
+    ensure_canonical_schema,
+    read_moves,
+)
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
@@ -727,7 +733,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         stats = {"merged": 0, "duplicate": 0, "scanned": 0}
 
         # Ensure canonical DB has correct schema
-        self._ensure_canonical_schema(canonical_db)
+        ensure_canonical_schema(canonical_db)
 
         # Get existing game IDs for fast duplicate checking
         existing_ids = self._get_existing_game_ids(canonical_db)
@@ -740,7 +746,7 @@ class ClusterConsolidationDaemon(HandlerBase):
             # so games can be inserted before game_moves (FK constraint) while
             # guaranteeing the trigger is restored on rollback or commit.
             target_conn.execute("BEGIN")
-            target_conn.execute("DROP TRIGGER IF EXISTS enforce_moves_on_insert")
+            target_conn.execute(DROP_MOVES_TRIGGER)
 
             for source_db in synced_dbs:
                 try:
@@ -763,17 +769,7 @@ class ClusterConsolidationDaemon(HandlerBase):
                         raise
                     logger.debug(f"[ClusterConsolidation] Error merging {source_db}: {e}")
 
-            target_conn.execute("""
-                CREATE TRIGGER IF NOT EXISTS enforce_moves_on_insert
-                AFTER INSERT ON games
-                WHEN NEW.game_status IN ('completed', 'finished')
-                BEGIN
-                    SELECT CASE
-                        WHEN (SELECT COUNT(*) FROM game_moves WHERE game_id = NEW.game_id) < 5
-                        THEN RAISE(ABORT, 'Cannot insert completed game with fewer than 5 moves. Move data must be inserted before completing the game.')
-                    END;
-                END
-            """)
+            target_conn.execute(CREATE_MOVES_TRIGGER)
             target_conn.commit()
 
         except Exception as e:
@@ -860,14 +856,10 @@ class ClusterConsolidationDaemon(HandlerBase):
                         continue
 
                     # Copy related tables
-                    self._copy_game_data(source_conn, target_conn, game_id)
+                    copy_game_data(source_conn, target_conn, game_id)
 
                     # January 2026: Post-insert validation to prevent orphan games
-                    move_cursor = target_conn.execute(
-                        "SELECT COUNT(*) FROM game_moves WHERE game_id = ?",
-                        (game_id,)
-                    )
-                    move_count = move_cursor.fetchone()[0]
+                    move_count = len(read_moves(target_conn, game_id))
 
                     if move_count < min_moves_required:
                         # Roll back orphan game and all related rows copied for it
@@ -902,172 +894,14 @@ class ClusterConsolidationDaemon(HandlerBase):
                     logger.debug(f"[ClusterConsolidation] Insert error for {game_id}: {e}")
 
         except sqlite3.Error as e:
+            if not target_conn.in_transaction:
+                raise  # SQLite has undone the whole merge, not just this database
             logger.debug(f"[ClusterConsolidation] Source DB error: {e}")
         finally:
             if source_conn:
                 source_conn.close()
 
         return stats
-
-    def _copy_game_data(
-        self,
-        source_conn: sqlite3.Connection,
-        target_conn: sqlite3.Connection,
-        game_id: str,
-    ) -> None:
-        """Copy related game data (moves, states, players).
-
-        Uses INSERT OR IGNORE to prevent duplicate inserts.
-        """
-        tables = ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"]
-
-        for table in tables:
-            # Get target columns
-            target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
-            target_cols = {row[1] for row in target_cursor.fetchall()}
-            if not target_cols:
-                continue
-
-            if not source_conn.execute(f"PRAGMA table_info({table})").fetchall():
-                continue
-
-            # Query source
-            cursor = source_conn.execute(
-                f"SELECT * FROM {table} WHERE game_id = ?",
-                (game_id,),
-            )
-            rows = cursor.fetchall()
-            if not rows:
-                continue
-
-            # Filter columns
-            source_cols = [desc[0] for desc in cursor.description]
-            common_cols = [c for c in source_cols if c in target_cols]
-            col_indices = [source_cols.index(c) for c in common_cols]
-            if not common_cols:
-                continue
-
-            # Insert rows (REPLACE clears any orphan rows left from earlier failed merges)
-            filtered_rows = [
-                tuple(row[i] for i in col_indices)
-                for row in rows
-            ]
-            placeholders = ",".join("?" * len(common_cols))
-            target_conn.executemany(
-                f"INSERT OR REPLACE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
-                filtered_rows,
-            )
-
-    def _ensure_canonical_schema(self, db_path: Path) -> None:
-        """Ensure canonical database has correct schema."""
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
-            # Main games table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS games (
-                    game_id TEXT PRIMARY KEY,
-                    board_type TEXT NOT NULL,
-                    num_players INTEGER NOT NULL,
-                    rng_seed INTEGER,
-                    created_at TEXT NOT NULL,
-                    completed_at TEXT,
-                    game_status TEXT NOT NULL,
-                    winner INTEGER,
-                    termination_reason TEXT,
-                    total_moves INTEGER NOT NULL,
-                    total_turns INTEGER NOT NULL,
-                    duration_ms INTEGER,
-                    source TEXT,
-                    schema_version INTEGER NOT NULL DEFAULT 5,
-                    time_control_type TEXT DEFAULT 'none',
-                    initial_time_ms INTEGER,
-                    time_increment_ms INTEGER,
-                    metadata_json TEXT,
-                    quality_score REAL,
-                    quality_category TEXT
-                )
-            """)
-
-            # Moves table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_moves (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    player INTEGER NOT NULL,
-                    position_q INTEGER,
-                    position_r INTEGER,
-                    move_type TEXT,
-                    move_probs TEXT,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Initial state table (must use initial_state_json to match TypeScript)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_initial_state (
-                    game_id TEXT PRIMARY KEY,
-                    initial_state_json TEXT NOT NULL,
-                    compressed INTEGER DEFAULT 0,
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # State snapshots table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_state_snapshots (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    state_json TEXT NOT NULL,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Players table (must match TypeScript schema in SelfPlayGameService)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_players (
-                    game_id TEXT NOT NULL,
-                    player_number INTEGER NOT NULL,
-                    player_type TEXT,
-                    ai_type TEXT,
-                    ai_difficulty INTEGER,
-                    ai_profile_id TEXT,
-                    final_eliminated_rings INTEGER,
-                    final_territory_spaces INTEGER,
-                    final_rings_in_hand INTEGER,
-                    model_version TEXT,
-                    PRIMARY KEY (game_id, player_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # Add columns that databases made by earlier versions don't have. Without
-            # move_json, merged games lose where each move was played.
-            for table, column in (
-                ("games", "consolidated_at REAL"),
-                ("game_moves", "turn_number INTEGER"),
-                ("game_moves", "phase TEXT"),
-                ("game_moves", "move_json TEXT"),
-                ("game_moves", "timestamp TEXT"),
-                ("game_moves", "think_time_ms INTEGER"),
-                ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
-            ):
-                with contextlib.suppress(sqlite3.OperationalError):  # Column already exists
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-
-            # Indexes for performance
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_board_players
-                ON games(board_type, num_players)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_moves_game_id
-                ON game_moves(game_id)
-            """)
-
-            conn.commit()
 
     def _get_existing_game_ids(self, db_path: Path) -> set[str]:
         """Get set of existing game IDs in a database."""

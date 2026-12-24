@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.coordination.canonical_schema import LostMovesError, ensure_canonical_schema
 from app.coordination.cluster_consolidation_daemon import (
     ClusterConsolidationConfig,
     ClusterConsolidationDaemon,
@@ -97,7 +98,7 @@ def _merge(kind: str, daemon, source: Path, canonical: Path) -> dict:
     if kind == "cluster":
         with patch("app.coordination.cluster_consolidation_daemon.safe_emit_event"):
             return daemon._merge_config_sync("square8_2p", "square8", 2, [source], canonical)
-    daemon._ensure_canonical_schema(canonical)
+    ensure_canonical_schema(canonical)
     existing_ids = daemon._get_existing_game_ids(canonical)
     return daemon._merge_database_sync(source, canonical, "square8", 2, existing_ids)
 
@@ -120,7 +121,7 @@ def test_older_canonical_db_without_move_json_is_migrated(kind: str, tmp_path: P
     """An existing canonical DB lacking move_json must be upgraded before copying moves."""
     daemon = _make_daemon(kind, tmp_path)
     canonical = tmp_path / "canonical" / "canonical_square8_2p.db"
-    daemon._ensure_canonical_schema(canonical)
+    ensure_canonical_schema(canonical)
     for column in ("move_json", "turn_number", "phase", "timestamp", "think_time_ms"):
         cols = {row[1] for row in _run_sql(canonical, "PRAGMA table_info(game_moves)")}
         if column in cols:
@@ -154,7 +155,7 @@ def test_mid_copy_game_moves_failure_rolls_back_only_that_game(kind: str, tmp_pa
     """If copying game_moves fails for game b, b must be rolled back completely while a and c merge cleanly."""
     daemon = _make_daemon(kind, tmp_path)
     canonical = tmp_path / "canonical" / "canonical_square8_2p.db"
-    daemon._ensure_canonical_schema(canonical)
+    ensure_canonical_schema(canonical)
     _run_sql(
         canonical,
         "CREATE TRIGGER fail_b BEFORE INSERT ON game_moves "
@@ -189,3 +190,29 @@ def test_orphan_game_with_fewer_than_five_actual_moves_is_fully_rolled_back(kind
     assert _moves_by_game(canonical) == {"good": _expected(SQUARE8_2P)}
     for table in ("games", "game_moves", "game_initial_state", "game_players"):
         assert _run_sql(canonical, f"SELECT COUNT(*) FROM {table} WHERE game_id = 'orphan'") == [(0,)]
+
+
+@pytest.mark.parametrize("kind", ["cluster", "comprehensive"])
+def test_source_that_lost_its_moves_does_not_keep_a_good_copy_out(kind: str, tmp_path: Path) -> None:
+    """Databases made without move_json still exist, and one may be read before a good one."""
+    daemon = _make_daemon(kind, tmp_path)
+    canonical = tmp_path / "canonical" / "canonical_square8_2p.db"
+    lost = _make_db(tmp_path / "lost.db", {"g1": SQUARE8_2P})
+    _run_sql(lost, "ALTER TABLE game_moves DROP COLUMN move_json")
+
+    assert _merge(kind, daemon, lost, canonical)["merged"] == 0
+    assert _merge(kind, daemon, _make_db(tmp_path / "good.db", {"g1": SQUARE8_2P}), canonical)["merged"] == 1
+    assert _moves_by_game(canonical) == {"g1": _expected(SQUARE8_2P)}
+
+
+@pytest.mark.parametrize("kind", ["cluster", "comprehensive"])
+def test_canonical_database_that_lost_moves_is_not_touched(kind: str, tmp_path: Path) -> None:
+    daemon = _make_daemon(kind, tmp_path)
+    canonical = _make_db(tmp_path / "canonical" / "canonical_square8_2p.db", {"lost": SQUARE8_2P})
+    _run_sql(canonical, "ALTER TABLE game_moves DROP COLUMN move_json")
+    before = canonical.read_bytes()
+
+    with pytest.raises(LostMovesError, match="1 games whose moves were lost"):
+        _merge(kind, daemon, _make_db(tmp_path / "a.db", {"a": SQUARE8_2P}), canonical)
+
+    assert canonical.read_bytes() == before

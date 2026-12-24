@@ -252,7 +252,8 @@ def create_output_schema(conn: sqlite3.Connection):
         -- Game initial state (required by GameReplayDB)
         CREATE TABLE IF NOT EXISTS game_initial_state (
             game_id TEXT PRIMARY KEY,
-            state_json TEXT NOT NULL,
+            initial_state_json TEXT NOT NULL,
+            compressed INTEGER DEFAULT 0,
             FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
         );
 
@@ -324,17 +325,18 @@ def get_moves_from_db(
 def get_initial_state_from_db(
     input_conn: sqlite3.Connection,
     game_id: str
-) -> Optional[str]:
-    """Get initial state JSON from database if available."""
-    try:
-        cursor = input_conn.execute(
-            "SELECT state_json FROM game_initial_state WHERE game_id = ?",
-            (game_id,)
-        )
-        row = cursor.fetchone()
-        return row[0] if row else None
-    except sqlite3.OperationalError:
+) -> Optional[Tuple[str, int]]:
+    """Get the initial state, and whether it is compressed, if available."""
+    # GameReplayDB's column is initial_state_json; this script's earlier outputs have state_json
+    columns = {row[1] for row in input_conn.execute("PRAGMA table_info(game_initial_state)")}
+    state = next((c for c in ("initial_state_json", "state_json") if c in columns), None)
+    if state is None:
         return None
+    compressed = "COALESCE(compressed, 0)" if "compressed" in columns else "0"
+    row = input_conn.execute(
+        f"SELECT {state}, {compressed} FROM game_initial_state WHERE game_id = ?", (game_id,)
+    ).fetchone()
+    return (row[0], row[1]) if row and row[0] else None
 
 
 def aggregate_database(
@@ -508,9 +510,9 @@ def aggregate_database(
 
                 if initial_state:
                     output_conn.execute("""
-                        INSERT INTO game_initial_state (game_id, state_json)
-                        VALUES (?, ?)
-                    """, (new_game_id, initial_state))
+                        INSERT INTO game_initial_state (game_id, initial_state_json, compressed)
+                        VALUES (?, ?, ?)
+                    """, (new_game_id, *initial_state))
 
                 output_conn.execute("RELEASE SAVEPOINT agg_game")
             except sqlite3.Error as game_err:

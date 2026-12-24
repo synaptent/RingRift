@@ -18,7 +18,6 @@ December 2025: Created as part of training data pipeline remediation.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import sqlite3
 import time
@@ -26,14 +25,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.canonical_schema import (
+    CREATE_MOVES_TRIGGER,
+    DROP_MOVES_TRIGGER,
+    copy_game_data,
+    ensure_canonical_schema,
+    find_game_not_in_canonical,
+    read_moves,
+)
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.event_utils import make_config_key, parse_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.health_check_helper import HealthCheckHelper
 from app.coordination.contracts import CoordinatorStatus
 from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_CONNECT_TIMEOUT
+from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.utils.sqlite_utils import connect_safe
-from app.db.game_replay import SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +71,6 @@ class ConsolidationConfig:
     @property
     def min_moves_for_valid(self) -> int:
         """Minimum moves for a valid game (from central MoveDataValidator)."""
-        from app.db.move_data_validator import MIN_MOVES_REQUIRED
         return MIN_MOVES_REQUIRED
 
     # Note: min_moves_for_valid is now a property, default was 5
@@ -153,9 +159,6 @@ class DataConsolidationDaemon(HandlerBase):
         self._last_consolidation: dict[str, float] = {}  # config_key -> timestamp
         self._stats_history: list[ConsolidationStats] = []
         self._subscribed = False
-
-        # Configs already consolidated, per import file (path, mtime) that holds several
-        self._import_configs_done: dict[tuple[Path, int], set[tuple[str, int]]] = {}
 
         # Lock for thread-safe operations
         self._lock = asyncio.Lock()
@@ -474,7 +477,7 @@ class DataConsolidationDaemon(HandlerBase):
 
             # Get or create canonical database (via thread pool to avoid blocking)
             canonical_db = self._get_canonical_db_path(board_type, num_players)
-            await asyncio.to_thread(self._ensure_canonical_schema, canonical_db)
+            await asyncio.to_thread(ensure_canonical_schema, canonical_db)
 
             # Get existing game IDs to avoid duplicates (via thread pool)
             existing_ids = await asyncio.to_thread(
@@ -482,7 +485,6 @@ class DataConsolidationDaemon(HandlerBase):
             )
 
             # Merge from each source database
-            read_completely: list[Path] = []
             for source_db in source_dbs:
                 try:
                     merge_stats = await self._merge_database(
@@ -501,8 +503,6 @@ class DataConsolidationDaemon(HandlerBase):
 
                     # Update existing_ids with newly merged games
                     existing_ids.update(merge_stats.get("new_ids", set()))
-                    if not merge_stats.get("failed"):
-                        read_completely.append(source_db)
 
                 except Exception as e:
                     logger.warning(f"[DataConsolidationDaemon] Error merging {source_db}: {e}")
@@ -510,32 +510,24 @@ class DataConsolidationDaemon(HandlerBase):
             stats.success = True
             stats.end_time = time.time()
 
-            # Clean up owc_imports source files after consolidation attempt.
-            # March 2026: Changed from conditional (games_merged > 0) to always
-            # clean up owc_imports files after a successful consolidation cycle.
-            # Previously, files with schema mismatches or incompatible ID formats
-            # would never get merged AND never get cleaned up, accumulating
-            # indefinitely (200GB+ in some cases). The source data is always
-            # available on the OWC drive and in S3, so local staging copies
-            # are safe to remove once consolidated.
-            # An import stays when a database error stopped its merge, or while it
-            # holds games of a config that is still to be consolidated. It can't stay
-            # forever: DiskSpaceManagerDaemon removes imports older than 3 days.
+            # Delete an import once each of its games, of any config, is in its canonical
+            # database move by move. Until then it stays. DiskSpaceManagerDaemon still
+            # removes imports older than 3 days.
             owc_dir = self.config.data_dir / "owc_imports"
-            for source_db in read_completely:
+            for source_db in source_dbs:
                 try:
-                    resolved_source = source_db.resolve()
                     # Check if source is inside owc_imports directory (not owc_imports_backup)
-                    if resolved_source.is_relative_to(owc_dir.resolve()):
-                        mtime = source_db.stat().st_mtime_ns
-                        self._import_configs_done.setdefault((resolved_source, mtime), set()).add(
-                            (board_type, num_players)
+                    if source_db.resolve().is_relative_to(owc_dir.resolve()):
+                        missing = await asyncio.to_thread(
+                            find_game_not_in_canonical, source_db, self._get_canonical_db_path
                         )
-                        configs_in_import = await asyncio.to_thread(self._configs_in, source_db)
-                        if not configs_in_import <= self._import_configs_done[resolved_source, mtime]:
+                        if missing is not None:
+                            logger.info(
+                                f"[DataConsolidationDaemon] Keeping {source_db.name}: game {missing} "
+                                f"isn't in its canonical database with the same moves"
+                            )
                             continue
                         source_db.unlink(missing_ok=True)
-                        del self._import_configs_done[resolved_source, mtime]
                         # Clean up WAL/SHM files
                         for ext in ["-wal", "-shm"]:
                             wal = source_db.with_name(source_db.name + ext)
@@ -547,7 +539,7 @@ class DataConsolidationDaemon(HandlerBase):
                             f"dupes={stats.games_duplicate})"
                         )
                 except Exception as e:
-                    logger.debug(
+                    logger.warning(
                         f"[DataConsolidationDaemon] Could not clean up {source_db.name}: {e}"
                     )
 
@@ -609,14 +601,6 @@ class DataConsolidationDaemon(HandlerBase):
 
         return list(source_dbs)
 
-    def _configs_in(self, db_path: Path) -> set[tuple[str, int]]:
-        """Return the (board_type, num_players) pairs that a database holds finished games of."""
-        with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
-            return set(conn.execute("""
-                SELECT DISTINCT board_type, num_players FROM games
-                WHERE game_status IN ('completed', 'finished', 'victory')
-            """))
-
     def _has_games_for_config(self, db_path: Path, board_type: str, num_players: int) -> bool:
         """Check if a database has games for the specified config."""
         # December 27, 2025: Use context manager to prevent connection leaks
@@ -650,136 +634,6 @@ class DataConsolidationDaemon(HandlerBase):
         except sqlite3.Error as e:
             logger.warning(f"[DataConsolidationDaemon] Could not read game IDs from {db_path}: {e}")
             return set()
-
-    def _ensure_canonical_schema(self, db_path: Path) -> None:
-        """Ensure the canonical database has the correct schema."""
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # December 27, 2025: Use context manager to prevent connection leaks
-        with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
-            # Main games table - January 2026: Use canonical SCHEMA_VERSION
-            conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS games (
-                    game_id TEXT PRIMARY KEY,
-                    board_type TEXT NOT NULL,
-                    num_players INTEGER NOT NULL,
-                    rng_seed INTEGER,
-                    created_at TEXT NOT NULL,
-                    completed_at TEXT,
-                    game_status TEXT NOT NULL,
-                    winner INTEGER,
-                    termination_reason TEXT,
-                    total_moves INTEGER NOT NULL,
-                    total_turns INTEGER NOT NULL,
-                    duration_ms INTEGER,
-                    source TEXT,
-                    schema_version INTEGER NOT NULL DEFAULT {SCHEMA_VERSION},
-                    time_control_type TEXT DEFAULT 'none',
-                    initial_time_ms INTEGER,
-                    time_increment_ms INTEGER,
-                    metadata_json TEXT,
-                    quality_score REAL,
-                    quality_category TEXT,
-                    consolidated_at REAL
-                )
-            """)
-
-            # Moves table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_moves (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    player INTEGER NOT NULL,
-                    position_q INTEGER,
-                    position_r INTEGER,
-                    move_type TEXT,
-                    move_probs TEXT,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Initial state table (must use initial_state_json to match TypeScript)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_initial_state (
-                    game_id TEXT PRIMARY KEY,
-                    initial_state_json TEXT NOT NULL,
-                    compressed INTEGER DEFAULT 0,
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # State snapshots table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_state_snapshots (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    state_json TEXT NOT NULL,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Players table (must match TypeScript schema in SelfPlayGameService)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_players (
-                    game_id TEXT NOT NULL,
-                    player_number INTEGER NOT NULL,
-                    player_type TEXT,
-                    ai_type TEXT,
-                    ai_difficulty INTEGER,
-                    ai_profile_id TEXT,
-                    final_eliminated_rings INTEGER,
-                    final_territory_spaces INTEGER,
-                    final_rings_in_hand INTEGER,
-                    model_version TEXT,
-                    PRIMARY KEY (game_id, player_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # Add columns that databases made by earlier versions don't have. Without
-            # move_json, merged games lose where each move was played.
-            for table, column in (
-                ("games", "consolidated_at REAL"),
-                ("game_moves", "turn_number INTEGER"),
-                ("game_moves", "phase TEXT"),
-                ("game_moves", "move_json TEXT"),
-                ("game_moves", "timestamp TEXT"),
-                ("game_moves", "think_time_ms INTEGER"),
-                ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
-            ):
-                with contextlib.suppress(sqlite3.OperationalError):  # Column already exists
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-
-            # December 29, 2025: Add indexes for query optimization
-            # These indexes improve common query patterns:
-            # - Filtering games by board config
-            # - Looking up moves by game_id (FK performance)
-            # - Querying by consolidation time
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_board_players
-                ON games(board_type, num_players)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_consolidated_at
-                ON games(consolidated_at)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_moves_game_id
-                ON game_moves(game_id)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_snapshots_game_id
-                ON game_state_snapshots(game_id)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_players_game_id
-                ON game_players(game_id)
-            """)
-
-            conn.commit()
-            # Note: conn.close() not needed - context manager handles it
 
     def _merge_database_sync(
         self,
@@ -825,7 +679,7 @@ class DataConsolidationDaemon(HandlerBase):
             # to insert game first (FK constraint) then copy moves.
             # All in one transaction, so that a failed merge puts the trigger back.
             target_conn.execute("BEGIN")
-            target_conn.execute("DROP TRIGGER IF EXISTS enforce_moves_on_insert")
+            target_conn.execute(DROP_MOVES_TRIGGER)
 
             # December 29, 2025: Get target database columns to filter source columns
             # This prevents INSERT errors when source has columns target doesn't have
@@ -926,16 +780,11 @@ class DataConsolidationDaemon(HandlerBase):
                         continue
 
                     # Copy related tables (moves, initial_state, snapshots, players)
-                    self._copy_game_data_sync(source_conn, target_conn, game_id)
+                    copy_game_data(source_conn, target_conn, game_id)
 
                     # January 2026: Post-insert validation to prevent orphan games
                     # Verify that the game has at least MIN_MOVES_REQUIRED moves
-                    MIN_MOVES_REQUIRED = 5
-                    cursor = target_conn.execute(
-                        "SELECT COUNT(*) FROM game_moves WHERE game_id = ?",
-                        (game_id,)
-                    )
-                    move_count = cursor.fetchone()[0]
+                    move_count = len(read_moves(target_conn, game_id))
 
                     if move_count < MIN_MOVES_REQUIRED:
                         # Remove the orphan game with everything copied for it
@@ -970,26 +819,14 @@ class DataConsolidationDaemon(HandlerBase):
                     target_conn.execute("RELEASE merge_game")
                     logger.warning(f"[DataConsolidationDaemon] Error inserting game {game_id}: {e}")
                     stats["invalid"] += 1
-                    stats["failed"] = True
 
             # January 2026: Recreate the enforce_moves_on_insert trigger after consolidation
             # This maintains database integrity for other operations that insert games
-            target_conn.execute("""
-                CREATE TRIGGER IF NOT EXISTS enforce_moves_on_insert
-                AFTER INSERT ON games
-                WHEN NEW.game_status IN ('completed', 'finished')
-                BEGIN
-                    SELECT CASE
-                        WHEN (SELECT COUNT(*) FROM game_moves WHERE game_id = NEW.game_id) < 5
-                        THEN RAISE(ABORT, 'Cannot insert completed game with fewer than 5 moves. Move data must be inserted before completing the game.')
-                    END;
-                END
-            """)
+            target_conn.execute(CREATE_MOVES_TRIGGER)
             target_conn.commit()
 
         except sqlite3.Error as e:
             logger.warning(f"[DataConsolidationDaemon] Database error during merge: {e}")
-            stats["failed"] = True
             stats["merged"] = 0
             stats["new_ids"] = set()
         finally:
@@ -1068,96 +905,6 @@ class DataConsolidationDaemon(HandlerBase):
             )
             counts.update((row[0], row[1]) for row in cursor)
         return counts
-
-    def _count_actual_moves(
-        self,
-        conn: sqlite3.Connection,
-        game_id: str,
-    ) -> int:
-        """Count actual moves in game_moves table for a game.
-
-        December 2025: Added to catch race conditions where games record has
-        total_moves set but game_moves table is incomplete (sync captured
-        database mid-write).
-
-        Note: For batch operations, use _batch_count_moves() instead.
-
-        Args:
-            conn: SQLite connection to query
-            game_id: Game ID to check
-
-        Returns:
-            Number of moves in game_moves table (0 if not found)
-        """
-        try:
-            cursor = conn.execute(
-                "SELECT COUNT(*) FROM game_moves WHERE game_id = ?",
-                (game_id,)
-            )
-            result = cursor.fetchone()
-            return result[0] if result else 0
-        except sqlite3.Error:
-            return 0
-
-    def _copy_game_data_sync(
-        self,
-        source_conn: sqlite3.Connection,
-        target_conn: sqlite3.Connection,
-        game_id: str,
-    ) -> None:
-        """Copy related game data (moves, states, players) from source to target.
-
-        December 29, 2025: Fixed to use SELECT * and dynamically get columns,
-        then filter to only columns that exist in target table. This handles
-        schema evolution where source and target may have different columns.
-
-        Raises sqlite3.Error if anything can't be copied, so that the caller can
-        leave the game out rather than keep part of it.
-
-        Note: This is a sync method to be called via asyncio.to_thread().
-        """
-        tables = ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"]
-
-        for table in tables:
-            # December 29, 2025: Get target columns for this table
-            target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
-            target_cols = {row[1] for row in target_cursor.fetchall()}
-            if not target_cols:
-                continue  # Target table doesn't exist
-
-            if not source_conn.execute(f"PRAGMA table_info({table})").fetchall():
-                continue  # Source table doesn't exist
-
-            # Query all data from source for this game
-            cursor = source_conn.execute(
-                f"SELECT * FROM {table} WHERE game_id = ?",
-                (game_id,)
-            )
-            rows = cursor.fetchall()
-
-            if not rows:
-                continue
-
-            # Get source columns and filter to those in target
-            source_cols = [desc[0] for desc in cursor.description]
-            common_cols = [c for c in source_cols if c in target_cols]
-            col_indices = [source_cols.index(c) for c in common_cols]
-
-            if not common_cols:
-                continue
-
-            # Build filtered rows with only common columns
-            filtered_rows = [
-                tuple(row[i] for i in col_indices)
-                for row in rows
-            ]
-
-            placeholders = ",".join("?" * len(common_cols))
-            # REPLACE, as orphan rows of a game left out earlier may be in the way
-            target_conn.executemany(
-                f"INSERT OR REPLACE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
-                filtered_rows
-            )
 
     async def _emit_consolidation_started(
         self,
