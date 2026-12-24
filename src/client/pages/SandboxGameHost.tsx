@@ -262,6 +262,9 @@ const PHASE_COPY: Record<
   },
 };
 
+/** Marks a payment prompt this page worked out from the board, not one the engine waits for. */
+const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
+
 /**
  * Host component for the local sandbox experience.
  *
@@ -1635,6 +1638,18 @@ export const SandboxGameHost: React.FC = () => {
   // 3. No sandboxPendingChoice is currently set
   // Then we derive and set a RingEliminationChoice to trigger the visual highlights.
   useEffect(() => {
+    // Answering a payment clears its prompt just before the engine applies it,
+    // so this effect can ask again for a payment that is already being made.
+    // Nobody waits for a derived choice, so drop it once the payment is done.
+    const history = sandboxGameState?.moveHistory ?? [];
+    if (
+      sandboxPendingChoice?.id.startsWith(DERIVED_PAYMENT_ID) &&
+      history[history.length - 1]?.type !== 'choose_territory_option'
+    ) {
+      setSandboxPendingChoice(null);
+      return;
+    }
+
     // Only derive if we don't already have a pending choice
     if (sandboxPendingChoice) {
       return;
@@ -1699,7 +1714,7 @@ export const SandboxGameHost: React.FC = () => {
 
     // Build the RingEliminationChoice
     const choice: RingEliminationChoice = {
-      id: `derived-territory-elim-${Date.now()}`,
+      id: `${DERIVED_PAYMENT_ID}${Date.now()}`,
       gameId: sandboxGameState.id,
       playerNumber: currentPlayer,
       type: 'ring_elimination',
