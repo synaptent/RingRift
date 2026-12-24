@@ -2724,6 +2724,7 @@ export const SandboxGameHost: React.FC = () => {
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}
                   isInReplayMode={isInReplayMode || isViewingHistory}
+                  isViewingHistory={isViewingHistory && !isInReplayMode}
                   pendingAnimation={playback.animation ?? null}
                   claim={playback.claim}
                   leaving={playback.leaving}
