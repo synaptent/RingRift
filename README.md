@@ -152,7 +152,7 @@ portable detection-gate checklist) and the repo-internal catalog
 What is proven:
 
 - the game is playable end to end in the web app
-- the TypeScript engine is the canonical rules source of truth
+- `RULES_CANONICAL_SPEC.md` is the canonical rules source of truth; the TypeScript engine implements it
 - the Python service mirrors those rules closely enough for replay parity and training
 - the minimal self-play loop can produce iterative NN improvement on at least two supported 2-player configurations
 
@@ -177,7 +177,7 @@ If you want the shortest path to understanding the project, use this order:
 
 Core code directories:
 
-- [`src/shared/engine`](/src/shared/engine): canonical game rules
+- [`src/shared/engine`](/src/shared/engine): rules engine
 - [`src/client`](/src/client): React frontend
 - [`src/server`](/src/server): backend host using the shared engine
 - [`ai-service/app`](/ai-service/app): Python AI, parity, and replay logic; start with [ai-service/app/README.md](/ai-service/app/README.md)

@@ -1,4 +1,4 @@
-# Experimental Recovery Stack‑Strike v1
+# Recovery Stack‑Strike v1
 
 Status: **canonical** (RR‑CANON‑R112(b2)). This rule is now part of the
 canonical recovery fallback semantics in `RULES_CANONICAL_SPEC.md`.
@@ -12,8 +12,8 @@ DB generation or training data.
 
 When a player is eligible for recovery in the movement phase (RR‑CANON‑R110),
 and **no line‑forming recovery slide exists** for them anywhere on the board
-(RR‑CANON‑R112(a) is impossible), then if
-they may choose a **stack‑strike** recovery slide:
+(RR‑CANON‑R112(a) is impossible), they may choose a fallback slide to an
+empty space or a **stack‑strike** recovery slide:
 
 - Slide a marker onto an **adjacent stack**.
 - The sliding marker is **removed from play** (not placed at destination).
@@ -77,5 +77,4 @@ Driver (local):
 
 Use the distributed host config and orchestration described in
 `ai-service/docs/AI_TRAINING_PIPELINE_PLAN.md`. Store parity‑gate summaries
-alongside generated DBs and only promote to canonical data if all gates pass
-and the experiment is explicitly accepted into RR‑CANON.
+alongside generated DBs and only promote to canonical data if all gates pass.

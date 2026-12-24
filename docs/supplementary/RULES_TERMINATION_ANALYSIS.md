@@ -3,9 +3,9 @@
 **Date:** November 20, 2025
 **Analyst:** Architect Mode
 
-> **Purpose:** Supporting mathematical analysis of the RingRift rules, with a focus on the S‑invariant, termination, and tie‑breaking behaviour. This document explains _why_ the rules in [`docs/rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) and [`docs/rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md) guarantee finite games and unique winners, but it is not itself a canonical rules specification.
+> **Purpose:** Supporting mathematical analysis of the RingRift rules, with a focus on the S‑invariant, termination, and tie‑breaking behaviour. This document explains _why_ the rules in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) guarantee finite games and unique winners, but it is not itself a canonical rules specification.
 > **Audience:** Engine implementers, AI authors, and rules maintainers who need to reason about progress and termination.
-> **Relationship to other docs:** For authoritative rules semantics, see [`docs/rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) and [`docs/rules/COMPACT_RULES.md`](../rules/COMPACT_RULES.md). For how specific rules/FAQ examples map into executable Jest suites, see [`RULES_SCENARIO_MATRIX.md`](../rules/RULES_SCENARIO_MATRIX.md).
+> **Relationship to other docs:** For authoritative rules semantics, see [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) (R191 for termination). For how specific rules/FAQ examples map into executable Jest suites, see [`RULES_SCENARIO_MATRIX.md`](../rules/RULES_SCENARIO_MATRIX.md).
 
 ## 1. Executive Summary
 
@@ -32,18 +32,18 @@ Where:
 
 ### 2.2 Proof by Move Type
 
-| Action Type                  | Impact on $M$ | Impact on $C$ | Impact on $E$ | Net $\Delta S$ | Notes                                                                                                            |
-| :--------------------------- | :-----------: | :-----------: | :-----------: | :------------: | :--------------------------------------------------------------------------------------------------------------- |
-| **Placement**                |       0       |       0       |       0       |       0        | _See Section 2.3 below_                                                                                          |
-| **Standard Move**            |      +1       |       0       |       0       |     **+1**     | Leaves marker at start.                                                                                          |
-| **Move (Land on Marker)**    |       0       |       0       |      +1       |     **+1**     | Start: +1M. Land: -1M, +1E.                                                                                      |
-| **Overtaking Capture**       |      +1       |       0       |       0       |     **+1**     | Leaves marker at start. Captured ring stays in play ($E$ unchanged).                                             |
-| **Capture (Land on Marker)** |       0       |       0       |      +1       |     **+1**     | Start: +1M. Land: -1M (marker removed), +1E (attacker cap top ring).                                             |
-| **Line Collapse**            |     -$k$      |     +$k$      |    +1 / 0     |   **+1 / 0**   | Markers convert to Collapsed ($\Delta M + \Delta C = 0$). Elimination is waived if no controlled stacks exist.   |
-| **Territory Disconnection**  |     -$k$      |     +$k$      |   +$r$ + 1    |   **+$r$+1**   | Markers convert ($\Delta M + \Delta C = 0$). Rings inside ($r$) + Self ($1$) eliminated.                         |
-| **Forced Elimination**       |       0       |       0       |    +$cap$     |   **+$cap$**   | At least 1 ring eliminated.                                                                                      |
-| **Recovery (line mode)**     |     -$k$      |     +$k$      |    +1 / 0     |   **+1 / 0**   | No departure marker. Option 1 extracts a buried ring; Option 2 has no extraction but still collapses markers.    |
-| **Recovery (fallback)**      |    0 / -1     |       0       |    +1 / +2    |     **+1**     | Repositioning keeps marker (+1E from extraction). Stack‑strike removes marker and also eliminates a target ring. |
+| Action Type                  | Impact on $M$ | Impact on $C$ | Impact on $E$ | Net $\Delta S$ | Notes                                                                                                                                                  |
+| :--------------------------- | :-----------: | :-----------: | :-----------: | :------------: | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Placement**                |       0       |       0       |       0       |       0        | _See Section 2.3 below_                                                                                                                                |
+| **Standard Move**            |      +1       |       0       |       0       |     **+1**     | Leaves marker at start.                                                                                                                                |
+| **Move (Land on Marker)**    |       0       |       0       |      +1       |     **+1**     | Start: +1M. Land: -1M, +1E.                                                                                                                            |
+| **Overtaking Capture**       |      +1       |       0       |       0       |     **+1**     | Leaves marker at start. Captured ring stays in play ($E$ unchanged).                                                                                   |
+| **Capture (Land on Marker)** |       0       |       0       |      +1       |     **+1**     | Start: +1M. Land: -1M (marker removed), +1E (attacker cap top ring).                                                                                   |
+| **Line Collapse**            |     -$k$      |     +$k$      |    +1 / 0     |   **+1 / 0**   | Markers convert to Collapsed ($\Delta M + \Delta C = 0$). Elimination is waived if no controlled stacks exist.                                         |
+| **Territory Disconnection**  |     -$k$      |     +$k$      | +$r$ + $cap$  | **+$r$+$cap$** | Markers convert ($\Delta M + \Delta C = 0$). Rings inside ($r$) + the entire self-elimination cap eliminated (one buried ring after a recovery slide). |
+| **Forced Elimination**       |       0       |       0       |    +$cap$     |   **+$cap$**   | At least 1 ring eliminated.                                                                                                                            |
+| **Recovery (line mode)**     |     -$k$      |     +$k$      |    +1 / 0     |   **+1 / 0**   | No departure marker. Option 1 extracts a buried ring; Option 2 has no extraction but still collapses markers.                                          |
+| **Recovery (fallback)**      |    0 / -1     |       0       |    +1 / +2    |     **+1**     | Repositioning keeps marker (+1E from extraction). Stack‑strike removes marker and also eliminates a target ring.                                       |
 
 ### 2.2.1 Recovery Action ($\Delta S$ Proof)
 
@@ -69,17 +69,17 @@ For **overlength lines** (lines longer than the minimum collapse length), the re
 | **Option 1** (collapse all)     | Full line           | 1 buried ring extracted |       -k       |       +k       |       +1       |     **+1**     |
 | **Option 2** (collapse minimum) | Minimum length only | Free (no extraction)    |     -min_k     |     +min_k     |       0        |     **0**      |
 
-Both options guarantee $\Delta S \geq +1$, preserving termination.
+Option 1 raises $S$ by 1. Option 2 leaves $S$ unchanged but turns `lineLength` markers into collapsed spaces, so it can happen only finitely often. Termination therefore uses $S + C$, which rises in both cases (R191).
 
 #### 2.2.1.2 Recovery Exhaustion Bound
 
 Recovery actions are **self-limiting** because:
 
-1. **Buried rings are finite:** Each Option 1 recovery extracts one buried ring, depleting the recovery pool.
+1. **Rings are finite:** Each paid recovery eliminates one of the player's rings, and a player has only `ringsPerPlayer` of them.
 2. **Markers are consumed:** Each line collapse converts markers to collapsed spaces, and stack‑strike removes the marker entirely.
 3. **Eligibility narrows:** Recovery ends once the player has no buried rings or no markers (rings in hand do not preserve recovery eligibility).
 
-**Theorem:** A player can perform at most $B$ recovery actions using Option 1, where $B$ = initial count of buried rings. After $B$ Option 1 recoveries, Option 2 (free) recoveries may continue until markers are exhausted; these do not increase $S$, but they strictly reduce the available marker pool.
+**Theorem:** A player can perform at most $B$ recovery actions using Option 1, where $B$ = `ringsPerPlayer`. Option 2 (free) recoveries do not increase $S$, but each adds at least `lineLength` collapsed spaces, so they are bounded by the size of the board.
 
 This guarantees that recovery cannot extend games indefinitely. $\square$
 
@@ -103,7 +103,7 @@ If a player has **no global legal actions** (no legal placement, movement/captur
 
 ### 2.5 Conclusion on Termination
 
-Since $S$ is non‑decreasing for all active turns (and strictly increasing for all standard moves and all recovery moves except Option 2 line recovery) and bounded by $2 \times \text{Spaces} + \text{TotalRings}$, the number of active turns is finite. Recovery Option 2 still consumes markers and cannot repeat indefinitely. Since consecutive passes end the game, the game must terminate in finite time.
+Since $S$ is non‑decreasing for all active turns (and strictly increasing for all standard moves and all recovery moves except Option 2 line recovery) and bounded by $2 \times \text{Spaces} + \text{TotalRings}$, the number of active turns is finite. Recovery Option 2 adds collapsed spaces, which never revert, so it cannot repeat indefinitely. Since consecutive passes end the game, the game must terminate in finite time.
 
 ---
 
@@ -147,15 +147,15 @@ The tie-breaking order reinforces the game's identity:
 
 ## 4. Verification of Edge Cases
 
-| Scenario              | Outcome                                                                                                                                                                                                                                                                                                                                                                           | Consistent? |
-| :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------: |
-| **Cyclic Captures**   | Allowed, but bounded by **finite capturable targets**. See Section 4.1 for deep analysis. Each capture consumes one target stack; the chain terminates when no more legal captures exist.                                                                                                                                                                                         |     ✅      |
-| **180° Reversals**    | Allowed, but bounded by the **same three factors as cyclic captures** (see Section 4.1): (1) finite capturable targets, (2) cap depletion → control change via marker landings, and (3) board geometry constraints. Each reversal leaves a departure marker at each endpoint; landing on markers eliminates rings from attacker's cap until control changes or no targets remain. |     ✅      |
-| **"Do Nothing" Turn** | Impossible. If you have stacks, you _must_ Move or Force Eliminate. If you have no stacks but have rings, you must either Place (and then Move) or, if recovery‑eligible, skip placement and attempt Recovery. Only true "Pass" is when you have NO options, which leads to game end if universal.                                                                                |     ✅      |
+| Scenario              | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                   | Consistent? |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------: |
+| **Cyclic Captures**   | Allowed, but bounded by **finite capturable rings**. See Section 4.1 for deep analysis. Each capture moves one ring from another stack into the attacker; the chain terminates when no more legal captures exist.                                                                                                                                                                                                         |     ✅      |
+| **180° Reversals**    | Allowed, but bounded by the **same limit as cyclic captures** (see Section 4.1): the supply of capturable rings. Each reversal leaves a departure marker at each endpoint; landing on markers eliminates rings from attacker's cap until control changes or no legal capture remains.                                                                                                                                     |     ✅      |
+| **"Do Nothing" Turn** | Nearly impossible. If you have stacks, you _must_ Move or Force Eliminate. If you have no stacks but have rings, you must either Place (and then Move) or, if recovery‑eligible, skip placement and may also skip Recovery (R110, R112). Some other player then controls the stack covering your ring, so play still progresses. The only other "Pass" is when you have NO options, which leads to game end if universal. |     ✅      |
 
 ### 4.1 Deep Analysis: Cyclic Capture and 180° Reversal Termination
 
-This section provides rigorous analysis of why chain captures (including cyclic captures and 180° reversals) are always bounded, even when marker landings offset height gains. Both cyclic captures (returning to previously-visited positions via multi-leg paths) and 180° reversals (back-and-forth captures along a line) are governed by **the same three termination mechanisms**.
+This section provides rigorous analysis of why chain captures (including cyclic captures and 180° reversals) are always bounded, even when marker landings offset height gains. Both cyclic captures (returning to previously-visited positions via multi-leg paths) and 180° reversals (back-and-forth captures along a line) are governed by **the same limit**, the supply of rings that can be captured. Control change and board geometry usually end a chain sooner.
 
 **The question arises:** Can a chain capture cycle indefinitely if marker landings offset height gains?
 
@@ -167,18 +167,17 @@ Consider a capture where:
 - Attacker lands on a marker (TOP ring of cap eliminated): $\Delta H_{\text{marker}} = -1$
 - Net height change: $\Delta H = 0$
 
-This appears to allow indefinite cycling. However, **termination is still guaranteed** via three mechanisms:
+This appears to allow indefinite cycling. However, **termination is still guaranteed** by the first mechanism below. The other two usually end a chain sooner:
 
-#### 4.1.2 Termination Mechanism 1: Finite Capturable Targets
+#### 4.1.2 Termination Mechanism 1: Finite Capturable Rings
 
-**Key insight:** Captures target **stacks**, not markers. Each capture segment consumes exactly one enemy stack.
+**Key insight:** Each capture segment takes exactly one ring, the top ring, from the target stack and adds it to the attacker (R102). The target stack stays on the board if it has rings left, so the same stack may be captured from more than once (R103).
 
-- A chain capture can only continue while there exists a legal capture from the current position
-- Each capture removes one target stack from the board (the captured rings transfer to the attacker)
-- Target stacks do not regenerate during a turn
-- Therefore: Maximum chain length ≤ number of capturable stacks on board at chain start
+- A captured ring never leaves the attacker for another stack during the chain; it can only be eliminated by a marker landing
+- No ring is added to any other stack during the chain
+- Therefore: maximum chain length ≤ number of rings in all other stacks when the chain starts
 
-**Proof:** Let $T$ = number of opponent stacks reachable via consecutive captures. After $T$ captures, no targets remain. The chain must terminate. $\square$
+**Proof:** Let $T$ = number of rings in all other stacks at the start of the chain. Each segment lowers this number by exactly 1. After $T$ captures no targets remain. The chain must terminate. $\square$
 
 #### 4.1.3 Termination Mechanism 2: Control Change (Mixed-Color Stacks)
 
@@ -208,26 +207,24 @@ When P's stack captures Q's rings and lands on markers:
 7. Landing on marker: eliminate top P → `[Q, Q]` (controlled by Q!)
 8. P's chain terminates — the stack is no longer P's to control
 
-**Termination bound:** P's original cap ring count bounds how many marker landings can occur before control changes.
+**Effect on length:** While P captures only other colours, P's original cap ring count bounds how many marker landings can occur before control changes. Capturing P's own rings can extend this, so it is not a general bound.
 
 #### 4.1.4 Note: Stack Color Composition Is Irrelevant to Termination
 
 **Q: Does stack color composition affect termination guarantees?**
 
-**Answer: No.** Termination is guaranteed by mechanisms 1–3 above (finite targets, cap depletion, board geometry), and these mechanisms apply **regardless** of stack color composition.
+**Answer: No.** Termination is guaranteed by mechanism 1 above (finite capturable rings), and it applies **regardless** of stack color composition.
 
 **Key points:**
 
 1. **Captures can target any stack (RR-CANON-R101).** The canonical rules explicitly allow capturing from stacks of "any owner", including same-color stacks. This is a legal and normal part of gameplay.
 
-2. **Stack color does not affect the three termination mechanisms:**
-   - **Finite targets:** Each capture consumes one target stack, regardless of that stack's color composition.
-   - **Cap depletion:** Landing on markers eliminates rings from the attacker's cap, regardless of whether those rings are the same color as the captured ring or different.
-   - **Board geometry:** Path constraints and board size apply uniformly to all stacks regardless of their internal ring composition.
+2. **Stack color does not affect the limit:**
+   - Each capture takes one ring from the target stack, whatever its colour.
 
-3. **No special reasoning required for same-color scenarios.** Whether the attacker's stack is same-color, mixed-color, or transitions between these states during a chain does not affect the termination bound. The chain must terminate in at most $\min(T, C, B)$ capture segments as established in Section 4.1.6.
+3. **No special reasoning required for same-color scenarios.** Whether the attacker's stack is same-color, mixed-color, or transitions between these states during a chain does not affect the termination bound of $T$ capture segments (Section 4.1.6).
 
-**Conclusion:** Stack color composition is orthogonal to the termination proof and requires no special analysis beyond the three mechanisms already described.
+**Conclusion:** Stack color composition is orthogonal to the termination proof and requires no special analysis beyond the limit already described.
 
 #### 4.1.5 Path Geometry Constraints
 
@@ -239,7 +236,7 @@ Even with zero net height change, the **physical board constrains cyclic paths**
    - Landing on these markers causes cap eliminations (either accelerating control change, or depleting the pool of rings in play)
 
 2. **Movement direction constraints:**
-   - Movement/capture must proceed in straight orthogonal or diagonal lines
+   - Movement/capture must proceed in straight lines: orthogonal or diagonal on square boards, the six hex directions on hex boards
    - Returning to a previously-visited position can occur either via:
      - A 180° reversal (deposits marker at each endpoint, causing eliminations)
      - A complex multi-leg path (each leg deposits markers)
@@ -250,19 +247,13 @@ Even with zero net height change, the **physical board constrains cyclic paths**
 
 #### 4.1.6 Summary: Why Infinite Cycles Cannot Occur
 
-| Factor             | Bound          | Primary Effect                              |
-| ------------------ | -------------- | ------------------------------------------- |
-| **Finite targets** | $T$ stacks     | Chain length ≤ $T$                          |
-| **Cap depletion**  | $C$ cap rings  | ≤ $C$ marker landings before control change |
-| **Board geometry** | $B$ board size | Max traversable distance = $B$              |
+| Factor             | Effect                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| **Finite rings**   | Chain length ≤ $T$, the number of rings in all other stacks at the start                 |
+| **Cap depletion**  | Marker landings can pass control to another player, which ends the chain                 |
+| **Growing height** | Each capture adds a ring, so the minimum jump grows until it no longer fits on the board |
 
-**Theorem:** For any chain capture sequence, termination occurs in at most $\min(T, C, B)$ capture segments, where:
-
-- $T$ = initial count of reachable opponent stacks
-- $C$ = attacker's initial cap ring count
-- $B$ = board size parameter
-
-Since all three quantities are finite and positive, **infinite cyclic captures are impossible**. $\square$
+**Theorem:** Every chain capture ends after at most $T$ segments. $T$ is finite, so **infinite cyclic captures are impossible**. $\square$
 
 ---
 

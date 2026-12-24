@@ -207,7 +207,7 @@ AI‑only concern.
 **Note (Dec 2025):** The `evaluateVictory()` function was updated to:
 
 - Count territory directly from `collapsedSpaces` map (not `player.territorySpaces`)
-- Use `countTotalRingsForPlayer()` for Early LPS detection (includes buried rings)
+- Do not add an immediate win when no other player has a ring anywhere. The rules give no such win (`RULES_CANONICAL_SPEC.md` §12.6)
   These changes align TS with Python's `_check_victory()` semantics. See [AI_PIPELINE_PARITY_FIXES.md](../ai/AI_PIPELINE_PARITY_FIXES.md) for details.
 - LPS victory is not evaluated during ANM sequences; Python defers LPS checks when `global_actions.is_anm_state(state)` is true to mirror TS.
 
@@ -308,7 +308,7 @@ AI‑only concern.
 - Cap height comparison: `attacker.cap_height >= target.cap_height`
 - Self-capture allowed (capturing own stack)
 - Ray-walking termination on collapsed spaces
-- Landing marker ownership validation
+- Landing on a marker of any colour is legal; there is no ownership check
 - Segment distance >= stack height
 
 **Test Strategy:**
@@ -329,7 +329,7 @@ AI‑only concern.
 
 - Minimum distance = stack height
 - Path clear of stacks and collapsed spaces
-- Landing on any marker (own or opponent) allowed with cap-elimination cost
+- Landing on any marker (own or opponent) allowed; the marker is removed and the mover's top ring (one ring, not the cap) is eliminated
 - Must-move constraint after placement
 - Straight-line direction only
 
@@ -349,10 +349,10 @@ AI‑only concern.
 
 **Verification Points:**
 
-- Line length thresholds per board type (3 for square8, 4 for others)
+- Line length thresholds: square8 and hex8 need 4 markers with 2 players and 3 with 3–4 players; square19 and hexagonal always need 4 (R120)
 - Overlength line detection
 - Player ownership from marker ownership
-- Axis-aligned direction iteration
+- Iteration over all line axes (square: orthogonal and diagonal; hex: three axes)
 
 ### 4.4 Territory Detection Parity
 
@@ -360,7 +360,7 @@ AI‑only concern.
 
 **Verification Points:**
 
-- Region connectivity via player-owned markers
+- Regions bounded by collapsed spaces, board edges and markers of one single colour, whoever owns it (R141)
 - Border marker identification
 - Region processability (stack outside region required)
 
@@ -371,7 +371,7 @@ AI‑only concern.
 **Verification Points:**
 
 - Ring elimination threshold (victory_threshold)
-- Territory control threshold (territory_victory_threshold)
+- Territory control threshold (`territoryVictoryMinimum`) and more territory than all opponents combined (R171)
 - Last-player-standing (R172) tracking
 - Global stalemate tie-breaker ladder
 - Rings-in-hand counted as eliminated for tie-breaking
@@ -652,11 +652,11 @@ The extended vectors are organised into four primary **families**:
 - **Family A – Chain capture (deep and branching)**
   - Deep (depth ≥ 3) chain-capture sequences across `movement`, `capture`, and `chain_capture` phases.
   - Branching continuations (multiple legal `continue_capture_segment` options).
-  - Self-capture and victory-interruption mid-chain.
+  - Self-capture. Victory is checked at the end of the turn, so reaching a threshold does not cut a chain short.
   - Coverage on `square8`, `square19`, and `hexagonal`.
 
 - **Family B – Forced elimination and ANM**
-  - Forced elimination chains from a single trapped stack (monotone `totalRingsEliminated`).
+  - Forced elimination chains across successive blocked players (monotone `totalRingsEliminated`).
   - Multi-player rotation semantics (skipping permanently eliminated players).
   - Territory-phase explicit elimination vs host-level forced elimination.
   - ANM guard cases where forced elimination must _not_ be triggered despite constrained geometry.
@@ -791,9 +791,9 @@ This section lists the **intended** new IDs, grouped by family with short semant
 
 **Self-elimination and victory interruption**
 
-- `chain_capture.self_elim_victory.segment1.square19`
+- `chain_capture.self_elim_victory.segment1.square19` (planned; not in the vector files)
   - Category: `chain_capture`, board: `square19`.
-  - Continuation that lands on attacker’s own marker, triggering self-elimination which pushes the attacker over the victory threshold mid-chain; game must end immediately.
+  - Continuation that lands on any marker, eliminating the attacker’s top ring and reaching the victory threshold while the chain can still continue. The chain must be finished first; the win is declared at the end of the turn (R170).
 
 **No-continuation chain on hex**
 
@@ -809,7 +809,7 @@ This section lists the **intended** new IDs, grouped by family with short semant
 - `forced_elimination.monotone_chain.step2.square8`
 - `forced_elimination.monotone_chain.final.square8`
   - Category: `territory_processing` or `edge_case`, board: `square8`.
-  - Sequence of host-level forced eliminations applied to a single trapped stack; `totalRingsEliminated` and the acting player’s `eliminatedRings` strictly increase each step, and the chain terminates in finitely many steps.
+  - Each step is a different player's turn: P1, P2 and P3 each control one trapped stack and eliminate its entire cap. `totalRingsEliminated` strictly increases each step, and the last step ends the game with P4 as the winner.
 
 **Turn rotation skipping permanently eliminated player (3-player)**
 
@@ -821,7 +821,7 @@ This section lists the **intended** new IDs, grouped by family with short semant
 
 - `forced_elimination.territory_explicit.square8`
   - Category: `territory_processing`.
-  - P1 performs `eliminate_rings_from_stack` in a Territory context; P2’s trapped stack remains intact; no additional host-level forced elimination occurs.
+  - P1 performs `eliminate_rings_from_stack` in a Territory context; P2’s trapped stack remains intact; P2 is not made to eliminate anything during P1’s turn. Forced elimination happens only in the blocked player’s own `forced_elimination` phase.
 - `forced_elimination.territory_no_host_fe.square8`
   - Category: `territory_processing`.
   - P1 eliminates from a stack while P2 still has rings in hand and legal moves; host-level forced elimination must **not** trigger for P2.
@@ -834,7 +834,7 @@ This section lists the **intended** new IDs, grouped by family with short semant
 
 TS↔Python harnesses for these semantics:
 
-- **TypeScript:** `tests/unit/globalActions.shared.test.ts` (`hasForcedEliminationAction`, `applyForcedEliminationForPlayer`, `enumerateForcedEliminationOptions`, `computeGlobalLegalActionsSummary`, `isANMState`) – structural specification of forced-elimination availability, selection ordering (smallest positive capHeight, fallback to first stack), and ACTIVE-no-moves invariants.
+- **TypeScript:** `tests/unit/globalActions.shared.test.ts` (`hasForcedEliminationAction`, `applyForcedEliminationForPlayer`, `enumerateForcedEliminationOptions`, `computeGlobalLegalActionsSummary`, `isANMState`) – structural specification of forced-elimination availability, the automatic-default ordering (smallest positive capHeight, fallback to first stack; the player normally chooses, R206), and ACTIVE-no-moves invariants.
 - **Python:** `ai-service/tests/test_forced_elimination_parity.py` (`has_forced_elimination_action`, `_get_forced_elimination_moves`, `apply_forced_elimination_for_player`) – mirrors the same mixed-cap, all-zero-cap, and “global actions exist ⇒ no FE” cases, plus negative coverage where placements/moves are available, ensuring Python global-actions behaviour matches the TS spec.
 
 #### 8.5.3 Family C – Territory and line interactions near endgame
@@ -850,19 +850,19 @@ TS↔Python harnesses for these semantics:
   - Category: `line_processing` for `step1`, `territory_processing` for `step2`.
   - Two-step sequences mirroring [`test_line_and_territory_scenario_parity.py`](../../ai-service/tests/parity/test_line_and_territory_scenario_parity.py), where:
     - Step 1 chooses an overlong line reward option that collapses exactly `requiredLength` markers with no elimination.
-    - Step 2 processes a small disconnected region, eliminating one enemy stack and collapsing a single space to the moving player.
+    - Step 2 processes a small disconnected region, eliminating one enemy stack and collapsing its space and the border markers that touch it side-on to the moving player, who then pays the entire cap of one stack outside the region.
 
 **Territory vs elimination single-point swing**
 
 - `territory_line.single_point_swing.square19`
   - Category: `territory_processing`, board: `square19`.
-  - Single `choose_territory_option` move (legacy alias: `process_territory_region`) that both collapses a region and forces mandatory self-elimination, causing a one-point swing in combined territory/elimination scoring sufficient to decide the winner.
+  - Single `choose_territory_option` move (legacy alias: `process_territory_region`) that collapses a region and takes P1 just over the territory target. The self-elimination that follows is a separate move, after which P1 wins by territory. There is no combined territory/elimination score.
 
 **Decision-phase auto-exit (territory)**
 
 - `territory_line.decision_auto_exit.square8`
   - Category: `territory_processing`, board: `square8`.
-  - A territory-processing state where the active player has **no** Territory moves; after applying the final decision/placeholder, the engine must exit `territory_processing` and rotate turn such that the new active player has at least one legal action (`INV-PHASE-CONSISTENCY`, `INV-ACTIVE-NO-MOVES`).
+  - A territory-processing state where the active player has **no** Territory moves; after recording `no_territory_action`, the engine must exit `territory_processing` and rotate turn such that the new active player has at least one legal action (`INV-PHASE-CONSISTENCY`, `INV-ACTIVE-NO-MOVES`).
 
 **Mixed multi-region line+territory (square8, 19, hex)**
 
