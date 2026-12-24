@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from .gpu_move_generation import refresh_stack_metadata
+
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
 
@@ -642,6 +644,7 @@ def compute_territory_batch(
                             state.rings_caused_eliminated[g, player] += sh
                             state.stack_height[g, y, x] = 0
                             state.stack_owner[g, y, x] = 0
+                            state.ring_stack[g, y, x, :] = 0
                             # Update local numpy copy for consistency
                             stack_height_np[y, x] = 0
                             stack_owner_np[y, x] = 0
@@ -788,6 +791,11 @@ def compute_territory_batch(
                 if found_processable:
                     break
 
+            if found_processable:
+                # The region's stacks are gone and the cap that paid for it may have
+                # uncovered another player's rings: work out control from the rings.
+                refresh_stack_metadata(state, torch.tensor([g], device=state.device))
+
             if not found_processable or won:
                 break  # Nothing left to process, or the game is over
 
@@ -797,6 +805,8 @@ def compute_territory_batch(
             stack_owner_np = state.stack_owner[g].cpu().numpy()
             is_collapsed_np = state.is_collapsed[g].cpu().numpy()
             marker_owner_np = state.marker_owner[g].cpu().numpy() if hasattr(state, 'marker_owner') else None
+            ring_under_cap_np = state.ring_under_cap[g].cpu().numpy() if hasattr(state, 'ring_under_cap') else None
+            buried_at_np = state.buried_at[g].cpu().numpy() if hasattr(state, 'buried_at') else None
 
             # RR-CANON-R142 fix: Compute ActiveColors correctly (ALL rings, not just controlling)
             # Empty regions can still be color-disconnected even with 1 controlling player

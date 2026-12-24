@@ -11,6 +11,8 @@ from typing import Annotated, Any, Optional, Union
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from app.rules.lps_counts import LpsCount
+
 
 class BoardType(str, Enum):
     """Board type enumeration"""
@@ -574,6 +576,10 @@ class GameState(BaseModel):
         None,
         alias="lpsConsecutiveExclusivePlayer",
     )
+    # One count of last-player-standing rounds per starting seat (RR-CANON-R172):
+    # seat -> app.rules.lps_counts.LpsCount. The single-value lps_* fields above
+    # report one of them.
+    lps_counts: dict[int, LpsCount] = Field(default_factory=dict, alias="lpsCounts")
     # RR-CANON-R172 evidence, present only in explicit-v2 recordings.
     turn_evidence: Optional[list[tuple[StrictInt, StrictInt, StrictInt, StrictInt, StrictInt, StrictInt]]] = Field(
         None, alias="turnEvidence"

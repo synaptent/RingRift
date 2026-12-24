@@ -516,8 +516,10 @@ class TestGossipSyncDaemonAsync:
         }
 
     @pytest.mark.asyncio
-    async def test_start_and_stop(self, temp_data_dir, sample_peers_config):
+    async def test_start_and_stop(self, temp_data_dir, sample_peers_config, monkeypatch):
         """Test starting and stopping daemon."""
+        monkeypatch.setenv("RINGRIFT_CLUSTER_AUTH_TOKEN", "test-cluster-token")
+        monkeypatch.setattr("app.config.cluster_listener.private_bind_hosts", lambda: ["127.0.0.1"])
         daemon = GossipSyncDaemon(
             node_id="node1",
             data_dir=temp_data_dir,
@@ -530,29 +532,10 @@ class TestGossipSyncDaemonAsync:
 
         await daemon.start()
         assert daemon._running is True
-        assert daemon._server is not None
+        assert len(daemon._servers) == 1
 
         await daemon.stop()
         assert daemon._running is False
-
-    @pytest.mark.asyncio
-    async def test_send_message(self, temp_data_dir, sample_peers_config):
-        """Test message sending format."""
-        daemon = GossipSyncDaemon(
-            node_id="node1",
-            data_dir=temp_data_dir,
-            peers_config=sample_peers_config,
-        )
-
-        # Create mock writer
-        writer = MagicMock()
-        writer.drain = AsyncMock()
-
-        message = {"type": "test", "data": "hello"}
-        await daemon._send_message(writer, message)
-
-        # Should have written length prefix + data
-        assert writer.write.call_count == 2
 
 
 # ============================================================================

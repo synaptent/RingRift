@@ -13,6 +13,7 @@ import { positionToString } from '../../types/game';
 import { buildGameEndExplanationForVictory } from '../victoryExplanation';
 import { recordedDeparture, applyRecordedDeparture } from '../recordedDeparture';
 import { recordExplicitAction } from '../completedTurns';
+import { currentTurnMoves, didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
 import type { VictoryResult as AggregateVictoryResult } from '../aggregates/VictoryAggregate';
 
 import { hashGameState, computeProgressSnapshot } from '../core';
@@ -2910,19 +2911,6 @@ function processPostMovePhases(
   return {};
 }
 
-function didCurrentTurnIncludeRecoverySlide(state: GameState, player: number): boolean {
-  for (let i = state.moveHistory.length - 1; i >= 0; i--) {
-    const move = state.moveHistory[i];
-    if (move.player !== player) {
-      break;
-    }
-    if (move.type === 'recovery_slide') {
-      return true;
-    }
-  }
-  return false;
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // Process Turn Async (For Human Decisions)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3458,7 +3446,6 @@ function computeHadAnyActionThisTurn(
   turnSequenceRealMoves?: Move[]
 ): boolean {
   const currentPlayer = state.currentPlayer;
-  const history = state.moveHistory;
 
   // RR-PARITY-FIX-2025-12-21: Check turnSequenceRealMoves first.
   // This tracks non-bookkeeping moves that have been processed in the current
@@ -3480,11 +3467,7 @@ function computeHadAnyActionThisTurn(
     }
   }
 
-  for (let i = history.length - 1; i >= 0; i--) {
-    const move = history[i];
-    if (move.player !== currentPlayer) {
-      break;
-    }
+  for (const move of currentTurnMoves(state, currentPlayer)) {
     if (!isNoActionBookkeepingMove(move.type)) {
       return true;
     }

@@ -13,6 +13,7 @@ import * as crypto from 'crypto';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { games, deadPlacementGame, optionalCaptureGame } from '../utils/differentialRecords';
+import { isLastPlayerWithRings } from '../../src/shared/engine/turnStartLps';
 import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEngine';
 
 const byKey = <T>(entries: Array<[string, T]>) =>
@@ -94,6 +95,12 @@ describe('TS replays Python games move for move', () => {
           total: credited,
         });
         const ts = [s.currentPlayer, s.currentPhase, s.gameStatus, s.winner ?? null, digest(s)];
+        // These recordings are older than the three rounds that the last player
+        // with rings needs (RR-CANON-R172). The game now goes on from there.
+        if (status === 'completed' && isLastPlayerWithRings(s, winner)) {
+          expect(ts).toEqual([winner, 'ring_placement', 'active', null, boardDigest]);
+          continue;
+        }
         expect({ i, state: ts }).toEqual({ i, state: [cp, phase, status, winner, boardDigest] });
       }
     },
