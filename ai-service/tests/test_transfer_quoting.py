@@ -4,16 +4,23 @@ The transfer helpers run for real here. Only ssh and scp are replaced: ssh runs 
 command in a local shell whose home folder stands in for the remote node.
 """
 
+import asyncio
 import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.sync_push_mixin import SyncPushMixin
+from app.utils.remote_database import file_md5, install_command, replace_database, staged_path
 from scripts.lib.transfer import (
     TransferConfig,
     base64_pull,
@@ -202,13 +209,12 @@ def database(tmp_path):
     writer = sqlite3.connect(path, isolation_level=None)
     writer.execute("PRAGMA journal_mode=WAL")
     writer.execute("CREATE TABLE games (id)")
-    # A reader that is not finished keeps a checkpoint from emptying the WAL file
+    # A reader that is not finished keeps SQLite from emptying the WAL file
     reader = sqlite3.connect(path, isolation_level=None)
     reader.execute("BEGIN")
     reader.execute("SELECT * FROM games").fetchall()
     writer.execute("INSERT INTO games VALUES (7)")
-    with patch("scripts.lib.transfer.checkpoint_database"):  # Would wait 30 s for the reader
-        yield path
+    yield path
     reader.close()
     writer.close()
 
@@ -241,11 +247,11 @@ def rows_in(path: Path) -> list[tuple]:
     ],
 )
 def test_rsync_push_database(remote_home, database, config, push, remote_path, expected):
-    for _ in range(2):  # The second push replaces the first
+    for method in ("rsync", None):  # The second push has nothing to do
         pushed = push(database, "node", 22, remote_path, config)
         assert pushed.success, pushed.error
-        assert pushed.method == "rsync"
-        assert names_in(remote_home) == [expected, f"{expected}-shm", f"{expected}-wal"]
+        assert method is None or pushed.method == method
+        assert names_in(remote_home) == [expected]
     assert rows_in(remote_home / expected) == [(7,)]
 
 
@@ -417,3 +423,264 @@ def test_model_sync_fallback_hides_partial_copies(model_sync, monkeypatch):
     success, _ = model_sync.sync()
     assert not success
     assert not (model_sync.remote / "best.pth").exists()
+
+
+SIDE_FILES = ("-wal", "-shm", "-journal")
+PUSHES = [
+    pytest.param(rsync_push, marks=needs_rsync),
+    scp_push,
+    base64_push,
+    chunked_push,
+    chunked_push_progressive,
+    robust_push,
+]
+
+
+def leave_old_database(path: Path) -> None:
+    """Leave a database and its WAL file as an earlier push of a database in use did."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "in-use"
+        connection = sqlite3.connect(source, isolation_level=None)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE games (id)")
+        connection.execute("INSERT INTO games VALUES (1)")
+        for suffix in ("", "-wal"):
+            shutil.copy(f"{source}{suffix}", f"{path}{suffix}")
+        connection.close()
+
+
+@pytest.fixture
+def closed_database(tmp_path):
+    """A database without side files, big enough for several chunks."""
+    path = tmp_path / "data" / "x.db"
+    path.parent.mkdir()
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE games (id)")
+    connection.execute("INSERT INTO games VALUES (8)")
+    connection.execute("CREATE TABLE filler AS SELECT randomblob(1500000)")
+    connection.commit()
+    connection.close()
+    return path
+
+
+def test_old_side_files_change_a_new_database(tmp_path, closed_database):
+    """The reason for the tests below."""
+    leave_old_database(tmp_path / "x.db")
+    shutil.copy(closed_database, tmp_path / "x.db")
+    assert rows_in(tmp_path / "x.db") == [(1,)]
+
+
+@pytest.mark.parametrize("push", PUSHES)
+@pytest.mark.parametrize("in_use", [False, True])
+def test_push_replaces_the_side_files_too(remote_home, closed_database, database, config, push, in_use):
+    target = remote_home / "games" / "x.db"
+    leave_old_database(target)
+    source, row = (database, 7) if in_use else (closed_database, 8)
+    for _ in range(2):  # The second push has nothing to do
+        pushed = push(source, "node", 22, "~/games/x.db", config)
+        assert pushed.success, pushed.error
+        assert names_in(remote_home) == ["games/x.db"]
+    assert rows_in(target) == [(row,)]
+    assert not list(source.parent.glob(".push_*"))
+
+
+@pytest.mark.parametrize("push", PUSHES)
+def test_push_that_fails_leaves_the_old_database_alone(remote_home, tmp_path, closed_database, config, push):
+    target = remote_home / "games" / "x.db"
+    leave_old_database(target)
+    before = {path.name: path.read_bytes() for path in target.parent.iterdir()}
+    # Every way to copy stops after a part of the data
+    for tool in ("scp", "rsync", "base64", "python3"):
+        (tmp_path / "tools" / tool).write_text(
+            '#!/bin/sh\nfor last; do :; done\ncase $last in *@node:*) cd "$HOME"; '
+            "printf half > \"${last#*@node:}\" ;; *) printf half ;; esac\nexit 1\n"
+        )
+        (tmp_path / "tools" / tool).chmod(0o755)
+    assert not push(closed_database, "node", 22, "games/x.db", config).success
+    assert {name: (target.parent / name).read_bytes() for name in before} == before
+    assert rows_in(target) == [(1,)]
+
+
+def test_copy_that_is_not_complete_is_not_put_in_place(remote_home, closed_database):
+    target = remote_home / "x.db"
+    leave_old_database(target)
+    digest = file_md5(closed_database)
+    Path(staged_path(str(target), digest)).write_bytes(closed_database.read_bytes()[:-1])
+    assert subprocess.run(["sh", "-c", install_command(str(target), digest)]).returncode != 0
+    assert rows_in(target) == [(1,)]
+
+
+@pytest.mark.parametrize("deleted", range(5))
+def test_switch_that_stops_halfway(remote_home, tmp_path, closed_database, config, deleted):
+    target = remote_home / "x.db"
+    leave_old_database(target)
+    for suffix in SIDE_FILES:
+        Path(f"{target}{suffix}").touch()
+    digest = file_md5(closed_database)
+    shutil.copy(closed_database, staged_path(str(target), digest))
+    # The node goes down after deleting this many files
+    (tmp_path / "tools" / "rm").write_text(
+        f'#!/bin/sh\nshift\nn=0\nfor f; do n=$((n+1)); [ $n -le {deleted} ] && /bin/rm -f "$f"; done\nexit 1\n'
+    )
+    (tmp_path / "tools" / "rm").chmod(0o755)
+    assert subprocess.run(["sh", "-c", install_command("~/x.db", digest)]).returncode != 0
+
+    left = [suffix for suffix in ("", *SIDE_FILES) if Path(f"{target}{suffix}").exists()]
+    assert left == ["", *SIDE_FILES][deleted:]
+    if deleted == 0:
+        assert rows_in(target) == [(1,)]
+    else:
+        assert not target.exists()
+
+    (tmp_path / "tools" / "rm").unlink()
+    assert base64_push(closed_database, "node", 22, "~/x.db", config)
+    assert names_in(remote_home) == ["x.db"]
+    assert rows_in(target) == [(8,)]
+
+
+def test_push_leaves_a_database_in_use_alone_if_it_is_the_same(remote_home, closed_database, config):
+    shutil.copy(closed_database, remote_home / "x.db")
+    before = (remote_home / "x.db").stat()
+    pushed = scp_push(closed_database, "node", 22, "x.db", config)
+    assert pushed.success, pushed.error
+    after = (remote_home / "x.db").stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_push_deletes_old_copies_that_were_never_finished(remote_home, closed_database, config):
+    old = remote_home / f".x.db.{'0' * 12}.push"
+    recent = remote_home / f".x.db.{'1' * 12}.push"
+    other = remote_home / f".y.db.{'0' * 12}.push"
+    for path in (old, recent, other):
+        path.write_bytes(b"half")
+    for path in (old, other):
+        os.utime(path, (0, 0))
+    assert scp_push(closed_database, "node", 22, "x.db", config)
+    assert names_in(remote_home) == sorted([recent.name, other.name, "x.db"])
+
+
+class Broadcast(SyncPushMixin):
+    """Just enough of the sync daemon to run its transfers."""
+
+    _stats = MagicMock()
+
+    def get_bandwidth_for_node(self, *args):
+        return 100_000
+
+    def _check_memory_for_sync(self, *args, **kwargs):
+        return True
+
+    async def _emit_sync_failure(self, *args):
+        pass
+
+    async def _emit_sync_stalled(self, *args):
+        pass
+
+
+@pytest.fixture
+def broadcast(remote_home, closed_database, monkeypatch):
+    """Return a function that sends the database with one method of the broadcast sync."""
+    handler = partial(SimpleHTTPRequestHandler, directory=closed_database.parent)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (closed_database.parent / "files" / "data").mkdir(parents=True)
+    (closed_database.parent / "files" / "data" / "games").symlink_to(closed_database.parent)
+    monkeypatch.setattr("app.config.node_identity.get_tailscale_ip", lambda: "127.0.0.1")
+    monkeypatch.setattr("app.config.ports.P2P_DEFAULT_PORT", server.server_port)
+    monkeypatch.setattr("app.config.cluster_config.get_cluster_nodes", dict)
+    monkeypatch.setattr(
+        "app.coordination.rsync_command_builder.trigger_remote_pull", AsyncMock(return_value=False)
+    )
+    target = {"node_id": "node", "host": "node"}
+    sync = Broadcast()
+
+    def send(method):
+        if method == "aria2c":
+            send = sync._try_aria2_chunked_pull(closed_database, target, None, "~/games", "me", 0)
+        elif method == "curl":
+            send = sync._http_pull_fallback(closed_database, target, "me", "~/games", 0)
+        elif method == "robust_push":
+            send = sync._robust_push_fallback(closed_database, target, "me", "~/games", 0)
+        else:
+            sync._try_aria2_chunked_pull = AsyncMock(return_value=None)
+            monkeypatch.setattr(
+                "app.config.cluster_config.get_cluster_nodes",
+                lambda: {"node": MagicMock(ssh_user="me", get_storage_path=lambda _: str(remote_home / "games"))},
+            )
+            send = sync.broadcast_sync_to_target(closed_database, target)
+        return asyncio.run(send)
+
+    yield send
+    server.shutdown()
+    server.server_close()
+
+
+BROADCASTS = [
+    pytest.param("aria2c", marks=pytest.mark.skipif(not shutil.which("aria2c"), reason="aria2c not installed")),
+    pytest.param("curl", marks=pytest.mark.skipif(not shutil.which("curl"), reason="curl not installed")),
+    pytest.param("rsync", marks=needs_rsync),
+    "robust_push",
+]
+
+
+@pytest.mark.parametrize("method", BROADCASTS)
+def test_broadcast_replaces_the_side_files_too(remote_home, broadcast, method):
+    target = remote_home / "games" / "synced" / "x.db"
+    leave_old_database(target)
+    result = broadcast(method)
+    assert result["success"], result
+    assert names_in(remote_home) == ["games/synced/x.db"]
+    assert rows_in(target) == [(8,)]
+
+
+@pytest.mark.parametrize("method", BROADCASTS)
+def test_broadcast_that_stops_leaves_the_old_database_alone(remote_home, tmp_path, broadcast, method):
+    target = remote_home / "games" / "synced" / "x.db"
+    leave_old_database(target)
+    (tmp_path / "tools" / "mv").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "tools" / "mv").chmod(0o755)
+    (tmp_path / "tools" / "rm").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "tools" / "rm").chmod(0o755)
+    result = broadcast(method)
+    assert not (result and result["success"])
+    assert rows_in(target) == [(1,)]
+
+
+@needs_rsync
+def test_broadcast_reports_a_folder_in_place_of_the_database(remote_home, broadcast):
+    (remote_home / "games" / "synced" / "x.db").mkdir(parents=True)
+    result = broadcast("rsync")
+    assert not result["success"]
+    assert "is a folder" in result["error"]
+
+
+def test_node_that_fetches_a_database_replaces_the_side_files_too(tmp_path, closed_database):
+    target = tmp_path / "node" / "x.db"
+    leave_old_database(target)
+    replace_database(closed_database, target)
+    assert names_in(target.parent) == ["x.db"]
+    assert rows_in(target) == [(8,)]
+
+
+def test_list_database_folders(tmp_path):
+    script = Path(__file__).parents[1] / "scripts" / "list_database_folders.py"
+
+    def run(*folders):
+        return subprocess.run([sys.executable, script, *folders], capture_output=True, text=True)
+
+    games = tmp_path / "games"
+    (games / "synced").mkdir(parents=True)
+    (games / "y.db").write_bytes(b"a real database")
+    assert run(games).returncode == 0
+
+    (games / "synced" / "x.db").mkdir()
+    (games / "synced" / "x.db" / "x.db").write_bytes(b"games")
+    before = names_in(tmp_path)
+    result = run(games)
+    assert result.returncode == 1
+    assert f"{games}/synced/x.db/ contains: x.db" in result.stdout
+    assert "y.db" not in result.stdout
+    assert names_in(tmp_path) == before
+
+    assert run(games, tmp_path / "missing").returncode == 2
