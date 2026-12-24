@@ -75,6 +75,7 @@ import { useSoundOptional } from '../contexts/SoundContext';
 
 // Import extracted hooks
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
+import { usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
 import { useBackendGameStatus } from '../hooks/useBackendGameStatus';
 import { useBackendChat } from '../hooks/useBackendChat';
@@ -559,6 +560,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [pendingRematchRequest, rematchLastStatus, user?.id]);
 
   // ================== Extracted Hook: Board Handlers ==================
+  const placementGesture = usePlacementGesture(submitMove);
   const boardHandlers = useBackendBoardHandlers({
     gameState,
     validMoves,
@@ -567,7 +569,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     mustMoveFrom: backendMustMoveFrom,
     setSelected,
     setValidTargets,
-    submitMove,
+    submitMove: placementGesture.submit,
     submitMoveById,
     isPlayer,
     isConnectionActive,
@@ -1137,6 +1139,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 viewModel={boardViewModel}
                 selectedPosition={boardMarks.selected}
                 validTargets={showValidTargets ? boardMarks.targets : []}
+                dispatchCellClick={placementGesture.dispatchCellClick}
                 onCellClick={lastStack.press}
                 stackDrag={stackDrag}
                 onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}

@@ -93,6 +93,10 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Allow an online host to group native clicks by the browser's click count. */
+  dispatchCellClick?:
+    | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
+    | undefined;
   isSpectator?: boolean;
   /**
    * Optional double-click handler, primarily used by the local sandbox
@@ -251,6 +255,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
@@ -294,9 +299,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const touchStateRef = useRef<{
     lastTapKey: string | null;
     lastTapTime: number;
+    clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
-  }>({ lastTapKey: null, lastTapTime: 0, longPressTimer: null, activeKey: null });
+  }>({
+    lastTapKey: null,
+    lastTapTime: 0,
+    clickAfterTap: false,
+    longPressTimer: null,
+    activeKey: null,
+  });
 
   const clearPendingLongPress = useCallback(() => {
     const ts = touchStateRef.current;
@@ -846,10 +858,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
         e.preventDefault();
         ts.lastTapKey = null;
         ts.lastTapTime = 0;
-        onCellDoubleClick?.(pos);
+        // Only continue the same gesture when the first tap also fired a click.
+        dispatchCellClick(pos, ts.clickAfterTap ? 2 : 0, onCellDoubleClick);
       } else {
         ts.lastTapKey = key;
         ts.lastTapTime = now;
+        ts.clickAfterTap = false;
       }
     },
     onTouchMove: clearPendingLongPress,
@@ -995,8 +1009,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-region-overlay={territoryOverlay ? 'true' : undefined}
         data-region-overlay-player={territoryOverlay?.player}
         data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
-        onClick={() => !isSpectator && onCellClick?.(pos)}
-        onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
+        onClick={(e) => {
+          if (isSpectator) return;
+          const ts = touchStateRef.current;
+          ts.clickAfterTap = ts.lastTapKey === key;
+          dispatchCellClick(pos, e.detail, onCellClick);
+        }}
+        onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
           if (!isSpectator) onCellContextMenu?.(pos);
