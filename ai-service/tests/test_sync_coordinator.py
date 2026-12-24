@@ -475,6 +475,11 @@ class TestSyncOperationsNoSources:
 class TestBackgroundSyncWatchdog:
     """Tests for background sync watchdog with deadlines."""
 
+    @pytest.fixture(autouse=True)
+    def no_data_server(self, coordinator, monkeypatch):
+        """The sync loop starts a real file server, which outlived the test run."""
+        monkeypatch.setattr(coordinator, "_check_data_server_health", AsyncMock(return_value=True))
+
     @pytest.mark.asyncio
     async def test_background_sync_already_running(self, coordinator):
         """Test starting background sync when already running."""
