@@ -41,8 +41,16 @@ interface Difference {
  */
 function choice(move: Move): string {
   const paid = move.type === 'eliminate_rings_from_stack';
-  return moveMatchKey(move) + (paid ? JSON.stringify(move.eliminatedRings ?? null) : '');
+  // The shared key also accepts old names of a move. Both engines use today's names, so compare them.
+  const cost = paid ? JSON.stringify([move.eliminatedRings ?? null, move.eliminationContext]) : '';
+  return `${move.type} ${moveMatchKey(move)}${cost}`;
 }
+
+/** The entry to record in the two phases where this engine returns an empty list for no choice. */
+const NOTHING_TO_CHOOSE: Partial<Record<string, Move['type']>> = {
+  line_processing: 'no_line_action',
+  territory_processing: 'no_territory_action',
+};
 
 /** The entries of a that b lacks. An entry that a list holds twice counts twice. */
 function missingFrom(b: string[], a: string[]): string[] {
@@ -108,13 +116,14 @@ async function main(): Promise<void> {
       if (shouldOfferSwapSides(state)) {
         own.push({ type: 'swap_sides', player: 2 } as Move);
       }
+      // Python's caller sends the entry to record when a phase offers no choice. Name it here too.
+      const nothing = NOTHING_TO_CHOOSE[state.currentPhase];
+      if (own.length === 0 && nothing) {
+        own.push({ type: nothing, player: state.currentPlayer } as Move);
+      }
       const python = data.allowed.map(choice);
       const typescript = own.map(choice);
-      // For some phases without a choice this engine names the entry to record, for others it
-      // returns nothing. Python always leaves it to the caller, who sends it here.
-      const nothingToChoose =
-        own.length === 0 && data.allowed.length === 1 && data.allowed[0].type.startsWith('no_');
-      const onlyPython = nothingToChoose ? [] : missingFrom(typescript, python);
+      const onlyPython = missingFrom(typescript, python);
       const onlyTypeScript = missingFrom(python, typescript);
       report.positions += 1;
       report.moves += data.allowed.length;

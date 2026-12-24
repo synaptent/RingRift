@@ -5,6 +5,8 @@ Replays recorded games in both engines. Before every move, each engine lists the
 allows, and the two lists must hold the same choices. The other parity checks compare the
 positions after the played moves, so they can't see a move that only one engine allows.
 
+The order of the lists isn't compared: the engines often list the same moves in different orders.
+
 The files hold games as written by scripts/generate_py_differential_fixture.py. That script also
 makes the games for a longer run. Prints a report and ends with 1 if anything differs.
 
