@@ -11,13 +11,18 @@ import argparse
 import json
 import logging
 import os
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -183,6 +188,8 @@ def shard_models(
     config: str,
 ) -> list[ModelShard]:
     """Distribute models across available nodes."""
+    if not models or not nodes:
+        return []
     shards = []
     n_nodes = len(nodes)
 
@@ -190,44 +197,81 @@ def shard_models(
     for i, node in enumerate(nodes):
         start = i * len(models) // n_nodes
         end = (i + 1) * len(models) // n_nodes
-        shard_models = models[start:end]
-        if shard_models:
+        shard_models_slice = models[start:end]
+        if shard_models_slice:
             shards.append(ModelShard(
                 node_name=node["name"],
-                models=shard_models,
+                models=shard_models_slice,
                 config=config,
             ))
 
     return shards
 
 
+def _parse_config_key(config: str) -> tuple[str, int]:
+    """Parse '<board_type>_<num_players>p' safely."""
+    if "_" not in config or not config.endswith("p"):
+        raise ValueError(f"Invalid config key: {config!r}")
+    board_type, players_part = config.rsplit("_", 1)
+    num_players = int(players_part[:-1])
+    if board_type not in ("square8", "square19", "hex8", "hexagonal") or num_players not in (2, 3, 4):
+        raise ValueError(f"Unsupported board/player config: {config!r}")
+    return board_type, num_players
+
+
 def transfer_shard(node: dict, shard: ModelShard, dest_dir: str = "/tmp/tournament_models") -> bool:
-    """Transfer model shard to a node."""
+    """Transfer model shard to a node (or stage locally for local nodes)."""
     logger.info(f"Transferring {len(shard.models)} models to {node['name']}...")
 
-    # Create destination directory
+    if node.get("local"):
+        local_dest = Path(dest_dir) / shard.config
+        try:
+            local_dest.mkdir(parents=True, exist_ok=True)
+            for model in shard.models:
+                src = Path(model)
+                if not src.exists():
+                    logger.error(f"Local shard model missing: {src}")
+                    return False
+                target = local_dest / src.name
+                if src.resolve() != target.resolve():
+                    shutil.copy2(src, target)
+            return True
+        except OSError as e:
+            logger.error(f"Local staging failed for {node['name']}: {e}")
+            return False
+
+    # Create destination directory and fail closed if mkdir fails
     ssh_target = f"{node['ssh_user']}@{node['ssh_host']}"
-    subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", ssh_target, f"mkdir -p {dest_dir}/{shard.config}"],
-        capture_output=True,
-        timeout=30,
-    )
-
-    # Transfer models using rsync
-    model_list_file = f"/tmp/models_{node['name']}_{shard.config}.txt"
-    with open(model_list_file, "w") as f:
-        for model in shard.models:
-            f.write(f"{model}\n")
-
-    # Use rsync with files-from
-    cmd = [
-        "rsync", "-avz", "--progress",
-        "--files-from", model_list_file,
-        "/",  # Root since paths are absolute
-        f"{ssh_target}:{dest_dir}/{shard.config}/",
-    ]
-
+    remote_target_dir = f"{dest_dir.rstrip('/')}/{shard.config}"
     try:
+        mkdir_res = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", ssh_target, f"mkdir -p {shlex.quote(remote_target_dir)}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if mkdir_res.returncode != 0:
+            logger.error(f"Remote mkdir failed on {node['name']}: {mkdir_res.stderr[:200]}")
+            return False
+    except (subprocess.TimeoutExpired, OSError) as e:
+        logger.error(f"Remote mkdir error on {node['name']}: {e}")
+        return False
+
+    # Transfer models using rsync with a private temp file cleaned up in finally
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", prefix=f"models_{node['name']}_", suffix=".txt", delete=False) as f:
+            tmp_path = f.name
+            for model in shard.models:
+                f.write(f"{model}\n")
+
+        cmd = [
+            "rsync", "-avz", "--progress",
+            "--files-from", tmp_path,
+            "/",  # Root since paths are absolute
+            f"{ssh_target}:{remote_target_dir}/",
+        ]
+
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if result.returncode != 0:
             logger.error(f"rsync to {node['name']} failed: {result.stderr[:200]}")
@@ -240,6 +284,12 @@ def transfer_shard(node: dict, shard: ModelShard, dest_dir: str = "/tmp/tourname
     except Exception as e:
         logger.error(f"rsync to {node['name']} error: {e}")
         return False
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def run_node_tournament(
@@ -251,38 +301,72 @@ def run_node_tournament(
 ) -> NodeResult:
     """Run tournament on a single node."""
     start_time = time.time()
+    try:
+        board_type, num_players = _parse_config_key(shard.config)
+    except ValueError as e:
+        return NodeResult(
+            node_name=node["name"],
+            config=shard.config,
+            games_played=0,
+            results=[],
+            ratings={},
+            duration_seconds=time.time() - start_time,
+            error=str(e),
+        )
+
+    if node.get("local"):
+        try:
+            from scripts.run_massive_tournament import run_local_tournament
+
+            local_models = [str(p) for p in shard.models if Path(p).exists()]
+            results, ratings = run_local_tournament(
+                model_paths=local_models,
+                baselines=baselines,
+                games_per_pairing=games_per_pairing,
+                board_type=board_type,
+                num_players=num_players,
+                max_workers=node["workers"],
+            )
+            return NodeResult(
+                node_name=node["name"],
+                config=shard.config,
+                games_played=len(results),
+                results=results,
+                ratings=ratings,
+                duration_seconds=time.time() - start_time,
+            )
+        except Exception as e:
+            return NodeResult(
+                node_name=node["name"],
+                config=shard.config,
+                games_played=0,
+                results=[],
+                ratings={},
+                duration_seconds=time.time() - start_time,
+                error=str(e),
+            )
+
     ssh_target = f"{node['ssh_user']}@{node['ssh_host']}"
+    remote_shard_dir = f"{model_dir.rstrip('/')}/{shard.config}"
 
-    board_type, num_players = shard.config.rsplit("_", 1)
-    num_players = int(num_players.replace("p", ""))
-
-    # Build remote command
-    remote_cmd = f"""
-cd {node['ringrift_path']} && \
-source venv/bin/activate && \
-PYTHONPATH=. python3 -c "
-import json
-import sys
-sys.path.insert(0, '.')
-
-from scripts.run_massive_tournament import run_local_tournament
-from pathlib import Path
-
-model_paths = list(Path('{model_dir}/{shard.config}').glob('**/*.pth'))
-print(f'Found {{len(model_paths)}} models', file=sys.stderr)
-
-results, ratings = run_local_tournament(
-    model_paths=[str(p) for p in model_paths],
-    baselines={json.dumps(baselines)},
-    games_per_pairing={games_per_pairing},
-    board_type='{board_type}',
-    num_players={num_players},
-    max_workers={node['workers']},
-)
-
-print(json.dumps({{'games': len(results), 'ratings': ratings, 'results': results}}))
-"
-"""
+    # Build remote command safely with JSON-encoded parameters
+    py_script = (
+        "import json, sys; sys.path.insert(0, '.'); "
+        "from pathlib import Path; "
+        "from scripts.run_massive_tournament import run_local_tournament; "
+        f"model_paths = list(Path({json.dumps(remote_shard_dir)}).glob('**/*.pth')); "
+        "print(f'Found {len(model_paths)} models', file=sys.stderr); "
+        f"results, ratings = run_local_tournament(model_paths=[str(p) for p in model_paths], "
+        f"baselines={json.dumps(baselines)}, games_per_pairing={int(games_per_pairing)}, "
+        f"board_type={json.dumps(board_type)}, num_players={int(num_players)}, "
+        f"max_workers={int(node['workers'])}); "
+        "print(json.dumps({'games': len(results), 'ratings': ratings, 'results': results}))"
+    )
+    remote_cmd = (
+        f"cd {shlex.quote(node['ringrift_path'])} && "
+        "source venv/bin/activate && "
+        f"PYTHONPATH=. python3 -c {shlex.quote(py_script)}"
+    )
 
     logger.info(f"Running tournament on {node['name']} ({len(shard.models)} models)...")
 
@@ -426,7 +510,7 @@ async def run_distributed_tournament(
 
     # Step 3: Run tournament for each config
     all_ratings: dict[str, dict[str, float]] = {}
-    results_dir = Path("results/distributed_tournament")
+    results_dir = AI_SERVICE_ROOT / "results" / "distributed_tournament"
     results_dir.mkdir(parents=True, exist_ok=True)
 
     for config, models in models_by_config.items():
@@ -436,65 +520,98 @@ async def run_distributed_tournament(
 
         # Shard models
         shards = shard_models(models, available_nodes, config)
+        node_map = {n["name"]: n for n in available_nodes}
+        node_results: list[NodeResult] = []
 
-        # Transfer shards (if not skipped)
+        # Transfer shards (if not skipped) and exclude failed transfers
+        active_shards: list[ModelShard] = []
         if not skip_transfer:
             logger.info("\nTransferring model shards to nodes...")
             with ThreadPoolExecutor(max_workers=4) as executor:
-                node_map = {n["name"]: n for n in available_nodes}
-                futures = []
-                for shard in shards:
+                transfer_futures = {
+                    executor.submit(transfer_shard, node_map[shard.node_name], shard): shard
+                    for shard in shards
+                }
+                for future in as_completed(transfer_futures):
+                    shard = transfer_futures[future]
+                    ok = False
+                    try:
+                        ok = bool(future.result())
+                    except Exception as exc:
+                        logger.error(f"Shard transfer raised for {shard.node_name}: {exc}")
+                    if ok:
+                        active_shards.append(shard)
+                    else:
+                        node_results.append(
+                            NodeResult(
+                                node_name=shard.node_name,
+                                config=shard.config,
+                                games_played=0,
+                                results=[],
+                                ratings={},
+                                duration_seconds=0.0,
+                                error="Shard transfer failed; skipping tournament execution",
+                            )
+                        )
+        else:
+            active_shards = list(shards)
+
+        # Run tournaments in parallel only on nodes whose shards transferred
+        logger.info("\nRunning tournaments on all nodes...")
+
+        if active_shards:
+            with ThreadPoolExecutor(max_workers=len(active_shards)) as executor:
+                futures = {}
+                for shard in active_shards:
                     node = node_map[shard.node_name]
-                    futures.append(executor.submit(transfer_shard, node, shard))
+                    future = executor.submit(
+                        run_node_tournament, node, shard, baselines, games_per_pairing
+                    )
+                    futures[future] = shard.node_name
 
                 for future in as_completed(futures):
-                    future.result()
+                    node_name = futures[future]
+                    result = future.result()
+                    node_results.append(result)
 
-        # Run tournaments in parallel
-        logger.info("\nRunning tournaments on all nodes...")
-        node_results: list[NodeResult] = []
-        node_map = {n["name"]: n for n in available_nodes}
-
-        with ThreadPoolExecutor(max_workers=len(available_nodes)) as executor:
-            futures = {}
-            for shard in shards:
-                node = node_map[shard.node_name]
-                future = executor.submit(
-                    run_node_tournament, node, shard, baselines, games_per_pairing
-                )
-                futures[future] = shard.node_name
-
-            for future in as_completed(futures):
-                node_name = futures[future]
-                result = future.result()
-                node_results.append(result)
-
-                if result.error:
-                    logger.error(f"  ✗ {node_name}: {result.error[:100]}")
-                else:
-                    logger.info(f"  ✓ {node_name}: {result.games_played} games in {result.duration_seconds:.0f}s")
+                    if result.error:
+                        logger.error(f"  ✗ {node_name}: {result.error[:100]}")
+                    else:
+                        logger.info(f"  ✓ {node_name}: {result.games_played} games in {result.duration_seconds:.0f}s")
 
         # Aggregate results
         combined_ratings = aggregate_results(node_results)
         all_ratings[config] = combined_ratings
 
-        # Save intermediate results
+        # Save intermediate results atomically
         result_file = results_dir / f"{config}_results.json"
-        with open(result_file, "w") as f:
-            json.dump({
-                "config": config,
-                "total_games": sum(nr.games_played for nr in node_results),
-                "ratings": combined_ratings,
-                "node_results": [
-                    {
-                        "node": nr.node_name,
-                        "games": nr.games_played,
-                        "duration": nr.duration_seconds,
-                        "error": nr.error,
-                    }
-                    for nr in node_results
-                ],
-            }, f, indent=2)
+        payload = json.dumps({
+            "config": config,
+            "total_games": sum(nr.games_played for nr in node_results),
+            "ratings": combined_ratings,
+            "node_results": [
+                {
+                    "node": nr.node_name,
+                    "games": nr.games_played,
+                    "duration": nr.duration_seconds,
+                    "error": nr.error,
+                }
+                for nr in node_results
+            ],
+        }, indent=2)
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=results_dir, prefix=f".{result_file.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, result_file)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
         # Print top models
         if combined_ratings:

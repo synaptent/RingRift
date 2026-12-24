@@ -245,6 +245,27 @@ class TestRsyncPull:
     """Tests for _rsync_pull method."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name",
+        ["a'b.db", "$(id).db", "a;id.db", "a b.db", "-o.db", "a.db\n", "../a.db", "/a.db", "..", ""],
+    )
+    async def test_refuses_unsafe_name_before_any_transfer(self, mock_mixin, tmp_path, name):
+        """A name reported by a remote node must not reach a command or a local path."""
+        with patch("subprocess.run") as run, patch("asyncio.create_subprocess_exec") as execute:
+            result = await mock_mixin._rsync_pull(
+                ssh_host="100.64.1.9",
+                ssh_user="root",
+                ssh_key="/path/to/key",
+                remote_path="/data/games",
+                db_name=name,
+                local_dir=tmp_path,
+                source_node="n1",
+            )
+        assert result is None
+        run.assert_not_called()
+        execute.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_successful_rsync_pull(self, mock_mixin):
         """Test successful rsync pull operation."""
         with tempfile.TemporaryDirectory() as tmpdir:

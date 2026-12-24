@@ -37,6 +37,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Generator
@@ -84,8 +85,8 @@ def find_jsonl_files(data_dir: Path, board_type: str, num_players: int) -> list[
 
     seen = set()
     for pattern in patterns:
-        for path in data_dir.glob(pattern):
-            if path not in seen:
+        for path in sorted(data_dir.glob(pattern)):
+            if path.is_file() and path not in seen:
                 seen.add(path)
                 files.append(path)
 
@@ -123,12 +124,19 @@ def stream_games_from_file(
 
                 try:
                     game = json.loads(line)
+                    if not isinstance(game, dict):
+                        logger.debug(f"Skipping non-object JSON line in {file_path}")
+                        continue
 
-                    # Filter by config
+                    # Filter by config (guard against bool masquerading as int)
                     game_board = game.get("board_type", "")
                     game_players = game.get("num_players", 0)
 
-                    if game_board == board_type and game_players == num_players:
+                    if (
+                        game_board == board_type
+                        and type(game_players) is int
+                        and game_players == num_players
+                    ):
                         yield game
 
                 except json.JSONDecodeError as e:
@@ -261,19 +269,30 @@ def harvest_local_data(
         bar = "█" * min(50, count // 100)
         logger.info(f"  {bucket}: {count:>6} {bar}")
 
-    # Save output
+    # Save output atomically so a mid-write failure never truncates a prior file
     output_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(output_file.parent),
+        prefix=f".{output_file.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for quality, game in quality_games:
+                # Add quality metadata on a shallow copy
+                record = dict(game)
+                record["_quality_score"] = quality.total_score
+                record["_quality_scores"] = quality.scores.to_dict()
+                record["_source_node"] = hostname
+                record["_source_file"] = quality.source_file
+                record["_harvested_at"] = datetime.now().isoformat()
 
-    with open(output_file, "w") as f:
-        for quality, game in quality_games:
-            # Add quality metadata
-            game["_quality_score"] = quality.total_score
-            game["_quality_scores"] = quality.scores.to_dict()
-            game["_source_node"] = hostname
-            game["_source_file"] = quality.source_file
-            game["_harvested_at"] = datetime.now().isoformat()
-
-            f.write(json.dumps(game) + "\n")
+                f.write(json.dumps(record) + "\n")
+        os.replace(tmp_path, output_file)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     logger.info(f"Saved {len(quality_games):,} games to {output_file}")
 

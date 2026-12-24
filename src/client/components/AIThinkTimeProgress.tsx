@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import clsx from 'clsx';
 import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeouts';
 
 /** Upper bound the server waits for one AI move (shared with the server). */
@@ -11,19 +12,18 @@ interface AIThinkTimeProgressProps {
   thinkingStartedAt: number | null;
   /** AI difficulty level (1-10) */
   aiDifficulty: number;
-  /** Optional: AI player name */
-  aiPlayerName?: string;
 }
 
-/**
- * Progress bar showing AI think time elapsed vs expected.
- * Shrinks from full width as time elapses.
- */
+const seconds = (ms: number) => {
+  const whole = Math.max(1, Math.round(ms / 1000));
+  return whole === 1 ? '1 second' : `${whole} seconds`;
+};
+
+/** How long the computer usually takes, and how much of that has passed. */
 export function AIThinkTimeProgress({
   isAiThinking,
   thinkingStartedAt,
   aiDifficulty,
-  aiPlayerName = 'AI',
 }: AIThinkTimeProgressProps) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -42,7 +42,7 @@ export function AIThinkTimeProgress({
 
     const interval = setInterval(() => {
       setElapsed(Date.now() - thinkingStartedAt);
-    }, 50);
+    }, 250);
 
     return () => clearInterval(interval);
   }, [isAiThinking, thinkingStartedAt]);
@@ -52,45 +52,27 @@ export function AIThinkTimeProgress({
     return null;
   }
 
-  // Calculate progress (0 to 1, where 1 = expected time reached)
-  const progress = Math.min(elapsed / expectedMs, 1);
-  // Remaining percentage (shrinking bar)
-  const remainingPercent = Math.max(0, 100 - progress * 100);
-
-  // Past the typical time the search is still normal for strong levels, so
-  // keep the bar calm (no alarm colours) and say how long it may take.
+  // Strong levels often search past their usual time. That is normal, so say
+  // how long it may take instead of raising an alarm.
   const overTypical = elapsed > expectedMs;
-  const barColorClass = 'bg-blue-500';
-  const pulseClass = overTypical ? 'animate-pulse' : '';
+  const passed = Math.min(elapsed / expectedMs, 1);
 
   return (
-    <div
-      className="px-3 py-2 rounded-lg border border-slate-700 bg-slate-900/60"
-      role="status"
-      aria-live="polite"
-      aria-label={`${aiPlayerName} is thinking`}
-      data-testid="ai-think-time-progress"
-    >
-      <div className="flex items-center justify-between text-[11px] text-slate-300 mb-1.5">
-        <span className="flex items-center gap-1.5">
-          <span className="inline-block w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
-          <span className="font-medium text-slate-100">{aiPlayerName} is thinking...</span>
-        </span>
-        <span aria-hidden="true" className="text-slate-300 font-mono text-xs">
-          {(elapsed / 1000).toFixed(1)}s
-        </span>
-      </div>
-      <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
+    <div className="grid w-full gap-2" data-testid="ai-think-time-progress">
+      <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-raised">
         <div
-          className={`h-full ${barColorClass} ${pulseClass} transition-all duration-75`}
-          style={{ width: `${remainingPercent}%` }}
+          className={clsx(
+            'h-full rounded-full bg-soft transition-[width] duration-300 ease-linear',
+            overTypical && 'animate-pulse motion-reduce:animate-none'
+          )}
+          style={{ width: `${passed * 100}%` }}
         />
       </div>
-      <div className="mt-1 text-xs text-slate-300">
+      <p className="text-base text-soft">
         {overTypical
-          ? `Still searching. Level ${aiDifficulty} can take up to ~${Math.round(maxWaitMs / 1000)}s per decision.`
-          : `Typical wait per decision ~${Math.round(expectedMs / 1000)}s`}
-      </div>
+          ? `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`
+          : `Level ${aiDifficulty} usually takes about ${seconds(expectedMs)}.`}
+      </p>
     </div>
   );
 }

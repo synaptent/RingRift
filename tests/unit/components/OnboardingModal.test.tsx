@@ -49,7 +49,7 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     const text = dialog.textContent || '';
 
     expect(text).toMatch(/Ring Elimination/i);
-    expect(text).toMatch(/elimination threshold/i);
+    expect(text).toMatch(/two players on a small board, that is 18/i);
     expect(text).toMatch(/Territory Control/i);
     expect(text).toMatch(/Last Player Standing/i);
   });

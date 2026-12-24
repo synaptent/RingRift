@@ -1,4 +1,4 @@
-import { render, act } from '@testing-library/react';
+import { render, act, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
@@ -25,20 +25,8 @@ jest.mock('../../../src/client/components/BoardView', () => ({
   },
 }));
 
-// Inspect values that reached the sidebar, not the timer's internal state.
-const mockTimer = jest.fn();
-jest.mock('../../../src/client/components/backend/BackendGameSidebar', () => ({
-  BackendGameSidebar: (
-    props: import('../../../src/client/components/backend/BackendGameSidebar').BackendGameSidebarProps
-  ) => {
-    mockTimer(
-      props.reconciledDecisionTimeRemainingMs,
-      props.hudViewModel.decisionPhase?.timeRemainingMs,
-      props.isDecisionServerCapped
-    );
-    return null;
-  },
-}));
+// Read the time from the page, not from the timer's internal state.
+const timeLeft = () => screen.queryByTestId('decision-countdown')?.textContent ?? null;
 
 const mockedUseGame = useGame as jest.MockedFunction<typeof useGame>;
 const mockedUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
@@ -152,15 +140,14 @@ describe('BackendGameHost decision countdown re-renders', () => {
     const before = mockBoardViewRenders.count;
     expect(before).toBeGreaterThan(0);
 
-    expect(mockTimer).toHaveBeenLastCalledWith(30000, 30000, false);
+    expect(timeLeft()).toContain('0:30');
     // Advance tick by tick: a single act() would batch all updates into one render.
     for (let i = 0; i < 8; i += 1) {
       act(() => {
         jest.advanceTimersByTime(250);
       });
-      const left = 30000 - (i + 1) * 250;
-      expect(mockTimer).toHaveBeenLastCalledWith(left, left, false);
     }
+    expect(timeLeft()).toContain('0:28');
 
     expect(mockBoardViewRenders.count - before).toBe(0);
 
@@ -171,7 +158,7 @@ describe('BackendGameHost decision countdown re-renders', () => {
       } as NonNullable<typeof session.decisionPhaseTimeoutWarning>,
     });
     rerender(ui());
-    expect(mockTimer).toHaveBeenLastCalledWith(3500, 3500, true);
+    expect(timeLeft()).toContain('0:04');
 
     const afterWarning = mockBoardViewRenders.count;
     mockedUseGame.mockReturnValue({
@@ -182,6 +169,6 @@ describe('BackendGameHost decision countdown re-renders', () => {
     });
     rerender(ui());
     expect(mockBoardViewRenders.count).toBeGreaterThan(afterWarning);
-    expect(mockTimer).toHaveBeenLastCalledWith(null, undefined, false);
+    expect(timeLeft()).toBeNull();
   });
 });

@@ -217,12 +217,20 @@ class CurriculumFeedback:
         """
         try:
             payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                return
             config_key = payload.get("config", payload.get("config_key", ""))
-            new_stage = payload.get("new_stage", payload.get("stage", 0))
+            raw_stage = payload.get("new_stage", payload.get("stage", 0))
             reason = payload.get("reason", "gauntlet_feedback")
 
-            if not config_key:
+            if not isinstance(config_key, str) or not config_key:
                 return
+            if isinstance(raw_stage, bool) or not isinstance(raw_stage, int) or raw_stage < 0:
+                logger.warning(
+                    f"[CurriculumFeedback] Ignoring invalid stage {raw_stage!r} for {config_key}"
+                )
+                return
+            new_stage = raw_stage
 
             with self._lock:
                 # Update internal stage tracking
@@ -274,11 +282,13 @@ class CurriculumFeedback:
         """
         try:
             payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                return
             config_key = payload.get("config_key", payload.get("config", ""))
             reason = payload.get("reason", "unknown")
             epoch = payload.get("epoch", 0)
 
-            if not config_key:
+            if not isinstance(config_key, str) or not config_key:
                 return
 
             with self._lock:
@@ -306,6 +316,22 @@ class CurriculumFeedback:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[CurriculumFeedback] Failed to handle TRAINING_EARLY_STOPPED: {e}")
 
+    def unsubscribe_events(self) -> None:
+        """Unsubscribe from event_router callbacks cleanly (for shutdown/restart)."""
+        if not self._curriculum_advanced_subscribed:
+            return
+        try:
+            from app.coordination.event_router import DataEventType, get_router
+
+            router = get_router()
+            if router is not None:
+                router.unsubscribe(DataEventType.CURRICULUM_ADVANCED.value, self._on_curriculum_advanced)
+                router.unsubscribe(DataEventType.TRAINING_EARLY_STOPPED.value, self._on_training_early_stopped)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[CurriculumFeedback] Event unsubscribe warning: {e}")
+        finally:
+            self._curriculum_advanced_subscribed = False
+
     def advance_stage(self, config_key: str, new_stage: int) -> None:
         """Manually advance curriculum stage for a config.
 
@@ -315,6 +341,8 @@ class CurriculumFeedback:
 
         Thread-safe: Uses self._lock to protect stage modifications.
         """
+        if isinstance(new_stage, bool) or not isinstance(new_stage, int) or new_stage < 0:
+            raise ValueError(f"Invalid curriculum stage: {new_stage!r} (must be non-negative int)")
         with self._lock:
             old_stage = self._curriculum_stages.get(config_key, 0)
             self._curriculum_stages[config_key] = new_stage
@@ -354,8 +382,10 @@ class CurriculumFeedback:
     def set_weight(self, config_key: str, weight: float) -> float:
         """Set the curriculum weight for a config, clamped to [weight_min, weight_max].
 
-        Non-finite values (NaN/Inf) are ignored and the existing weight is returned.
+        Non-finite values (NaN/Inf) and booleans are ignored and the existing weight is returned.
         """
+        if isinstance(weight, bool):
+            return self.get_weight(config_key)
         try:
             numeric_weight = float(weight)
         except (TypeError, ValueError):
@@ -394,10 +424,13 @@ class CurriculumFeedback:
                 if existing_metrics is not None and math.isfinite(existing_metrics.avg_elo)
                 else 1500.0
             )
-            try:
-                elo_val = float(model_elo)
-            except (TypeError, ValueError):
+            if isinstance(model_elo, bool):
                 elo_val = fallback_elo
+            else:
+                try:
+                    elo_val = float(model_elo)
+                except (TypeError, ValueError):
+                    elo_val = fallback_elo
             if not math.isfinite(elo_val):
                 elo_val = fallback_elo
 
@@ -459,7 +492,7 @@ class CurriculumFeedback:
             metrics = self._get_or_create_metrics(config_key)
             metrics.model_count += 1 if promoted else 0
 
-            if new_elo is not None:
+            if new_elo is not None and not isinstance(new_elo, bool):
                 try:
                     elo_val = float(new_elo)
                 except (TypeError, ValueError):
@@ -748,8 +781,23 @@ class CurriculumFeedback:
 
         output = Path(output_path)
         output.parent.mkdir(parents=True, exist_ok=True)
-        with open(output, "w") as f:
-            json.dump(export_data, f, indent=2)
+        temp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=output.parent,
+                prefix=f".{output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                temp_path = f.name
+                json.dump(export_data, f, indent=2, allow_nan=False)
+            os.replace(temp_path, output)
+        except Exception:
+            if temp_path and os.path.exists(temp_path):
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
+            raise
 
         logger.info(f"Exported curriculum weights to {output_path}")
 

@@ -106,12 +106,12 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
   await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
   await page.getByRole('button', { name: 'Saved on this device' }).click({ timeout: 5000 });
-  const saved = page.getByRole('button', { name: /Review square8/i });
+  const saved = page.getByRole('button', { name: /^Small square/ });
   await expect(saved).toHaveCount(2);
   await saved.first().click();
-  await expect(page.getByText('Starting position')).toBeVisible();
+  await expect(page.getByText('The board before the first move.')).toBeVisible();
   await page.getByRole('button', { name: 'Step forward' }).click();
-  await expect(page.getByText(/Step 1 of 1/)).toBeVisible();
+  await expect(page.getByText('Move 1 of 1')).toBeVisible();
   await page.getByRole('button', { name: 'Back to saves' }).click();
   await saved.last().click();
   await expect(page.getByRole('alert').filter({ hasText: /recorded|incomplete/i })).toBeVisible();

@@ -31,10 +31,10 @@ const UNKNOWN_MODE = 'monochromacy' as unknown as ColorVisionMode;
 
 describe('getPlayerColorHex', () => {
   it.each<[ColorVisionMode, number, string]>([
-    ['normal', 0, '#10b981'],
-    ['normal', 1, '#0ea5e9'],
-    ['normal', 2, '#f59e0b'],
-    ['normal', 3, '#d946ef'],
+    ['normal', 0, '#f0603a'],
+    ['normal', 1, '#2fa7a0'],
+    ['normal', 2, '#f5cd45'],
+    ['normal', 3, '#5a4fb0'],
     ['deuteranopia', 0, '#2563eb'],
     ['deuteranopia', 1, '#ea580c'],
     ['deuteranopia', 2, '#0891b2'],
@@ -52,13 +52,13 @@ describe('getPlayerColorHex', () => {
   });
 
   it.each<[number, string]>([
-    [-1, '#10b981'],
-    [-0.5, '#10b981'],
-    [0.9, '#10b981'],
-    [1.9, '#0ea5e9'],
-    [3.5, '#d946ef'],
-    [4, '#d946ef'],
-    [99, '#d946ef'],
+    [-1, '#f0603a'],
+    [-0.5, '#f0603a'],
+    [0.9, '#f0603a'],
+    [1.9, '#2fa7a0'],
+    [3.5, '#5a4fb0'],
+    [4, '#5a4fb0'],
+    [99, '#5a4fb0'],
   ])('clamps index %d into the palette (normal mode gives %s)', (index, hex) => {
     expect(getPlayerColorHex(index, 'normal')).toBe(hex);
   });
@@ -66,25 +66,21 @@ describe('getPlayerColorHex', () => {
   it.each<[number]>([[NaN], [Infinity], [-Infinity]])(
     'maps non-finite index %d to index 0 (Infinity is not clamped to 3)',
     (index) => {
-      expect(getPlayerColorHex(index, 'normal')).toBe('#10b981');
+      expect(getPlayerColorHex(index, 'normal')).toBe('#f0603a');
     }
   );
 
   it('falls back to the normal palette for an unknown mode', () => {
-    expect(getPlayerColorHex(1, UNKNOWN_MODE)).toBe('#0ea5e9');
+    expect(getPlayerColorHex(1, UNKNOWN_MODE)).toBe('#2fa7a0');
   });
 });
 
 describe('getPlayerColorClass', () => {
   it.each<[ColorVisionMode, ClassType, [string, string, string, string]]>([
-    ['normal', 'bg', ['bg-emerald-500', 'bg-sky-500', 'bg-amber-500', 'bg-fuchsia-500']],
-    ['normal', 'text', ['text-emerald-500', 'text-sky-500', 'text-amber-500', 'text-fuchsia-500']],
-    [
-      'normal',
-      'border',
-      ['border-emerald-500', 'border-sky-500', 'border-amber-500', 'border-fuchsia-500'],
-    ],
-    ['normal', 'ring', ['ring-emerald-500', 'ring-sky-500', 'ring-amber-500', 'ring-fuchsia-500']],
+    ['normal', 'bg', ['bg-p1', 'bg-p2', 'bg-p3', 'bg-p4']],
+    ['normal', 'text', ['text-p1', 'text-p2', 'text-p3', 'text-p4']],
+    ['normal', 'border', ['border-p1', 'border-p2', 'border-p3', 'border-p4']],
+    ['normal', 'ring', ['ring-p1', 'ring-p2', 'ring-p3', 'ring-p4']],
     ['deuteranopia', 'bg', ['bg-blue-600', 'bg-orange-600', 'bg-cyan-600', 'bg-violet-600']],
     [
       'deuteranopia',
@@ -130,17 +126,17 @@ describe('getPlayerColorClass', () => {
   });
 
   it.each<[number, string]>([
-    [-0.5, 'bg-emerald-500'],
-    [99, 'bg-fuchsia-500'],
-    [1.9, 'bg-sky-500'],
-    [NaN, 'bg-emerald-500'],
-    [Infinity, 'bg-emerald-500'],
+    [-0.5, 'bg-p1'],
+    [99, 'bg-p4'],
+    [1.9, 'bg-p2'],
+    [NaN, 'bg-p1'],
+    [Infinity, 'bg-p1'],
   ])('clamps index %d (bg, normal mode gives %s)', (index, cls) => {
     expect(getPlayerColorClass(index, 'normal', 'bg')).toBe(cls);
   });
 
   it('falls back to the normal classes for an unknown mode', () => {
-    expect(getPlayerColorClass(2, UNKNOWN_MODE, 'text')).toBe('text-amber-500');
+    expect(getPlayerColorClass(2, UNKNOWN_MODE, 'text')).toBe('text-p3');
   });
 
   it('throws a TypeError for an unknown type', () => {
@@ -160,48 +156,48 @@ describe('getPlayerTheme', () => {
       'normal',
       1,
       {
-        ring: 'bg-emerald-400',
-        ringBorder: 'border-emerald-200',
-        marker: 'border-emerald-400',
-        territory: 'bg-emerald-700/85',
-        card: 'bg-emerald-500',
-        hex: '#10b981',
+        ring: 'bg-p1',
+        ringBorder: 'border-p1-shine',
+        marker: 'border-p1',
+        territory: 'bg-p1',
+        card: 'bg-p1',
+        hex: '#f0603a',
       },
     ],
     [
       'normal',
       2,
       {
-        ring: 'bg-sky-600',
-        ringBorder: 'border-sky-300',
-        marker: 'border-sky-500',
-        territory: 'bg-sky-700/85',
-        card: 'bg-sky-500',
-        hex: '#0ea5e9',
+        ring: 'bg-p2',
+        ringBorder: 'border-p2-shine',
+        marker: 'border-p2',
+        territory: 'bg-p2',
+        card: 'bg-p2',
+        hex: '#2fa7a0',
       },
     ],
     [
       'normal',
       3,
       {
-        ring: 'bg-amber-400',
-        ringBorder: 'border-amber-200',
-        marker: 'border-amber-400',
-        territory: 'bg-amber-600/85',
-        card: 'bg-amber-500',
-        hex: '#f59e0b',
+        ring: 'bg-p3',
+        ringBorder: 'border-p3-shine',
+        marker: 'border-p3',
+        territory: 'bg-p3',
+        card: 'bg-p3',
+        hex: '#f5cd45',
       },
     ],
     [
       'normal',
       4,
       {
-        ring: 'bg-fuchsia-400',
-        ringBorder: 'border-fuchsia-200',
-        marker: 'border-fuchsia-400',
-        territory: 'bg-fuchsia-700/85',
-        card: 'bg-fuchsia-500',
-        hex: '#d946ef',
+        ring: 'bg-p4',
+        ringBorder: 'border-p4-shine',
+        marker: 'border-p4',
+        territory: 'bg-p4',
+        card: 'bg-p4',
+        hex: '#5a4fb0',
       },
     ],
     [
@@ -390,28 +386,28 @@ describe('getPlayerTheme', () => {
 
   it('floors 4.9 to 4 and returns player 4 (not the default)', () => {
     expect(getPlayerTheme(4.9, 'normal')).toEqual({
-      ring: 'bg-fuchsia-400',
-      ringBorder: 'border-fuchsia-200',
-      marker: 'border-fuchsia-400',
-      territory: 'bg-fuchsia-700/85',
-      card: 'bg-fuchsia-500',
-      hex: '#d946ef',
+      ring: 'bg-p4',
+      ringBorder: 'border-p4-shine',
+      marker: 'border-p4',
+      territory: 'bg-p4',
+      card: 'bg-p4',
+      hex: '#5a4fb0',
     });
   });
 
   it('floors 1.7 to 1 and returns player 1', () => {
-    expect(getPlayerTheme(1.7, 'normal').hex).toBe('#10b981');
+    expect(getPlayerTheme(1.7, 'normal').hex).toBe('#f0603a');
     expect(getPlayerTheme(1.7, 'tritanopia').hex).toBe('#db2777');
   });
 
   it('falls back to the normal theme for the same player when the mode is unknown', () => {
     expect(getPlayerTheme(3, UNKNOWN_MODE)).toEqual({
-      ring: 'bg-amber-400',
-      ringBorder: 'border-amber-200',
-      marker: 'border-amber-400',
-      territory: 'bg-amber-600/85',
-      card: 'bg-amber-500',
-      hex: '#f59e0b',
+      ring: 'bg-p3',
+      ringBorder: 'border-p3-shine',
+      marker: 'border-p3',
+      territory: 'bg-p3',
+      card: 'bg-p3',
+      hex: '#f5cd45',
     });
   });
 

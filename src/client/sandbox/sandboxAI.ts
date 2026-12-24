@@ -33,6 +33,7 @@ import type {
 import {
   positionToString,
   BOARD_CONFIGS,
+  countRingsOnBoardForPlayer,
   hashGameState,
   chooseLocalMoveFromCandidates,
   evaluateSkipPlacementEligibility as evaluateSkipPlacementEligibilityAggregate,
@@ -1045,7 +1046,8 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       const board = gameState.board;
       const boardConfig = BOARD_CONFIGS[gameState.boardType];
       const stacksForPlayer = hooks.getPlayerStacks(current.playerNumber, board);
-      const ringsOnBoard = stacksForPlayer.reduce((sum, stack) => sum + stack.rings.length, 0);
+      // Count this player's own rings, including buried ones, not captured rings.
+      const ringsOnBoard = countRingsOnBoardForPlayer(board, current.playerNumber);
 
       const perPlayerCap = boardConfig.ringsPerPlayer;
       const remainingByCap = perPlayerCap - ringsOnBoard;

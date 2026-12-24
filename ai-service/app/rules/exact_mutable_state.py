@@ -115,6 +115,7 @@ class ExactMutableGameState(MutableGameState):
         self._total_rings_eliminated = after.total_rings_eliminated
         self._game_status = after.game_status
         self._winner = after.winner
+        self._lps_counts = after.lps_counts
         self._lps_round_index = after.lps_round_index
         self._lps_current_round_actor_mask = dict(after.lps_current_round_actor_mask)
         self._lps_current_round_first_player = after.lps_current_round_first_player
@@ -141,6 +142,7 @@ class ExactMutableGameState(MutableGameState):
         undo.prev_game_status = self._game_status
         undo.prev_winner = self._winner
         undo.prev_move_history_len = len(self._move_history)
+        undo.prev_lps_counts = self._lps_counts
         undo.prev_lps_round_index = self._lps_round_index
         undo.prev_lps_actor_mask = dict(self._lps_current_round_actor_mask)
         undo.prev_lps_current_round_first_player = self._lps_current_round_first_player
@@ -254,6 +256,7 @@ class ExactMutableGameState(MutableGameState):
         self._total_rings_eliminated = undo.prev_total_rings_eliminated
         self._game_status = undo.prev_game_status
         self._winner = undo.prev_winner
+        self._lps_counts = undo.prev_lps_counts
         self._lps_round_index = undo.prev_lps_round_index
         self._lps_current_round_actor_mask = dict(undo.prev_lps_actor_mask)
         self._lps_current_round_first_player = undo.prev_lps_current_round_first_player

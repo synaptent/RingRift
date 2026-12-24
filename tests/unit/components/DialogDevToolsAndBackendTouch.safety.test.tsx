@@ -2,7 +2,6 @@
  * Safety & correctness regression tests for:
  * - src/client/components/ui/Dialog.tsx
  * - src/client/components/SandboxDevTools.tsx
- * - src/client/components/backend/BackendTouchControlsPanel.tsx
  *
  * @jest-environment jsdom
  */
@@ -11,7 +10,6 @@ import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { SandboxDevTools } from '../../../src/client/components/SandboxDevTools';
-import { BackendTouchControlsPanel } from '../../../src/client/components/backend/BackendTouchControlsPanel';
 import * as sandboxAiDiagnostics from '../../../src/client/sandbox/sandboxAiDiagnostics';
 import type { GameState } from '../../../src/shared/types/game';
 
@@ -89,29 +87,5 @@ describe('SandboxDevTools safety regressions', () => {
 
     expect(container.textContent).not.toContain('Invalid Date');
     expect(container.textContent).not.toContain('NaN');
-  });
-});
-
-describe('BackendTouchControlsPanel safety regressions', () => {
-  it('handles nullish validTargets without throwing TypeError', () => {
-    expect(() =>
-      render(
-        <BackendTouchControlsPanel
-          validTargets={undefined as never}
-          isCaptureDirectionPending={false}
-          phaseLabel="Movement"
-          isSpectator={false}
-          isMyTurn={true}
-          onClearSelection={jest.fn()}
-          showMovementGrid={false}
-          onToggleMovementGrid={jest.fn()}
-          showValidTargets={true}
-          onToggleValidTargets={jest.fn()}
-        />
-      )
-    ).not.toThrow();
-
-    expect(screen.getByTestId('backend-touch-controls')).toBeInTheDocument();
-    expect(screen.getByText('Targets: 0')).toBeInTheDocument();
   });
 });

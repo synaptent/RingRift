@@ -48,6 +48,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import numbers
 import sqlite3
 import threading
 import time
@@ -245,8 +246,15 @@ class EvaluationStatusTracker:
         logger.info(f"EvaluationStatusTracker initialized at {self.db_path}")
 
     def _get_connection(self) -> sqlite3.Connection:
-        """Get thread-local database connection."""
-        if not hasattr(self._local, "conn") or self._local.conn is None:
+        """Get thread-local database connection, recreating if closed."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.execute("SELECT 1")
+            except Exception:
+                conn = None
+                self._local.conn = None
+        if conn is None:
             self._local.conn = sqlite3.connect(str(self.db_path), timeout=30.0)
             self._local.conn.row_factory = sqlite3.Row
             self._local.conn.execute("PRAGMA journal_mode=WAL")
@@ -382,6 +390,14 @@ class EvaluationStatusTracker:
         Returns:
             Row ID if inserted, None if model already exists
         """
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ValueError(f"model_path must be a non-empty string, got {model_path!r}")
+        if not isinstance(board_type, str) or not board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {board_type!r}")
+        if isinstance(num_players, bool) or not isinstance(num_players, numbers.Integral) or num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {num_players!r}")
+        num_players = int(num_players)
+
         if model_sha256 is None:
             model_sha256 = self.compute_model_hash(model_path)
 
@@ -564,8 +580,9 @@ class EvaluationStatusTracker:
         Returns:
             List of ModelEvaluationStatus ordered by priority (lowest first)
         """
-        if limit <= 0:
+        if isinstance(limit, bool) or not isinstance(limit, numbers.Integral) or limit <= 0:
             return []
+        limit = int(limit)
         conn = self._get_connection()
 
         query = """
@@ -604,10 +621,18 @@ class EvaluationStatusTracker:
         Returns:
             List of stale ModelEvaluationStatus
         """
-        if limit <= 0:
+        if isinstance(limit, bool) or not isinstance(limit, numbers.Integral) or limit <= 0:
             return []
+        limit = int(limit)
         if max_age_days is None:
             max_age_days = self.STALENESS_THRESHOLD_DAYS
+        elif (
+            isinstance(max_age_days, bool)
+            or not isinstance(max_age_days, numbers.Real)
+            or not math.isfinite(max_age_days)
+            or max_age_days < 0
+        ):
+            raise ValueError(f"max_age_days must be a finite non-negative number, got {max_age_days!r}")
 
         threshold_time = time.time() - (max_age_days * 86400.0)
         conn = self._get_connection()
@@ -633,8 +658,9 @@ class EvaluationStatusTracker:
         limit: int = 100,
     ) -> list[ModelEvaluationStatus]:
         """Get models with a specific status."""
-        if limit <= 0:
+        if isinstance(limit, bool) or not isinstance(limit, numbers.Integral) or limit <= 0:
             return []
+        limit = int(limit)
         conn = self._get_connection()
 
         query = "SELECT * FROM model_evaluation_status WHERE status = ?"
@@ -735,8 +761,9 @@ class EvaluationStatusTracker:
             or not math.isfinite(elo_rating)
         ):
             raise ValueError(f"elo_rating must be a finite number, got {elo_rating!r}")
-        if isinstance(games_evaluated, bool) or games_evaluated < 0:
-            raise ValueError(f"games_evaluated must be non-negative, got {games_evaluated!r}")
+        if isinstance(games_evaluated, bool) or not isinstance(games_evaluated, numbers.Integral) or games_evaluated < 0:
+            raise ValueError(f"games_evaluated must be a non-negative integer, got {games_evaluated!r}")
+        games_evaluated = int(games_evaluated)
 
         conn = self._get_connection()
         now = time.time()
@@ -783,6 +810,13 @@ class EvaluationStatusTracker:
         """
         if max_age_days is None:
             max_age_days = self.STALENESS_THRESHOLD_DAYS
+        elif (
+            isinstance(max_age_days, bool)
+            or not isinstance(max_age_days, numbers.Real)
+            or not math.isfinite(max_age_days)
+            or max_age_days < 0
+        ):
+            raise ValueError(f"max_age_days must be a finite non-negative number, got {max_age_days!r}")
 
         threshold_time = time.time() - (max_age_days * 86400.0)
         conn = self._get_connection()
@@ -991,7 +1025,7 @@ class EvaluationStatusTracker:
         # Find elo_ratings entries without corresponding evaluation_status
         cursor = conn.execute(
             f"""
-            INSERT INTO model_evaluation_status
+            INSERT OR IGNORE INTO model_evaluation_status
             (model_sha256, model_path, board_type, num_players, harness_type,
              status, elo_rating, games_evaluated, first_seen_at, last_evaluated_at,
              source, priority)

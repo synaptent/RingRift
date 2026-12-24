@@ -23,6 +23,7 @@ from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
 from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
+from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _DEFAULT_FIND_DISCONNECTED_REGIONS = BoardManager.find_disconnected_regions
 
@@ -305,9 +306,4 @@ class TerritoryGenerator(Generator):
         Used to determine whether territory processing should use the
         recovery self-elimination context (RR-CANON-R114).
         """
-        for move in reversed(state.move_history):
-            if move.player != player:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(state, player)

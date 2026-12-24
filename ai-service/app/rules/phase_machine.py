@@ -32,6 +32,7 @@ from dataclasses import dataclass
 
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+from app.rules.turn_history import current_turn_moves
 
 
 @dataclass
@@ -108,7 +109,6 @@ def compute_had_any_board_state_change_this_turn(
     elimination because they don't change the board state.
     """
     current_player = game_state.current_player
-    history = game_state.move_history
 
     # Include the current move being applied when it may not yet be in history.
     if (
@@ -118,12 +118,10 @@ def compute_had_any_board_state_change_this_turn(
     ):
         return True
 
-    for move in reversed(history):
-        if move.player != current_player:
-            break
-        if not _is_no_board_state_change_move(move.type):
-            return True
-    return False
+    return any(
+        not _is_no_board_state_change_move(move.type)
+        for move in current_turn_moves(game_state, current_player)
+    )
 
 
 # Backward compatibility alias

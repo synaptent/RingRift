@@ -145,7 +145,7 @@ _Location_: [`turnOrchestrator.ts`](../../src/shared/engine/orchestration/turnOr
 
 **Canonical sandbox path (orchestrator-backed)**
 
-1. **Transport/UI:** React components (`GamePage`, `BoardView`, `GameHUD`) interact with a `GameContext` that holds a [`ClientSandboxEngine`](../../src/client/sandbox/ClientSandboxEngine.ts) instance for `/sandbox` sessions.
+1. **Transport/UI:** React components (`GamePage`, `BoardView`, `GameTable`) interact with a `GameContext` that holds a [`ClientSandboxEngine`](../../src/client/sandbox/ClientSandboxEngine.ts) instance for `/sandbox` sessions.
 2. **Sandbox host:** [`ClientSandboxEngine`](../../src/client/sandbox/ClientSandboxEngine.ts):
    - Maintains client-local `GameState` and history for sandbox games.
    - Exposes methods like `applyCanonicalMove`, `handleHumanCellClick`, and `maybeRunAITurn` that treat sandbox play as canonical rules exercise.

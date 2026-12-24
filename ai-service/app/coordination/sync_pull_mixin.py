@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
+from app.utils.file_names import SAFE_FILE_NAME
 
 # Threshold for using ResilientTransfer vs simple rsync
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
@@ -402,6 +403,14 @@ class SyncPullMixin(SyncMixinBase):
         Returns:
             Local path to the pulled file, or None if failed.
         """
+        # The remote node chose this name. Checked here, before any transfer method,
+        # because all of them put it into a remote command and a local path.
+        if not SAFE_FILE_NAME.fullmatch(db_name):
+            logger.warning(
+                f"[AutoSyncDaemon] Not pulling file with unsafe name from {ssh_host}: {db_name!r}"
+            )
+            return None
+
         # Check if file is large enough to warrant ResilientTransfer
         if source_node:
             try:

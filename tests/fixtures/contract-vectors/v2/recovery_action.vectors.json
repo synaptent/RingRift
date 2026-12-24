@@ -89,10 +89,10 @@
         }
       },
       "afterBookkeeping": {
-        "gameStatus": "completed",
-        "currentPhase": "game_over",
+        "gameStatus": "active",
+        "currentPhase": "ring_placement",
         "currentPlayer": 2,
-        "victoryWinner": 2
+        "victoryWinner": null
       }
     },
     {
@@ -181,10 +181,10 @@
         }
       },
       "afterBookkeeping": {
-        "gameStatus": "completed",
-        "currentPhase": "game_over",
+        "gameStatus": "active",
+        "currentPhase": "ring_placement",
         "currentPlayer": 2,
-        "victoryWinner": 2
+        "victoryWinner": null
       }
     },
     {
@@ -371,10 +371,10 @@
         }
       },
       "afterBookkeeping": {
-        "gameStatus": "completed",
-        "currentPhase": "game_over",
+        "gameStatus": "active",
+        "currentPhase": "ring_placement",
         "currentPlayer": 2,
-        "victoryWinner": 2
+        "victoryWinner": null
       }
     }
   ]

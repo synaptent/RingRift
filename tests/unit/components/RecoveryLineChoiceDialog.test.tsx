@@ -24,18 +24,18 @@ it('focuses a free slide and labels each distinct segment and payment with board
       }) as Move
   );
   render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
-  const free = screen.getByRole('button', { name: /free.*b5.*e5/i });
+  const free = screen.getByRole('button', { name: /b5.*e5 for free/ });
   await waitFor(() => expect(free).toHaveFocus());
   for (const [i, name] of [
-    /extract.*a8/i,
-    /extract.*h1/i,
-    /free.*b5.*e5/i,
-    /free.*c5.*f5/i,
+    /pay.*a8/i,
+    /pay.*h1/i,
+    /b5.*e5 for free/,
+    /c5.*f5 for free/,
   ].entries()) {
     fireEvent.click(screen.getByRole('button', { name }));
     expect(onChoose).toHaveBeenLastCalledWith(choices[i]);
   }
-  fireEvent.click(screen.getByText('Cancel'));
+  fireEvent.click(screen.getByText('Back to the board'));
   expect(onChoose).toHaveBeenLastCalledWith(null);
   expect(onChoose).toHaveBeenCalledTimes(5);
 });
@@ -60,6 +60,10 @@ it('names each line when the slide completes more than one', () => {
   );
   render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
   expect(screen.getByText(/more than one line/i)).toBeInTheDocument();
+  // Each picture marks its own line among the squares of both.
+  const pictures = screen.getAllByTestId('spaces-picture');
+  expect(pictures.map((p) => p.querySelectorAll('rect').length)).toEqual([7, 7]);
+  expect(pictures.map((p) => p.querySelectorAll('[data-marked]').length)).toEqual([4, 4]);
   fireEvent.click(screen.getByRole('button', { name: /b5, c5, d5, e5/ }));
   expect(onChoose).toHaveBeenLastCalledWith(choices[0]);
   fireEvent.click(screen.getByRole('button', { name: /d7, d6, d5, d4/ }));

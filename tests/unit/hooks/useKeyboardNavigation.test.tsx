@@ -878,19 +878,19 @@ describe('useGlobalGameShortcuts', () => {
 
 describe('getPlayerFocusRingClass', () => {
   it('returns emerald for player 1', () => {
-    expect(getPlayerFocusRingClass(1)).toBe('ring-emerald-400');
+    expect(getPlayerFocusRingClass(1)).toBe('ring-p1-shine');
   });
 
   it('returns sky for player 2', () => {
-    expect(getPlayerFocusRingClass(2)).toBe('ring-sky-400');
+    expect(getPlayerFocusRingClass(2)).toBe('ring-p2-shine');
   });
 
   it('returns amber for player 3', () => {
-    expect(getPlayerFocusRingClass(3)).toBe('ring-amber-400');
+    expect(getPlayerFocusRingClass(3)).toBe('ring-p3-shine');
   });
 
   it('returns fuchsia for player 4', () => {
-    expect(getPlayerFocusRingClass(4)).toBe('ring-fuchsia-400');
+    expect(getPlayerFocusRingClass(4)).toBe('ring-p4-shine');
   });
 
   it('returns amber fallback for undefined', () => {
@@ -905,10 +905,10 @@ describe('getPlayerFocusRingClass', () => {
 
 describe('PLAYER_FOCUS_RING_CLASSES constant', () => {
   it('maps all 4 players to unique classes', () => {
-    expect(PLAYER_FOCUS_RING_CLASSES[1]).toBe('ring-emerald-400');
-    expect(PLAYER_FOCUS_RING_CLASSES[2]).toBe('ring-sky-400');
-    expect(PLAYER_FOCUS_RING_CLASSES[3]).toBe('ring-amber-400');
-    expect(PLAYER_FOCUS_RING_CLASSES[4]).toBe('ring-fuchsia-400');
+    expect(PLAYER_FOCUS_RING_CLASSES[1]).toBe('ring-p1-shine');
+    expect(PLAYER_FOCUS_RING_CLASSES[2]).toBe('ring-p2-shine');
+    expect(PLAYER_FOCUS_RING_CLASSES[3]).toBe('ring-p3-shine');
+    expect(PLAYER_FOCUS_RING_CLASSES[4]).toBe('ring-p4-shine');
   });
 
   it('has 4 entries', () => {
