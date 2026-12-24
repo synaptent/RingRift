@@ -123,3 +123,53 @@ describe.each(['square8', 'hex8'] as const)('independent %s placements', (boardT
     expect(submitMove.mock.calls.map(([m]) => m.placementCount)).toEqual([1]);
   });
 });
+
+describe.each(['square8', 'hex8'] as const)('online %s double tap', (boardType) => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function tap(button: HTMLButtonElement) {
+    fireEvent.touchStart(button, { touches: [{ identifier: 1 }] });
+    return fireEvent.touchEnd(button, { touches: [], cancelable: true });
+  }
+
+  it('does not replay the placement sent by the first tap’s compatibility click', () => {
+    const { cell, corner, submitMove } = table(boardType);
+    expect(tap(cell(corner))).toBe(true);
+    fireEvent.click(cell(corner), { detail: 1 });
+    expect(submitMove).toHaveBeenCalledTimes(1);
+    expect(tap(cell(corner))).toBe(false);
+    expect(submitMove.mock.calls.map(([m]) => m.placementCount)).toEqual([1]);
+  });
+
+  it('does not place again at a landing selected by the first tap', () => {
+    const { cell, first, submitMove } = table(boardType);
+    const landing = boardType === 'square8' ? { x: 4, y: 4 } : { x: 2, y: 1, z: -3 };
+    fireEvent.click(cell(first), { detail: 1 });
+    tap(cell(landing));
+    fireEvent.click(cell(landing), { detail: 1 });
+    expect(tap(cell(landing))).toBe(false);
+    expect(submitMove.mock.calls.map(([m]) => m.to)).toEqual([first]);
+  });
+
+  it('keeps a touch-only double tap after a separate placement on that cell', () => {
+    const { cell, corner, submitMove } = table(boardType);
+    fireEvent.click(cell(corner), { detail: 1 });
+    tap(cell(corner));
+    expect(tap(cell(corner))).toBe(false);
+    expect(submitMove.mock.calls.map(([m]) => m.placementCount)).toEqual([1, 1]);
+  });
+
+  it('still confirms an unsent preview from the first tap', () => {
+    const { cell, first, submitMove } = table(boardType);
+    tap(cell(first));
+    fireEvent.click(cell(first), { detail: 1 });
+    expect(submitMove).not.toHaveBeenCalled();
+    expect(tap(cell(first))).toBe(false);
+    expect(submitMove.mock.calls.map(([m]) => m.placementCount)).toEqual([1]);
+  });
+});

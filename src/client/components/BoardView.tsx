@@ -299,9 +299,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const touchStateRef = useRef<{
     lastTapKey: string | null;
     lastTapTime: number;
+    clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
-  }>({ lastTapKey: null, lastTapTime: 0, longPressTimer: null, activeKey: null });
+  }>({
+    lastTapKey: null,
+    lastTapTime: 0,
+    clickAfterTap: false,
+    longPressTimer: null,
+    activeKey: null,
+  });
 
   const clearPendingLongPress = useCallback(() => {
     const ts = touchStateRef.current;
@@ -851,10 +858,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
         e.preventDefault();
         ts.lastTapKey = null;
         ts.lastTapTime = 0;
-        onCellDoubleClick?.(pos);
+        // Only continue the same gesture when the first tap also fired a click.
+        dispatchCellClick(pos, ts.clickAfterTap ? 2 : 0, onCellDoubleClick);
       } else {
         ts.lastTapKey = key;
         ts.lastTapTime = now;
+        ts.clickAfterTap = false;
       }
     },
     onTouchMove: clearPendingLongPress,
@@ -1000,7 +1009,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-region-overlay={territoryOverlay ? 'true' : undefined}
         data-region-overlay-player={territoryOverlay?.player}
         data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
-        onClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellClick)}
+        onClick={(e) => {
+          if (isSpectator) return;
+          const ts = touchStateRef.current;
+          ts.clickAfterTap = ts.lastTapKey === key;
+          dispatchCellClick(pos, e.detail, onCellClick);
+        }}
         onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
