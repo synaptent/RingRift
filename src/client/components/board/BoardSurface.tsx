@@ -9,7 +9,8 @@ export const viewBoxOf = ({ view }: BoardLayout): string =>
 
 /** The slab the spaces are cut into, lying on the table. */
 function Slab({ layout }: { layout: BoardLayout }) {
-  const flat = useLook() !== 'tabletop';
+  const look = useLook();
+  const flat = look !== 'tabletop';
   const wood = `wood-${useId()}`;
   const face = `url(#${CSS_SAFE(wood)})`;
   const shape = (dy: number, fill: string, opacity = 1) => {
@@ -39,7 +40,7 @@ function Slab({ layout }: { layout: BoardLayout }) {
         y={-50 - frame + dy}
         width={side}
         height={side}
-        rx={flat ? 0 : 26}
+        rx={look === 'notebook' ? 16 : flat ? 0 : 26}
         fill={fill}
         opacity={opacity}
       />

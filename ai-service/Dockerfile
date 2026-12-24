@@ -30,6 +30,10 @@ COPY app/ ./app/
 COPY scripts/check_playable_ladder.py ./scripts/check_playable_ladder.py
 # app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks.
 COPY archive/deprecated_ai/ ./archive/deprecated_ai/
+# Compiled whole-turn win search. The service runs without it, only slower, so
+# check here that it loads.
+RUN python app/ai/native/build.py && \
+    python -c "from app.ai.fast_turn_search import get_core; assert get_core()"
 RUN python -m scripts.check_playable_ladder --help && \
     python -c "from app.main import app; assert '/ai/move' in app.openapi()['paths']"
 

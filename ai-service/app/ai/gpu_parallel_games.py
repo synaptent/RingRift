@@ -1525,16 +1525,13 @@ class ParallelGameRunner(
         if not active_mask.any():
             return
 
-        lps_required = self.lps_victory_rounds
-        candidate_mask = (
-            active_mask
-            & (self.state.lps_consecutive_exclusive_rounds >= lps_required)
-            & (self.state.lps_consecutive_exclusive_player > 0)
-            & (
-                self.state.current_player
-                == self.state.lps_consecutive_exclusive_player
-            )
-        )
+        # The rounds may start at any seat, so any of the counts can qualify.
+        # A copy: the move checks below change current_player in place.
+        candidates = self.state.current_player.clone()
+        candidate_mask = active_mask & (
+            (self.state.lps_exclusive_rounds_by_start >= self.lps_victory_rounds)
+            & (self.state.lps_exclusive_player_by_start == candidates.unsqueeze(1))
+        ).any(dim=1)
         if not candidate_mask.any():
             return
 
@@ -1563,8 +1560,6 @@ class ParallelGameRunner(
                 )
 
         # Now determine winners using the pre-computed results (fully vectorized)
-        candidates = self.state.lps_consecutive_exclusive_player
-
         # For each candidate game, check if candidate has action and others don't
         for pid in range(1, self.num_players + 1):
             # Games where this player is the candidate
@@ -1605,132 +1600,96 @@ class ParallelGameRunner(
     ) -> None:
         """Update LPS round tracking (RR-CANON-R172) for games in mask.
 
-        Mirrors the CPU/TS approach:
-        - Track the first player of the current round.
-        - Mark each non-permanently-eliminated player as "seen" once per round.
-        - Record whether that player had any real action available at the start
-          of their turn (placements count; recovery does not).
-        - When cycling back to the first player, finalize the previous round and
-          update consecutive-exclusive round counters.
+        A full round is any contiguous cycle in which each player still in
+        rotation takes one turn, whichever seat it starts at. So one count runs
+        from every starting seat:
+
+        - It starts, and later completes a round, when its own seat starts a turn.
+        - A round counts for a player when only that player had a real action at
+          the start of their turn (placements count; recovery does not). It does
+          not matter whether the others are eliminated later in the round.
+        - The count of a seat that leaves the rotation stops, because the next
+          seat's count covers its later turns. Rounds it has completed still
+          count at the exclusive player's next turn.
         """
         active_mask = mask & self.state.get_active_mask()
         if not active_mask.any():
             return
 
+        state = self.state
         player_has_rings = self._compute_player_ring_status_batch()
-        current = self.state.current_player
-        first = self.state.lps_current_round_first_player
+        current = state.current_player.long()
+        seats = torch.arange(self.num_players + 1, device=self.device)
+        seen, real = state.lps_seen_by_start, state.lps_real_action_by_start
+        rounds, exclusive = state.lps_exclusive_rounds_by_start, state.lps_exclusive_player_by_start
 
-        first_has_rings = torch.gather(
-            player_has_rings,
-            dim=1,
-            index=first.unsqueeze(1).long(),
-        ).squeeze(1)
+        # Complete the round of the seat whose turn starts, if it has one open.
+        starts_here = active_mask.unsqueeze(1) & (current.unsqueeze(1) == seats)
+        completes = starts_here & seen.any(dim=2)
+        sole = torch.where(real.sum(dim=2) == 1, (real * seats).amax(dim=2), 0).to(exclusive.dtype)
+        streak = torch.where(sole == exclusive, rounds + 1, torch.ones_like(rounds))
+        rounds = torch.where(completes, torch.where(sole > 0, streak, 0), rounds)
+        exclusive = torch.where(completes, sole, exclusive)
 
-        starting_new_cycle = active_mask & ((first == 0) | (~first_has_rings))
+        # Stop the counts of seats that are out of the game. Drop a stopped count if its
+        # player has had a turn since the last completed round, or is out as well.
+        gone = active_mask.unsqueeze(1) & ~player_has_rings
+        had_turn = seen.gather(2, exclusive.long().unsqueeze(2)).squeeze(2)
+        void = (gone & had_turn) | (active_mask.unsqueeze(1) & ~player_has_rings.gather(1, exclusive.long()))
+        rounds = rounds.masked_fill(void, 0)
+        exclusive = exclusive.masked_fill(void, 0)
 
-        round_has_entries = self.state.lps_current_round_seen_mask.any(dim=1)
-        finalize_round = (
-            active_mask
-            & (~starting_new_cycle)
-            & (current == first)
-            & round_has_entries
-        )
+        # Open the next round of this seat and enter its turn in every open round.
+        # Movement and capture availability is added during MOVEMENT.
+        cleared = (starts_here | gone).unsqueeze(2)
+        seen = seen.masked_fill(cleared, False)
+        real = real.masked_fill(cleared, False)
+        turn = (starts_here | (active_mask.unsqueeze(1) & seen.any(dim=2))).unsqueeze(2) & starts_here.unsqueeze(1)
+        has_placement = state.rings_in_hand.gather(1, current.unsqueeze(1)) > 0
+        seen = seen | turn
+        real = real | (turn & has_placement.unsqueeze(2))
 
-        if starting_new_cycle.any():
-            idx = starting_new_cycle
-            self.state.lps_round_index[idx] += 1
-            self.state.lps_current_round_first_player[idx] = current[idx]
-            self.state.lps_current_round_seen_mask[idx] = False
-            self.state.lps_current_round_real_action_mask[idx] = False
-            self.state.lps_exclusive_player_for_completed_round[idx] = 0
-
-            # Reset consecutive tracking only if the prior exclusive player
-            # also dropped out (per TS semantics).
-            excl = self.state.lps_consecutive_exclusive_player
-            excl_has_rings = torch.gather(
-                player_has_rings,
-                dim=1,
-                index=excl.unsqueeze(1).long(),
-            ).squeeze(1)
-            reset_consecutive = idx & (~excl_has_rings)
-            if reset_consecutive.any():
-                self.state.lps_consecutive_exclusive_rounds[reset_consecutive] = 0
-                self.state.lps_consecutive_exclusive_player[reset_consecutive] = 0
-
-        if finalize_round.any():
-            idx = finalize_round
-            eligible = player_has_rings & self.state.lps_current_round_seen_mask
-            real_action_players = eligible & self.state.lps_current_round_real_action_mask
-
-            true_counts = real_action_players.sum(dim=1).to(torch.int16)
-
-            # FIX 2025-12-26: Use masked multiplication to find exclusive player ID.
-            # argmax on boolean tensor is semantically incorrect - it returns the first
-            # True index, not necessarily the exclusive player. Use masked multiplication
-            # with player indices instead to correctly identify the single True player.
-            device = real_action_players.device
-            player_indices = torch.arange(
-                real_action_players.shape[1], device=device, dtype=torch.int8
-            ).unsqueeze(0)  # Shape: (1, num_players+1)
-            # Multiply boolean mask by indices - only the True player's index survives
-            masked_indices = real_action_players.to(torch.int8) * player_indices
-            # Take max to get the exclusive player ID (works because only one is non-zero)
-            exclusive_pid_candidates = masked_indices.max(dim=1).values.to(torch.int8)
-
-            exclusive_pid = torch.where(
-                true_counts == 1,
-                exclusive_pid_candidates,
-                torch.zeros_like(exclusive_pid_candidates),
-            )
-
-            self.state.lps_exclusive_player_for_completed_round[idx] = exclusive_pid[idx]
-
-            has_exclusive = idx & (exclusive_pid != 0)
-            same_exclusive = has_exclusive & (
-                exclusive_pid == self.state.lps_consecutive_exclusive_player
-            )
-            if same_exclusive.any():
-                self.state.lps_consecutive_exclusive_rounds[same_exclusive] += 1
-
-            diff_exclusive = has_exclusive & (~same_exclusive)
-            if diff_exclusive.any():
-                self.state.lps_consecutive_exclusive_player[diff_exclusive] = exclusive_pid[diff_exclusive]
-                self.state.lps_consecutive_exclusive_rounds[diff_exclusive] = 1
-
-            no_exclusive = idx & (exclusive_pid == 0)
-            if no_exclusive.any():
-                self.state.lps_consecutive_exclusive_rounds[no_exclusive] = 0
-                self.state.lps_consecutive_exclusive_player[no_exclusive] = 0
-
-            # Start a new round from the current (first) player.
-            self.state.lps_round_index[idx] += 1
-            self.state.lps_current_round_first_player[idx] = current[idx]
-            self.state.lps_current_round_seen_mask[idx] = False
-            self.state.lps_current_round_real_action_mask[idx] = False
-
-        # Record that the current player started their turn in this round.
-        game_indices = torch.where(active_mask)[0]
-        player_indices = current[game_indices].long()
-        self.state.lps_current_round_seen_mask[game_indices, player_indices] = True
-
-        # Record initial real-action availability from placements only.
-        # Movement/capture availability is filled in during MOVEMENT phase.
-        rings_for_current = torch.gather(
-            self.state.rings_in_hand,
-            dim=1,
-            index=current.unsqueeze(1).long(),
-        ).squeeze(1)
-        has_placement = rings_for_current > 0
-        self.state.lps_current_round_real_action_mask[
-            game_indices, player_indices
-        ] |= has_placement[game_indices]
+        state.lps_seen_by_start, state.lps_real_action_by_start = seen, real
+        state.lps_exclusive_rounds_by_start, state.lps_exclusive_player_by_start = rounds, exclusive
+        self._report_furthest_lps_count(active_mask, starts_here)
 
         # Apply LPS victory at the start of the candidate's next turn.
         self._maybe_apply_lps_victory_at_turn_start(active_mask, player_has_rings)
 
+        # A stopped count is good for one turn of its player only.
+        spent = active_mask.unsqueeze(1) & ~seen.any(dim=2) & (exclusive == current.unsqueeze(1))
+        state.lps_exclusive_rounds_by_start = rounds.masked_fill(spent, 0)
+        state.lps_exclusive_player_by_start = exclusive.masked_fill(spent, 0)
+
         # RR-CANON-R173: a bare board where nobody can place ends the game.
         self._maybe_apply_global_stalemate_at_turn_start(active_mask)
+
+    def _report_furthest_lps_count(self, active_mask: torch.Tensor, starts_here: torch.Tensor) -> None:
+        """Copy the furthest LPS count into the single-value fields.
+
+        Exports, victory labels and evaluators read those. On a tie the count
+        reported last time stays.
+        """
+        state = self.state
+        first = state.lps_current_round_first_player.long()
+        seats = torch.arange(self.num_players + 1, device=self.device)
+        score = state.lps_exclusive_rounds_by_start.long() * 2 + (seats == first.unsqueeze(1))
+        unused = ~state.lps_seen_by_start.any(dim=2) & (state.lps_exclusive_rounds_by_start == 0)
+        best = score.masked_fill(unused, -1).argmax(dim=1)
+        games = torch.arange(self.batch_size, device=self.device)
+
+        new_round = active_mask & (starts_here[games, best] | (best != first))
+        state.lps_round_index[new_round] += 1
+        exclusive = state.lps_exclusive_player_by_start[games, best]
+        for field, value in (
+            (state.lps_current_round_first_player, best),
+            (state.lps_current_round_seen_mask, state.lps_seen_by_start[games, best]),
+            (state.lps_current_round_real_action_mask, state.lps_real_action_by_start[games, best]),
+            (state.lps_exclusive_player_for_completed_round, exclusive),
+            (state.lps_consecutive_exclusive_rounds, state.lps_exclusive_rounds_by_start[games, best]),
+            (state.lps_consecutive_exclusive_player, exclusive),
+        ):
+            field[active_mask] = value[active_mask].to(field.dtype)
 
     def _step_placement_phase(
         self,
@@ -1975,6 +1934,11 @@ class ParallelGameRunner(
                 self.state.lps_current_round_real_action_mask[
                     lps_game_indices, lps_players
                 ] |= has_real_action[lps_game_indices]
+                # Same for every open round this turn belongs to
+                self.state.lps_real_action_by_start[lps_game_indices, :, lps_players] |= (
+                    self.state.lps_seen_by_start[lps_game_indices, :, lps_players]
+                    & has_real_action[lps_game_indices].unsqueeze(1)
+                )
 
             # Shadow validation: validate move generation against CPU
             self._validate_movement_moves_sample(movement_moves, capture_moves, games_with_stacks)
@@ -2464,82 +2428,10 @@ class ParallelGameRunner(
             still_territory = games_to_check & (self.state.current_phase == GamePhase.TERRITORY_PROCESSING)
             self.state.current_phase[still_territory] = GamePhase.END_TURN
 
-        # December 2025: Check for player elimination after territory processing
-        # If any player has been eliminated (no rings anywhere), end the game
-        self._check_player_elimination(mask)
-
-    def _check_opponent_eliminated(
-        self, mask: torch.Tensor, games_with_territory: torch.Tensor
-    ) -> torch.Tensor:
-        """Check if opponent was eliminated by territory processing.
-
-        Returns a boolean mask of games where opponent has no rings left.
-        Used to skip self-elimination recording when game ends during territory.
-
-        Optimized 2025-12-24: Fully vectorized for 2-player games.
-        """
-        result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
-
-        active_mask = mask & games_with_territory & self.state.get_active_mask()
-        if not active_mask.any():
-            return result
-
-        # Compute player ring status
-        player_has_rings = self._compute_player_ring_status_batch()
-
-        # In 2-player games, check if the opponent has no rings (vectorized)
-        if self.num_players == 2:
-            # Compute opponent player index: if current==1 then opponent==2, else opponent==1
-            current_players = self.state.current_player  # (batch_size,)
-            opponent_players = torch.where(
-                current_players == 1,
-                torch.tensor(2, device=self.device),
-                torch.tensor(1, device=self.device)
-            )
-            # Gather opponent's ring status
-            opponent_indices = opponent_players.unsqueeze(1).long()  # (batch_size, 1) - int64 for gather
-            opponent_has_rings = player_has_rings.gather(1, opponent_indices).squeeze(1)  # (batch_size,)
-            # Result: opponent eliminated (no rings) in active games
-            result = active_mask & ~opponent_has_rings
-
-        return result
-
-    def _check_player_elimination(self, mask: torch.Tensor) -> None:
-        """Check if any player has been eliminated (no rings anywhere).
-
-        A player is eliminated when they have:
-        - No controlled stacks
-        - No rings in hand
-        - No buried rings (cannot recover)
-
-        When a player is eliminated, the remaining player wins.
-        This matches CPU's game-over detection after territory processing.
-        A bare board is left to the global stalemate check (RR-CANON-R173).
-        """
-        # Paying for territory with a last ring can itself reach the ring-elimination
-        # threshold, and that win comes first (RR-CANON-R170).
+        # Paying for territory with a last ring can reach the ring-elimination
+        # threshold (RR-CANON-R170). Running out of rings does not end the game by
+        # itself: the player who is left wins under R170 to R173 like anyone else.
         self._check_victory_conditions(mask)
-
-        has_stacks = (self.state.stack_owner > 0).flatten(1).any(dim=1)
-        active_mask = mask & self.state.get_active_mask() & has_stacks
-        if not active_mask.any():
-            return
-
-        # Compute player ring status for all players
-        player_has_rings = self._compute_player_ring_status_batch()
-
-        # For each player, check if they have no rings at all
-        for p in range(1, self.num_players + 1):
-            # Games where player p has no rings
-            player_eliminated = active_mask & ~player_has_rings[:, p]
-
-            if player_eliminated.any():
-                # Player p is eliminated, determine winner
-                # In 2-player game, the other player wins
-                if self.num_players == 2:
-                    winner = 2 if p == 1 else 1
-                    self.state.winner[player_eliminated] = winner
-                    self.state.game_status[player_eliminated] = GameStatus.COMPLETED
 
     def _check_territory_victory(self, mask: torch.Tensor) -> torch.Tensor:
         """Check for territory victory per RR-CANON-R171/R062.

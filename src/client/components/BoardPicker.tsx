@@ -49,7 +49,7 @@ const PATHS = Object.fromEntries(
 export function BoardThumb({ board, className }: { board: BoardType; className?: string }) {
   return (
     <svg viewBox="0 0 100 100" className={className} aria-hidden="true">
-      <path d={PATHS[board]} fill="var(--color-wood)" />
+      <path d={PATHS[board]} fill="var(--color-plan, var(--color-wood))" />
     </svg>
   );
 }

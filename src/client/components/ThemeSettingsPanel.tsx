@@ -57,12 +57,33 @@ const SAMPLES: Record<Look, ReactNode> = {
       ))}
     </>
   ),
+  notebook: (
+    <>
+      <rect width="96" height="56" fill="#f6f4ed" />
+      <rect x="5" y="9" width="86" height="38" rx="5" fill="#fffef9" stroke="#cccfc3" />
+      {[20, 48, 76].map((x) => (
+        <rect key={x} x={x - 13} y="15" width="26" height="26" rx="1.5" fill="#e6e9de" />
+      ))}
+      <rect x="35" y="15" width="26" height="26" rx="1.5" fill="#c3d2da" />
+      <path d="M35 27L47 15M35 39L59 15M45 41L61 25M57 41L61 37" stroke="#fffef9" />
+      {[
+        { x: 20, color: '#155b8c' },
+        { x: 76, color: '#a03818' },
+      ].map(({ x, color }) => (
+        <g key={x} fill={color}>
+          <circle cx={x} cy="28" r="10" />
+          <circle cx={x} cy="28" r="6" stroke="#fffef9" />
+        </g>
+      ))}
+    </>
+  ),
 };
 
 const LOOK_NAMES: Record<Look, string> = {
   tabletop: 'Tabletop',
   poster: 'Poster',
   chart: 'Chart',
+  notebook: 'Notebook',
 };
 
 const THEME_NAMES: Record<Theme, string> = { dark: 'Dark', light: 'Light' };
@@ -77,7 +98,7 @@ export function ThemeSettingsPanel() {
       <h3 className="text-lg font-bold">Appearance</h3>
       <fieldset>
         <legend className="mb-2 text-soft">Look</legend>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {(Object.keys(LOOK_NAMES) as Look[]).map((option) => (
             <label key={option} className="choice grid gap-1.5 p-1.5 pb-2 text-center">
               <input

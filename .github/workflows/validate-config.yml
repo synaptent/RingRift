@@ -23,6 +23,8 @@ on:
       - 'scripts/validate-deployment-config.ts'
       - 'monitoring/**'
       - 'scripts/validate-monitoring-configs.sh'
+  # Lets a GitHub merge queue run this check on the combined result.
+  merge_group:
 
 jobs:
   validate:

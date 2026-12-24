@@ -430,7 +430,7 @@ describe('GameEndExplanation for multi-phase turn scenarios', () => {
 
       expect(victory.isGameOver).toBe(true);
       expect(victory.gameEndExplanation).toMatchObject({
-        outcomeType: 'last_player_standing',
+        outcomeType: 'structural_stalemate',
         numPlayers: 2,
         boardType: 'square8',
         weirdStateContext: expect.objectContaining({
@@ -440,15 +440,15 @@ describe('GameEndExplanation for multi-phase turn scenarios', () => {
       });
 
       const explanation = victory.gameEndExplanation!;
-      // With a valid game state, tiebreakers resolve to last_player_standing
-      // (marker count or last actor), not structural_stalemate
-      expect(explanation.outcomeType).toBe('last_player_standing');
+      // Level on territory, rings and markers: the last turn action decides (R173).
+      expect(explanation.tiebreakSteps).toEqual([
+        { kind: 'last_real_action', winnerPlayerId: 'P1', valuesByPlayer: { P1: 1, P2: 0 } },
+      ]);
 
-      // ANM/FE context is still added for LPS outcomes with forced elimination
       const reasonCodes = explanation.weirdStateContext?.reasonCodes || [];
       expect(reasonCodes).toEqual(
         expect.arrayContaining([
-          'LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS',
+          'STRUCTURAL_STALEMATE_TIEBREAK',
           'ANM_MOVEMENT_FE_BLOCKED',
           'FE_SEQUENCE_CURRENT_PLAYER',
         ])
@@ -456,7 +456,7 @@ describe('GameEndExplanation for multi-phase turn scenarios', () => {
 
       const rulesContexts = explanation.weirdStateContext?.rulesContextTags || [];
       expect(new Set(rulesContexts)).toEqual(
-        new Set(['last_player_standing', 'anm_forced_elimination'])
+        new Set(['structural_stalemate', 'anm_forced_elimination'])
       );
     });
   });
