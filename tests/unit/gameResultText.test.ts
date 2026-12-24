@@ -1,0 +1,154 @@
+import type { GameResult, GameState, Player } from '../../src/shared/types/game';
+import { describeGameResult } from '../../src/client/utils/gameResultText';
+
+const player = (playerNumber: number, ringsInHand = 0) => ({ playerNumber, ringsInHand }) as Player;
+const stack = (...rings: number[]) => ({ rings, controllingPlayer: rings[0] });
+
+/** A finished game. Boards hold a stack unless the case needs an empty one. */
+function describeEnd(
+  reason: GameResult['reason'],
+  options: {
+    winner?: number | undefined;
+    you?: number | undefined;
+    names?: string[];
+    rings?: number[];
+    land?: number[];
+    stacks?: ReturnType<typeof stack>[];
+    hands?: number[];
+    lpsRoundsRequired?: number;
+  } = {}
+) {
+  const { names = ['You', 'Computer'], rings = [4, 2], land = [3, 1] } = options;
+  const seats = names.map((username, i) => ({ playerNumber: i + 1, username }));
+  const bySeat = (values: number[]) => Object.fromEntries(values.map((n, i) => [i + 1, n]));
+  const gameState = {
+    victoryThreshold: 18,
+    territoryVictoryMinimum: 33,
+    players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
+    board: {
+      stacks: new Map((options.stacks ?? [stack(1, 2), stack(2, 1)]).map((s, i) => [`${i},0`, s])),
+    },
+  } as unknown as GameState;
+  return describeGameResult({
+    result: {
+      reason,
+      ...('winner' in options ? { winner: options.winner } : { winner: 1 }),
+      finalScore: {
+        ringsEliminated: bySeat(rings),
+        territorySpaces: bySeat(land),
+        ringsRemaining: {},
+      },
+    } as GameResult,
+    players: seats,
+    you: 'you' in options ? options.you : 1,
+    gameState,
+    ...(options.lpsRoundsRequired && { lpsRoundsRequired: options.lpsRoundsRequired }),
+  });
+}
+
+describe('describeGameResult', () => {
+  it('says who won from where the reader sits', () => {
+    expect(describeEnd('timeout').title).toBe('You won');
+    expect(describeEnd('timeout', { winner: 2 }).title).toBe('You lost');
+    expect(describeEnd('timeout', { winner: 2, you: undefined }).title).toBe('The computer won');
+    expect(describeEnd('timeout', { names: ['Alice', 'Bob'], you: undefined }).title).toBe(
+      'Alice won'
+    );
+  });
+
+  it('gives the score and the target for a win on rings', () => {
+    expect(describeEnd('ring_elimination', { rings: [19, 6] })).toEqual({
+      title: 'You won',
+      reason: 'You got 19 rings out of the game. The first to 18 wins.',
+      decidedBy: 'rings',
+    });
+    expect(describeEnd('ring_elimination', { winner: 2, rings: [6, 18] }).reason).toBe(
+      'The computer got 18 rings out of the game. The first to 18 wins.'
+    );
+  });
+
+  it('gives the score and the target for a win on territory', () => {
+    expect(describeEnd('territory_control', { land: [35, 12] })).toEqual({
+      title: 'You won',
+      reason: 'You claimed 35 spaces of territory, and 33 wins.',
+      decidedBy: 'territory',
+    });
+    expect(
+      describeEnd('territory_control', {
+        names: ['You', 'Computer 2', 'Computer 3'],
+        rings: [0, 0, 0],
+        land: [35, 12, 9],
+      }).reason
+    ).toBe(
+      'You claimed 35 spaces of territory, and 33 wins with more than everyone else together.'
+    );
+  });
+
+  it('never claims a target was reached when a blocked game was decided on the scores', () => {
+    const blocked = { stacks: [] };
+    expect(describeEnd('territory_control', { ...blocked, land: [12, 9] })).toMatchObject({
+      reason: 'Nobody could play on, so the most territory wins. You claimed 12 spaces.',
+      decidedBy: 'territory',
+    });
+    for (const reason of ['ring_elimination', 'last_player_standing', 'game_completed'] as const) {
+      expect(describeEnd(reason, { ...blocked, land: [9, 9] })).toMatchObject({
+        reason: expect.stringMatching(/^Nobody could play on and territory was level\./),
+        decidedBy: null,
+      });
+    }
+  });
+
+  it('explains a win by being the last able to move', () => {
+    expect(describeEnd('last_player_standing').reason).toBe(
+      'For 3 full rounds, only you could place, move or capture.'
+    );
+    expect(describeEnd('last_player_standing', { winner: 2, lpsRoundsRequired: 2 }).reason).toBe(
+      'For 2 full rounds, only the computer could place, move or capture.'
+    );
+  });
+
+  it('counts buried rings and rings in hand before saying a player has none', () => {
+    expect(describeEnd('last_player_standing', { stacks: [stack(1, 1)] }).reason).toBe(
+      'Your opponent has no rings left.'
+    );
+    expect(
+      describeEnd('last_player_standing', { winner: 2, stacks: [stack(2)], hands: [0, 3] }).reason
+    ).toBe('You have no rings left.');
+    for (const alive of [{ stacks: [stack(1, 2)] }, { stacks: [stack(1)], hands: [0, 1] }]) {
+      expect(describeEnd('last_player_standing', alive).reason).toMatch(/^For 3 full rounds/);
+    }
+  });
+
+  it.each([
+    ['resignation', 'Your opponent resigned.', 'You resigned.', 'A player resigned.'],
+    [
+      'timeout',
+      'Your opponent ran out of time.',
+      'You ran out of time.',
+      'A player ran out of time.',
+    ],
+    [
+      'abandonment',
+      'Your opponent left the game.',
+      'You left the game.',
+      'A player left the game.',
+    ],
+  ] as const)('tells each player who ended the game by %s', (reason, won, lost, watching) => {
+    expect(describeEnd(reason).reason).toBe(won);
+    expect(describeEnd(reason, { winner: 2 }).reason).toBe(lost);
+    expect(describeEnd(reason, { you: undefined }).reason).toBe(watching);
+    const three = { names: ['You', 'Bob', 'Cleo'], rings: [0, 0, 0], land: [0, 0, 0] };
+    // With three players the result does not say who stopped.
+    expect(describeEnd(reason, { ...three, winner: 2 }).reason).toBe(watching);
+  });
+
+  it('names no winner when there is none', () => {
+    const none = { winner: undefined };
+    expect(describeEnd('draw', none).title).toBe('A draw');
+    expect(describeEnd('abandonment', none)).toMatchObject({
+      title: 'Game abandoned',
+      reason: 'The game was left unfinished, so nobody won.',
+    });
+    expect(describeEnd('game_completed', none).title).toBe('Game over');
+  });
+});

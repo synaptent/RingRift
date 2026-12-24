@@ -103,7 +103,7 @@ describe('GameEventLog snapshot', () => {
     expect(html).toContain('#1');
     // With squareRankFromBottom: a8 = (0,0)
     expect(html).toContain('placed 2 rings at a8');
-    expect(html).toContain('System events');
+    expect(html).toContain('Connection and rules');
     expect(html).toContain('Connection restored');
   });
 

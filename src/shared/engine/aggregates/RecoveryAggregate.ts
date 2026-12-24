@@ -1329,12 +1329,15 @@ function detectFormedLine(
   // minLength is the effective threshold (3 on square8/hex8 with 3-4 players).
   // Using BOARD_CONFIGS' base length here rejected recovery slides that
   // enumerateRecoverySlideTargets had offered ("did not form a valid line").
+  // When a slide completes two crossing lines, take the longest, as
+  // getFormedLineInfo does: that is the line the player was offered.
   const directions = getLineDirections(board.type);
+  let best: LineInfo | null = null;
 
   for (const direction of directions) {
     const positions = collectLinePositions(position, direction, player, board);
-    if (positions.length >= minLength) {
-      return {
+    if (positions.length >= minLength && positions.length > (best?.length ?? 0)) {
+      best = {
         positions,
         player,
         length: positions.length,
@@ -1343,7 +1346,7 @@ function detectFormedLine(
     }
   }
 
-  return null;
+  return best;
 }
 
 /**

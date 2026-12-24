@@ -815,11 +815,20 @@ router.post(
       email: user.email,
       tokenVersion,
     });
-    const refreshToken = generateRefreshToken({
-      id: user.id,
-      email: user.email,
-      tokenVersion,
-    });
+    const refreshToken = rememberMe
+      ? generateRefreshToken(
+          {
+            id: user.id,
+            email: user.email,
+            tokenVersion,
+          },
+          { expiresIn: Math.floor(REMEMBER_ME_EXPIRY_MS / 1000) }
+        )
+      : generateRefreshToken({
+          id: user.id,
+          email: user.email,
+          tokenVersion,
+        });
 
     // Store refresh token in database with a new token family.
     // Each login creates a new family for rotation tracking.
@@ -1092,22 +1101,31 @@ router.post(
 
     const tokenVersion = typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 0;
 
+    // Determine expiry based on whether the original login used "Remember me"
+    const tokenExpiryMs = storedToken.rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
+
     // Generate new tokens carrying forward the same tokenVersion and family.
     const newAccessToken = generateToken({
       id: storedToken.user.id,
       email: storedToken.user.email,
       tokenVersion,
     });
-    const newRefreshToken = generateRefreshToken({
-      id: storedToken.user.id,
-      email: storedToken.user.email,
-      tokenVersion,
-    });
+    const newRefreshToken = storedToken.rememberMe
+      ? generateRefreshToken(
+          {
+            id: storedToken.user.id,
+            email: storedToken.user.email,
+            tokenVersion,
+          },
+          { expiresIn: Math.floor(REMEMBER_ME_EXPIRY_MS / 1000) }
+        )
+      : generateRefreshToken({
+          id: storedToken.user.id,
+          email: storedToken.user.email,
+          tokenVersion,
+        });
 
     const newHashedToken = hashRefreshToken(newRefreshToken);
-
-    // Determine expiry based on whether the original login used "Remember me"
-    const tokenExpiryMs = storedToken.rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
 
     // Rotate the refresh token: mark old one as revoked, create new one
     // This allows us to detect reuse of the old token later.

@@ -1,0 +1,34 @@
+export interface WaysToWinProps {
+  /** Rings a player must knock out in this game. */
+  ringGoal?: number | undefined;
+  /** Spaces a player must hold in this game. */
+  territoryGoal?: number | undefined;
+}
+
+/** The three ways to win, with this game's numbers. */
+export function WaysToWin({ ringGoal, territoryGoal }: WaysToWinProps) {
+  const ways = [
+    {
+      name: 'Rings out',
+      text: `Get ${ringGoal ? `${ringGoal} rings` : 'enough rings'} off the board. Every ring you remove counts, including rings you give up.`,
+    },
+    {
+      name: 'Territory',
+      text: `Hold ${territoryGoal ? `${territoryGoal} spaces` : 'more than your share of the board'}, and more than everyone else together.`,
+    },
+    {
+      name: 'Last one moving',
+      text: 'Be the only player able to place, move or jump for 3 rounds in a row.',
+    },
+  ];
+  return (
+    <dl className="grid gap-2 text-base" data-testid="victory-conditions-help">
+      {ways.map(({ name, text }) => (
+        <div key={name}>
+          <dt className="font-bold">{name}</dt>
+          <dd className="text-soft">{text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

@@ -10,8 +10,8 @@ test.describe('Responsive Design', () => {
     await page.goto('/');
 
     // Hero content visible
-    await expect(page.locator('h1')).toContainText('RingRift');
-    await expect(page.getByRole('link', { name: 'Play Now' })).toBeVisible();
+    await expect(page.locator('h1')).toContainText('leave behind');
+    await expect(page.getByRole('link', { name: 'Play the computer' })).toBeVisible();
 
     // No horizontal overflow
     const body = page.locator('body');
@@ -30,10 +30,8 @@ test.describe('Responsive Design', () => {
 
     await page.goto('/');
 
-    await expect(page.locator('h1')).toContainText('RingRift');
-    await expect(
-      page.getByRole('heading', { name: 'Board Geometries', exact: true })
-    ).toBeVisible();
+    await expect(page.locator('h1')).toContainText('leave behind');
+    await expect(page.getByRole('heading', { name: 'How a turn goes', exact: true })).toBeVisible();
 
     await context.close();
   });

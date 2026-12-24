@@ -244,7 +244,7 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="p-6 md:p-8">
           <div className="flex justify-between items-start mb-6">
             <div>
-              <h1 className="text-3xl font-bold text-white mb-2">
+              <h1 className="text-3xl font-bold text-ink mb-2">
                 {isEditing ? 'Edit Profile' : profile.username}
               </h1>
               <p className="text-slate-400">
@@ -272,7 +272,7 @@ function AccountProfile({ userId }: { userId: string }) {
                   type="text"
                   value={editForm.username}
                   onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-ink focus:outline-none focus:border-emerald-500"
                   minLength={3}
                   maxLength={20}
                 />
@@ -308,17 +308,17 @@ function AccountProfile({ userId }: { userId: string }) {
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
                     Games Played
                   </div>
-                  <div className="text-2xl font-bold text-white">{profile.gamesPlayed}</div>
+                  <div className="text-2xl font-bold text-ink">{profile.gamesPlayed}</div>
                 </div>
                 <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">Wins</div>
-                  <div className="text-2xl font-bold text-white">{profile.gamesWon}</div>
+                  <div className="text-2xl font-bold text-ink">{profile.gamesWon}</div>
                 </div>
                 <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
                     Win Rate
                   </div>
-                  <div className="text-2xl font-bold text-white">
+                  <div className="text-2xl font-bold text-ink">
                     {typeof profile.gamesPlayed === 'number' &&
                     Number.isFinite(profile.gamesPlayed) &&
                     profile.gamesPlayed > 0 &&
@@ -349,7 +349,7 @@ function AccountProfile({ userId }: { userId: string }) {
       {gamesLoadFailed && (
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
             <p className="text-red-400 text-sm" role="alert">
               Could not load games
             </p>
@@ -359,7 +359,7 @@ function AccountProfile({ userId }: { userId: string }) {
       {!gamesLoadFailed && boardStats.length > 0 && (
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
             {partialHistory && (
               <p className="text-sm text-slate-400 mb-4">
                 {hasKnownTotal
@@ -377,7 +377,7 @@ function AccountProfile({ userId }: { userId: string }) {
                   >
                     <div className="text-slate-300 text-sm font-medium mb-2">{bs.label}</div>
                     <div className="flex items-baseline gap-2">
-                      <span className="text-lg font-bold text-white">{bs.played}</span>
+                      <span className="text-lg font-bold text-ink">{bs.played}</span>
                       <span className="text-xs text-slate-500">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -399,7 +399,7 @@ function AccountProfile({ userId }: { userId: string }) {
       <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-white">Achievements</h2>
+            <h2 className="text-lg font-bold text-ink">Achievements</h2>
             {progressKnown && (
               <span className="text-sm text-slate-400">
                 {achievements.length}/{totalAchievements}
@@ -443,7 +443,7 @@ function AccountProfile({ userId }: { userId: string }) {
                     <span className="text-xl" role="img" aria-label={a.name}>
                       {a.icon}
                     </span>
-                    <span className="text-sm font-semibold text-white truncate">{a.name}</span>
+                    <span className="text-sm font-semibold text-ink truncate">{a.name}</span>
                   </div>
                   <p className="text-xs text-slate-400 leading-snug">{a.description}</p>
                   <span
@@ -485,7 +485,7 @@ function AccountProfile({ userId }: { userId: string }) {
 
       {/* Recent Games */}
       <div className="flex items-center justify-between mb-4">
-        <h2 className="text-xl font-bold text-white">Recent Games</h2>
+        <h2 className="text-xl font-bold text-ink">Recent Games</h2>
         {allGames.length > 0 && (
           <Link
             to="/history"
@@ -552,7 +552,7 @@ function AccountProfile({ userId }: { userId: string }) {
                 </div>
                 <Link
                   to={`/game/${game.id}`}
-                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium rounded transition-colors"
+                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors"
                 >
                   View Game
                 </Link>

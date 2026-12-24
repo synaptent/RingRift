@@ -17,7 +17,9 @@ describe('saved theme', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     localStorage.removeItem(key);
+    localStorage.removeItem('ringrift:look');
     root.className = initialClass;
+    delete root.dataset.look;
   });
 
   it.each([null, 'unknown', 'light', 'dark'])('displays %p without rewriting it', (stored) => {
@@ -53,8 +55,23 @@ describe('saved theme', () => {
       </ThemeProvider>
     );
     localStorage.setItem(key, 'light');
-    fireEvent.click(screen.getByRole('button', { name: 'Dark' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }));
     expect(localStorage.getItem(key)).toBe('dark');
+  });
+
+  it('remembers the chosen look and starts from Tabletop', () => {
+    render(
+      <ThemeProvider>
+        <ThemeSettingsPanel />
+      </ThemeProvider>
+    );
+    expect(root.dataset.look).toBe('tabletop');
+    expect(screen.getByRole('radio', { name: 'Tabletop' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'Chart' }));
+    expect(screen.getByRole('radio', { name: 'Chart' })).toBeChecked();
+    expect(root.dataset.look).toBe('chart');
+    expect(localStorage.getItem('ringrift:look')).toBe('chart');
+    expect(mount().result.current.look).toBe('chart');
   });
 
   it('mounts without writes under StrictMode', () => {

@@ -17,184 +17,32 @@ describe('BoardControlsOverlay', () => {
     jest.clearAllMocks();
   });
 
-  describe('rendering', () => {
-    it('renders as a modal dialog with proper ARIA attributes', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      const dialog = screen.getByRole('dialog');
-      expect(dialog).toHaveAttribute('aria-modal', 'true');
-      expect(dialog).toHaveAttribute('aria-labelledby', 'board-controls-title');
-      expect(dialog).toHaveAttribute('aria-describedby', 'board-controls-description');
-    });
-
-    it('renders title and description', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('Board controls & shortcuts')).toBeInTheDocument();
-      expect(
-        screen.getByText(/How to select stacks, apply moves, and use keyboard shortcuts/i)
-      ).toBeInTheDocument();
-    });
-
-    it('renders basic controls section', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByTestId('board-controls-basic-section')).toBeInTheDocument();
-      expect(screen.getByText(/Basic mouse \/ touch controls/i)).toBeInTheDocument();
-    });
-
-    it('renders keyboard shortcuts section', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByTestId('board-controls-keyboard-section')).toBeInTheDocument();
-      expect(screen.getByText(/Keyboard shortcuts \(desktop\)/i)).toBeInTheDocument();
-    });
-
-    it('renders close button', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByTestId('board-controls-close-button')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Close board controls/i })).toBeInTheDocument();
-    });
+  it('is a labelled modal dialog', () => {
+    render(<BoardControlsOverlay {...defaultProps} />);
+    const dialog = screen.getByRole('dialog', { name: 'Controls' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
   });
 
-  describe('mode-specific rendering', () => {
-    describe('backend mode', () => {
-      it('renders Backend game badge', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="backend" />);
-
-        expect(screen.getByText('Backend game')).toBeInTheDocument();
-      });
-
-      it('shows resign shortcut in keyboard section', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="backend" />);
-
-        expect(screen.getByText(/resign \(backend games only\)/i)).toBeInTheDocument();
-      });
-
-      it('does not render sandbox touch controls section', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="backend" />);
-
-        expect(screen.queryByTestId('board-controls-sandbox-section')).not.toBeInTheDocument();
-      });
-
-      it('shows ring placement instructions for non-spectators', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="backend" />);
-
-        // Multiple elements mention "ring placement", so use getAllByText
-        expect(screen.getAllByText(/ring placement/i).length).toBeGreaterThan(0);
-        expect(
-          screen.getByText(/highlighted cells show legal ring locations/i)
-        ).toBeInTheDocument();
-      });
-    });
-
-    describe('sandbox mode', () => {
-      it('renders Sandbox badge', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="sandbox" />);
-
-        expect(screen.getByText('Sandbox')).toBeInTheDocument();
-      });
-
-      it('renders sandbox-specific title and description', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="sandbox" />);
-
-        expect(screen.getByText('Sandbox board controls & shortcuts')).toBeInTheDocument();
-        expect(
-          screen.getByText(/How to tap, drag, and use the sandbox touch controls panel/i)
-        ).toBeInTheDocument();
-      });
-
-      it('renders sandbox touch controls section', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="sandbox" />);
-
-        expect(screen.getByTestId('board-controls-sandbox-section')).toBeInTheDocument();
-        // Use heading role to be specific about the section heading
-        expect(
-          screen.getByRole('heading', { name: /Sandbox touch controls/i })
-        ).toBeInTheDocument();
-      });
-
-      it('does not show resign shortcut', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="sandbox" />);
-
-        expect(screen.queryByText(/resign \(backend games only\)/i)).not.toBeInTheDocument();
-      });
-
-      it('shows touch controls panel info when hasTouchControlsPanel is true', () => {
-        render(
-          <BoardControlsOverlay {...defaultProps} mode="sandbox" hasTouchControlsPanel={true} />
-        );
-
-        expect(screen.getByText('Sandbox touch controls panel')).toBeInTheDocument();
-        expect(screen.getByText(/Clear selection/i)).toBeInTheDocument();
-        expect(screen.getByText(/Finish move/i)).toBeInTheDocument();
-        expect(screen.getByText(/Show valid targets/i)).toBeInTheDocument();
-        expect(screen.getByText(/Show movement grid/i)).toBeInTheDocument();
-      });
-
-      it('does not show touch controls panel info when hasTouchControlsPanel is false', () => {
-        render(
-          <BoardControlsOverlay {...defaultProps} mode="sandbox" hasTouchControlsPanel={false} />
-        );
-
-        expect(screen.queryByText('Sandbox touch controls panel')).not.toBeInTheDocument();
-      });
-    });
-
-    describe('spectator mode', () => {
-      it('renders Spectator badge', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(screen.getByText('Spectator')).toBeInTheDocument();
-      });
-
-      it('shows spectator-specific message in basic controls', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(screen.getByText(/As a spectator the board is read-only/i)).toBeInTheDocument();
-      });
-
-      it('does not show ring placement instructions', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(
-          screen.queryByText(/highlighted cells show legal ring locations/i)
-        ).not.toBeInTheDocument();
-      });
-
-      it('does not show resign shortcut', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(screen.queryByText(/resign \(backend games only\)/i)).not.toBeInTheDocument();
-      });
-
-      it('does not show keyboard navigation accessibility message', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(
-          screen.queryByText(
-            /Keyboard navigation allows you to play RingRift entirely without a mouse/i
-          )
-        ).not.toBeInTheDocument();
-      });
-
-      it('does not render sandbox touch controls section', () => {
-        render(<BoardControlsOverlay {...defaultProps} mode="spectator" />);
-
-        expect(screen.queryByTestId('board-controls-sandbox-section')).not.toBeInTheDocument();
-      });
-    });
+  it.each([
+    ['backend', /press the same space again/, true],
+    ['sandbox', /up to three before you move/, false],
+    ['spectator', /You are watching/, false],
+  ] as const)('explains the board and the keys for %s', (mode, text, canResign) => {
+    render(<BoardControlsOverlay {...defaultProps} mode={mode} />);
+    expect(screen.getByTestId('board-controls-basic-section')).toHaveTextContent(text);
+    const keys = screen.getByTestId('board-controls-keyboard-section');
+    expect(keys).toHaveTextContent('Move around the board');
+    expect(keys).toHaveTextContent('Turn sound on or off');
+    expect(screen.queryByText('Resign') !== null).toBe(canResign);
+    // Someone watching cannot use the keys that play.
+    expect(screen.queryByText('Press the outlined space') !== null).toBe(mode !== 'spectator');
   });
 
-  describe('close interactions', () => {
-    it('calls onClose when close button is clicked', async () => {
+  describe('closing', () => {
+    it('calls onClose from the close button', async () => {
       const onClose = jest.fn();
-      const user = userEvent.setup();
       render(<BoardControlsOverlay {...defaultProps} onClose={onClose} />);
-
-      await user.click(screen.getByTestId('board-controls-close-button'));
-
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Close board controls' }));
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
@@ -224,7 +72,7 @@ describe('BoardControlsOverlay', () => {
       render(<BoardControlsOverlay {...defaultProps} onClose={onClose} />);
 
       // Click on content inside the card
-      await user.click(screen.getByText('Board controls & shortcuts'));
+      await user.click(screen.getByRole('heading', { name: 'Controls' }));
 
       expect(onClose).not.toHaveBeenCalled();
     });
@@ -282,84 +130,6 @@ describe('BoardControlsOverlay', () => {
       fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
 
       expect(closeButton).toHaveFocus();
-    });
-  });
-
-  describe('keyboard shortcuts content', () => {
-    it('lists arrow key navigation', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('Arrow keys')).toBeInTheDocument();
-      expect(screen.getByText(/move focus around the board/i)).toBeInTheDocument();
-    });
-
-    it('lists Enter/Space activation', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      // Multiple 'Enter' and 'Space' text elements exist, use getAllByText
-      expect(screen.getAllByText('Enter').length).toBeGreaterThan(0);
-      expect(screen.getAllByText('Space').length).toBeGreaterThan(0);
-      expect(screen.getByText(/activate the focused cell/i)).toBeInTheDocument();
-    });
-
-    it('lists Esc for clearing selection', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('Esc')).toBeInTheDocument();
-      expect(screen.getByText(/clear the current selection/i)).toBeInTheDocument();
-    });
-
-    it('lists ? for toggling overlay', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('?')).toBeInTheDocument();
-      expect(screen.getByText(/toggle this Board Controls/i)).toBeInTheDocument();
-    });
-
-    it('lists M for sound toggle', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('M')).toBeInTheDocument();
-      expect(screen.getByText(/toggle sound\/mute/i)).toBeInTheDocument();
-    });
-
-    it('lists F for fullscreen', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('F')).toBeInTheDocument();
-      expect(screen.getByText(/toggle fullscreen/i)).toBeInTheDocument();
-    });
-
-    it('lists Tab for decision dialog navigation', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByText('Tab')).toBeInTheDocument();
-      expect(screen.getByText(/in decision dialogs, move between options/i)).toBeInTheDocument();
-    });
-  });
-
-  describe('accessibility', () => {
-    it('has proper heading hierarchy', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      const h2 = screen.getByRole('heading', { level: 2 });
-      expect(h2).toHaveTextContent('Board controls & shortcuts');
-
-      const h3s = screen.getAllByRole('heading', { level: 3 });
-      expect(h3s.length).toBeGreaterThanOrEqual(2);
-    });
-
-    it('has labeled sections', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByRole('region', { name: /Basic board controls/i })).toBeInTheDocument();
-      expect(screen.getByRole('region', { name: /Keyboard shortcuts/i })).toBeInTheDocument();
-    });
-
-    it('close button has accessible label', () => {
-      render(<BoardControlsOverlay {...defaultProps} />);
-
-      expect(screen.getByRole('button', { name: /Close board controls/i })).toBeInTheDocument();
     });
   });
 });

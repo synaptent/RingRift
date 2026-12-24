@@ -35,6 +35,12 @@ function createBoardWithStacks(positions: Array<{ pos: Position; rings: number[]
   return board;
 }
 
+/** The rank labels in the order they appear, top row first. */
+const ranksFromTop = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll('[data-coordinate="rank"]'))
+    .sort((a, b) => Number(a.getAttribute('y')) - Number(b.getAttribute('y')))
+    .map((el) => el.textContent);
+
 describe('BoardView', () => {
   describe('rendering', () => {
     it('keeps the original animation interval across equal board snapshots', () => {
@@ -177,7 +183,7 @@ describe('BoardView', () => {
       );
 
       // Check that selected cell has ring highlighting
-      const selectedCell = container.querySelector('.ring-emerald-400');
+      const selectedCell = container.querySelector('.selected-cell[aria-pressed="true"]');
       expect(selectedCell).toBeInTheDocument();
     });
   });
@@ -194,7 +200,7 @@ describe('BoardView', () => {
         <BoardView boardType="square8" board={board} validTargets={validTargets} />
       );
 
-      // Check that valid targets have outline styling (emerald-400/95) or valid-move-cell class
+      // Check that valid targets have outline styling (valid-move-cell)
       const highlightedCells = container.querySelectorAll('.valid-move-cell');
       expect(highlightedCells.length).toBeGreaterThanOrEqual(2);
     });
@@ -405,9 +411,9 @@ describe('BoardView', () => {
 
       const { container } = render(<BoardView boardType="square8" board={board} />);
 
-      // Stack should display height and cap info
-      expect(container.textContent).toContain('H2');
-      expect(container.textContent).toContain('C1');
+      const cell = container.querySelector('button[data-x="3"][data-y="3"]');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '2');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '1');
     });
   });
 
@@ -418,9 +424,10 @@ describe('BoardView', () => {
 
       render(<BoardView boardType="square8" board={board} />);
 
-      // Marker should be visible (checking for marker styling)
-      const markerElement = document.querySelector('.border-emerald-400');
-      expect(markerElement).toBeInTheDocument();
+      const cell = document.querySelector('button[data-x="4"][data-y="4"]');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-piece', 'marker');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-player', '1');
+      expect(cell).toHaveAccessibleName(/marker of player 1/i);
     });
 
     it('does not render a marker when a stack is present on the same cell', () => {
@@ -446,12 +453,11 @@ describe('BoardView', () => {
       const cell = container.querySelector('button[data-x="2"][data-y="2"]');
       expect(cell).toBeInTheDocument();
 
-      // Cell should show stack info but no marker border class.
-      expect(container.textContent).toContain('H2');
-      expect(container.textContent).toContain('C2');
-
-      const markerInCell = (cell as HTMLElement).querySelector('.border-emerald-400');
-      expect(markerInCell).toBeNull();
+      // The space shows the stack, not the marker.
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-piece', 'stack');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '2');
+      expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '2');
+      expect(cell).not.toHaveAccessibleName(/marker/i);
     });
   });
 
@@ -524,9 +530,9 @@ describe('BoardView', () => {
 
       const { container } = render(<BoardView boardType="square8" board={board} />);
 
-      // Territory should have player-specific background
-      const territoryCell = container.querySelector('.bg-emerald-700\\/85');
-      expect(territoryCell).toBeInTheDocument();
+      const territoryCell = container.querySelector('button[data-x="5"][data-y="5"]');
+      expect(territoryCell).toHaveAttribute('data-owner', '1');
+      expect(territoryCell).toHaveAccessibleName(/territory of player 1/i);
     });
   });
 
@@ -721,9 +727,8 @@ describe('BoardView', () => {
         <BoardView boardType="square8" board={board} chainCapturePath={chainCapturePath} />
       );
 
-      // Should not have the chain capture arrow marker (path too short)
-      const arrowMarker = container.querySelector('#chain-capture-arrow');
-      expect(arrowMarker).toBeNull();
+      // One position is no path yet.
+      expect(screen.queryByTestId('chain-capture-path')).toBeNull();
     });
 
     it('does not render chain capture overlay when path is undefined', () => {
@@ -731,9 +736,7 @@ describe('BoardView', () => {
 
       const { container } = render(<BoardView boardType="square8" board={board} />);
 
-      // Should not have the chain capture arrow marker
-      const arrowMarker = container.querySelector('#chain-capture-arrow');
-      expect(arrowMarker).toBeNull();
+      expect(screen.queryByTestId('chain-capture-path')).toBeNull();
     });
 
     it('accepts chainCapturePath prop on hex boards', () => {
@@ -778,7 +781,7 @@ describe('BoardView', () => {
       );
 
       // Coordinate labels should not be present in label elements
-      const labelElements = container.querySelectorAll('.text-slate-400');
+      const labelElements = container.querySelectorAll('[data-coordinate]');
       expect(labelElements.length).toBe(0);
     });
 
@@ -789,23 +792,7 @@ describe('BoardView', () => {
         const { container } = render(
           <BoardView boardType="square8" board={board} showCoordinateLabels={true} />
         );
-
-        // Find all rank label elements (they're on the left/right edges)
-        const labels = Array.from(container.querySelectorAll('.text-slate-400')).map(
-          (el) => el.textContent
-        );
-
-        // Canonical: ranks should go 1,2,3...8 from top to bottom
-        // The rank labels appear twice (left and right edges)
-        expect(labels).toContain('1');
-        expect(labels).toContain('8');
-
-        // Verify the ordering: rank labels should include 1 at the top
-        // In canonical mode, the visual top row is rank 1 (y=0)
-        const rankLabels = labels.filter((l) => l && /^\d+$/.test(l));
-        expect(rankLabels.length).toBeGreaterThan(0);
-        expect(rankLabels).toContain('1');
-        expect(rankLabels).toContain('8');
+        expect(ranksFromTop(container)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
       });
 
       it('uses bottom-origin ranks when squareRankFromBottom=true (bottom row = rank 1)', () => {
@@ -819,22 +806,7 @@ describe('BoardView', () => {
             squareRankFromBottom={true}
           />
         );
-
-        // Find all rank label elements
-        const labels = Array.from(container.querySelectorAll('.text-slate-400')).map(
-          (el) => el.textContent
-        );
-
-        // Bottom-origin: ranks should go 8,7,6...1 from top to bottom (visually)
-        // So rank 1 appears at the bottom, rank 8 at the top
-        expect(labels).toContain('1');
-        expect(labels).toContain('8');
-
-        // Both arrays of labels should exist, but in reversed order
-        const rankLabels = labels.filter((l) => l && /^\d+$/.test(l));
-        expect(rankLabels.length).toBeGreaterThan(0);
-        expect(rankLabels).toContain('1');
-        expect(rankLabels).toContain('8');
+        expect(ranksFromTop(container)).toEqual(['8', '7', '6', '5', '4', '3', '2', '1']);
       });
 
       it('maintains canonical behavior for square19 by default', () => {
@@ -844,14 +816,10 @@ describe('BoardView', () => {
           <BoardView boardType="square19" board={board} showCoordinateLabels={true} />
         );
 
-        const labels = Array.from(container.querySelectorAll('.text-slate-400')).map(
-          (el) => el.textContent
-        );
-
-        // Canonical: should have ranks 1-19
-        const rankLabels = labels.filter((l) => l && /^\d+$/.test(l));
-        expect(rankLabels).toContain('1');
-        expect(rankLabels).toContain('19');
+        const ranks = ranksFromTop(container);
+        expect(ranks).toHaveLength(19);
+        expect(ranks[0]).toBe('1');
+        expect(ranks[18]).toBe('19');
       });
 
       it('flips square19 ranks when squareRankFromBottom=true', () => {
@@ -866,14 +834,10 @@ describe('BoardView', () => {
           />
         );
 
-        const labels = Array.from(container.querySelectorAll('.text-slate-400')).map(
-          (el) => el.textContent
-        );
-
-        // Should still show 1 and 19, but in flipped positions
-        const rankLabels = labels.filter((l) => l && /^\d+$/.test(l));
-        expect(rankLabels).toContain('1');
-        expect(rankLabels).toContain('19');
+        const ranks = ranksFromTop(container);
+        expect(ranks).toHaveLength(19);
+        expect(ranks[0]).toBe('19');
+        expect(ranks[18]).toBe('1');
       });
 
       it('ignores squareRankFromBottom for hex boards', () => {
@@ -909,7 +873,7 @@ describe('BoardView', () => {
         );
 
         // No labels should be shown at all
-        const labelElements = container.querySelectorAll('.text-slate-400');
+        const labelElements = container.querySelectorAll('[data-coordinate]');
         expect(labelElements.length).toBe(0);
       });
     });
@@ -1098,7 +1062,7 @@ describe('BoardView', () => {
       expect(document.activeElement).toBe(topLeftCell);
     });
 
-    it('shows focus ring styling on focused cell', () => {
+    it('makes the focused cell the one that Tab returns to', () => {
       const board = createEmptyBoardState('square8');
       const { container } = render(<BoardView boardType="square8" board={board} />);
 
@@ -1107,8 +1071,9 @@ describe('BoardView', () => {
       cell.focus();
       fireEvent.focus(cell);
 
-      // Cell should have amber focus ring class
-      expect(cell).toHaveClass('ring-amber-400');
+      expect(cell).toHaveFocus();
+      expect(cell.tabIndex).toBe(0);
+      expect(container.querySelectorAll('button[tabindex="0"]')).toHaveLength(1);
     });
 
     it('navigates hexagonal board with arrow keys', () => {

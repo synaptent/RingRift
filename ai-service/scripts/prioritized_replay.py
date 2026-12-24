@@ -34,10 +34,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import pickle
 import sqlite3
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -180,12 +182,20 @@ class PrioritizedReplayBuffer:
         Returns:
             (indices, experiences, importance_sampling_weights)
         """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
+        if self.tree.n_entries == 0:
+            raise ValueError("Cannot sample from an empty replay buffer")
+        total_priority = float(self.tree.total())
+        if not math.isfinite(total_priority) or total_priority <= 0.0:
+            raise ValueError(f"Invalid SumTree total priority: {total_priority!r}")
+
         indices = []
         experiences = []
         priorities = []
 
         # Divide priority range into segments for stratified sampling
-        segment = self.tree.total() / batch_size
+        segment = total_priority / batch_size
 
         # Anneal beta
         self.beta = min(1.0, self.beta + self.beta_increment)
@@ -203,21 +213,34 @@ class PrioritizedReplayBuffer:
                 experiences.append(experience)
                 priorities.append(priority)
 
+        if not experiences:
+            return [], [], np.empty(0, dtype=np.float32)
+
         # Compute importance sampling weights
-        priorities = np.array(priorities) + self.epsilon
-        min_prob = (self.tree.min_priority() + self.epsilon) / (self.tree.total() + self.epsilon)
+        priorities_arr = np.array(priorities, dtype=np.float64) + self.epsilon
+        min_prob = (self.tree.min_priority() + self.epsilon) / (total_priority + self.epsilon)
         max_weight = (min_prob * self.tree.n_entries) ** (-self.beta)
 
-        probs = priorities / (self.tree.total() + self.epsilon)
+        probs = priorities_arr / (total_priority + self.epsilon)
         weights = (probs * self.tree.n_entries) ** (-self.beta)
-        weights = weights / max_weight  # Normalize
+        if math.isfinite(max_weight) and max_weight > 0.0:
+            weights = weights / max_weight  # Normalize
 
         return indices, experiences, weights.astype(np.float32)
 
     def update_priorities(self, indices: list[int], td_errors: np.ndarray):
-        """Update priorities based on TD errors."""
+        """Update priorities based on TD errors (rejecting non-finite/bool/OOB inputs)."""
+        leaf_start = self.capacity - 1
+        leaf_end = len(self.tree.tree)
         for idx, error in zip(indices, td_errors, strict=False):
-            priority = (abs(error) + self.epsilon) ** self.alpha
+            if isinstance(idx, bool) or not isinstance(idx, int) or not (leaf_start <= idx < leaf_end):
+                raise ValueError(f"Invalid SumTree leaf index: {idx!r}")
+            if isinstance(error, bool):
+                raise ValueError(f"Boolean TD error is not allowed: {error!r}")
+            err_val = float(error)
+            if not math.isfinite(err_val):
+                raise ValueError(f"Non-finite TD error cannot update SumTree: {error!r}")
+            priority = (abs(err_val) + self.epsilon) ** self.alpha
             self.tree.update(idx, priority)
             self.max_priority = max(self.max_priority, priority)
 
@@ -225,18 +248,29 @@ class PrioritizedReplayBuffer:
         return self.tree.n_entries
 
     def save(self, path: Path):
-        """Save buffer to disk."""
+        """Save buffer to disk atomically."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as f:
-            pickle.dump({
-                "capacity": self.capacity,
-                "alpha": self.alpha,
-                "beta": self.beta,
-                "beta_increment": self.beta_increment,
-                "epsilon": self.epsilon,
-                "tree": self.tree,
-                "max_priority": self.max_priority,
-            }, f)
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "wb") as f:
+                pickle.dump({
+                    "capacity": self.capacity,
+                    "alpha": self.alpha,
+                    "beta": self.beta,
+                    "beta_increment": self.beta_increment,
+                    "epsilon": self.epsilon,
+                    "tree": self.tree,
+                    "max_priority": self.max_priority,
+                }, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         logger.info(f"Saved buffer ({len(self)} experiences) to {path}")
 
     @classmethod
@@ -297,70 +331,121 @@ def build_buffer_from_database(
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(games)").fetchall()}
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        status_col = "game_status" if "game_status" in cols else "status"
+        use_game_moves_table = "move_history" not in cols and "game_moves" in tables
+        excluded_clause = (
+            " AND COALESCE(excluded_from_training, 0) = 0"
+            if "excluded_from_training" in cols
+            else ""
+        )
 
-    query = """
-        SELECT game_id, board_type, num_players, winner, move_history
-        FROM games
-        WHERE status = 'completed'
-    """
-    params = []
+        select_cols = (
+            "game_id, board_type, num_players, winner"
+            if use_game_moves_table
+            else "game_id, board_type, num_players, winner, move_history"
+        )
+        query = f"""
+            SELECT {select_cols}
+            FROM games
+            WHERE {status_col} = 'completed'{excluded_clause}
+        """
+        params: list[Any] = []
 
-    if board_type:
-        query += " AND board_type = ?"
-        params.append(board_type)
-    if num_players:
-        query += " AND num_players = ?"
-        params.append(num_players)
+        if board_type:
+            query += " AND board_type = ?"
+            params.append(board_type)
+        if num_players:
+            query += " AND num_players = ?"
+            params.append(num_players)
 
-    query += " ORDER BY RANDOM() LIMIT ?"
-    params.append(max_games)
+        query += " ORDER BY RANDOM() LIMIT ?"
+        params.append(max_games)
 
-    cursor = conn.execute(query, params)
-    total_experiences = 0
+        cursor = conn.execute(query, params)
+        total_experiences = 0
 
-    for row in cursor:
-        try:
-            move_history = json.loads(row["move_history"] or "[]")
-        except json.JSONDecodeError:
-            continue
+        for row in cursor:
+            winner = row["winner"]
+            game_id = row["game_id"]
+            row_board_type = row["board_type"]
+            row_num_players = int(row["num_players"])
+            if winner is not None and (
+                isinstance(winner, bool)
+                or not isinstance(winner, int)
+                or not (1 <= winner <= row_num_players)
+            ):
+                continue
 
-        winner = row["winner"]
-        game_id = row["game_id"]
-        board_type = row["board_type"]
-        num_players = row["num_players"]
-
-        # Create experience for each move
-        for move_idx, move in enumerate(move_history):
-            player = move_idx % num_players
-
-            # Compute value target (1 if won, 0 if lost, 0.5 if draw)
-            if winner is None:
-                value_target = 0.5
-            elif winner == player:
-                value_target = 1.0
+            if use_game_moves_table:
+                move_rows = conn.execute(
+                    "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
+                    (game_id,),
+                ).fetchall()
+                move_entries: list[tuple[int, int, int]] = []
+                for idx, mrow in enumerate(move_rows):
+                    player = int(mrow["player"]) if mrow["player"] is not None else ((idx % row_num_players) + 1)
+                    action_idx = 0
+                    if mrow["move_json"]:
+                        try:
+                            parsed = json.loads(mrow["move_json"])
+                            if isinstance(parsed, dict):
+                                action_idx = int(parsed.get("action_idx", 0) or 0)
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            pass
+                    move_entries.append((int(mrow["move_number"]), player, action_idx))
             else:
-                value_target = 0.0
+                try:
+                    move_history = json.loads(row["move_history"] or "[]")
+                except json.JSONDecodeError:
+                    continue
+                move_entries = []
+                for idx, move in enumerate(move_history):
+                    if not isinstance(move, dict):
+                        continue
+                    raw_player = move.get("player")
+                    # Use 1-based player number to match RingRift 1-based winner
+                    player = (
+                        int(raw_player)
+                        if isinstance(raw_player, int) and not isinstance(raw_player, bool) and 1 <= raw_player <= row_num_players
+                        else (idx % row_num_players) + 1
+                    )
+                    move_entries.append((idx, player, int(move.get("action_idx", 0) or 0)))
 
-            experience = ReplayExperience(
-                game_id=game_id,
-                move_idx=move_idx,
-                board_type=board_type,
-                num_players=num_players,
-                action=move.get("action_idx", 0),
-                value_target=value_target,
-                priority=DEFAULT_MAX_PRIORITY,
-            )
+            for move_idx, player, action_idx in move_entries:
+                # Compute value target (1.0 if won, 0.0 if lost, 0.5 if true draw)
+                if winner is None:
+                    value_target = 0.5
+                elif winner == player:
+                    value_target = 1.0
+                else:
+                    value_target = 0.0
 
-            buffer.add(experience)
-            total_experiences += 1
+                experience = ReplayExperience(
+                    game_id=game_id,
+                    move_idx=move_idx,
+                    board_type=row_board_type,
+                    num_players=row_num_players,
+                    action=action_idx,
+                    value_target=value_target,
+                    priority=DEFAULT_MAX_PRIORITY,
+                )
+
+                buffer.add(experience)
+                total_experiences += 1
+
+                if total_experiences >= capacity:
+                    break
 
             if total_experiences >= capacity:
                 break
-
-        if total_experiences >= capacity:
-            break
-
-    conn.close()
+    finally:
+        conn.close()
     logger.info(f"Built buffer with {len(buffer)} experiences from {max_games} games")
     return buffer
 

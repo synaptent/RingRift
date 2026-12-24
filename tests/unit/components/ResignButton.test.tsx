@@ -136,8 +136,8 @@ describe('ResignButton', () => {
     await user.click(screen.getByTestId('resign-button'));
 
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
-    expect(screen.getByText('Resign Game?')).toBeInTheDocument();
-    expect(screen.getByText(/Are you sure you want to resign/)).toBeInTheDocument();
+    expect(screen.getByText('Resign this game?')).toBeInTheDocument();
+    expect(screen.getByText(/counts as a loss for you/)).toBeInTheDocument();
     expect(screen.getByTestId('resign-cancel-button')).toBeInTheDocument();
     expect(screen.getByTestId('resign-confirm-button')).toBeInTheDocument();
   });
@@ -213,7 +213,7 @@ describe('ResignButton', () => {
     const onResign = jest.fn();
     render(<ResignButton onResign={onResign} isResigning />);
 
-    expect(screen.getByText('Resigning...')).toBeInTheDocument();
+    expect(screen.getByText('Resigning…')).toBeInTheDocument();
     expect(screen.getByTestId('resign-button')).toBeDisabled();
   });
 

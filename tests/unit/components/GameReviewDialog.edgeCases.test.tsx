@@ -7,7 +7,7 @@ import { createTestBoard, createTestMove } from '../../utils/fixtures';
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
 describe('GameReviewDialog edge cases', () => {
-  it('omits trailing separator when describing a move with no board coordinates', async () => {
+  it('describes a move that has no board coordinates', async () => {
     const board = createTestBoard('square8');
     const moveWithoutCoords = {
       ...createTestMove(1, { id: 'm-choice' }),
@@ -27,8 +27,8 @@ describe('GameReviewDialog edge cases', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /next|forward|step forward/i }));
 
-    const stepText = screen.getByTestId('review-step').textContent ?? '';
-    expect(stepText).toContain('Player 1 ·');
-    expect(stepText.trim()).not.toMatch(/·\s*$/);
+    expect(screen.getByTestId('review-step')).toHaveTextContent(
+      /^Player 1 chose what to do with a line\.$/
+    );
   });
 });
