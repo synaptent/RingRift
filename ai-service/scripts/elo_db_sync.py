@@ -382,7 +382,7 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
 
     print(f"Pulled {result['added']} new matches and the ratings from {coordinator}")
     if result.get("dropped"):
-        print(f"{len(result['dropped'])} ratings that the coordinator lacks were dropped or lost games: "
+        print(f"{len(result['dropped'])} ratings were dropped or lost games: "
               f"{', '.join(result['dropped'])}. {db_path}.backup has them until the next pull")
     if result["only_here"]:
         print(f"{result['only_here']} matches are only here. The next push sends them")

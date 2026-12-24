@@ -430,7 +430,7 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, Any]:
     Returns:
         Counts of the matches that were added, are only here, and could not be rated. Also,
         if there are any: `only_here_since`, the time of the oldest match that is only here;
-        `dropped`, the ratings that went or lost games because the coordinator lacks them;
+        `dropped`, the ratings that went or have fewer games than before;
         and `mixed`, what MatchRater.find_mixed() returns.
     """
     with contextlib.closing(sqlite3.connect(f"file:{received_path.absolute()}?mode=rw", uri=True)) as received:
@@ -502,7 +502,7 @@ def _take_in(
             except sqlite3.IntegrityError:
                 rejected.append(match)
 
-    before, known_there = _read_games(cursor), _read_games(received)
+    before = _read_games(cursor)
     _take_over_models(cursor, received)
     _take_over_ratings(cursor, received)
 
@@ -516,13 +516,11 @@ def _take_in(
     dropped = [
         f"{name} {board_type} {num_players}p"
         for (name, board_type, num_players), games in sorted(before.items())
-        if (name, board_type, num_players) not in known_there
-        and after.get((name, board_type, num_players), -1) < games
+        if after.get((name, board_type, num_players), -1) < games
     ]
     if dropped:
         logger.warning(
-            "%d rating(s) that the coordinator lacks were dropped or lost games: %s",
-            len(dropped), ", ".join(dropped),
+            "%d rating(s) were dropped or lost games: %s", len(dropped), ", ".join(dropped)
         )
     result = {"added": added, "only_here": len(only_here), "unrated": unrated}
     details = {
@@ -530,7 +528,7 @@ def _take_in(
         "dropped": dropped,
         "mixed": rater.find_mixed(),
     }
-    return result | {name: value for name, value in details.items() if value}
+    return result | {name: value for name, value in details.items() if value not in (None, [], {})}
 
 
 def _read_games(conn: sqlite3.Connection | sqlite3.Cursor) -> dict[tuple[str, str, int], int]:

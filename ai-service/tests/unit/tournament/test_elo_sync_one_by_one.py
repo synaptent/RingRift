@@ -721,16 +721,17 @@ def test_a_push_reports_mixed_models_and_dropped_ratings(tmp_path, coordinator_p
     node.play("champion", "m1", "champion")
     as_models(node.path, "B")
     node.play("mine", "m1", "m1")
-    change(node.path, "UPDATE elo_ratings SET games_played = 30 WHERE participant_id = 'mine'")
+    # Gauntlets count games without saving matches. The coordinator has a rating for m1 too
+    change(node.path, "UPDATE elo_ratings SET games_played = 30 WHERE participant_id IN ('mine', 'm1')")
     change(node.path, "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating) "
                       "VALUES ('by_hand', 'square8', 2, 1700), ('candidate_1', 'square8', 2, 1600)")
     since = query(node.path, "SELECT MIN(timestamp) FROM match_history")[0][0]
     result = elo_merge.take_in_database(node.path, copy_of(coordinator.path, tmp_path / "r.db"))
     assert result == {
         "added": 1, "only_here": 2, "unrated": 0, "only_here_since": elo_merge.epoch_seconds(since),
-        "dropped": ["by_hand square8 2p", "mine square8 2p"], "mixed": {"champion": [1, 1]},
+        "dropped": ["by_hand square8 2p", "m1 square8 2p", "mine square8 2p"], "mixed": {"champion": [1, 1]},
     }
-    assert "2 rating(s) that the coordinator lacks were dropped or lost games" in caplog.text
+    assert "3 rating(s) were dropped or lost games" in caplog.text
     assert "candidate_1" in ratings(node.path)
 
 

@@ -623,7 +623,7 @@ def test_a_pull_names_the_ratings_that_it_drops(network, worker, coordinator, ca
     conn.commit()
     conn.close()
     _pull(server, worker)
-    assert "1 ratings that the coordinator lacks were dropped or lost games: by_hand square8 2p" in (
+    assert "1 ratings were dropped or lost games: by_hand square8 2p" in (
         capsys.readouterr().out
     )
     assert "by_hand" in _ratings(Path(f"{worker.path}.backup"))
