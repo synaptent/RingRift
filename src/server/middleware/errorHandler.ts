@@ -77,6 +77,15 @@ function normalizeThrownError(error: unknown): Error {
   return new Error(ErrorCodeMessages[ErrorCodes.SERVER_INTERNAL_ERROR]);
 }
 
+function safeErrorLogUrl(url: string | undefined): string {
+  if (typeof url !== 'string' || !url) {
+    return '';
+  }
+  const queryIndex = url.indexOf('?');
+  const pathOnly = queryIndex === -1 ? url : url.slice(0, queryIndex);
+  return redactInvitePath(pathOnly);
+}
+
 function isValidHttpStatusCode(statusCode: unknown): statusCode is number {
   return (
     typeof statusCode === 'number' &&
@@ -160,7 +169,7 @@ export const errorHandler = (
     logger.error('Server Error after headers sent:', {
       requestId: req.requestId,
       method: req.method,
-      url: redactInvitePath(req.url),
+      url: safeErrorLogUrl(req.url),
       error: lateError.message,
       stack: lateError.stack,
     });
@@ -224,7 +233,7 @@ export const errorHandler = (
     error: apiError.message,
     code: apiError.code,
     statusCode: apiError.statusCode,
-    url: redactInvitePath(req.url),
+    url: safeErrorLogUrl(req.url),
     method: req.method,
     ip: req.ip,
     userAgent: req.get('User-Agent'),
@@ -237,7 +246,7 @@ export const errorHandler = (
     logger.error('Server Error:', logContext);
     try {
       Sentry.captureException(apiError.cause ?? apiError, {
-        tags: { code: apiError.code, url: redactInvitePath(req.url) },
+        tags: { code: apiError.code, url: safeErrorLogUrl(req.url) },
         extra: { requestId, method: req.method },
       });
     } catch (sentryError) {
