@@ -30,11 +30,14 @@ import logging
 import math
 import os
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
+from ..rules.core import count_rings_in_play_for_player
 from ..rules.mutable_state import MutableGameState
 from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
@@ -62,14 +65,6 @@ def _is_non_scalar_sequence(val: Any) -> bool:
     if ndim is not None:
         return int(ndim) > 0
     return hasattr(val, "__iter__") and hasattr(val, "__len__")
-
-
-class NetworkRequiredError(Exception):
-    """A network was asked for and there are no usable trained weights.
-
-    Not a RuntimeError, OSError or ValueError on purpose: several game loops
-    catch those and let another player move under this player's name.
-    """
 
 
 def _load_trained_network(
@@ -125,9 +120,25 @@ def _load_trained_nnue(wanted: str, board_type: BoardType, num_players: int) -> 
 
 
 class _SeatValues:
-    """Read a full network that was trained with one value per seat."""
+    """Ask a network for the value of each seat separately."""
 
     _neural_net: Any
+    _multi_player_nnue: Any
+
+    def _nnue_seat_values(self, state: GameState, seats: Iterable[int]) -> dict[int, float] | None:
+        """One pass of the 3 or 4 player NNUE per seat, all in one batch.
+
+        Its outputs are not "seat 1, seat 2, ...": training gave them all the same
+        target, so each says how good the position is for the seat it was encoded
+        for. Minimax averages them as well (nnue._collapse_multiplayer_output).
+        A seat without any ring left has lost.
+        """
+        scores = dict.fromkeys(seats, -100000.0)
+        playing = [seat for seat in scores if count_rings_in_play_for_player(state, seat) > 0]
+        if playing:
+            values = self._multi_player_nnue.evaluate_batch([state] * len(playing), playing)
+            scores.update(zip(playing, (values.mean(dim=1) * 100.0).tolist(), strict=True))
+        return scores if all(math.isfinite(v) for v in scores.values()) else None
 
     def _has_seat_values(self) -> bool:
         return getattr(self._neural_net, "per_player_value_heads_trained", False) is True
@@ -594,7 +605,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         Returns None if NN not available (caller should fall back to heuristic).
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for MaxN/BRS)
+            1. MultiPlayerNNUE - asked once per seat
             2. Full NN - per-player value head
             3. NNUE - single value converted to per-player perspective
         """
@@ -604,9 +615,11 @@ class MaxNAI(_SeatValues, HeuristicAI):
         immutable = state.to_immutable()
         num_players = self._num_players or 2
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    return self._nnue_seat_values(immutable, range(1, num_players + 1))
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 per_player_values = self._multi_player_nnue.forward_single(features)
@@ -1397,7 +1410,7 @@ class BRSAI(_SeatValues, HeuristicAI):
         """Evaluate position using neural network. Returns None if unavailable.
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for BRS)
+            1. MultiPlayerNNUE - asked for this seat
             2. Full NN - per-player value head
             3. NNUE - single value (current player perspective)
         """
@@ -1406,9 +1419,12 @@ class BRSAI(_SeatValues, HeuristicAI):
 
         immutable = state.to_immutable()
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    scores = self._nnue_seat_values(immutable, [self.player_number])
+                    return None if scores is None else scores[self.player_number]
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 # Use evaluate_for_player to get this player's score directly

@@ -7,6 +7,7 @@ behaviour, until its owner decides otherwise; no script may reach it.
 
 from __future__ import annotations
 
+import random
 import re
 from pathlib import Path
 
@@ -221,6 +222,88 @@ def test_full_network_with_seat_values_is_read_per_seat():
         ai._neural_net, ai._nn_initialized, ai._num_players = _FullNetwork(), True, 3
     assert maxn._evaluate_all_players_nn(state) == pytest.approx({1: 10.0, 2: 20.0, 3: 30.0})
     assert brs._evaluate_for_me_nn(state) == pytest.approx(20.0)
+
+
+def _position(seats: int):
+    """Not the start: every seat has placed rings and it is seat 2's turn."""
+    from app.game_engine import GameEngine
+    from app.rules.mutable_state import MutableGameState
+
+    state = create_initial_state(SQ8, num_players=seats)
+    rng = random.Random(seats)
+    while len(state.move_history) < 6 * seats or state.current_player != 2:
+        moves = GameEngine.get_valid_moves(state, state.current_player)
+        move = rng.choice(moves) if moves else GameEngine.synthesize_bookkeeping_move(
+            GameEngine.get_phase_requirement(state, state.current_player), state
+        )
+        state = GameEngine.apply_move(state, move)
+    return state, MutableGameState.from_immutable(state)
+
+
+def _asked_from(model, state, seat: int):
+    return model.forward_single(nnue_mod.extract_features_from_gamestate(state, seat)) * 100.0
+
+
+def _pair(path: Path, seats: int, live: bool = False):
+    """MaxN and BRS, both for seat 1, with this network."""
+    model = nnue_mod.MultiPlayerNNUE.from_checkpoint(str(path), board_type=SQ8, num_players=seats)
+    pair = MaxNAI(1, _config()), BRSAI(1, _config())
+    for ai in pair:
+        ai._multi_player_nnue, ai._nn_initialized, ai._num_players = model, True, seats
+        ai.require_trained_network = not live
+    return model, *pair
+
+
+@pytest.mark.parametrize("seats", [3, 4])
+class TestTheNNUEIsAskedFromEverySeat:
+    """All outputs of one pass belong to the seat the position was encoded for."""
+
+    def test_each_seat_gets_its_own_value(self, seats, tmp_path):
+        model, maxn, brs = _pair(_save(tmp_path / "nnue.pt", seats), seats)
+        state, mutable = _position(seats)
+        own = {seat: float(_asked_from(model, state, seat).mean()) for seat in range(1, seats + 1)}
+        assert len({round(v, 3) for v in own.values()}) == seats  # the seats do differ
+        assert maxn._evaluate_all_players(mutable) == pytest.approx(own, abs=1e-3)
+        assert brs._evaluate_for_me(mutable) == pytest.approx(own[1], abs=1e-3)  # seat 2 is to move
+
+    def test_a_seat_without_rings_has_lost(self, seats, tmp_path):
+        from app.rules.mutable_state import MutableGameState
+
+        model, maxn, brs = _pair(_save(tmp_path / "nnue.pt", seats), seats)
+        state = create_initial_state(SQ8, num_players=seats)
+        state.players[0].rings_in_hand = 0
+        mutable = MutableGameState.from_immutable(state)
+        scores = maxn._evaluate_all_players(mutable)
+        assert scores.pop(1) == brs._evaluate_for_me(mutable) == -100000.0
+        assert scores == pytest.approx(
+            {seat: float(_asked_from(model, state, seat).mean()) for seat in range(2, seats + 1)}, abs=1e-3
+        )
+
+    def test_live_service_still_asks_once(self, seats, tmp_path):
+        """Changing this needs the owner's decision (23 December 2026)."""
+        model, maxn, brs = _pair(_save(tmp_path / "nnue.pt", seats), seats, live=True)
+        state, mutable = _position(seats)
+        once = [float(v) for v in _asked_from(model, state, state.current_player)]
+        assert maxn._evaluate_all_players(mutable) == pytest.approx(dict(enumerate(once, 1)), abs=1e-3)
+        assert brs._evaluate_for_me(mutable) == pytest.approx(once[0], abs=1e-3)
+
+
+class _ScalarNetwork:
+    """A full network: one value, for the player to move."""
+
+    def evaluate_batch(self, states, value_head=None):
+        return [0.4] * len(states), None
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_two_players_are_read_as_before(live):
+    _, mutable = _position(2)
+    maxn, brs = MaxNAI(1, _config()), BRSAI(1, _config())
+    for ai in (maxn, brs):
+        ai._neural_net, ai._nn_initialized, ai._num_players = _ScalarNetwork(), True, 2
+        ai.require_trained_network = not live
+    assert maxn._evaluate_all_players(mutable) == pytest.approx({1: -40.0, 2: 40.0})
+    assert brs._evaluate_for_me(mutable) == pytest.approx(-40.0)
 
 
 @pytest.mark.parametrize("ai_type", [AIType.MAXN, AIType.BRS])
