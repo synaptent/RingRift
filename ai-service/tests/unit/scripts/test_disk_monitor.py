@@ -58,7 +58,7 @@ def test_cleanup_temp_files_keeps_game_files_and_deletes_temp_logs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Temp cleanup keeps *.db, *.jsonl, and selfplay_* while deleting *.log/pytest/claude."""
+    """Temp cleanup keeps *.db, *.jsonl, and selfplay_* while deleting old *.log and pytest-* entries."""
     fake_tmp = tmp_path / "fake_tmp"
     fake_tmp.mkdir()
     monkeypatch.setattr(disk_monitor, "TEMP_DIR", str(fake_tmp))
@@ -81,11 +81,7 @@ def test_cleanup_temp_files_keeps_game_files_and_deletes_temp_logs(
     pytest_dir = fake_tmp / "pytest-old"
     pytest_dir.mkdir()
     (pytest_dir / "cache.txt").write_text("cached")
-    claude_dir = fake_tmp / "claude"
-    claude_dir.mkdir()
-    claude_file = claude_dir / "note.tmp"
-    claude_file.write_text("ephemeral")
-    for path in (db_file, jsonl_file, selfplay_file, log_file, pytest_dir / "cache.txt", pytest_dir, claude_file):
+    for path in (db_file, jsonl_file, selfplay_file, log_file, pytest_dir / "cache.txt", pytest_dir):
         _age(path, days=3)
 
     results = disk_monitor.cleanup_temp_files(dry_run=False)
@@ -93,7 +89,6 @@ def test_cleanup_temp_files_keeps_game_files_and_deletes_temp_logs(
     # Non-game temp artifacts are still deleted
     assert not log_file.exists()
     assert not pytest_dir.exists()
-    assert not claude_file.exists()
 
     # Game files and selfplay_* outputs remain untouched with original bytes
     assert db_file.read_bytes() == b"sqlite-temp-db"
@@ -121,15 +116,15 @@ def test_cleanup_temp_files_keeps_files_in_use_links_and_files_of_other_users(
     fresh_log = fake_tmp / "server.log"
     fresh_in_old_dir = busy_dir / "output.txt"
     linked_log = elsewhere / "linked.log"
-    behind_folder_link = elsewhere / "note.txt"
-    kept = (fresh_log, fresh_in_old_dir, linked_log, behind_folder_link)
+    other_program = fake_tmp / "claude" / "output.log"
+    other_program.parent.mkdir()
+    kept = (fresh_log, fresh_in_old_dir, linked_log, other_program)
     for path in kept:
         path.write_text("keep")
-    for path in (busy_dir, linked_log, behind_folder_link):
+    for path in (busy_dir, linked_log, other_program):
         _age(path, days=3)
     (fake_tmp / "linked.log").symlink_to(linked_log)
     os.utime(fake_tmp / "linked.log", (0, 0), follow_symlinks=False)
-    (fake_tmp / "claude").symlink_to(elsewhere)
 
     assert disk_monitor.cleanup_temp_files() == []
 

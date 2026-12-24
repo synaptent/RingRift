@@ -172,8 +172,6 @@ def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
         os.path.join(TEMP_DIR, "*.log"),
         os.path.join(TEMP_DIR, "pytest-*"),
     ]
-    if not os.path.islink(os.path.join(TEMP_DIR, "claude")):
-        temp_patterns.append(os.path.join(TEMP_DIR, "claude/*"))
 
     for pattern in temp_patterns:
         for filepath in glob.glob(pattern):
