@@ -692,6 +692,21 @@ def run_data_server(port: int = DEFAULT_DATA_PORT):
 # Node Discovery
 # ============================================
 
+def _is_inventory_path(path: str) -> bool:
+    """Whether a path from another node looks like what build_local_inventory() lists.
+
+    The path becomes part of a URL that gets the token, and of a local path, so
+    the other node must not be able to pick any other folder or kind of file.
+    """
+    category, _, name = path.partition("/")
+    return (
+        category in ("games", "models", "training", "elo")
+        and "/" not in name
+        and is_safe_relative_path(name)
+        and Path(name).suffix in (".db", ".pth", ".onnx", ".npz")
+    )
+
+
 def check_data_node(url: str, timeout: int = 10) -> NodeDataInventory | None:
     """Check if a data node is reachable and get its inventory."""
     inventory = NodeDataInventory(url=url)
@@ -708,10 +723,8 @@ def check_data_node(url: str, timeout: int = 10) -> NodeDataInventory | None:
             inventory.total_size_mb = data.get("total_size_mb", 0)
 
             for path, info in data.get("files", {}).items():
-                # The node chose this path. It becomes part of a URL that gets
-                # the token, and of a local path.
-                if path.startswith("/") or not is_safe_relative_path(path):
-                    logger.warning(f"Ignoring unsafe path from {url}: {path!r}")
+                if not _is_inventory_path(path):
+                    logger.warning(f"Ignoring unexpected path from {url}: {path!r}")
                     continue
                 inventory.files[path] = DataFile(
                     name=info.get("name", path),

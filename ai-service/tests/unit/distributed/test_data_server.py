@@ -405,6 +405,12 @@ async def test_aria2_transport_gets_in_without_showing_the_token(server, token, 
         (["https://bucket.s3.amazonaws.com/a"], False),
         (["http://node1:8766/a", "https://bucket.s3.amazonaws.com/a"], False),
         (["http://8.8.8.8:8766/a"], False),
+        (["http://[fd7a:115c:a1e0::1]:8766/a"], True),
+        (["http://node1.example.ts.net:8766/a"], True),
+        (["http://ssh5.gpu-host.example:8766/a"], False),
+        (["http://node1:8766/a", "http://ssh5.gpu-host.example:8766/a"], False),
+        (["http://134744072:8766/a"], False),
+        (["http://0x8080808:8766/a"], False),
         (["http://node1:notaport/a"], False),
     ],
 )
@@ -452,7 +458,20 @@ def test_script_commands_get_in_without_showing_the_token(server, token, tmp_pat
 def test_script_ignores_paths_that_would_leave_the_node(token):
     """A node's inventory must not choose where the token goes or where files land."""
     entry = {"name": "a.db", "category": "games"}
-    paths = ["games/a.db", "http://elsewhere/x", "//elsewhere/x", "/etc/x", "../x", "games/a\nb"]
+    paths = [
+        "games/a.db",
+        "http://elsewhere/x.db",
+        "//elsewhere/x.db",
+        "/etc/x.db",
+        "../x.db",
+        "games/../../x.db",
+        "games/a\nb.db",
+        "games/",
+        "games/..",
+        "games/sub/x.db",
+        "scripts/x.db",
+        "models/x.py",
+    ]
     reply = MagicMock()
     reply.__enter__.return_value.read.return_value = json.dumps(
         {"files": dict.fromkeys(paths, entry)}
@@ -461,8 +480,7 @@ def test_script_ignores_paths_that_would_leave_the_node(token):
         inventory = aria2_data_sync.check_data_node("http://node:8766/")
     files = aria2_data_sync.aggregate_sources({"http://node:8766/": inventory})
     assert {source for f in files.values() for source in f.sources} == {
-        "http://node:8766/games/a.db",
-        "http://node:8766/http://elsewhere/x",  # Stays on the node, which has no such file
+        "http://node:8766/games/a.db"
     }
 
 
@@ -477,6 +495,23 @@ def test_model_distribution_uses_the_token_of_the_instance(token):
     assert "\t".join(urls) in command
     check = subprocess.run(["bash", "-n"], input=command, text=True, capture_output=True)
     assert check.returncode == 0, check.stderr
+
+
+def test_model_distribution_uses_private_addresses_only():
+    nodes = [("a", "u", "203.0.113.7", "100.64.1.1"), ("b", "u", "203.0.113.8", "")]
+    instance = {"name": "i", "host": "h", "port": 22}
+    with (
+        patch.object(distribute_models_aria2, "get_vast_instances", return_value=[instance]),
+        patch.object(distribute_models_aria2, "distribute_model_to_instance") as send,
+    ):
+        send.return_value = ("i", True, "Downloaded")
+        with patch.object(distribute_models_aria2, "SOURCE_NODES", nodes):
+            distribute_models_aria2.distribute_models(["/x/m.pth"])
+        assert send.call_args[0][1] == ["http://100.64.1.1:8766/models/m.pth"]
+        send.reset_mock()
+        with patch.object(distribute_models_aria2, "SOURCE_NODES", nodes[1:]):
+            distribute_models_aria2.distribute_models(["/x/m.pth"])
+        send.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -497,6 +532,11 @@ async def test_database_sync_sends_the_token(token):
     async with listener:
         assert not await DatabaseSyncManager._sync_via_http(SimpleNamespace(db_type="elo"), node)
     assert f"Authorization: Bearer {TOKEN}".encode() in seen[0]
+
+    public = SyncNodeInfo(name="n", http_url="http://8.8.8.8:8766")
+    with patch("aiohttp.ClientSession.get", side_effect=OSError) as get:
+        assert not await DatabaseSyncManager._sync_via_http(SimpleNamespace(db_type="elo"), public)
+    assert get.call_args.kwargs["headers"] == {}
 
 
 def test_torrents_do_not_point_at_data_servers(tmp_path):

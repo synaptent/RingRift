@@ -182,11 +182,16 @@ def distribute_models(
     for model_path in model_paths:
         model_name = os.path.basename(model_path)
         urls = []
-        for _name, _user, host, ts_ip in SOURCE_NODES:
-            # Prefer Tailscale IP if available
-            url_host = ts_ip or host
-            urls.append(f"http://{url_host}:{ARIA2_DATA_PORT}/models/{model_name}")
+        for _name, _user, _host, ts_ip in SOURCE_NODES:
+            # Data servers listen on Tailscale only, and the instances send them
+            # the cluster token, which must not cross the internet unencrypted.
+            if ts_ip:
+                urls.append(f"http://{ts_ip}:{ARIA2_DATA_PORT}/models/{model_name}")
         source_urls[model_path] = urls
+
+    if not any(source_urls.values()):
+        print("No source node has a Tailscale address")
+        return {}
 
     print(f"Distributing {len(model_paths)} models to {len(instances)} instances")
 
