@@ -39,20 +39,13 @@ async function wonOnTime() {
 function reopen(finished: ClientSandboxEngine) {
   const game = engine();
   game.initFromSerializedState(
-    JSON.parse(
-      JSON.stringify({
-        ...finished.getSerializedState(),
-        gameStatus: 'active',
-        currentPhase: 'ring_placement',
-        chainCapturePosition: undefined,
-        winner: undefined,
-      })
-    ),
+    JSON.parse(JSON.stringify(finished.getSerializedState())),
     ['human', 'human', 'human'],
     handler,
     undefined,
     undefined,
-    finished.getSerializedOpening() ?? undefined
+    finished.getSerializedOpening() ?? undefined,
+    true
   );
   return game;
 }
