@@ -42,6 +42,7 @@ from typing import Any
 
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -778,7 +779,7 @@ class NodeDataAgent(HandlerBase):
 
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        f"{coordinator_url}/catalog/report",
+                        f"{coordinator_url}/catalog/report", headers=cluster_auth_headers(),
                         json=report_data,
                         timeout=30,
                     ) as resp:

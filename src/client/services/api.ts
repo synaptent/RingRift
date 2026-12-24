@@ -218,23 +218,48 @@ function safeRemoveToken(): void {
   }
 }
 
+// A request may outlive logout or another sign-in. Store only a generation
+// on the Axios config, so even a queued retry can check its original owner.
+let session = { id: 0, token: null as string | null };
+
+function readSession() {
+  const token = safeGetToken();
+  if (session.token !== token) session = { id: session.id + 1, token };
+  return session;
+}
+
+function checkOwner(owner: number | undefined) {
+  const active = readSession();
+  if (owner !== undefined && owner !== active.id) {
+    // A stale 401 must not tell callers to sign the new user out.
+    throw new axios.CanceledError('Session changed');
+  }
+  return active;
+}
+
 // The refresh cookie rotates. Share a single request across the HTTP client
 // and all open sockets. A late response must never restore a signed-out user.
+let refreshOwner: number | undefined;
 let pendingRefresh: Promise<string | null> | undefined;
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
-    const previous = safeGetToken();
+    const owner = readSession();
+    refreshOwner = owner.id;
     pendingRefresh = axios
       .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 10000 })
       .then((response) => {
         const next = response.data?.data?.accessToken;
-        if (typeof next !== 'string' || !next || safeGetToken() !== previous) return null;
+        if (typeof next !== 'string' || !next || readSession() !== owner) return null;
         safeSetToken(next);
+        if (safeGetToken() !== next) return null;
+        // Only our own successful refresh preserves the request's owner.
+        owner.token = next;
         return next;
       })
       .catch(() => null)
       .finally(() => {
         pendingRefresh = undefined;
+        refreshOwner = undefined;
       });
   }
   return pendingRefresh;
@@ -242,7 +267,9 @@ export function refreshAccessToken(): Promise<string | null> {
 
 // Add auth token to requests
 api.interceptors.request.use((config) => {
-  const token = safeGetToken();
+  const request = config as typeof config & { _sessionId?: number };
+  const { id, token } = checkOwner(request._sessionId);
+  request._sessionId = id;
   if (token) {
     config.headers = config.headers ?? ({} as typeof config.headers);
     config.headers.Authorization = `Bearer ${token}`;
@@ -260,22 +287,26 @@ api.interceptors.response.use(
     // Don't try to refresh for auth endpoints (login, register, refresh itself)
     const isAuthEndpoint = url.startsWith('/auth');
 
-    if (
-      error?.response?.status === 401 &&
-      originalRequest &&
-      !isAuthEndpoint &&
-      !originalRequest._retry
-    ) {
-      originalRequest._retry = true;
-      const previous = safeGetToken();
-      const next = await refreshAccessToken();
-      if (next && safeGetToken() === next) {
-        originalRequest.headers = originalRequest.headers ?? {};
-        originalRequest.headers.Authorization = `Bearer ${next}`;
-        return api(originalRequest);
+    if (error?.response?.status === 401 && originalRequest) {
+      const owner = checkOwner(originalRequest._sessionId);
+      const rotated =
+        originalRequest._sessionId !== undefined &&
+        owner.token &&
+        originalRequest.headers?.Authorization !== `Bearer ${owner.token}`;
+      if (rotated && (originalRequest._retry || isAuthEndpoint)) {
+        throw new axios.CanceledError('Credentials already refreshed');
       }
-      // Do not clear the credentials of a user who has since signed in.
-      if (safeGetToken() !== previous) return Promise.reject(error);
+      if (!isAuthEndpoint && !originalRequest._retry) {
+        originalRequest._retry = true;
+        // A simultaneous request may already have refreshed this session.
+        // Never join another session's refresh or consume its failure.
+        if (refreshOwner !== undefined && refreshOwner !== owner.id) {
+          throw new axios.CanceledError('Refresh belongs to another session');
+        }
+        const next = rotated ? owner.token : await refreshAccessToken();
+        const current = checkOwner(owner.id);
+        if (next && current.token === next) return api(originalRequest);
+      }
     }
 
     // If we get here with a 401, refresh failed or wasn't attempted

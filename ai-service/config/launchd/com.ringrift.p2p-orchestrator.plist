@@ -15,8 +15,6 @@
       <string>scripts/p2p_orchestrator.py</string>
       <string>--node-id</string>
       <string>__RINGRIFT_NODE_ID__</string>
-      <string>--host</string>
-      <string>0.0.0.0</string>
       <string>--port</string>
       <string>8770</string>
       <string>--ringrift-path</string>

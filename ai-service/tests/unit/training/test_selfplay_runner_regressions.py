@@ -283,6 +283,7 @@ class TestSelfplayRunnerRegressions:
             num_players=2,
             num_games=1,
             max_moves=2,
+            allow_early_cutoff=True,
             record_db=None,
         )
         runner = GNNSelfplayRunner(cfg, model_tier="gnn")

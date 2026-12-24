@@ -1277,6 +1277,8 @@ def http_pull(
     import urllib.request
     import urllib.error
 
+    from app.config.cluster_auth import cluster_auth_headers
+
     local_path = Path(local_path)
     start_time = time.time()
 
@@ -1313,7 +1315,7 @@ def http_pull(
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Stream download
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=cluster_auth_headers())
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             total_size = int(resp.headers.get("Content-Length", 0))
             downloaded = 0

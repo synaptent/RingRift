@@ -104,6 +104,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from app.config.cluster_auth import remote_curl_command
 
 logger = logging.getLogger(__name__)
 
@@ -531,8 +532,8 @@ class SSHTransport:
         # This handles all shell metacharacters safely, not just single quotes
         escaped_payload = shlex.quote(payload_json)
 
-        curl_cmd = (
-            f"curl -s -X POST 'http://localhost:{LOCAL_P2P_PORT}{endpoint}' "
+        curl_cmd = remote_curl_command(
+            f"-s -X POST 'http://localhost:{LOCAL_P2P_PORT}{endpoint}' "
             f"-H 'Content-Type: application/json' "
             f"-d {escaped_payload} "
             f"--connect-timeout 5 --max-time 20"

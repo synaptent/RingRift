@@ -73,6 +73,10 @@ def test_public_ladder_has_exactly_one_row_per_seat_count_board_and_level() -> N
     assert index["hex8", 3, 8]["model_id"] is None
     assert index["hex8", 2, 5]["ai_type"] == "minimax"
     assert index["hex8", 2, 8]["ai_type"] == "mcts"
+    # Levels 9-10 are Gumbel on two-player hex8 only.
+    for level in (9, 10):
+        gumbel = {k for k, row in index.items() if k[2] == level and row["ai_type"] == "gumbel_mcts"}
+        assert gumbel == {("hex8", 2, level)}
     assert index["square8", 2, 5]["ai_type"] == "minimax"
 
 
