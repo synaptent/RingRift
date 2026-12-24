@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from app.p2p.tailscale_address import is_tailscale_address
+from app.p2p.tailscale_address import is_reached_over_tailscale
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +141,9 @@ class WorkerDiscovery:
             if info:
                 # Anyone on the local network can announce a worker, and workers get
                 # the cluster token. Real ones announce their Tailscale address.
-                addresses = [a for a in info.parsed_addresses() if is_tailscale_address(a)]
+                addresses = [a for a in info.parsed_addresses() if is_reached_over_tailscale(a)]
                 if not addresses:
-                    logger.warning(f"Ignoring worker {name}: it has no Tailscale address")
+                    logger.warning(f"Ignoring worker {name}: not reachable over Tailscale")
                 else:
                     address = addresses[0]
                     port = info.port

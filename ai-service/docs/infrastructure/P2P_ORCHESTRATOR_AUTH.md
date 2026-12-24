@@ -81,8 +81,8 @@ The CMA-ES workers (`scripts/cluster_worker.py`, `scripts/run_distributed_gpu_cm
 --mode worker` and `scripts/run_unified_cmaes.py --mode worker`) follow the same
 rules. Their coordinators send the token to private addresses only, and stop at the
 start if they have none. Name workers by their Tailscale address: they do not listen
-on the local network, and auto-discovery ignores a worker that announces any other
-address.
+on the local network, and auto-discovery ignores a worker that this machine does not
+reach over Tailscale.
 
 A container has no Tailscale address of its own. Mount the token as a file and set
 `WORKER_CONTAINER=1`, and `cluster_worker.py` also listens on the container's own
