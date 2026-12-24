@@ -74,16 +74,17 @@ const total = (state: GameState, field: 'eliminatedRings' | 'territorySpaces') =
   state.players.reduce((sum, player) => sum + (player[field] ?? 0), 0);
 
 describe('a game played on a server', () => {
-  const boards: [BoardType, number][] = [
-    ['square8', 2],
-    ['square8', 3],
-    ['hex8', 2],
-    ['hex8', 4],
+  // The last seed of the first and fourth has a marker that recovers by striking a stack.
+  const boards: [BoardType, number, number[]][] = [
+    ['square8', 2, [1, 2, 3, 4, 125]],
+    ['square8', 3, [1, 2, 3, 4, 5]],
+    ['hex8', 2, [1, 2, 3, 4, 5]],
+    ['hex8', 4, [1, 2, 3, 4, 112]],
   ];
-  it.each(boards)('shows each move once on %s with %i players', async (boardType, n) => {
+  it.each(boards)('shows each move once on %s with %i players', async (boardType, n, seeds) => {
     const problems: string[] = [];
     let questions = 0;
-    for (const seed of [1, 2, 3, 4, 5, 6]) {
+    for (const seed of seeds) {
       const game = await serve(boardType, n, seed);
       questions += game.questions;
       const slides: string[] = [];

@@ -211,6 +211,7 @@ describe('two computers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
     const held = turn.mock.calls.length;
+    expect(screen.getByText(/^Paus(ed|ing after this turn)$/)).toBeInTheDocument();
     await pass(20000);
     expect(turn).toHaveBeenCalledTimes(held);
     expect(screen.getByText('Paused')).toBeInTheDocument();

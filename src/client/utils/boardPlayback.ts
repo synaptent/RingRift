@@ -454,24 +454,34 @@ function stepsToQuestion(
     return !b.markers.has(key) && !b.stacks.has(key) && !b.collapsedSpaces.has(key);
   });
   const [end] = landed.length === 0 && gone.length === 1 ? gone : landed;
-  // In a recovery a marker moves, sometimes into a line that is taken at once.
+  const lowered = [...a.stacks.values()].filter(
+    ({ position, rings }) =>
+      (b.stacks.get(positionToString(position))?.rings.length ?? 0) < rings.length
+  );
+  // In a recovery a marker moves, sometimes into a line that is taken at once. Or it
+  // strikes a stack, which loses its top ring. The ring that pays for it was buried.
+  const struck = lowered.filter(
+    ({ position, rings }) =>
+      (b.stacks.get(positionToString(position))?.rings ?? []).join() === rings.slice(1).join()
+  );
   const recovered = [...b.markers.keys(), ...b.collapsedSpaces.keys()].filter(
     (key) => !a.markers.has(key) && !a.collapsedSpaces.has(key) && !a.stacks.has(key)
   );
   let move = { type: 'move_stack', player } as Move;
   if (left.length === 1 && landed.length <= 1 && end) {
-    const jumped = [...a.stacks.values()].find(
-      ({ position, rings }) =>
-        position !== left[0].position &&
-        (b.stacks.get(positionToString(position))?.rings.length ?? 0) < rings.length
-    );
+    const jumped = lowered.find((stack) => stack !== left[0]);
     move = { ...move, from: left[0].position, to: end.position };
     if (jumped) {
       move = { ...move, type: 'overtaking_capture', captureTarget: jumped.position };
     }
-  } else if (landed.length === 0 && gone.length === 1 && recovered.length === 1) {
-    const [to] = recovered.map(stringToPosition);
-    move = { ...move, type: 'recovery_slide', from: gone[0].position, to };
+  } else if (left.length === 0 && landed.length === 0 && gone.length === 1) {
+    const ends =
+      recovered.length > 0
+        ? recovered.map(stringToPosition)
+        : (struck.length === 1 ? struck : lowered).map(({ position }) => position);
+    if (ends.length === 1) {
+      move = { ...move, type: 'recovery_slide', from: gone[0].position, to: ends[0] };
+    }
   }
   // Half a place on, so that it stays apart from the move that is recorded next.
   return stepsForMove(before, after, move, before.moveHistory.length - 0.5, options);

@@ -1107,7 +1107,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       {isPlayer && (
         <TimedChoiceDialog
           boardType={boardType}
-          choice={pendingChoice && !isAnsweredOnPage(pendingChoice) ? pendingChoice : null}
+          choice={
+            // First let the move that led to the question arrive. It takes under a second.
+            pendingChoice && !playback.playing && !isAnsweredOnPage(pendingChoice)
+              ? pendingChoice
+              : null
+          }
           deadline={choiceDeadline}
           onSelectOption={(choice, option) => respondToChoice(choice, option)}
         />

@@ -2318,7 +2318,8 @@ export const SandboxGameHost: React.FC = () => {
         guide={
           isPaused && !stepping
             ? {
-                title: 'Paused',
+                // The board finishes the turn on show.
+                title: playback.playing ? 'Pausing after this turn' : 'Paused',
                 text: 'Press Play to go on, or Next move to see one move at a time.',
                 topic: null,
               }
