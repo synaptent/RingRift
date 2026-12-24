@@ -6,7 +6,10 @@ import {
 } from '../../../src/client/components/NotationImportDialog';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { MAX_RGN_IMPORT_BYTES, replayGameNotation } from '../../../src/shared/engine/gameNotation';
-import type { GameReview } from '../../../src/client/services/gameReview';
+import { loadSandboxReview, type GameReview } from '../../../src/client/services/gameReview';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { departedSeats } from '../../../src/shared/engine/departures';
+import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
 
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
@@ -309,5 +312,131 @@ describe('RGN file selection', () => {
     expect(input).toHaveValue(oneMove);
     expect(screen.queryByTestId('notation-import-error')).not.toBeInTheDocument();
     expect(screen.getByTestId('notation-import-preview')).toHaveTextContent(/1 move ·/);
+  });
+});
+
+describe('A game played here, exported and imported again', () => {
+  const firstOption = {
+    requestChoice: async (c: {
+      id: string;
+      playerNumber: number;
+      type: string;
+      options: unknown[];
+    }) =>
+      ({
+        choiceId: c.id,
+        playerNumber: c.playerNumber,
+        choiceType: c.type,
+        selectedOption: c.options[0],
+      }) as never,
+  };
+  const people = (n: number) => Array.from({ length: n }, () => 'human' as const);
+  const newEngine = (numPlayers: number) =>
+    new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers, playerKinds: people(numPlayers) },
+      interactionHandler: firstOption,
+      traceMode: false,
+    });
+
+  async function play(engine: ClientSandboxEngine, moves: number) {
+    for (let i = 0; i < moves; i++) {
+      const [move] = engine.getValidMoves(engine.getGameState().currentPlayer);
+      await engine.applyCanonicalMove(move);
+    }
+  }
+
+  const exportText = async (review: GameReview) => {
+    const { unmount } = render(<GameReviewDialog load={async () => review} onBack={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    const text = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    unmount();
+    return text;
+  };
+
+  function preview(text: string, onImportScenario = jest.fn()) {
+    render(<NotationImportButton onImportScenario={onImportScenario} />);
+    fireEvent.click(screen.getByTestId('open-notation-import'));
+    fireEvent.change(screen.getByTestId('notation-import-input'), { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: /Validate/ }));
+    return onImportScenario;
+  }
+
+  it('offers only review after a two-player timeout, and exports the same file again', async () => {
+    const engine = newEngine(2);
+    await play(engine, 8);
+    expect(engine.forfeitOnTime(engine.getGameState().currentPlayer)).toBe(true);
+    const ended = engine.getGameState();
+    const text = await exportText(
+      await loadSandboxReview(ended, (step) => engine.getStateAtMoveIndex(step))
+    );
+    expect(text).toContain(`[Winner "${ended.winner}"]`);
+    expect(text).not.toContain('TIMEOUT');
+
+    preview(text.replace('[Players "2"]', '[Players "2"]\n[Event "Club"]\n[Date "2026-12-24"]'));
+    const status = screen.getByTestId('notation-import-preview');
+    expect(status).toHaveTextContent(`Finished: Player ${ended.winner} won`);
+    expect(status).toHaveTextContent(/result comes from the file/);
+    expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    const again = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    expect(again).toContain('[Event "Club"]\n[Date "2026-12-24"]');
+    expect(again.replace(/\[(Event|Date) .*\n/g, '')).toBe(text);
+  });
+
+  it.each([
+    ['1/2-1/2', '[Result "1/2-1/2"]', 'Finished: a draw'],
+    ['[Termination "abandoned"]', '[Termination "abandoned"]', 'Finished'],
+  ])('keeps a game that ended with %s finished', async (ending, kept, shown) => {
+    const move = '1. P1:R e5';
+    const body = ending.startsWith('[') ? `${ending}\n${move}` : `${move} ${ending}`;
+    preview(`[Board "hex8"]\n[Players "2"]\n${body}`);
+    expect(screen.getByTestId('notation-import-preview')).toHaveTextContent(shown);
+    expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    expect((screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value).toContain(
+      kept
+    );
+  });
+
+  it('continues a three-player game without the person who ran out of time', async () => {
+    const engine = newEngine(3);
+    while (engine.getGameState().currentPlayer === 1) await play(engine, 1);
+    expect(engine.forfeitOnTime(2)).toBe(true);
+    await play(engine, 1);
+    const live = engine.getGameState();
+    const text = await exportText(
+      await loadSandboxReview(live, (step) => engine.getStateAtMoveIndex(step))
+    );
+    const onImportScenario = preview(text);
+    expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('Still being played');
+    fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
+
+    const scenario = onImportScenario.mock.calls[0][0] as LoadableScenario;
+    const loaded = newEngine(3);
+    loaded.initFromSerializedState(scenario.state, people(3), firstOption);
+    expect(departedSeats(loaded.getGameState())).toEqual([2]);
+    const actors = new Set<number>();
+    for (let i = 0; i < 20; i++) {
+      actors.add(loaded.getGameState().currentPlayer);
+      await play(loaded, 1);
+    }
+    expect([...actors].sort()).toEqual([1, 3]);
+  });
+
+  it('does not write a game that started from a set-up position', async () => {
+    const { moves, states } = replayGameNotation(SAMPLE_HEX8_RGN);
+    // The same game with its first turn cut off, as when a lesson starts midway.
+    const later: GameReview = {
+      moves: moves.slice(4),
+      boardAt: (step) => states[step + 4]?.board ?? null,
+      stateAt: (step) => states[step + 4] ?? null,
+    };
+    render(<GameReviewDialog load={async () => later} onBack={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    expect(screen.getByText(/started from a set-up position/)).toBeVisible();
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
   });
 });

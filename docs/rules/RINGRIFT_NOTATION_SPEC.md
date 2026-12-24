@@ -24,16 +24,24 @@ An `.rgn` document (maximum import size: **1 MB**) consists of:
 
 The `Result` and `Winner` tags and any trailing result must agree. Use `1-0` or `0-1` for two players only. `P1` through `P4` name a seat present in the game. A draw is `1/2-1/2`. An omitted result or `*` makes no claim. At most one trailing result can appear, after the last move and before any closing comments.
 
-Import checks a declared outcome against the final position when the moves establish a result. A claim alone cannot end play or select a winner. A partial recording or multiplayer departure with no resolved winner leaves the outcome unverified.
+Import checks a declared outcome against the final position when the moves establish a result. A claim alone never changes the replayed position.
 
-| Tag                    | Example                                      | Description                                   |
-| :--------------------- | :------------------------------------------- | :-------------------------------------------- |
-| `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled |
-| `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                 |
-| `Winner`               | `"1"`                                        | Winning player number (1-indexed)             |
-| `Event`                | `"Hex8 Invited Test"`                        | Event or match label                          |
-| `Date`                 | `"2026-12-22"`                               | ISO date                                      |
-| `Player1` .. `Player4` | `"Alice"`                                    | Player display names                          |
+A file that declares a result, or `[Termination "abandoned"]`, is a finished game even when its moves stop earlier. In two-player games a resignation or timeout is not a move, so the declared result is the only record of it. Import offers such a game for review, never for further play, and a new export keeps the declared result. To share an unfinished game, use `*`.
+
+A tag may appear twice only with the same value. Tags with a fixed set of values, such as `Players` and `SwapRule`, must match one of them exactly.
+
+| Tag                    | Example                                      | Description                                                                                                                                          |
+| :--------------------- | :------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled                                                                                                        |
+| `Departures`           | `"play-on"`                                  | Three or four players: the others play on when someone leaves (RR-CANON-R185). Without it, the first departure ends the game, as in older recordings |
+| `RingsPerPlayer`       | `"9"`                                        | Rings per player, only if not the board's standard number                                                                                            |
+| `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, only if not 3                                                                                      |
+| `Termination`          | `"abandoned"`                                | The game was given up. Other values are ignored                                                                                                      |
+| `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                                                                                                                        |
+| `Winner`               | `"1"`                                        | Winning player number (1-indexed)                                                                                                                    |
+| `Event`                | `"Hex8 Invited Test"`                        | Event or match label                                                                                                                                 |
+| `Date`                 | `"2026-12-22"`                               | ISO date                                                                                                                                             |
+| `Player1` .. `Player4` | `"Alice"`                                    | Player display names                                                                                                                                 |
 
 `PlayerN` identifies the person in seat N at the start of the recording. If the moves include `SWAP`, replay exchanges those identities. `Winner` identifies the winning seat at the end.
 
@@ -90,7 +98,11 @@ Each move entry has the form:
 
 All exported `.rgn` files use the **canonical form**, emitting every explicit move (including bookkeeping actions `NP`/`NM`/`NL`/`NT`, `extractionStacks` on recovery slides, and `[SwapRule "true"]` when pie-rule is active). During import (`parseGameNotation` + `replayGameNotation`), every move must match a legal canonical action exactly — mismatched coordinates or illegal destinations are strictly rejected with a line-numbered `NotationParseError`.
 
-An abbreviated `RV` must identify exactly one legal recovery. If several payments are possible, give the paying stack, for example `@(h7)`. An empty `@()` cannot pay for a move. When several free segments are possible, include `[opt2]` and the chosen cells in braces.
+An abbreviated `RV` must identify exactly one legal recovery. If several payments are possible, give the paying stack, for example `@(h7)`. An empty `@()` cannot pay for a move. When several free segments are possible, include `[opt2]` and the chosen cells in braces. When a slide completes several lines, list the cells of the chosen one. Recordings made before that choice existed name only the payment, and replay by the older rule.
+
+The same holds for every other move: if a token fits several legal moves with different effects, import refuses it and shows examples. The order of cells in braces does not matter. Move numbers must run without gaps.
+
+Notation always starts from the empty board. A game that began from a set-up position, such as a lesson, cannot be written in this format.
 
 ## 5. Examples
 

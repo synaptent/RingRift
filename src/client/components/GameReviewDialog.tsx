@@ -8,7 +8,7 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { serializeGameNotation } from '../../shared/engine/gameNotation';
+import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
@@ -157,6 +157,8 @@ export function GameReviewDialog({
     if (!showExport || !review || !board) return '';
     const finalState = review.stateAt?.(review.moves.length) ?? null;
     const initialState = review.stateAt?.(0) ?? null;
+    // Notation starts from the empty board. Lessons and set-up positions do not.
+    if (initialState && !isStandardOpening(initialState)) return '';
     const maxPlayer = review.moves.reduce(
       (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
       2
@@ -174,13 +176,22 @@ export function GameReviewDialog({
         )
       : undefined;
     const rulesOptions = finalState?.rulesOptions ?? initialState?.rulesOptions;
+    // An imported file can declare an ending that its moves do not show.
+    const { headers, declaredOutcome } = review.source ?? {};
+    const winner =
+      finalState?.winner ?? (typeof declaredOutcome === 'number' ? declaredOutcome : undefined);
     return serializeGameNotation({
       boardType: board.type,
       numPlayers,
       moves: review.moves,
       ...(rulesOptions && { rulesOptions }),
-      ...(finalState?.winner !== undefined && { winner: finalState.winner }),
-      ...(finalState && { gameStatus: finalState.gameStatus }),
+      ...(winner !== undefined && { winner }),
+      ...(declaredOutcome === 'draw' && { result: '1/2-1/2' }),
+      ...(headers?.event && { event: headers.event }),
+      ...(headers?.date && { date: headers.date }),
+      ...(headers?.abandoned
+        ? { gameStatus: 'abandoned' as const }
+        : finalState && { gameStatus: finalState.gameStatus }),
       ...(playerNames && Object.keys(playerNames).length > 0 && { playerNames }),
     });
   }, [showExport, review, board]);
@@ -280,16 +291,19 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            {showExport && !exportedNotation && (
+              <p role="status" className="rounded-xl bg-raised p-3">
+                This game started from a set-up position, so it cannot be written as notation.
+              </p>
+            )}
             {showExport && exportedNotation && (
               <section
                 aria-label="Export game notation"
                 data-testid="review-notation-export"
-                className="space-y-2 rounded-xl border border-slate-700 bg-slate-900/80 p-3"
+                className="space-y-2 rounded-xl bg-raised p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <span className="font-semibold text-slate-200">RGN Notation (Canonical)</span>
-                  </div>
+                  <span className="font-semibold">Game notation (RGN)</span>
                   <div className="flex items-center gap-2">
                     <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
                       {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
@@ -303,7 +317,7 @@ export function GameReviewDialog({
                   <p
                     role="status"
                     data-testid="review-notation-copy-feedback"
-                    className="text-xs text-amber-300"
+                    className="text-sm text-soft"
                   >
                     {copyFeedback}
                   </p>
@@ -314,7 +328,7 @@ export function GameReviewDialog({
                   data-testid="review-notation-text"
                   rows={6}
                   value={exportedNotation}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2 font-mono text-xs text-slate-200"
+                  className="w-full rounded-lg border border-line bg-ground p-2 font-mono text-xs text-ink"
                 />
               </section>
             )}

@@ -122,14 +122,13 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
       moves: replayed.moves,
       boardAt: (step) => (Number.isInteger(step) ? (replayed.states[step]?.board ?? null) : null),
       stateAt: (step) => (Number.isInteger(step) ? (replayed.states[step] ?? null) : null),
+      source: replayed,
     };
   }, [replayed]);
 
   // Ordinary teaching scenarios can restart a completed position as active.
-  // A recording must keep its ending, including departures without a known winner.
-  const canResume =
-    replayed?.finalState.gameStatus === 'active' &&
-    replayed.finalState.currentPhase !== 'game_over';
+  // A recording must keep its ending, including one that its moves do not show.
+  const canResume = replayed !== null && !replayed.finished;
 
   const handleLoadIntoSandbox = useCallback(() => {
     if (!replayed || !canResume || !onImportScenario) return;
@@ -155,9 +154,18 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
   const summaryText = useMemo(() => {
     if (!replayed) return '';
     const { boardType, numPlayers } = replayed.headers;
+    const winner = replayed.finalState.winner ?? replayed.declaredOutcome;
+    const ending =
+      winner === 'draw'
+        ? 'Finished: a draw'
+        : winner != null
+          ? `Finished: Player ${winner} won`
+          : replayed.finished
+            ? 'Finished'
+            : 'Still being played';
     return `${boardType} · ${numPlayers} players · ${replayed.moves.length} ${
       replayed.moves.length === 1 ? 'move' : 'moves'
-    } · Status: ${replayed.finalState.gameStatus}`;
+    } · ${ending}`;
   }, [replayed]);
 
   return (
@@ -166,7 +174,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
         type="button"
         data-testid="open-notation-import"
         onClick={() => setOpen(true)}
-        className="mt-2 text-sm text-sky-300 underline underline-offset-4 hover:text-sky-100"
+        className="mt-2 block text-base font-bold text-ink underline underline-offset-4"
       >
         Import notation (.rgn)
       </button>
@@ -184,7 +192,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
           onClose={close}
           labelledBy="notation-import-title"
           initialFocusRef={titleRef}
-          className="mx-3 max-h-[90dvh] w-full max-w-lg overflow-auto rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-xl"
+          className="mx-3 max-h-[90dvh] w-full max-w-lg overflow-auto rounded-2xl bg-ground text-ink shadow-xl"
         >
           <div className="space-y-4 p-4">
             <div className="flex items-center justify-between gap-2">
@@ -192,18 +200,18 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
                 id="notation-import-title"
                 ref={titleRef}
                 tabIndex={-1}
-                className="text-base font-semibold focus:outline-none"
+                className="text-2xl focus:outline-none"
               >
-                Import game notation (RGN)
+                Import game notation
               </h2>
               <Button size="sm" variant="secondary" onClick={close}>
                 Close
               </Button>
             </div>
 
-            <p className="text-xs text-slate-300">
-              Paste RingRift Game Notation (<code>RGN/1</code>) or upload a <code>.rgn</code> file
-              to replay every move and inspect or continue the position in Sandbox.
+            <p className="text-soft">
+              Paste a game in RingRift notation or choose an <code>.rgn</code> file. You can review
+              every move, and play on if the game is not over.
             </p>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -257,12 +265,16 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
                 data-testid="notation-import-preview"
                 className="space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-100"
               >
-                <div className="font-semibold">Valid notation — replayed cleanly</div>
+                <div className="font-semibold">Every move replays</div>
                 <div>{summaryText}</div>
-                {onImportScenario && !canResume && (
+                {replayed.finished && replayed.finalState.gameStatus === 'active' && (
                   <p>
-                    Only active games can continue in the Sandbox. You can still review the moves.
+                    The result comes from the file. The moves do not show it, for example because a
+                    player resigned or ran out of time.
                   </p>
+                )}
+                {onImportScenario && !canResume && (
+                  <p>This game is over, so you can review it but not play on.</p>
                 )}
               </div>
             )}

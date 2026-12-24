@@ -3,12 +3,15 @@ import { summarizeBoard } from '../../../src/shared/engine/core';
 import {
   MAX_RGN_IMPORT_BYTES,
   NotationParseError,
+  isStandardOpening,
   parseGameNotation,
   parsePosition,
   replayGameNotation,
   serializeGameNotation,
   serializeMoveToken,
 } from '../../../src/shared/engine/gameNotation';
+import recoveryLines from '../../fixtures/recovery-line-choices.json';
+import * as turnStart from '../../../src/shared/engine/turnStartLps';
 import * as initialState from '../../../src/shared/engine/initialState';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
 import { formatPosition } from '../../../src/shared/engine/notation';
@@ -70,6 +73,22 @@ function assertStateParity(actual: GameState, expected: GameState): void {
   }
 }
 
+/** Answers every question with its first option. */
+const firstOption = {
+  requestChoice: async (c: {
+    id: string;
+    playerNumber: number;
+    type: string;
+    options: unknown[];
+  }) =>
+    ({
+      choiceId: c.id,
+      playerNumber: c.playerNumber,
+      choiceType: c.type,
+      selectedOption: c.options[0],
+    }) as never,
+};
+
 async function playRealGame(boardType: BoardType, numPlayers: number, maxMoves: number, seed = 7) {
   const playerKinds = Array.from({ length: numPlayers }, () => 'human' as const);
   const engine = new ClientSandboxEngine({
@@ -78,20 +97,7 @@ async function playRealGame(boardType: BoardType, numPlayers: number, maxMoves: 
       numPlayers,
       playerKinds,
     },
-    interactionHandler: {
-      requestChoice: async (c: {
-        id: string;
-        playerNumber: number;
-        type: string;
-        options: unknown[];
-      }) =>
-        ({
-          choiceId: c.id,
-          playerNumber: c.playerNumber,
-          choiceType: c.type,
-          selectedOption: c.options[0],
-        }) as never,
-    },
+    interactionHandler: firstOption,
     traceMode: false,
   });
 
@@ -681,5 +687,328 @@ describe('RGN departure export', () => {
       headers: { result: 'P2', winner: 2 },
       resultToken: 'P2',
     });
+  });
+});
+
+/** Replay `body` from a position that the notation itself cannot describe. */
+function replayFrom(position: GameState, body: string) {
+  const opening = jest.spyOn(initialState, 'createInitialGameState').mockReturnValueOnce(position);
+  try {
+    return replayGameNotation(
+      `[Board "${position.boardType}"]\n[Players "${position.players.length}"]\n${body}`
+    );
+  } finally {
+    opening.mockRestore();
+  }
+}
+
+const emptyBoard = (board: BoardType, seats: number) =>
+  replayGameNotation(`[Board "${board}"]\n[Players "${seats}"]\n*`).finalState;
+
+function mark(state: GameState, cells: Position[], player = 1) {
+  for (const position of cells) {
+    state.board.markers.set(positionToString(position), { position, player, type: 'regular' });
+  }
+}
+
+const exported = (state: GameState) =>
+  serializeGameNotation({
+    boardType: state.boardType,
+    numPlayers: state.players.length,
+    moves: state.moveHistory,
+    ...(state.rulesOptions && { rulesOptions: state.rulesOptions }),
+    ...(state.winner !== undefined && { winner: state.winner }),
+    gameStatus: state.gameStatus,
+  });
+
+describe('RGN headers are read exactly', () => {
+  const file = (head: string, body = '*') => `[Board "hex8"]\n${head}\n${body}`;
+
+  it.each(['2xyz', '2.5', '02', ' 2', '5', '1', ''])('refuses [Players "%s"]', (value) => {
+    expect(() => parseGameNotation(file(`[Players "${value}"]`))).toThrow(/^Line 2:.*Players/);
+  });
+
+  it.each([
+    '[SwapRule "yes"]',
+    '[Departures "stop"]',
+    '[RingsPerPlayer "0"]',
+    '[RingsPerPlayer "12a"]',
+    '[LastPlayerRounds "-1"]',
+    '[Players "4"]',
+  ])('refuses %s on its line', (tag) => {
+    expect(() => parseGameNotation(file(`[Players "3"]\n${tag}`))).toThrow(/^Line 3:/);
+  });
+
+  it('refuses a rule for departures in a two-player game', () => {
+    expect(() => parseGameNotation(file('[Players "2"]\n[Departures "play-on"]'))).toThrow(
+      /^Line 3:.*three or four/
+    );
+  });
+
+  it('notices a move that is missing from the list', () => {
+    expect(() =>
+      parseGameNotation(file('[Players "2"]', '1. P1:R e5\n2. P1:M e5-f5\n4. P1:NT'))
+    ).toThrow(/^Line 5: Expected move 3 but found move 4/);
+  });
+
+  it('keeps a name with a line break or quotes on one line', () => {
+    const text = serializeGameNotation({
+      boardType: 'hex8',
+      numPlayers: 2,
+      moves: [],
+      playerNames: { 1: 'Ann\n[Winner "2"]', 2: 'Bo\\b' },
+    });
+    const { headers } = parseGameNotation(text);
+    expect(headers.playerNames).toEqual({ 1: 'Ann [Winner "2"]', 2: 'Bo\\b' });
+    expect(headers.winner).toBeUndefined();
+  });
+});
+
+describe('RGN keeps the rules a game was played under', () => {
+  /** Three or four people; some run out of time and the others play on. */
+  function playWithTimeouts(seats: number, timeoutTurns: number[], maxMoves: number, seed = 5) {
+    const engine = new ClientSandboxEngine({
+      config: {
+        boardType: 'hex8',
+        numPlayers: seats,
+        playerKinds: Array.from({ length: seats }, () => 'human' as const),
+      },
+      interactionHandler: firstOption,
+      traceMode: false,
+    });
+    return { engine, play: () => run(engine, timeoutTurns, maxMoves, seed) };
+  }
+
+  async function run(engine: ClientSandboxEngine, timeouts: number[], max: number, seed: number) {
+    let rng = seed;
+    let turn = 0;
+    for (let i = 0; i < max; i++) {
+      const state = engine.getGameState();
+      if (state.gameStatus !== 'active') break;
+      if (state.currentPhase === 'ring_placement' && timeouts.includes(turn++)) {
+        expect(engine.forfeitOnTime(state.currentPlayer)).toBe(true);
+        continue;
+      }
+      const moves = engine.getValidMoves(state.currentPlayer);
+      if (!moves.length) break;
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      await engine.applyCanonicalMove(moves[rng % moves.length]);
+    }
+    return engine.getGameState();
+  }
+
+  it.each([
+    [3, [4], 60],
+    [3, [4], 600],
+    [4, [2, 6], 90],
+    [4, [2, 6], 600],
+  ])('%i players: replays a game that went on after departures at turns %j', async (n, at, max) => {
+    const { engine, play } = playWithTimeouts(n, at, max);
+    const final = await play();
+    expect(final.moveHistory.filter((m) => m.type === 'timeout')).toHaveLength(at.length);
+    expect(final.moveHistory[final.moveHistory.length - 1].type).not.toBe('timeout');
+    const text = exported(final);
+    expect(text).toContain('[Departures "play-on"]');
+    const replayed = replayGameNotation(text);
+    for (let step = 0; step <= final.moveHistory.length; step++) {
+      assertStateParity(replayed.states[step], engine.getStateAtMoveIndex(step)!);
+    }
+    expect(replayed.finished).toBe(final.gameStatus !== 'active');
+    expect(exported(replayed.finalState)).toBe(text);
+
+    // Without the rule the first departure ends the game, and the error says so.
+    expect(() => replayGameNotation(text.replace('[Departures "play-on"]\n', ''))).toThrow(
+      /after game already ended .*add \[Departures "play-on"\]/
+    );
+  });
+
+  it('exports a two-player timeout, which is not a move, as a finished game', async () => {
+    const { engine, play } = playWithTimeouts(2, [], 12);
+    await play();
+    const live = engine.getGameState();
+    expect(replayGameNotation(exported(live))).toMatchObject({ finished: false });
+    expect(engine.forfeitOnTime(live.currentPlayer)).toBe(true);
+    const ended = engine.getGameState();
+    expect(ended.moveHistory).toHaveLength(live.moveHistory.length);
+    const replayed = replayGameNotation(exported(ended));
+    expect(replayed).toMatchObject({ finished: true, declaredOutcome: ended.winner });
+    // The claim is reported, never written into the replayed position.
+    expect(replayed.finalState.gameStatus).toBe('active');
+    expect(replayed.finalState.winner).toBeUndefined();
+  });
+
+  it('treats a declared draw and an abandoned game as finished', () => {
+    const file = '[Board "hex8"]\n[Players "2"]\n';
+    const move = '1. P1:R b4x2';
+    expect(replayGameNotation(`${file}${move} 1/2-1/2`)).toMatchObject({
+      finished: true,
+      declaredOutcome: 'draw',
+    });
+    const { moves } = replayGameNotation(file + move);
+    const text = serializeGameNotation({
+      boardType: 'hex8',
+      numPlayers: 2,
+      moves,
+      gameStatus: 'abandoned',
+    });
+    expect(text).toContain('[Termination "abandoned"]');
+    expect(text).toContain('[Result "*"]');
+    const abandoned = replayGameNotation(text);
+    expect(abandoned.finished).toBe(true);
+    expect(abandoned.declaredOutcome).toBeUndefined();
+    // Another program's wording does not end the game.
+    expect(replayGameNotation(`${file}[Termination "normal"]\n${move}`)).toMatchObject({
+      finished: false,
+      headers: { extra: { Termination: 'normal' } },
+    });
+  });
+
+  it('keeps a different number of rings and rounds, and omits the standard ones', () => {
+    const base = { boardType: 'hex8', numPlayers: 2, moves: [] } as const;
+    const text = serializeGameNotation({
+      ...base,
+      rulesOptions: { ringsPerPlayer: 9, lpsRoundsRequired: 2 },
+    });
+    const { finalState } = replayGameNotation(text);
+    expect(finalState.players.map((p) => p.ringsInHand)).toEqual([9, 9]);
+    expect(finalState).toMatchObject({ totalRingsInPlay: 18, lpsRoundsRequired: 2 });
+    const standard = serializeGameNotation({
+      ...base,
+      rulesOptions: {
+        ringsPerPlayer: BOARD_CONFIGS.hex8.ringsPerPlayer,
+        lpsRoundsRequired: 3,
+      },
+    });
+    expect(standard).not.toMatch(/RingsPerPlayer|LastPlayerRounds/);
+  });
+
+  it('knows whether a game began from the empty board', () => {
+    const start = emptyBoard('hex8', 2);
+    expect(isStandardOpening(start)).toBe(true);
+    expect(isStandardOpening(replayGameNotation(exported(start)).states[0])).toBe(true);
+    expect(isStandardOpening({ ...start, currentPlayer: 2 })).toBe(false);
+    mark(start, [{ x: 0, y: 0, z: 0 }]);
+    expect(isStandardOpening(start)).toBe(false);
+  });
+});
+
+describe('RGN replays recordings from older versions of the game', () => {
+  it('plays on past a last-player win only while a finished recording has moves left', () => {
+    const sample = '1. P1:R e5\n2. P1:M e5-f5\n3. P1:NL\n4. P1:NT\n5. P2:R d5\n6. P2:M d5-c5';
+    const file = '[Board "hex8"]\n[Players "2"]\n' + sample;
+    const replay = (text: string) => {
+      // The first turn to end reports a win, as when the rounds were counted differently.
+      const win = jest.spyOn(turnStart, 'trackTurnStartLps').mockReturnValueOnce(1);
+      try {
+        return replayGameNotation(text);
+      } finally {
+        win.mockRestore();
+      }
+    };
+    expect(replay(file + ' 1-0').moves).toHaveLength(6);
+    expect(() => replay(file)).toThrow(/Line 7:.*after game already ended/);
+  });
+
+  it('accepts only actions the engine allows, from the player to move', () => {
+    const file = '[Board "hex8"]\n[Players "2"]\n1. ';
+    expect(() => replayGameNotation(file + 'P1:S')).toThrow(/^Line 3:/);
+    expect(() => replayGameNotation(file + 'P2:NP')).toThrow(/^Line 3: Illegal move/);
+  });
+});
+
+describe('RGN names the exact line that was collapsed', () => {
+  const at = ([x, y, z]: number[]): Position => (z === undefined ? { x, y } : { x, y, z });
+
+  function recoveryPosition(c: (typeof recoveryLines.cases)[number]) {
+    const state = emptyBoard(c.board as BoardType, 2);
+    state.currentPhase = 'movement';
+    state.players[0].ringsInHand = 0;
+    const cells = c.lines.flat().filter((cell) => String(cell) !== String(c.to));
+    mark(state, [...cells, c.from].map(at));
+    const position = at(c.stack);
+    state.board.stacks.set(positionToString(position), {
+      position,
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    return state;
+  }
+
+  const collapsed = (state: GameState) => [...state.board.collapsedSpaces.keys()].sort();
+
+  it.each(recoveryLines.cases)('round-trips every recovery choice of $name', (c) => {
+    const slides = getValidMoves(recoveryPosition(c)).filter(
+      (m) =>
+        m.type === 'recovery_slide' &&
+        positionToString(m.from!) === positionToString(at(c.from)) &&
+        positionToString(m.to) === positionToString(at(c.to))
+    );
+    expect(slides).toHaveLength(c.choices.length);
+    for (const move of slides) {
+      const token = serializeMoveToken(move, c.board as BoardType);
+      const { finalState, moves } = replayFrom(recoveryPosition(c), `1. ${token}`);
+      expect(collapsed(finalState)).toEqual(move.collapsePositions!.map(positionToString).sort());
+      expect(serializeMoveToken(moves[0], c.board as BoardType)).toBe(token);
+    }
+
+    // Older recordings name the payment but not the line. The engine has a rule for them.
+    const paid = slides.find((m) => m.recoveryOption === 1)!;
+    const { collapsePositions: _line, ...older } = paid;
+    const text = `1. ${serializeMoveToken(older as Move, c.board as BoardType)}`;
+    const expected = processTurn(recoveryPosition(c), older as Move, {
+      recordedReplay: true,
+      skipAutoLineProcessing: true,
+      skipSingleTerritoryAutoProcess: true,
+    }).nextState;
+    expect(collapsed(replayFrom(recoveryPosition(c), text).finalState)).toEqual(
+      collapsed(expected)
+    );
+  });
+
+  it('distinguishes the whole line from each part of it, in any order of cells', () => {
+    const line = [0, 1, 2, 3, 4].map((x) => ({ x, y: 3 }));
+    const position = () => {
+      const state = emptyBoard('square8', 2);
+      state.currentPhase = 'line_processing';
+      mark(state, line);
+      return state;
+    };
+    const options = getValidMoves(position()).filter((m) => m.type === 'choose_line_option');
+    expect(options.map((m) => m.collapsedMarkers!.length).sort()).toEqual([4, 4, 5]);
+    for (const option of options) {
+      const token = serializeMoveToken(option, 'square8');
+      const { moves, finalState } = replayFrom(position(), `1. ${token}`);
+      expect(moves[0].collapsedMarkers).toEqual(option.collapsedMarkers);
+      expect(collapsed(finalState)).toEqual(option.collapsedMarkers!.map(positionToString).sort());
+    }
+    const whole = replayFrom(position(), '1. P1:CL a5{e5,d5,c5,b5,a5}').finalState;
+    expect(collapsed(whole)).toHaveLength(5);
+    expect(() => replayFrom(position(), '1. P1:CL a5')).toThrow(/^Line 3: Ambiguous move/);
+  });
+
+  it('refuses a paid recovery that lists other cells than its line', () => {
+    const state = emptyBoard('square8', 2);
+    state.currentPhase = 'movement';
+    state.players[0].ringsInHand = 0;
+    mark(state, [
+      { x: 0, y: 3 },
+      { x: 1, y: 3 },
+      { x: 2, y: 2 },
+      { x: 3, y: 3 },
+    ]);
+    state.board.stacks.set('7,7', {
+      position: { x: 7, y: 7 },
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    const move = '1. P1:RV c6-c5[opt1][mode=line]@(h1)';
+    expect(
+      collapsed(replayFrom(structuredClone(state), `${move}{a5,b5,c5,d5}`).finalState)
+    ).toEqual(['0,3', '1,3', '2,3', '3,3']);
+    expect(() => replayFrom(structuredClone(state), `${move}{a1,b1,c1,d1}`)).toThrow(/^Line 3:/);
   });
 });

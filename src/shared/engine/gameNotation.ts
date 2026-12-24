@@ -19,10 +19,12 @@ import {
   type RulesOptions,
 } from '../types/game';
 import { createInitialGameState } from './initialState';
-import { createLpsTrackingState } from './lpsTracking';
+import { isDeparture, playsOnAfterDeparture } from './departures';
+import { createLpsTrackingState, LPS_DEFAULT_REQUIRED_ROUNDS } from './lpsTracking';
 import { formatPosition } from './notation';
 import { getValidMoves, processTurn } from './orchestration/turnOrchestrator';
 import { normalizeLegacyMoveType } from './legacy/legacyMoveTypes';
+import { getEffectiveRingsPerPlayer } from './rulesConfig';
 import { startsNextTurn, trackTurnStartLps } from './turnStartLps';
 
 type EliminationContext = NonNullable<Move['eliminationContext']>;
@@ -38,6 +40,14 @@ export interface NotationHeaders {
   boardType: BoardType;
   numPlayers: number;
   swapRuleEnabled?: boolean;
+  /** Three or four players: the others play on when someone leaves (RR-CANON-R185). */
+  playOnAfterDeparture?: boolean;
+  /** Set only when the game did not use the board's standard number of rings. */
+  ringsPerPlayer?: number;
+  /** Set only when last player standing did not take the standard number of rounds. */
+  lpsRoundsRequired?: number;
+  /** The game was given up without a result. */
+  abandoned?: boolean;
   result?: string;
   winner?: number;
   event?: string;
@@ -83,6 +93,12 @@ export interface SerializeGameNotationInput {
   playerNames?: Record<number, string>;
 }
 
+/** What an imported file says about its game beyond the moves. */
+export interface NotationSource {
+  headers: NotationHeaders;
+  declaredOutcome?: number | 'draw';
+}
+
 export interface ReplayedNotationGame {
   headers: NotationHeaders;
   initialState: GameState;
@@ -90,6 +106,14 @@ export interface ReplayedNotationGame {
   /** Length = moves.length + 1 (index 0 is opening position, index N is final position). */
   states: GameState[];
   moves: Move[];
+  /**
+   * The winning seat, or a draw, that the file declares. In two-player games a
+   * resignation or timeout is not a move, so the moves alone can leave
+   * `finalState` active after a game that has ended.
+   */
+  declaredOutcome?: number | 'draw';
+  /** The game is over, by its moves or by what the file declares. Review it, never resume it. */
+  finished: boolean;
 }
 
 export class NotationParseError extends Error {
@@ -104,11 +128,18 @@ export class NotationParseError extends Error {
 
 const VALID_BOARD_TYPES = new Set<BoardType>(['square8', 'square19', 'hex8', 'hexagonal']);
 
-const BOOKKEEPING_TYPES = new Set<MoveType>([
+/** Recorded actions that the engine accepts but does not offer as a choice. */
+const UNLISTED_TYPES = new Set<MoveType>([
   'no_placement_action',
   'no_movement_action',
   'no_line_action',
   'no_territory_action',
+  // Older games record a skip where today's engine records no_placement_action.
+  'skip_placement',
+  'skip_capture',
+  'skip_recovery',
+  'skip_territory_processing',
+  'swap_sides',
 ]);
 
 const TYPE_TO_OPCODE: Partial<Record<MoveType, string>> = {
@@ -162,12 +193,6 @@ function samePos(a?: Position, b?: Position): boolean {
   return true;
 }
 
-function samePosList(a?: readonly Position[], b?: readonly Position[]): boolean {
-  if (!a || !b) return !a && !b;
-  if (a.length !== b.length) return false;
-  return a.every((pos, idx) => samePos(pos, b[idx]));
-}
-
 function sameStringSet(a?: readonly string[], b?: readonly string[]): boolean {
   const listA = a ?? [];
   const listB = b ?? [];
@@ -175,6 +200,26 @@ function sameStringSet(a?: readonly string[], b?: readonly string[]): boolean {
   const sortedA = [...listA].sort();
   const sortedB = [...listB].sort();
   return sortedA.every((v, idx) => v === sortedB[idx]);
+}
+
+/** The cells a move's token lists. Import compares exactly the same cells. */
+function listedCells(move: Move): readonly Position[] | undefined {
+  const filled = (cells?: readonly Position[]) => (cells?.length ? cells : undefined);
+  switch (normalizeLegacyMoveType(move.type)) {
+    case 'recovery_slide':
+      return filled(move.collapsePositions) ?? filled(move.collapsedMarkers);
+    case 'process_line':
+    case 'choose_line_option':
+      return filled(move.collapsedMarkers) ?? filled(move.formedLines?.[0]?.positions);
+    case 'choose_territory_option':
+      return filled(move.disconnectedRegions?.[0]?.spaces);
+    default:
+      return undefined;
+  }
+}
+
+function sameCells(a: readonly Position[] | undefined, b: readonly Position[]): boolean {
+  return sameStringSet(a?.map(positionToString), b.map(positionToString));
 }
 
 function formatRgnPosition(pos: Position, boardType: BoardType): string {
@@ -260,7 +305,8 @@ export function parsePosition(token: string, boardType: BoardType): Position {
 }
 
 function escapeHeaderValue(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  // A header is one line, so a line break in a name must not end it.
+  return value.replace(/\s+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function unescapeHeaderValue(value: string): string {
@@ -319,37 +365,17 @@ export function serializeMoveToken(move: Move, boardType: BoardType): string {
         Array.isArray(move.extractionStacks) && move.extractionStacks.length > 0
           ? formatExtractionStacks(move.extractionStacks, boardType)
           : '';
-      const collapsePos =
-        Array.isArray(move.collapsePositions) && move.collapsePositions.length > 0
-          ? move.collapsePositions
-          : Array.isArray(move.collapsedMarkers) && move.collapsedMarkers.length > 0
-            ? move.collapsedMarkers
-            : undefined;
-      const markers = collapsePos ? formatPosList(collapsePos, boardType) : '';
+      const cells = listedCells(move);
+      const markers = cells ? formatPosList(cells, boardType) : '';
       const payload = `${base}${opt}${modePart}${extPart}${markers}`;
       return payload ? `${prefix} ${payload}` : prefix;
     }
     case 'process_line':
-    case 'choose_line_option': {
-      const markers =
-        Array.isArray(move.collapsedMarkers) && move.collapsedMarkers.length > 0
-          ? move.collapsedMarkers
-          : Array.isArray(move.formedLines) && move.formedLines[0]?.positions?.length
-            ? move.formedLines[0].positions
-            : undefined;
-      const toPart = move.to ? fmt(move.to) : markers?.[0] ? fmt(markers[0]) : '';
-      const markerPart = markers && markers.length > 0 ? formatPosList(markers, boardType) : '';
-      const payload = `${toPart}${markerPart}`;
-      return payload ? `${prefix} ${payload}` : prefix;
-    }
+    case 'choose_line_option':
     case 'choose_territory_option': {
-      const spaces =
-        Array.isArray(move.disconnectedRegions) && move.disconnectedRegions[0]?.spaces?.length
-          ? move.disconnectedRegions[0].spaces
-          : undefined;
-      const toPart = move.to ? fmt(move.to) : spaces?.[0] ? fmt(spaces[0]) : '';
-      const regionPart = spaces && spaces.length > 0 ? formatPosList(spaces, boardType) : '';
-      const payload = `${toPart}${regionPart}`;
+      const cells = listedCells(move);
+      const toPart = move.to ? fmt(move.to) : cells ? fmt(cells[0]) : '';
+      const payload = `${toPart}${cells ? formatPosList(cells, boardType) : ''}`;
       return payload ? `${prefix} ${payload}` : prefix;
     }
     case 'eliminate_rings_from_stack': {
@@ -390,6 +416,19 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
   if (swapEnabled !== undefined) {
     lines.push(`[SwapRule "${swapEnabled ? 'true' : 'false'}"]`);
   }
+  // Without these rules the same moves can be illegal or end the game elsewhere.
+  const rules = input.rulesOptions;
+  if (rules?.departureProtocol === 'play-on-v1' && input.numPlayers > 2) {
+    lines.push('[Departures "play-on"]');
+  }
+  const rings = getEffectiveRingsPerPlayer(input.boardType, rules);
+  if (rings !== BOARD_CONFIGS[input.boardType].ringsPerPlayer) {
+    lines.push(`[RingsPerPlayer "${rings}"]`);
+  }
+  const rounds = rules?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
+  if (rounds !== LPS_DEFAULT_REQUIRED_ROUNDS) {
+    lines.push(`[LastPlayerRounds "${rounds}"]`);
+  }
   if (input.event) {
     lines.push(`[Event "${escapeHeaderValue(input.event)}"]`);
   }
@@ -426,6 +465,9 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
   lines.push(`[Result "${escapeHeaderValue(resultToken)}"]`);
   if (input.winner != null) {
     lines.push(`[Winner "${input.winner}"]`);
+  }
+  if (input.gameStatus === 'abandoned') {
+    lines.push('[Termination "abandoned"]');
   }
 
   lines.push('');
@@ -493,6 +535,12 @@ function parseSingleMoveEntry(
     throw new NotationParseError(`Malformed move entry "${rawEntry}"`, line);
   }
   const index = match[1] ? Number.parseInt(match[1], 10) : expectedIndex;
+  if (index !== expectedIndex) {
+    throw new NotationParseError(
+      `Expected move ${expectedIndex} but found move ${index}. A move may be missing`,
+      line
+    );
+  }
   const player = Number.parseInt(match[2], 10);
   if (!Number.isInteger(player) || player < 1 || player > numPlayers) {
     throw new NotationParseError(
@@ -655,6 +703,20 @@ function stripMovetextBraceComments(movetext: string, startLine: number): string
   return out;
 }
 
+const KNOWN_HEADERS = new Set([
+  'Format',
+  'Board',
+  'Players',
+  'SwapRule',
+  'Departures',
+  'RingsPerPlayer',
+  'LastPlayerRounds',
+  'Result',
+  'Winner',
+  'Event',
+  'Date',
+]);
+
 const RESULT_TOKEN_RE = /^(?:1-0|0-1|1\/2-1\/2|P[1-4]|\*)$/;
 
 function declaredOutcome(
@@ -722,8 +784,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
         throw new NotationParseError(`Malformed header tag "${rawLine}"`, lineNum);
       }
       const value = unescapeHeaderValue(hm[2]);
-      if ((hm[1] === 'Result' || hm[1] === 'Winner') && headerMap.has(hm[1])) {
-        if (headerMap.get(hm[1])?.value !== value) {
+      const earlier = headerMap.get(hm[1]);
+      if (earlier) {
+        if (earlier.value !== value) {
           throw new NotationParseError(`Conflicting ${hm[1]} headers`, lineNum);
         }
         continue;
@@ -753,8 +816,8 @@ export function parseGameNotation(text: string): ParsedGameNotation {
   const boardType = boardEntry.value as BoardType;
 
   const playersEntry = headerMap.get('Players');
-  const numPlayers = playersEntry ? Number.parseInt(playersEntry.value, 10) : NaN;
-  if (!Number.isInteger(numPlayers) || numPlayers < 2 || numPlayers > 4) {
+  const numPlayers = Number(playersEntry?.value);
+  if (!playersEntry || !/^[2-4]$/.test(playersEntry.value)) {
     throw new NotationParseError(
       `Missing or invalid [Players "..."] header (expected 2, 3, or 4)`,
       playersEntry?.line ?? 1
@@ -803,13 +866,35 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     if (pm) {
       playerNames[Number.parseInt(pm[1], 10)] = value;
     } else if (
-      !['Format', 'Board', 'Players', 'SwapRule', 'Result', 'Winner', 'Event', 'Date'].includes(k)
+      !KNOWN_HEADERS.has(k) &&
+      // Only this one value changes how a file is read.
+      !(k === 'Termination' && value === 'abandoned')
     ) {
       extra[k] = value;
     }
   }
 
-  const swapRaw = headerMap.get('SwapRule')?.value;
+  /** A tag that must hold one of the values in `pattern` when it is present. */
+  const strict = (tag: string, pattern: RegExp, expected: string): string | undefined => {
+    const entry = headerMap.get(tag);
+    if (entry && !pattern.test(entry.value)) {
+      throw new NotationParseError(
+        `Invalid [${tag} "..."] header (expected ${expected})`,
+        entry.line
+      );
+    }
+    return entry?.value;
+  };
+  const swapRaw = strict('SwapRule', /^(?:true|false)$/, 'true or false');
+  const departures = strict('Departures', /^play-on$/, 'play-on');
+  if (departures && numPlayers === 2) {
+    throw new NotationParseError(
+      'Departures only applies to games of three or four',
+      headerMap.get('Departures')?.line ?? 1
+    );
+  }
+  const rings = strict('RingsPerPlayer', /^[1-9]\d{0,2}$/, 'a number of rings');
+  const rounds = strict('LastPlayerRounds', /^[1-9]\d?$/, 'a number of rounds');
   const winner = headerMap.get('Winner');
   if (winner && !/^[1-4]$/.test(winner.value)) {
     throw new NotationParseError('Winner must be a single seat number', winner.line);
@@ -820,6 +905,10 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     boardType,
     numPlayers,
     ...(swapRaw !== undefined ? { swapRuleEnabled: swapRaw === 'true' } : {}),
+    ...(departures ? { playOnAfterDeparture: true } : {}),
+    ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
+    ...(rounds ? { lpsRoundsRequired: Number(rounds) } : {}),
+    ...(headerMap.get('Termination')?.value === 'abandoned' ? { abandoned: true } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
     ...(winner ? { winner: Number(winner.value) } : {}),
     ...(headerMap.get('Event') ? { event: headerMap.get('Event')!.value } : {}),
@@ -882,17 +971,8 @@ function matchLegalMove(
       return false;
     }
 
-    if (parsed.collapsedMarkers && parsed.collapsedMarkers.length > 0) {
-      const matchesList =
-        samePosList(m.collapsedMarkers, parsed.collapsedMarkers) ||
-        samePosList(m.collapsePositions, parsed.collapsedMarkers) ||
-        (Array.isArray(m.formedLines) &&
-          !!m.formedLines[0]?.positions &&
-          samePosList(m.formedLines[0].positions, parsed.collapsedMarkers)) ||
-        (Array.isArray(m.disconnectedRegions) &&
-          !!m.disconnectedRegions[0]?.spaces &&
-          samePosList(m.disconnectedRegions[0].spaces, parsed.collapsedMarkers));
-      if (!matchesList) return false;
+    if (parsed.collapsedMarkers?.length && !sameCells(listedCells(m), parsed.collapsedMarkers)) {
+      return false;
     }
 
     return true;
@@ -901,16 +981,34 @@ function matchLegalMove(
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
 
-  // Paying from different stacks or collapsing different segments changes the board.
-  if (parsed.type === 'recovery_slide') {
-    const examples = candidates.slice(0, 3).map((move) => serializeMoveToken(move, boardType));
-    throw new NotationParseError(
-      `Ambiguous recovery. Specify the payment, option or segment. Examples: ${examples.join(' or ')}.`,
-      parsed.line
-    );
-  }
+  // Several legal moves fit. The same token means the same move. Otherwise each
+  // changes the board differently, and guessing would import another game.
+  const byToken = new Map(candidates.map((m) => [serializeMoveToken(m, boardType), m]));
+  if (byToken.size === 1) return candidates[0];
+  const written = parsed.rawToken.replace(/^\d+\.\s*/, '').replace(/\s+/g, ' ');
+  const exact = byToken.get(written);
+  if (exact) return exact;
+  if (parsed.type === 'recovery_slide' && namesOlderPaidLine(parsed)) return null;
+  const examples = [...byToken.keys()].slice(0, 3).join(' or ');
+  throw new NotationParseError(
+    parsed.type === 'recovery_slide'
+      ? `Ambiguous recovery. Specify the payment, option or segment. Examples: ${examples}.`
+      : `Ambiguous move. Examples: ${examples}.`,
+    parsed.line
+  );
+}
 
-  return candidates[0];
+/**
+ * Games recorded before players could choose between several completed lines say
+ * who paid but not which line. The engine still replays those by its older rule.
+ */
+function namesOlderPaidLine(parsed: ParsedNotationMove): boolean {
+  return (
+    parsed.recoveryOption === 1 &&
+    parsed.recoveryMode === 'line' &&
+    parsed.extractionStacks?.length === 1 &&
+    !parsed.collapsedMarkers
+  );
 }
 
 function buildExplicitMoveFromParsed(
@@ -942,6 +1040,35 @@ function buildExplicitMoveFromParsed(
   };
 }
 
+function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
+  const rules: RulesOptions = {
+    ...(headers.swapRuleEnabled !== undefined && { swapRuleEnabled: headers.swapRuleEnabled }),
+    ...(headers.playOnAfterDeparture && { departureProtocol: 'play-on-v1' as const }),
+    ...(headers.ringsPerPlayer !== undefined && { ringsPerPlayer: headers.ringsPerPlayer }),
+    ...(headers.lpsRoundsRequired !== undefined && {
+      lpsRoundsRequired: headers.lpsRoundsRequired,
+    }),
+  };
+  return Object.keys(rules).length > 0 ? rules : undefined;
+}
+
+/**
+ * Notation always starts from the empty board. A game that started from a set-up
+ * position, such as a lesson, would replay as a different game.
+ */
+export function isStandardOpening(state: GameState): boolean {
+  const { board, players } = state;
+  const rings = getEffectiveRingsPerPlayer(state.boardType, state.rulesOptions);
+  return (
+    state.currentPlayer === 1 &&
+    state.currentPhase === 'ring_placement' &&
+    board.stacks.size === 0 &&
+    board.markers.size === 0 &&
+    board.collapsedSpaces.size === 0 &&
+    players.every((p) => p.ringsInHand === rings && !p.eliminatedRings && !p.territorySpaces)
+  );
+}
+
 /**
  * Replay parsed (or raw) RGN notation from the canonical initial position through
  * `processTurn`, producing the full validated `GameState[]` sequence.
@@ -961,7 +1088,7 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
       playerNumber: pn,
       isReady: true,
       timeRemaining: 600_000,
-      ringsInHand: cfg.ringsPerPlayer,
+      ringsInHand: headers.ringsPerPlayer ?? cfg.ringsPerPlayer,
       eliminatedRings: 0,
       territorySpaces: 0,
     };
@@ -975,9 +1102,7 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
       { type: 'rapid', initialTime: 600, increment: 5 },
       false,
       undefined,
-      headers.swapRuleEnabled !== undefined
-        ? { swapRuleEnabled: headers.swapRuleEnabled }
-        : undefined
+      rulesFromHeaders(headers)
     ),
     gameStatus: 'active',
   };
@@ -990,8 +1115,13 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
   for (let i = 0; i < parsed.moves.length; i++) {
     const pm = parsed.moves[i];
     if (current.gameStatus !== 'active') {
+      const before = parsed.moves[i - 1]?.type;
+      const left = before !== undefined && isDeparture(before);
       throw new NotationParseError(
-        `Move "${pm.rawToken}" appears after game already ended (${current.gameStatus})`,
+        `Move "${pm.rawToken}" appears after game already ended (${current.gameStatus})` +
+          (left && headers.numPlayers > 2 && !playsOnAfterDeparture(current)
+            ? '. If the others played on, add [Departures "play-on"]'
+            : ''),
         pm.line
       );
     }
@@ -1001,14 +1131,11 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
 
     if (!moveToApply) {
       if (
-        BOOKKEEPING_TYPES.has(pm.type) ||
-        pm.type === 'skip_capture' ||
-        pm.type === 'skip_recovery' ||
-        pm.type === 'skip_territory_processing' ||
-        pm.type === 'swap_sides' ||
-        pm.type === 'resign' ||
-        pm.type === 'timeout'
+        isDeparture(pm.type) ||
+        (pm.player === current.currentPlayer &&
+          (UNLISTED_TYPES.has(pm.type) || (pm.type === 'recovery_slide' && namesOlderPaidLine(pm))))
       ) {
+        // The engine decides whether the action is allowed here.
         moveToApply = buildExplicitMoveFromParsed(pm, i + 1, headers.boardType);
       } else if (
         pm.type === 'recovery_slide' &&
@@ -1052,7 +1179,10 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
           : { ...result.nextState, moveHistory: [...current.moveHistory, canonicalMove] };
       if (startsNextTurn(nextState, canonicalMove) && !hasTerminalVictory) {
         const lpsWinner = trackTurnStartLps(nextState, lps);
-        if (lpsWinner !== undefined) {
+        // An older finished game may have counted a round more, so its moves run
+        // on past this point. The replay of saved games allows the same.
+        const runsOn = declared !== undefined && i + 1 < parsed.moves.length;
+        if (lpsWinner !== undefined && !runsOn) {
           nextState = {
             ...nextState,
             winner: lpsWinner,
@@ -1068,6 +1198,16 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
       );
     }
 
+    if (pm.type === 'recovery_slide' && pm.collapsedMarkers?.length) {
+      const before = current.board.collapsedSpaces;
+      const now = [...nextState.board.collapsedSpaces.keys()].filter((key) => !before.has(key));
+      if (!sameStringSet(now, pm.collapsedMarkers.map(positionToString))) {
+        throw new NotationParseError(
+          `"${pm.rawToken}" lists other cells than the line it collapses`,
+          pm.line
+        );
+      }
+    }
     appliedMoves.push(canonicalMove);
     states.push(nextState);
     current = nextState;
@@ -1081,9 +1221,7 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
   ) {
     const last = parsed.moves[parsed.moves.length - 1];
     const unresolvedDeparture =
-      headers.numPlayers > 2 &&
-      current.winner == null &&
-      (last?.type === 'resign' || last?.type === 'timeout');
+      headers.numPlayers > 2 && current.winner == null && last && isDeparture(last.type);
     if (!unresolvedDeparture && declared !== (current.winner ?? 'draw')) {
       throw new NotationParseError(
         'Declared result contradicts the replayed outcome',
@@ -1097,5 +1235,7 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
     finalState: current,
     states,
     moves: appliedMoves,
+    ...(declared !== undefined && { declaredOutcome: declared }),
+    finished: current.gameStatus !== 'active' || declared !== undefined || !!headers.abandoned,
   };
 }

@@ -498,12 +498,12 @@ describe('SandboxGameHost - Creation & Selection', () => {
         target: { value: `[Board "${board}"]\n[Players "${seats}"]\n1. P1:${ending} *` },
       });
       fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
-      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('completed');
+      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('Finished');
       expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
       expect(await screen.findByRole('button', { name: 'Export notation' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Back to import' }));
-      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('completed');
+      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('Finished');
       expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
       expect(checkOpponents).not.toHaveBeenCalled();
       expect(mockSandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();

@@ -6,6 +6,7 @@ import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import type { NotationSource } from '../../shared/engine/gameNotation';
 import {
   replaySandboxActions,
   reconstructStateAtMoveWithOptions,
@@ -19,6 +20,8 @@ export interface GameReview {
   boardAt: (step: number) => BoardState | null;
   /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
   stateAt?: (step: number) => GameState | null;
+  /** The file this review was imported from, so exporting it keeps what the file said. */
+  source?: NotationSource;
 }
 
 export async function loadSandboxReview(
@@ -152,7 +155,8 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
     history.gameId !== game.id ||
     !history.result ||
     !Array.isArray(history.moves) ||
-    !history.moves.length
+    !history.moves.length ||
+    !Array.isArray(details?.players)
   ) {
     throw new Error('No completed move record is available for this game.');
   }
