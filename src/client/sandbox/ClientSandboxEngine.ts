@@ -346,6 +346,8 @@ export class ClientSandboxEngine {
   // Move-list length for which playback states were last rebuilt by replay.
   private _snapshotsRebuiltForLength = -1;
   private _unverifiedOpening = false;
+  /** Where a finished game was opened again as a live one. */
+  private _reopened: GameState | null = null;
 
   // Test-only checkpoint hook used by parity/diagnostic harnesses to capture
   // GameState snapshots at key points inside canonical move application and
@@ -1074,7 +1076,8 @@ export class ClientSandboxEngine {
       rebuildSnapshotsFromMoveHistoryFromManager(
         this.getHistoryManagerHooks(),
         this.gameState,
-        initialBefore
+        initialBefore,
+        this._reopened
       );
       if (this._stateSnapshots.length !== historyLength) {
         // Replay could not cover every move: keep what was recorded.
@@ -1142,6 +1145,10 @@ export class ClientSandboxEngine {
       players.map((p) => p.aiDifficulty ?? source.getAIDifficulty(p.playerNumber) ?? 4),
       playback
     );
+    const { _reopened: reopened } = source;
+    if (reopened && reopened.moveHistory.length <= playback.final.moveHistory.length) {
+      this._reopened = reopened;
+    }
     this.opponents = source.opponents?.continueOn(
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
@@ -1321,8 +1328,10 @@ export class ClientSandboxEngine {
     // A finished game can be opened as a live one. Undo must come back to the live
     // position, not to the replay's own ending. The rounds above still count the replay.
     const lastSnapshot = this._stateSnapshots[this._stateSnapshots.length - 1];
+    this._reopened = null;
     if (!playback && lastSnapshot && lastSnapshot.gameStatus !== gameState.gameStatus) {
-      this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), cloneGameState(gameState)];
+      this._reopened = cloneGameState(gameState);
+      this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), this._reopened];
     }
 
     // A save between placement clicks must still amend the same recorded action.

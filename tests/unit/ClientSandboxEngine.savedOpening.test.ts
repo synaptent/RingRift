@@ -9,7 +9,7 @@ import {
 import { restoreOpening } from '../../src/client/sandbox/sandboxHistoryManager';
 import { getSerializedState } from '../../src/client/sandbox/sandboxStateManager';
 import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
-import type { Move } from '../../src/shared/types/game';
+import { positionToString, type Move } from '../../src/shared/types/game';
 
 const handler: SandboxInteractionHandler = {
   async requestChoice(choice) {
@@ -85,6 +85,50 @@ const boards = (game: ClientSandboxEngine) =>
     const state = game.getStateAtMoveIndex(index);
     return state && getSerializedState(state).board;
   });
+
+/** One turn by clicks: a new ring, then a slide or capture with it. The rest is automatic. */
+async function playTurn(game: ClientSandboxEngine, seen: Map<number, unknown>) {
+  const click = async (types: Move['type'][]) => {
+    const { currentPlayer, board } = game.getGameState();
+    const move = game
+      .getValidMoves(currentPlayer)
+      .find((m) => types.includes(m.type) && !(m.to && board.stacks.has(positionToString(m.to))));
+    if (!move?.to) throw new Error(`no ${types.join(' or ')}`);
+    await game.handleHumanCellClick(move.to);
+    const state = game.getGameState();
+    seen.set(state.moveHistory.length, getSerializedState(state).board);
+    return move.to;
+  };
+  await click(['place_ring']);
+  return click(['move_stack', 'overtaking_capture']);
+}
+
+/** A finished game: one more eliminated ring wins, so a short random game ends on the board. */
+async function finishedGame() {
+  for (let seed = 1; seed <= 20; seed++) {
+    const game = customGame((start) => {
+      const almost = start.victoryThreshold - 1;
+      for (const player of start.players) player.eliminatedRings = almost;
+      start.board.eliminatedRings = { '1': almost, '2': almost };
+      start.totalRingsEliminated = 2 * almost;
+    });
+    await playRandomly(game, seed, 80);
+    if (game.getVictoryResult()?.reason === 'ring_elimination') return game;
+  }
+  throw new Error('no game ended by elimination');
+}
+
+/** The sandbox opens a finished save this way, so that the player can try something else. */
+const reopen = (finished: ClientSandboxEngine) =>
+  load(
+    {
+      ...finished.getSerializedState(),
+      gameStatus: 'active',
+      currentPhase: 'ring_placement',
+      winner: undefined,
+    },
+    finished.getSerializedOpening()
+  );
 
 describe('the opening saved with a custom sandbox game', () => {
   beforeEach(() => {
@@ -177,27 +221,8 @@ describe('the opening saved with a custom sandbox game', () => {
   });
 
   it('keeps the history of a finished game that is opened as a live one', async () => {
-    let finished: ClientSandboxEngine | undefined;
-    // One more eliminated ring wins, so a short random game ends on the board.
-    for (let seed = 1; seed <= 20 && !finished; seed++) {
-      const game = customGame((start) => {
-        const almost = (start.victoryThreshold ?? 18) - 1;
-        for (const player of start.players) player.eliminatedRings = almost;
-        start.board.eliminatedRings = { '1': almost, '2': almost };
-        start.totalRingsEliminated = 2 * almost;
-      });
-      await playRandomly(game, seed, 80);
-      if (game.getVictoryResult()?.reason === 'ring_elimination') finished = game;
-    }
-    if (!finished) throw new Error('no game ended by elimination');
-    // The sandbox opens a finished save this way, so that the player can try something else.
-    const live = {
-      ...finished.getSerializedState(),
-      gameStatus: 'active' as const,
-      currentPhase: 'ring_placement' as const,
-      winner: undefined,
-    };
-    const loaded = load(live, finished.getSerializedOpening());
+    const finished = await finishedGame();
+    const loaded = reopen(finished);
     expect(loaded.getGameState().gameStatus).toBe('active');
     expect(boards(loaded)).toEqual(boards(finished));
 
@@ -224,6 +249,34 @@ describe('the opening saved with a custom sandbox game', () => {
       getSerializedState(reopened).board
     );
     expect(back.getValidMoves(currentPlayer).length).toBeGreaterThan(0);
+  });
+
+  it('keeps every position right while a reopened game is played on', async () => {
+    const loaded = reopen(await finishedGame());
+    // This ending would come straight back after one move. Others do not, so let the game go on.
+    for (const state of [loaded['gameState'], loaded['_reopened']]) {
+      if (!state) throw new Error('not reopened');
+      state.victoryThreshold = 1000;
+    }
+    const before = boards(loaded);
+    const seen = new Map<number, unknown>();
+    await playTurn(loaded, seen);
+    const landing = await playTurn(loaded, seen);
+    const check = (game: ClientSandboxEngine) => {
+      const shown = boards(game);
+      expect(shown).not.toContain(null);
+      expect(shown.slice(0, before.length)).toEqual(before);
+      for (const [index, board] of seen) expect(shown[index]).toEqual(board);
+    };
+    // The automatic steps after a slide have no position of their own until they are replayed.
+    expect(loaded['_stateSnapshots'].length).toBeLessThan(loaded.getGameState().moveHistory.length);
+    check(loaded);
+
+    // The same goes for the game that Undo makes.
+    const back = undo(loaded);
+    expect(back.getGameState().gameStatus).toBe('active');
+    await back.handleHumanCellClick(landing);
+    check(back);
   });
 
   it('plays on by the rules of the saved game, not those in an edited opening', async () => {

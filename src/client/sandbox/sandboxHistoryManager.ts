@@ -281,11 +281,15 @@ export function restoreOpening(
  *
  * @param hooks - Interface for accessing/updating state
  * @param finalState - The final game state (after all moves)
+ * @param startState - The position before the first move, if it is known
+ * @param reopened - Where a finished game was opened again as a live one. The moves
+ *   after it follow from this position, not from the ending that the replay reaches.
  */
 export function rebuildSnapshotsFromMoveHistory(
   hooks: HistoryManagerHooks,
   finalState: GameState,
-  startState?: GameState | null
+  startState?: GameState | null,
+  reopened?: GameState | null
 ): void {
   const moveHistory = finalState.moveHistory;
 
@@ -355,6 +359,10 @@ export function rebuildSnapshotsFromMoveHistory(
           nextState.moveHistory.length > before
             ? nextState
             : { ...nextState, moveHistory: [...currentState.moveHistory, move] };
+
+        if (reopened && reopened.moveHistory.length === newSnapshots.length + 1) {
+          currentState = cloneGameState(reopened);
+        }
 
         // Capture snapshot after this move
         newSnapshots.push(cloneGameState(currentState));
