@@ -460,7 +460,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--balanced-sampling",
         action="store_true",
-        help="Use phase-balanced sampling (25% early, 35% mid, 40% late game)",
+        help="Use phase-balanced sampling (25%% early, 35%% mid, 40%% late game)",
     )
     parser.add_argument(
         "--streaming",
@@ -631,7 +631,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--value-whitening",
         action="store_true",
-        help="Enable value head whitening for more stable training (+2-3% accuracy)",
+        help="Enable value head whitening for more stable training (+2-3%% accuracy)",
     )
     parser.add_argument(
         "--value-whitening-momentum",
@@ -642,7 +642,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ema",
         action="store_true",
-        help="Enable Model EMA (Exponential Moving Average) for better generalization (+1-2% accuracy)",
+        help="Enable Model EMA (Exponential Moving Average) for better generalization (+1-2%% accuracy)",
     )
     parser.add_argument(
         "--ema-decay",
@@ -653,7 +653,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--stochastic-depth",
         action="store_true",
-        help="Enable stochastic depth regularization (+1-2% accuracy)",
+        help="Enable stochastic depth regularization (+1-2%% accuracy)",
     )
     parser.add_argument(
         "--stochastic-depth-prob",
@@ -664,12 +664,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--adaptive-warmup",
         action="store_true",
-        help="Use adaptive warmup based on dataset size (+3-5% stability)",
+        help="Use adaptive warmup based on dataset size (+3-5%% stability)",
     )
     parser.add_argument(
         "--hard-example-mining",
         action="store_true",
-        help="Enable hard example mining for focused training (+4-6% on difficult positions)",
+        help="Enable hard example mining for focused training (+4-6%% on difficult positions)",
     )
     parser.add_argument(
         "--hard-example-top-k",
@@ -692,7 +692,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--online-bootstrap",
         action="store_true",
-        help="Enable online bootstrapping with soft labels (+5-8% accuracy)",
+        help="Enable online bootstrapping with soft labels (+5-8%% accuracy)",
     )
     parser.add_argument(
         "--bootstrap-temperature",
@@ -783,7 +783,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--prefetch-gpu",
         action="store_true",
-        help="Enable GPU prefetching for improved throughput (+15-25%)",
+        help="Enable GPU prefetching for improved throughput (+15-25%%)",
     )
     parser.add_argument(
         "--use-attention",
@@ -855,7 +855,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--compression-ratio",
         type=float,
         default=0.1,
-        help="Gradient compression ratio (default: 0.1 = keep top 10%)",
+        help="Gradient compression ratio (default: 0.1 = keep top 10%%)",
     )
     parser.add_argument(
         "--quantized-eval",
@@ -1648,25 +1648,18 @@ class Lookahead(optim.Optimizer):
         self._step_count = 0
         self.slow_weights = []
         for group in self.param_groups:
-            slow_group = []
-            for p in group['params']:
-                if p.requires_grad:
-                    slow_group.append(p.data.clone())
-            self.slow_weights.append(slow_group)
+            # One entry for every parameter: some may be frozen later, and released again.
+            self.slow_weights.append([p.data.clone() for p in group['params']])
 
     def step(self, closure=None):
         loss = self.optimizer.step(closure)
         self._step_count += 1
         if self._step_count % self.k == 0:
-            for group_idx, group in enumerate(self.param_groups):
-                slow_group = self.slow_weights[group_idx]
-                param_idx = 0
-                for p in group['params']:
+            for group, slow_group in zip(self.param_groups, self.slow_weights, strict=True):
+                for p, slow in zip(group['params'], slow_group, strict=True):
                     if p.requires_grad:
-                        slow = slow_group[param_idx]
                         slow.add_(p.data - slow, alpha=self.alpha)
                         p.data.copy_(slow)
-                        param_idx += 1
         return loss
 
     def state_dict(self):
@@ -4752,14 +4745,9 @@ def train_nnue(
                 # Unfreeze all params
                 for param in model.parameters():
                     param.requires_grad = True
+                # The optimizer has held every parameter since before the freeze and skipped
+                # those without a gradient. A new one would lose the learning-rate schedule.
                 logger.info(f"Transfer learning: unfroze {len(transfer_frozen_params)} params at epoch {epoch + 1}")
-                # Reinitialize optimizer to include newly unfrozen params
-                initial_lr = learning_rate if trainer.lr_schedule != "warmup_cosine" else 1e-7
-                trainer.optimizer = optim.AdamW(
-                    model.parameters(),
-                    lr=initial_lr,
-                    weight_decay=weight_decay,
-                )
 
         # Enable QAT at the specified epoch
         if qat and not qat_enabled and epoch >= qat_start_epoch:
