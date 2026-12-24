@@ -3475,7 +3475,6 @@ def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig
         ai = _create_ai_instance(ai_type, player_number, config, board_type=board_type)
         if ai_type in (AIType.MAXN, AIType.BRS):
             ai.require_trained_network = False
-        return ai
     except LinkedModelCorruptionError:
         raise
     except ModelCorruptionError:
@@ -3484,7 +3483,10 @@ def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig
             raise
         logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
         config = config.model_copy(update={"use_neural_net": False})
-        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+        ai = _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+    if ai_type == AIType.MCTS:
+        ai.keep_finished_tree = False  # only training code reads it
+    return ai
 
 
 def _create_ai_instance(
