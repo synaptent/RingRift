@@ -386,6 +386,14 @@ def clear_caches():
     clear_move_cache()
 
 
+@pytest.fixture(autouse=True)
+def clear_selfplay_pauses():
+    """Forget self-play paused by a test, so that it can start in the next one."""
+    yield
+    if pauses := sys.modules.get("scripts.p2p.selfplay_pauses"):
+        pauses.selfplay_pauses.clear()
+
+
 @pytest.fixture
 def position_factory() -> Callable[..., Position]:
     """Factory for creating Position instances."""
