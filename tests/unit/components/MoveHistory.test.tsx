@@ -1,8 +1,7 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MoveHistory, MoveHistoryFromEntries } from '../../../src/client/components/MoveHistory';
-import type { Move, BoardType, GameHistoryEntry, GameState } from '../../../src/shared/types/game';
+import type { Move, BoardType, GameHistoryEntry } from '../../../src/shared/types/game';
 
 // Mock scrollIntoView which is not available in jsdom
 beforeAll(() => {
@@ -202,6 +201,59 @@ describe('MoveHistory', () => {
       render(<MoveHistory moves={moves} boardType={boardType} />);
 
       expect(screen.getByText(/Line/)).toBeInTheDocument();
+    });
+
+    it('shows separate line and territory payments at their selected stacks', () => {
+      const moves = [
+        createTestMove(0, 'eliminate_rings_from_stack', 1, {
+          to: { x: 3, y: 3 },
+          eliminationContext: 'line',
+          eliminatedRings: [{ player: 1, count: 1 }],
+        }),
+        createTestMove(1, 'choose_territory_option', 2),
+        createTestMove(2, 'eliminate_rings_from_stack', 2, {
+          to: { x: 7, y: 1 },
+          eliminationContext: 'territory',
+          eliminatedRings: [{ player: 2, count: 3 }],
+        }),
+      ];
+      render(
+        <MoveHistory
+          moves={moves}
+          boardType="square8"
+          notationOptions={{ boardType: 'square8', squareRankFromBottom: true }}
+        />
+      );
+      const [line, claim, payment] = screen.getAllByRole('button');
+      expect(line).toHaveTextContent('d5 · Remove 1 ring');
+      expect(line).toHaveAttribute('title', 'Move 1: P1: d5 · Remove 1 ring');
+      expect(claim).toHaveTextContent('Territory');
+      expect(payment).toHaveTextContent('h7 · Remove 3 rings');
+      expect(payment).toHaveAttribute('title', 'Move 3: P2: h7 · Remove 3 rings');
+    });
+
+    it('keeps the Hex8 stack visible when the removal record has no reliable count', () => {
+      const moves = [
+        {},
+        { eliminatedRings: [{ player: 2, count: 3 }] },
+        { eliminatedRings: [{ player: 1, count: -1 }] },
+        {
+          eliminatedRings: [
+            { player: 1, count: 2 },
+            { player: 2, count: 1 },
+          ],
+        },
+      ].map((record, i) =>
+        createTestMove(i, 'eliminate_rings_from_stack', 1, {
+          ...record,
+          to: { x: 1, y: -2, z: 1 },
+        })
+      );
+      render(<MoveHistory moves={moves} boardType="hex8" />);
+      for (const row of screen.getAllByRole('button')) {
+        expect(row).toHaveTextContent('c4 · Remove rings');
+        expect(row).not.toHaveTextContent('Territory');
+      }
     });
 
     it('should display territory processing notation', () => {
@@ -404,7 +456,7 @@ describe('MoveHistory', () => {
         // Hex boards use cube coordinates; squareRankFromBottom should be ignored
         const moves = [createTestMove(0, 'place_ring', 1, { to: { x: 0, y: 0, z: 0 } })];
 
-        const { container } = render(
+        render(
           <MoveHistory
             moves={moves}
             boardType="hexagonal"
@@ -499,8 +551,25 @@ describe('MoveHistoryFromEntries', () => {
       phaseAfter: 'ring_placement',
       statusBefore: 'active',
       statusAfter: 'active',
+      progressBefore: { markers: 0, collapsed: 0, eliminated: 0, S: 0 },
+      progressAfter: { markers: 0, collapsed: 0, eliminated: 0, S: 0 },
     };
   }
+
+  it('keeps a separate ring payment visible in the history entry view', () => {
+    const entry = createTestEntry(0, 2);
+    entry.phaseBefore = 'territory_processing';
+    entry.phaseAfter = 'territory_processing';
+    entry.progressAfter = { markers: 0, collapsed: 0, eliminated: 2, S: 2 };
+    entry.action = {
+      ...entry.action,
+      type: 'eliminate_rings_from_stack',
+      to: { x: 5, y: 3 },
+      eliminatedRings: [{ player: 2, count: 2 }],
+    };
+    render(<MoveHistoryFromEntries entries={[entry]} boardType={boardType} />);
+    expect(screen.getByRole('button')).toHaveTextContent('f4 · Remove 2 rings');
+  });
 
   it('should extract moves from entries and display them', () => {
     const entries = [createTestEntry(0, 1), createTestEntry(1, 2)];
