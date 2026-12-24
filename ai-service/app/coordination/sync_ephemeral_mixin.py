@@ -643,8 +643,8 @@ class SyncEphemeralMixin(SyncMixinBase):
             return False
 
         success = False
-        version = import_version(source)
         try:
+            version = import_version(source)
             success = await self._direct_rsync(db_path, target_node, remote_path)
         except DatabaseReplacementRefusedError as e:
             # The node works, so this isn't a failure for the circuit breaker

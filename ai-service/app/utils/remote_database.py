@@ -23,7 +23,7 @@ import pathlib
 import re
 import shlex
 import sqlite3
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
@@ -47,12 +47,12 @@ def raise_if_refused(message: str | bytes | None) -> None:
             raise DatabaseReplacementRefusedError(line[line.index(REPLACEMENT_REFUSED_PREFIX):].strip())
 
 
-def check_database_replacement(staged: str, target: str, check_staged: bool = False) -> str | None:
+def check_database_replacement(staged: str, target: str) -> str | None:
     """Return None if staged may replace target, or one line that says why not.
 
     It may not if a game would be missing, have fewer moves, or be unfinished again. A game
     that is unfinished in the target doesn't count, as its program may have dropped it since.
-    With check_staged, for a copy without a checksum, it may not be damaged either.
+    The status alone doesn't say that: a game stopped at the move limit is saved as "active".
 
     The line starts with CANNOT_CHECK_PREFIX if the two could not be compared. The copy can be
     good then, so it should not be deleted.
@@ -96,21 +96,19 @@ def check_database_replacement(staged: str, target: str, check_staged: bool = Fa
             return None
 
         new_tables = attach(staged, "new", "mode=ro&immutable=1")
-        if check_staged:
-            problem = conn.execute("PRAGMA new.quick_check(1)").fetchone()[0]
-            if problem != "ok":
-                return f"{REPLACEMENT_REFUSED_PREFIX} staged copy is damaged: {problem}"
         if "games" not in new_tables:
             return f"{REPLACEMENT_REFUSED_PREFIX} staged copy has no games table"
 
+        def unfinished(schema: str, alias: str) -> str:
+            if not {"game_status", "completed_at"} <= columns(f"{schema}.games"):
+                return "0"
+            status = f"{alias}.game_status IN ('waiting', 'active', 'paused', 'in_progress')"
+            return f"COALESCE({status} AND {alias}.completed_at IS NULL, 0)"
+
         joins = "LEFT JOIN new.games AS n ON n.game_id = o.game_id"
-        lost = "n.game_id IS NULL"
-        both = columns("old.games") & columns("new.games")
-        if "total_moves" in both:
+        lost = f"n.game_id IS NULL OR {unfinished('new', 'n')}"
+        if "total_moves" in columns("old.games") & columns("new.games"):
             lost += " OR n.total_moves IS NULL AND o.total_moves IS NOT NULL OR n.total_moves < o.total_moves"
-        unfinished = "('waiting', 'active', 'paused', 'in_progress')"
-        if "game_status" in both:
-            lost += f" OR n.game_status IN {unfinished}"
         if "game_moves" in old_tables:
             # Rows can stay when the moves in them are lost, see LostMovesError
             has_json = "move_json" in columns("old.game_moves")
@@ -122,10 +120,8 @@ def check_database_replacement(staged: str, target: str, check_staged: bool = Fa
                 lost += " OR COALESCE(nm.moves, 0) < COALESCE(om.moves, 0)"
             else:
                 lost += " OR om.moves > 0"
-        where = f"({lost})"
-        if "game_status" in columns("old.games"):
-            where += f" AND COALESCE(o.game_status, '') NOT IN {unfinished}"
-        missing = conn.execute(f"SELECT COUNT(*) FROM old.games AS o {joins} WHERE {where}").fetchone()[0]
+        lost = f"({lost}) AND NOT {unfinished('old', 'o')}"
+        missing = conn.execute(f"SELECT COUNT(*) FROM old.games AS o {joins} WHERE {lost}").fetchone()[0]
         if missing:
             return f"{REPLACEMENT_REFUSED_PREFIX} {missing} target games missing or shorter in staged copy"
         return None
@@ -236,16 +232,43 @@ def prepare_command(target: str, digest: str) -> str:
 def replace_database(staged: Path, target: Path) -> None:
     """Do what install_command does, for a node that fetched the copy itself.
 
-    Raises DatabaseReplacementRefusedError, and leaves both files, if games would be lost.
-    This reads both databases completely.
+    Raises DatabaseReplacementRefusedError if games would be lost, or sqlite3.DatabaseError if
+    the copy is damaged, as it may have no checksum. Both files stay then.
+    This reads both databases completely, so async code has to use replace_database_in_thread.
     """
     if target.name.endswith(".db"):
-        refusal = check_database_replacement(str(staged), str(target), check_staged=True)
+        if target.exists():
+            with closing(sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+                problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+            if problem != "ok":
+                raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
+        refusal = check_database_replacement(str(staged), str(target))
         if refusal is not None:
             raise DatabaseReplacementRefusedError(refusal)
         for suffix in ("", *SIDE_FILES):
             Path(f"{target}{suffix}").unlink(missing_ok=True)
     staged.replace(target)
+
+
+async def replace_database_in_thread(staged: Path, target: Path) -> None:
+    """Run replace_database without blocking the event loop.
+
+    A thread can't be stopped. So if this is cancelled, it waits for the thread before it raises
+    CancelledError. Otherwise the caller could delete the copy after the check, and the thread
+    then the old database.
+    """
+    # Not asyncio.to_thread, whose task is also cancelled when the event loop stops
+    replacing = asyncio.get_running_loop().run_in_executor(None, replace_database, staged, target)
+    cancelled = False
+    while not replacing.done():
+        try:
+            await asyncio.wait([replacing])
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        replacing.exception()  # Or asyncio logs that nobody read it
+        raise asyncio.CancelledError
+    replacing.result()
 
 
 def install_command(target: str, digest: str) -> str:

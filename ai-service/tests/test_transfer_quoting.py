@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -1192,13 +1193,18 @@ def test_copy_stays_if_the_target_cannot_be_read(remote_home, tmp_path, fault):
 
 
 def _make_full_db(path: Path, status: str, moves: int, *, table: bool = True) -> Path:
-    """Make a database with a good game, and with another whose moves may be gone."""
+    """Make a database with a good game, and with another whose moves may be gone.
+
+    "stopped" is a game that was saved at the move limit, "active" one that is still played.
+    """
+    completed_at = None if status == "active" else "2026-01-01"
     path.unlink(missing_ok=True)
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, game_status TEXT, total_moves INTEGER)")
-        conn.execute("INSERT INTO games VALUES ('good', 'completed', 1)")
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, game_status TEXT, total_moves INTEGER, completed_at TEXT)")
+        conn.execute("INSERT INTO games VALUES ('good', 'completed', 1, '2026-01-01')")
         if status:
-            conn.execute("INSERT INTO games VALUES ('other', ?, 3)", (status,))
+            saved_status = "active" if status == "stopped" else status
+            conn.execute("INSERT INTO games VALUES ('other', ?, 3, ?)", (saved_status, completed_at))
         if table:
             conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
             conn.execute("INSERT INTO game_moves VALUES ('good', 1)")
@@ -1218,6 +1224,10 @@ def _make_full_db(path: Path, status: str, moves: int, *, table: bool = True) ->
         (("abandoned", 3), ("", 0), False),
         (("active", 3), ("", 0), True),
         (("active", 3), ("completed", 3), True),
+        (("stopped", 3), ("", 0), False),
+        (("stopped", 3), ("stopped", 0), False),
+        (("stopped", 3), ("stopped", 3), True),
+        (("completed", 3), ("stopped", 3), True),
     ],
 )
 def test_only_a_finished_game_with_all_its_moves_blocks(tmp_path, old, new, allowed):
@@ -1228,6 +1238,15 @@ def test_only_a_finished_game_with_all_its_moves_blocks(tmp_path, old, new, allo
         assert refusal is None
     else:
         assert "1 target games missing or shorter" in refusal
+
+
+def test_every_game_counts_if_none_has_an_end_time(tmp_path):
+    target = _make_full_db(tmp_path / "old.db", "active", 3)
+    staged = _make_full_db(tmp_path / "new.db", "", 0)
+    for path in (target, staged):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("ALTER TABLE games RENAME COLUMN completed_at TO other")
+    assert "1 target games missing or shorter" in check_database_replacement(str(staged), str(target))
 
 
 def test_copy_without_a_table_for_moves_is_refused(tmp_path):
@@ -1293,9 +1312,46 @@ def test_replace_database_refuses_a_damaged_copy(tmp_path):
     damaged[-4096:] = bytes(4096)
     staged.write_bytes(damaged)
     assert check_database_replacement(str(staged), str(target)) is None
-    with pytest.raises(DatabaseReplacementRefusedError, match="staged copy is damaged"):
+    # Not a refusal, as another way of sending it may work
+    with pytest.raises(sqlite3.DatabaseError, match="is damaged"):
         replace_database(staged, target)
     assert target.read_bytes() == before
+
+
+def test_cancelled_transfer_loses_no_database(tmp_path):
+    """The thread that replaces it goes on, so its files must not be deleted before it is done."""
+    from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
+
+    target = _make_games_db(tmp_path / "games" / "x.db", {"g1": 10})
+    source = _make_games_db(tmp_path / "source.db", {"g1": 10, "g2": 20})
+    is_checking = threading.Event()
+
+    def check_slowly(*args):
+        refusal = check_database_replacement(*args)
+        is_checking.set()
+        time.sleep(0.5)
+        return refusal
+
+    async def receive(request, _transports):
+        shutil.copy(source, request.target_path)
+        return TransferResult(success=True)
+
+    async def cancel_twice():
+        transfer = ResilientTransfer()
+        with patch.object(transfer, "_transfer", new=receive):
+            task = asyncio.create_task(transfer.transfer(TransferRequest("node", "x.db", target)))
+            while not is_checking.is_set():
+                await asyncio.sleep(0.01)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0.05)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    with patch("app.utils.remote_database.check_database_replacement", new=check_slowly):
+        asyncio.run(cancel_twice())
+    assert rows_in(target) == [("g1",), ("g2",)]
+    assert files_in(target.parent) == [target]
 
 
 def test_transfer_push_passes_refusal_reason_without_retrying_install(remote_home, tmp_path):

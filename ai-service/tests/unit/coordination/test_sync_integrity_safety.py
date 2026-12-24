@@ -9,6 +9,8 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -104,6 +106,32 @@ def _checksum(result: tuple | OSError):
 def _verification_counts(daemon: AutoSyncDaemon) -> dict[str, int]:
     counters = ("databases_verified", "databases_verification_failed", "databases_verification_not_checked")
     return {name: getattr(daemon._sync_stats, name) for name in counters if getattr(daemon._sync_stats, name)}
+
+
+def _make_planner(data_dir: Path, contents: list[bytes]):
+    """Return a SyncPlanner, and a session whose requests get these files one after another."""
+    from scripts.p2p.managers.sync_planner import SyncPlanner
+
+    def respond(content: bytes) -> AsyncMock:
+        async def iter_chunked(_size: int):
+            yield content[:100]
+            await asyncio.sleep(0.01)
+            yield content[100:]
+
+        response = MagicMock(status=200, content=MagicMock(iter_chunked=iter_chunked))
+        return AsyncMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=False))
+
+    session = AsyncMock(__aexit__=AsyncMock(return_value=False), get=MagicMock(side_effect=map(respond, contents)))
+    session.__aenter__.return_value = session
+    planner = SyncPlanner(
+        node_id="receiver",
+        data_directory=data_dir,
+        get_peers=dict,
+        get_self_info=MagicMock,
+        peers_lock=threading.Lock(),
+        is_leader=lambda: False,
+    )
+    return planner, session
 
 
 def _make_sender(tmp_path: Path, node_id: str = "node-sender") -> AutoSyncDaemon:
@@ -1311,7 +1339,6 @@ class TestEphemeralPushTargetSafety:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         from app.utils.remote_database import REPLACEMENT_REFUSED_PREFIX
-        from scripts.p2p.managers.sync_planner import SyncPlanner
 
         data_dir = tmp_path / "data"
         target_db = data_dir / "games" / "x.db"
@@ -1330,32 +1357,7 @@ class TestEphemeralPushTargetSafety:
             conn.commit()
         smaller_bytes = smaller_db.read_bytes()
 
-        async def _chunks(_size: int):
-            yield smaller_bytes
-
-        mock_resp = MagicMock()
-        mock_resp.status = 200
-        mock_resp.content = MagicMock(iter_chunked=_chunks)
-        mock_session = AsyncMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=False)
-        mock_session.get = MagicMock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_resp),
-                __aexit__=AsyncMock(return_value=False),
-            )
-        )
-
-        import threading
-
-        planner = SyncPlanner(
-            node_id="receiver",
-            data_directory=data_dir,
-            get_peers=dict,
-            get_self_info=MagicMock,
-            peers_lock=threading.Lock(),
-            is_leader=lambda: False,
-        )
+        planner, mock_session = _make_planner(data_dir, [smaller_bytes] * 4)
         with (
             caplog.at_level("WARNING", logger="scripts.p2p.managers.sync_planner"),
             patch("scripts.p2p.network.get_client_session", return_value=mock_session),
@@ -1380,3 +1382,52 @@ class TestEphemeralPushTargetSafety:
         assert not target_db.with_name("x.db.partial").exists()
         warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
         assert len(warnings) == 1
+
+    @pytest.mark.asyncio
+    async def test_two_pulls_of_a_file_do_not_mix(self, tmp_path: Path) -> None:
+        """A sender that timed out asks again, while the first pull may still go on."""
+        from app.utils.remote_database import replace_database
+
+        def make_database(count: int) -> bytes:
+            path = tmp_path / f"{count}.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+                conn.executemany("INSERT INTO games VALUES (?, 10)", [(number,) for number in range(count)])
+                conn.commit()
+            return path.read_bytes()
+
+        contents = [make_database(count) for count in (100, 2000)]
+        replaced = []
+
+        def replace_slowly(staged: Path, target: Path) -> None:
+            before = staged.read_bytes()
+            time.sleep(0.2)
+            replaced.append(staged.read_bytes())
+            assert replaced[-1] == before
+            replace_database(staged, target)
+
+        data_dir = tmp_path / "data"
+        planner, session = _make_planner(data_dir, contents)
+        with (
+            patch("scripts.p2p.network.get_client_session", return_value=session),
+            patch("app.utils.remote_database.replace_database", new=replace_slowly),
+        ):
+            results = await asyncio.gather(
+                *(
+                    planner.handle_sync_pull_request(
+                        source_host="192.0.2.10",
+                        source_port=8770,
+                        source_reported_host=None,
+                        source_reported_port=None,
+                        source_node_id="sender",
+                        files=["games/x.db"],
+                        data_dir=data_dir,
+                        auth_headers_fn=dict,
+                    )
+                    for _ in contents
+                )
+            )
+        assert [result["success"] for result in results] == [True, True], results
+        assert replaced == contents
+        assert [path.name for path in (data_dir / "games").iterdir()] == ["x.db"]
+        assert not planner._pull_locks

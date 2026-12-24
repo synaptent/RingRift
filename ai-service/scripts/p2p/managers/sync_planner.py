@@ -18,10 +18,11 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
+from weakref import WeakValueDictionary
 
 from app.config.coordination_defaults import PeerDefaults, SQLiteDefaults
 from app.utils.file_names import is_pulled_copy
-from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -254,6 +255,9 @@ class SyncPlanner(EventSubscriptionMixin):
         self._active_sync_jobs: dict[str, "DataSyncJob"] = {}
         self._sync_lock = threading.Lock()
         self._sync_in_progress = False
+
+        # One pull of a file at a time, by its path. A lock goes when nobody uses it
+        self._pull_locks: WeakValueDictionary[Path, asyncio.Lock] = WeakValueDictionary()
 
         # Statistics
         self.stats = SyncStats()
@@ -1198,6 +1202,7 @@ class SyncPlanner(EventSubscriptionMixin):
 
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp_path = dest_path.with_name(dest_path.name + ".partial")
+                pull_lock = self._pull_locks.setdefault(dest_resolved, asyncio.Lock())
 
                 last_err: str | None = None
                 success = False
@@ -1230,12 +1235,15 @@ class SyncPlanner(EventSubscriptionMixin):
                                     last_err = f"{resp.status} {text}".strip()
                                     continue
 
-                                with open(tmp_path, "wb") as out_f:
-                                    async for chunk in resp.content.iter_chunked(1024 * 1024):
-                                        out_f.write(chunk)
-                                        bytes_transferred += len(chunk)
-
-                                await asyncio.to_thread(replace_database, tmp_path, dest_path)
+                                async with pull_lock:
+                                    try:
+                                        with open(tmp_path, "wb") as out_f:
+                                            async for chunk in resp.content.iter_chunked(1024 * 1024):
+                                                out_f.write(chunk)
+                                                bytes_transferred += len(chunk)
+                                        await replace_database_in_thread(tmp_path, dest_path)
+                                    finally:
+                                        tmp_path.unlink(missing_ok=True)
                                 files_completed += 1
                                 success = True
                                 break
@@ -1253,11 +1261,6 @@ class SyncPlanner(EventSubscriptionMixin):
 
                 if not success:
                     errors.append(f"{rel_path}: {last_err or 'download_failed'}")
-                    try:
-                        if tmp_path.exists():
-                            tmp_path.unlink()
-                    except OSError:
-                        pass
 
         # Update stats
         self.stats.bytes_synced += bytes_transferred

@@ -40,12 +40,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread
 
 if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
@@ -177,8 +178,8 @@ class ResilientTransfer:
             result = await self._transfer(replace(request, target_path=received), transports)
             if received.exists() and (result.success or (result.not_checked and not target.exists())):
                 try:
-                    await asyncio.to_thread(replace_database, received, target)
-                except DatabaseReplacementRefusedError as e:
+                    await replace_database_in_thread(received, target)
+                except (DatabaseReplacementRefusedError, sqlite3.DatabaseError) as e:
                     result.success = False
                     result.error = str(e)
         return result
