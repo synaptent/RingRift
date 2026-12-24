@@ -314,10 +314,13 @@ def refresh_match_content_hashes(
     return verified
 
 
-def refresh_known_content_hashes(conn: sqlite3.Connection) -> None:
-    """Check the files of all known models, as before a match. Call it outside a transaction."""
+def refresh_known_content_hashes(conn: sqlite3.Connection) -> set[str]:
+    """Check the files of all known models, as before a match. Call it outside a transaction.
+
+    Returns the names whose file is there but could not be checked. What they hold is unknown.
+    """
     if not _has_tables(conn, {"participants", "model_identities"}):
-        return
+        return set()
 
     def commit(fn: Callable[[sqlite3.Connection], Any]) -> None:
         conn.execute("BEGIN IMMEDIATE")
@@ -328,10 +331,18 @@ def refresh_known_content_hashes(conn: sqlite3.Connection) -> None:
             conn.rollback()
             raise
 
-    names = conn.execute(
-        "SELECT participant_id FROM participants WHERE model_path IN (SELECT model_path FROM model_identities)"
-    ).fetchall()
-    refresh_match_content_hashes(conn, commit, [name for (name,) in names])
+    def exists(model_path: str) -> bool:
+        try:
+            return resolve_model_file_path(model_path) is not None
+        except OSError:
+            return True
+
+    paths = dict(conn.execute(
+        "SELECT participant_id, model_path FROM participants "
+        "WHERE model_path IN (SELECT model_path FROM model_identities)"
+    ).fetchall())
+    checked = refresh_match_content_hashes(conn, commit, paths)
+    return {name for name, path in paths.items() if name not in checked and exists(path)}
 
 
 def merge_match_content_hashes(metadata: Any, hashes: dict[str, str]) -> Any:
