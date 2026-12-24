@@ -183,7 +183,7 @@ class TestListRemoteDatabases:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
             mock_proc = AsyncMock()
             mock_proc.communicate = AsyncMock(
-                return_value=(b"/data/games/canonical_hex8_2p.db\n/data/games/gumbel_square8_2p.db\n", b"")
+                return_value=(b"./canonical_hex8_2p.db\n./gumbel_square8_2p.db\n", b"")
             )
             mock_proc.returncode = 0
             mock_exec.return_value = mock_proc

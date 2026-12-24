@@ -1038,6 +1038,65 @@ class TestEphemeralPushTargetSafety:
         assert cmds == []
         assert checks == []
 
+    @pytest.mark.parametrize("still_running", [True, False])
+    def test_transfer_longer_than_the_write_through_limit_arrives(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, still_running: bool
+    ) -> None:
+        """Also under asyncio.run(), which cancels what is left in the background."""
+        db_path = tmp_path / "selfplay.db"
+        _create_valid_db(db_path)
+        daemon = _make_sender(tmp_path)
+        daemon._is_ephemeral = True
+        daemon.config.ephemeral_write_through = True
+        daemon.config.ephemeral_write_through_timeout = 0.05
+        daemon._pending_writes_file = tmp_path / "pending_writes.jsonl"
+        daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-b"])
+        daemon._emit_sync_failed = AsyncMock()
+        daemon._emit_sync_stalled = AsyncMock()
+        monkeypatch.setattr("app.config.thresholds.RSYNC_TIMEOUT", 30 if still_running else 0.1)
+        transfers: list[MagicMock] = []
+
+        async def run(*command: str, **_kwargs) -> MagicMock:
+            proc = MagicMock(returncode=0, finished=False)
+
+            async def communicate() -> tuple[bytes, bytes]:
+                if command[0] == "rsync":
+                    await asyncio.sleep(0.3)
+                proc.finished = True
+                return b"", b""
+
+            proc.communicate = communicate
+            if command[0] == "rsync":
+                transfers.append(proc)
+            return proc
+
+        node = MagicMock(best_ip="192.0.2.50", ssh_user="tester", ssh_key="key")
+        node.get_storage_path.return_value = "/games"
+        real_sleep = asyncio.sleep
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node}),
+            patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch(
+                "app.coordination.sync_integrity.verify_pushed_copy",
+                new=AsyncMock(return_value=ChecksumVerificationResult(True, "")),
+            ),
+            patch("asyncio.sleep", new=lambda seconds: real_sleep(min(seconds, 0.3))),
+            patch("asyncio.create_subprocess_exec", side_effect=run),
+        ):
+            arrived = asyncio.run(daemon.on_game_complete({"game_id": "1"}, db_path))
+
+        assert arrived is still_running
+        assert transfers[0].kill.called  # By the write-through limit
+        if still_running:
+            assert len(transfers) == 2
+            assert transfers[1].finished
+            transfers[1].kill.assert_not_called()
+        else:
+            assert all(proc.kill.called for proc in transfers)
+            assert "1" in daemon._pending_writes_file.read_text()
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cancelled", [False, True])
     async def test_transfer_that_is_cut_off_does_not_run_on(self, tmp_path: Path, cancelled: bool) -> None:

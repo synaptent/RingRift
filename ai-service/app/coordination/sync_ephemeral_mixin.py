@@ -253,11 +253,9 @@ class SyncEphemeralMixin(SyncMixinBase):
 
             for target in targets[:3]:  # Try up to 3 targets per attempt
                 try:
-                    success = await asyncio.wait_for(
-                        self._rsync_to_target(db_path, target),
-                        timeout=self.config.ephemeral_write_through_timeout,
-                    )
-                    if success:
+                    # No limit here: push_database has one for each step, and a large
+                    # database would start from zero each time, and never arrive
+                    if await self._rsync_to_target(db_path, target):
                         logger.debug(
                             f"[AutoSyncDaemon] Retry push succeeded on attempt {attempt + 1}"
                         )

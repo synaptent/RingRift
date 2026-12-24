@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.sync_pull_mixin import SyncPullMixin
 from app.coordination.sync_push_mixin import SyncPushMixin
 from app.utils.remote_database import file_md5, install_command, replace_database, staged_path
 from scripts.lib.transfer import (
@@ -661,6 +662,24 @@ def test_node_that_fetches_a_database_replaces_the_side_files_too(tmp_path, clos
     replace_database(closed_database, target)
     assert names_in(target.parent) == ["x.db"]
     assert rows_in(target) == [(8,)]
+
+
+@pytest.mark.parametrize("has_synced", [True, False])
+def test_pull_lists_what_other_nodes_sent(remote_home, has_synced):
+    games = remote_home / "games"
+    names = ["own.db", ".x.db", "x.db.push", "other/x.db"]
+    if has_synced:
+        names += ["synced/a/x.db", "synced/b/x.db", "synced/b/older/x.db", "synced/b/.x.db.0123456789ab.push", "synced/x.db"]
+    for name in names:
+        (games / name).parent.mkdir(parents=True, exist_ok=True)
+        (games / name).touch()
+
+    def list_databases(folder):
+        return asyncio.run(SyncPullMixin._list_remote_databases(MagicMock(), "node", "user", "key", folder))
+
+    found = list_databases("~/games")
+    assert found == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
+    assert list_databases("~/none") == []
 
 
 def test_list_database_folders(tmp_path):

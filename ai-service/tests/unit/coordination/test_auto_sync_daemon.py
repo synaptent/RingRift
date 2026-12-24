@@ -1397,7 +1397,7 @@ class TestReverseSyncPullStrategy:
         # Mock successful SSH command
         mock_proc = _FakeAsyncProcess(
             communicate_result=(
-                b"/data/games/selfplay_hex8_2p.db\n/data/games/selfplay_square8_2p.db\n",
+                b"./selfplay_hex8_2p.db\n./selfplay_square8_2p.db\n",
                 b"",
             ),
         )
