@@ -1489,7 +1489,11 @@ def exported_states(
     model: nn.Module, model_ema: ModelEMA | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
     """The trained and the averaged weights, in the plain form players load."""
-    state = model.state_dict()
+    # Quantization-aware training adds helper entries that a plain network refuses.
+    state = {
+        key: value for key, value in model.state_dict().items()
+        if "fake_quant" not in key and "activation_post_process" not in key
+    }
     if model_ema is None:
         return without_spectral_norm(state), None
     # Averaging runs on the multi-GPU wrapper, which prefixes every name.
