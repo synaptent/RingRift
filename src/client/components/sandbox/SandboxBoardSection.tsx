@@ -69,7 +69,8 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
       <BoardView
         boardType={boardState.type}
         board={boardState}
-        viewModel={boardViewModel}
+        // It also holds the live game's marks, and a replay's position needs no more than the board.
+        viewModel={live ? boardViewModel : undefined}
         selectedPosition={live ? selectedPosition : undefined}
         validTargets={live ? validTargets : []}
         onCellClick={live ? onCellClick : undefined}
