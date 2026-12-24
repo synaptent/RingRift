@@ -9,7 +9,10 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from app.models import GameState
 
 #: R175: the player still had a ring somewhere when the game ended.
 NEVER_ELIMINATED = math.inf
@@ -85,7 +88,7 @@ def rank_players(winner: int | None, scores: Iterable[RankingScore]) -> FinalRan
     return FinalRanking(ranks, unknown, left)
 
 
-def _hand_rings_count_as_eliminated(state: Any) -> bool:
+def _hand_rings_count_as_eliminated(state: GameState) -> bool:
     """True when a finished position is a global stalemate that turns rings in
     hand into eliminated rings (R173). The state itself keeps them in hand."""
     from app.game_engine import GameEngine
@@ -103,7 +106,7 @@ def _hand_rings_count_as_eliminated(state: Any) -> bool:
     return not any(GameEngine._has_any_legal_placement_on_bare_board(state, n) for n in holders)
 
 
-def _fingerprint(state: Any) -> tuple:
+def _fingerprint(state: GameState) -> tuple:
     """Everything the ranking reads, plus every ring on the board, for one position.
 
     Some hosts move rings in hand to the eliminated count at a global stalemate
@@ -123,7 +126,7 @@ def _fingerprint(state: Any) -> tuple:
     )
 
 
-def find_elimination_turns(final: Any, seats: Sequence[int]) -> dict[int, float] | None:
+def find_elimination_turns(final: GameState, seats: Sequence[int]) -> dict[int, float] | None:
     """R175: the turn on which each of ``seats`` lost its last ring.
 
     NEVER_ELIMINATED for a seat that kept one. Several moves in a row by one
@@ -175,7 +178,7 @@ def find_elimination_turns(final: Any, seats: Sequence[int]) -> dict[int, float]
     return {seat: turns.get(seat, NEVER_ELIMINATED) for seat in seats}
 
 
-def final_ranking(state: Any) -> FinalRanking | None:
+def final_ranking(state: GameState) -> FinalRanking | None:
     """Places for a finished game with a winner, None without one.
 
     Departures are read from the recorded moves.
