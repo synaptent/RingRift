@@ -642,6 +642,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
         getValidMoves: jest.fn(() => []),
         initFromSerializedState: jest.fn(),
         configureOpponents: jest.fn(),
+        takeEmptySteps: jest.fn(),
       });
       const move = {
         id: 'move-1',
