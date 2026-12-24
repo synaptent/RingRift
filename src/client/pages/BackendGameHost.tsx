@@ -32,7 +32,7 @@ import { ChatPanel } from '../components/game/ChatPanel';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { namePlayers } from '../components/game/playerNames';
-import { whoIsMissing, type OptionalStep } from '../components/game/turnGuide';
+import { LAST_MOVE_GUIDE, whoIsMissing, type OptionalStep } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
 import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
@@ -57,7 +57,7 @@ import { getWeirdStateReasonForGameResult } from '../../shared/engine/weirdState
 import { useGameState } from '../hooks/useGameState';
 import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
-import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
+import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   canPickStacks,
   missedDropReason,
@@ -132,9 +132,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { submitMove, submitMoveById } = useGameActions();
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
-  // Move animations - auto-detects moves from game state changes
   const { colorVisionMode } = useAccessibility();
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(gameState);
+  // What the board shows runs a little behind the game, so each move can be followed.
+  const playback = useBoardPlayback(gameState, {
+    over: !!victoryState || (!!gameState && gameState.gameStatus !== 'active'),
+    localSeats: (gameState?.players ?? [])
+      .filter((p) => !!user && p.id === user.id)
+      .map((p) => p.playerNumber),
+  });
 
   // Invalid move feedback - shake animation, and the reason in the turn guide
   const { shakingCellKey, triggerInvalidMove, invalidMoveMessage } = useInvalidMoveFeedback({
@@ -291,7 +296,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // Sound effects for game events (phase changes, turns, moves, game end)
   useGameSoundEffects({
     gameState,
-    victoryState,
+    victoryState: playback.ending ? null : victoryState,
     currentUserId: user?.id,
     myPlayerNumber: myPlayer?.playerNumber,
   });
@@ -870,10 +875,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       !backendMustMoveFrom &&
       (placing || gameState.currentPhase === 'movement'));
 
-  const boardViewModel = toBoardViewModel(board, {
-    selectedPosition: selected || backendMustMoveFrom,
-    validTargets: boardTargets,
-    decisionHighlights,
+  // What a player can do belongs to the real position, so it waits for the board.
+  const shownBoard = playback.shown?.board ?? board;
+  const boardMarks = playback.playing
+    ? { selected: undefined, targets: [], highlights: undefined }
+    : {
+        selected: selected || backendMustMoveFrom,
+        targets: boardTargets,
+        highlights: decisionHighlights,
+      };
+  const boardViewModel = toBoardViewModel(shownBoard, {
+    selectedPosition: boardMarks.selected,
+    validTargets: boardMarks.targets,
+    decisionHighlights: boardMarks.highlights,
     colorVisionMode,
   });
 
@@ -890,12 +904,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     lpsTracking: gameState.lpsTracking,
   });
   const isTimed = gameState.timeControl?.initialTime > 0;
-  const hudViewModel = {
+  const namedHudViewModel = {
     ...baseHudViewModel,
     players: namePlayers(baseHudViewModel.players, myPlayer?.playerNumber).map(
       ({ timeRemaining, ...player }) => (isTimed ? { ...player, timeRemaining } : player)
     ),
   };
+  const hudViewModel = playback.playing
+    ? withShownTotals(namedHudViewModel, playback.shown)
+    : namedHudViewModel;
 
   const victoryViewModel = toVictoryViewModel(victoryState, gameState.players, gameState, {
     currentUserId: user?.id,
@@ -1050,7 +1067,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       </div>
 
       <VictoryModal
-        isOpen={!!victoryState && !isVictoryModalDismissed}
+        isOpen={!!victoryState && !playback.ending && !isVictoryModalDismissed}
         viewModel={victoryViewModel}
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
@@ -1091,10 +1108,10 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             <div className="flex min-w-0 justify-center overflow-clip">
               <BoardView
                 boardType={boardType}
-                board={board}
+                board={shownBoard}
                 viewModel={boardViewModel}
-                selectedPosition={selected || backendMustMoveFrom}
-                validTargets={showValidTargets ? boardTargets : []}
+                selectedPosition={boardMarks.selected}
+                validTargets={showValidTargets ? boardMarks.targets : []}
                 onCellClick={lastStack.press}
                 stackDrag={stackDrag}
                 onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
@@ -1103,9 +1120,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 onClearSelection={canUnpick ? clearPendingRingPlacement : undefined}
                 onShowKeyboardHelp={() => setShowBoardControls(true)}
                 isSpectator={!isPlayer}
-                pendingAnimation={pendingAnimation ?? undefined}
-                onAnimationComplete={clearAnimation}
-                chainCapturePath={chainCapturePath}
+                pendingAnimation={playback.animation}
+                claim={playback.claim}
+                leaving={playback.leaving}
+                onAnimationComplete={playback.onAnimationComplete}
+                chainCapturePath={playback.playing ? undefined : chainCapturePath}
                 shakingCellKey={shakingCellKey}
                 pendingRingPlacement={
                   pendingRingPlacement && {
@@ -1117,7 +1136,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 showMovementGrid={showMovementGrid}
                 showCoordinateLabels={showCoordinateLabels}
                 squareRankFromBottom={isSquare}
-                decisionHighlights={decisionHighlights}
+                decisionHighlights={boardMarks.highlights}
               />
             </div>
           }
@@ -1130,14 +1149,16 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
               result={
-                playing
-                  ? null
-                  : {
-                      title: victoryViewModel?.title ?? 'Game over',
-                      text: victoryViewModel?.description ?? '',
-                      onShow:
-                        victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
-                    }
+                playback.ending
+                  ? LAST_MOVE_GUIDE
+                  : playing
+                    ? null
+                    : {
+                        title: victoryViewModel?.title ?? 'Game over',
+                        text: victoryViewModel?.description ?? '',
+                        onShow:
+                          victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
+                      }
               }
               validMoves={Array.isArray(validMoves) ? validMoves : []}
               pendingChoice={pendingChoice}

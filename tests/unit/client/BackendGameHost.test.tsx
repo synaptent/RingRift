@@ -879,6 +879,11 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockVictoryState = victory;
     rerender(<BackendGameHost gameId="game-123" />);
     expect(guide()).not.toHaveTextContent(claim);
+    // The final position stays up first. A press anywhere skips to the result.
+    expect(guide()).toHaveTextContent('The last move');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
     const why = 'You claimed 40 spaces of territory';
     expect(screen.getByRole('dialog')).toHaveTextContent(`You won${why}`);
 

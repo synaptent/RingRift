@@ -1,7 +1,7 @@
 /**
  * useReplayAnimation - Hook for triggering move animations during replay playback.
  *
- * Unlike useAutoMoveAnimation which watches for new moves being appended,
+ * Unlike useBoardPlayback which watches for new moves being appended,
  * this hook tracks move number changes and triggers animations based on
  * the move records from the replay database.
  */

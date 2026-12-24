@@ -222,7 +222,8 @@ describe('two computers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Fast' }));
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    await pass(2000);
+    // Each slide is still shown, in less than half the time.
+    await pass(3000);
     expect(turn.mock.calls.length).toBeGreaterThan(held + 4);
   });
 });

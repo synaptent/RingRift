@@ -331,16 +331,6 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
@@ -683,6 +673,8 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(screen.getByText('This game could not be saved.')).toBeInTheDocument();
     });
 
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    fireEvent.keyUp(document.body, { key: 'Enter' });
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
   });
 
