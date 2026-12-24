@@ -168,7 +168,7 @@ def test_mutual_elimination_goes_to_the_ladder_not_seat_one() -> None:
     state.rings_in_hand[:] = 0
     state.territory_count[0, 1:3] = torch.tensor([3, 5], dtype=torch.int32)
     mask = torch.ones(1, dtype=torch.bool)
-    runner._check_player_elimination(mask)
+    runner._check_victory_conditions(mask)
     assert state.game_status[0].item() == GameStatus.ACTIVE
     runner._maybe_apply_global_stalemate_at_turn_start(mask)
     assert state.game_status[0].item() == GameStatus.COMPLETED
