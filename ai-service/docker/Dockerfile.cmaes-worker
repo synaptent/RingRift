@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 # Create a minimal requirements file for workers
-RUN cat requirements.txt | grep -E '^(uvicorn|pydantic|numpy|scipy|aiohttp|httpx|requests|cma|msgpack|lz4)' > requirements-worker.txt || true
+RUN cat requirements.txt | grep -E '^(uvicorn|pydantic|numpy|scipy|aiohttp|httpx|requests|cma|msgpack|lz4|psutil|torch==)' > requirements-worker.txt || true
 RUN echo "fastapi==0.122.0" >> requirements-worker.txt
 RUN echo "uvicorn[standard]==0.38.0" >> requirements-worker.txt
 RUN echo "pydantic==2.10.5" >> requirements-worker.txt
@@ -46,10 +46,11 @@ RUN echo "msgpack>=1.0.0" >> requirements-worker.txt
 RUN echo "lz4>=4.3.0" >> requirements-worker.txt
 RUN sort -u requirements-worker.txt -o requirements-worker.txt
 
-# Install dependencies to a virtual env
+# Install dependencies to a virtual env. The extra index has the smaller CPU-only torch
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
-RUN pip install --no-cache-dir -r requirements-worker.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements-worker.txt
 
 # ============================================================================
 # Production stage - minimal runtime
@@ -67,19 +68,10 @@ WORKDIR /app
 # Copy virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
 
-# Copy only necessary application code
-COPY app/__init__.py ./app/
-COPY app/config/ ./app/config/
-COPY app/models/ ./app/models/
-COPY app/p2p/ ./app/p2p/
-COPY app/rules/ ./app/rules/
-COPY app/ai/ ./app/ai/
-COPY app/db/ ./app/db/
-COPY app/training/ ./app/training/
-COPY app/utils/ ./app/utils/
-COPY app/game_engine.py ./app/
-COPY app/board_manager.py ./app/
-COPY app/distributed/ ./app/distributed/
+# Copy the application code. The worker's imports reach most of app/, so it is copied whole
+COPY app/ ./app/
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks into here
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
 COPY scripts/__init__.py ./scripts/
 COPY scripts/lib/ ./scripts/lib/
 COPY scripts/run_cmaes_optimization.py ./scripts/
