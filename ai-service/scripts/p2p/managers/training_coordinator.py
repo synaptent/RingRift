@@ -1092,7 +1092,8 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
         This method bridges the training completion with the improvement cycle:
         1. Runs immediate gauntlet evaluation against median model
-        2. Archives model if gauntlet fails (< 50% win rate vs median)
+        2. Archives model if gauntlet fails (< 50% win rate vs median); a gauntlet
+           that could not be played is only reported, and nothing follows
         3. Notifies improvement_cycle_manager of training completion
         4. Schedules a model comparison tournament
         """
@@ -1150,6 +1151,13 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
             # Run immediate gauntlet evaluation
             passed = await self._run_post_training_gauntlet(job)
+
+            if passed is None:
+                logger.error(
+                    f"Model {job.output_model_path} was not measured (reason above). "
+                    "It stays where it is, unarchived, and goes no further"
+                )
+                return
 
             if not passed:
                 # Archive model that failed gauntlet
@@ -1314,13 +1322,14 @@ class TrainingCoordinator(EventSubscriptionMixin):
             logger.error(f"getting model path for {participant_id}: {e}")
             return None
 
-    async def _run_post_training_gauntlet(self, job: Any) -> bool:
+    async def _run_post_training_gauntlet(self, job: Any) -> bool | None:
         """Run quick gauntlet evaluation for newly trained model.
 
         Model must beat the median-rated model with 50%+ win rate to pass.
         Runs 8 games total (4 as player 1, 4 as player 2) for fairness.
 
-        Returns True if model passes, False if it should be archived.
+        Returns True if model passes, False if it lost and should be archived, and
+        None if no game could be played, which says nothing about its strength.
         """
         # Check for skip flag
         if os.environ.get("RINGRIFT_SKIP_POST_TRAINING_GAUNTLET", "0") == "1":
@@ -1390,8 +1399,8 @@ class TrainingCoordinator(EventSubscriptionMixin):
             try:
                 await asyncio.to_thread(load, model_path)
             except Exception as e:  # noqa: BLE001 - any reason counts
-                logger.error(f"New model {model_id} cannot be loaded, FAILING gauntlet: {e}")
-                return False
+                logger.error(f"New model {model_id} cannot be loaded, no gauntlet: {e}")
+                return None
 
             # 16 games per side = 32 total for ~95% statistical confidence
             # (Previously 4 per side = 8 total, only ~65% confidence)
@@ -1465,11 +1474,11 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         continue
 
             if total_games == 0:
-                # Mar 30, 2026: 0-game gauntlet MUST fail, not pass.
+                # Mar 30, 2026: 0-game gauntlet MUST NOT pass.
                 # Previously returned True, silently promoting broken models
                 # that couldn't complete a single evaluation game.
-                logger.error("No games completed in gauntlet — FAILING (was: pass by default)")
-                return False
+                logger.error("No games completed in gauntlet (was: pass by default)")
+                return None
 
             win_rate = wins / total_games
             passed = win_rate >= 0.5
@@ -1483,10 +1492,10 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
         except ImportError as e:
             logger.warning(f"Could not import game gauntlet modules: {e}, skipping gauntlet")
-            return False
+            return None
         except Exception as e:
             logger.error(f"Gauntlet evaluation failed: {e}", exc_info=True)
-            return False
+            return None
 
     async def _archive_failed_model(self, model_path: str, board_type: str,
                                      num_players: int, reason: str) -> None:

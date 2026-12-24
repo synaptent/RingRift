@@ -730,15 +730,15 @@ class TestPostTrainingGauntlet:
             assert result is True  # No model = passed (nothing to evaluate)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("broken, passes", [("median", True), ("new", False)])
-    async def test_a_network_that_cannot_be_loaded_plays_no_games(self, broken, passes, tmp_path):
-        """It used to play with random weights, and the games were rated."""
+    @pytest.mark.parametrize("broken, passes", [("median", True), ("new", None), ("game", None)])
+    async def test_a_gauntlet_without_games_archives_nothing(self, broken, passes, tmp_path):
+        """A broken network used to play with random weights, and the games were rated."""
         paths = {name: tmp_path / f"{name}.pth" for name in ("median", "new")}
         for path in paths.values():
             path.write_text("model")
 
         def load(path, **_):
-            if path == str(paths[broken]):
+            if path == str(paths.get(broken)):
                 raise RuntimeError("damaged")
 
         coord = TrainingCoordinator(
@@ -759,10 +759,17 @@ class TestPostTrainingGauntlet:
             patch.object(coord, "_get_model_path_from_participant", return_value=str(paths["median"])),
             patch("app.training.elo_service.get_elo_service"),
             patch("app.ai.universal_ai.UniversalAI.from_checkpoint", side_effect=load),
-            patch("app.training.game_gauntlet.play_single_game") as play,
+            patch("app.training.game_gauntlet.play_single_game", side_effect=RuntimeError("network failed")) as play,
+            patch.object(coord, "_fetch_model_from_training_node", return_value=True),
+            patch.object(coord, "_schedule_model_comparison_tournament") as tournament,
         ):
             assert await coord._run_post_training_gauntlet(job) is passes
-        play.assert_not_called()
+            assert play.called is (broken == "game")
+            coord.improvement_cycle_manager = MagicMock()
+            await coord.handle_training_job_completion(job)
+        assert paths["new"].exists()
+        assert tournament.called is bool(passes)
+        assert coord.improvement_cycle_manager.handle_training_complete.called is bool(passes)
 
 
 class TestModelPromotion:
