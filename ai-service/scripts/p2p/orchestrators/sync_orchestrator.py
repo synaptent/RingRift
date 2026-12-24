@@ -333,7 +333,7 @@ class SyncOrchestrator(BaseOrchestrator):
 
                 for url in urls_method(node, "/cleanup/files"):
                     try:
-                        headers = auth_headers_method() if auth_headers_method else {}
+                        headers = auth_headers_method(url) if auth_headers_method else {}
                         async with session.post(
                             url,
                             json={"files": files, "reason": "post_sync_cleanup"},

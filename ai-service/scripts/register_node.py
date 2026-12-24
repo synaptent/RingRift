@@ -29,6 +29,10 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 
 def _load_cluster_auth_token() -> str:
     token = (os.environ.get("RINGRIFT_CLUSTER_AUTH_TOKEN") or "").strip()
@@ -129,10 +133,7 @@ def register_with_coordinator(
 
     try:
         data = json.dumps(payload).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        token = _load_cluster_auth_token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = {"Content-Type": "application/json", **cluster_auth_headers(url, _load_cluster_auth_token())}
         request = urllib.request.Request(
             url,
             data=data,

@@ -838,7 +838,7 @@ class P2PMixinBase:
                     timeout=aiohttp.ClientTimeout(total=timeout)
                 ) as session:
                     if method.upper() == "POST":
-                        async with session.post(url, headers=cluster_auth_headers(), json=json_data) as resp:
+                        async with session.post(url, headers=cluster_auth_headers(url), json=json_data) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if breaker:
@@ -847,7 +847,7 @@ class P2PMixinBase:
                             else:
                                 error = f"HTTP {resp.status}"
                     else:
-                        async with session.get(url, headers=cluster_auth_headers()) as resp:
+                        async with session.get(url, headers=cluster_auth_headers(url)) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if breaker:

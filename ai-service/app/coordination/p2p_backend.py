@@ -37,7 +37,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from app.config.cluster_auth import load_cluster_auth_token
+from app.config.cluster_auth import cluster_auth_headers, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -204,7 +204,7 @@ class P2PBackend:
         """Get or create aiohttp session."""
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=self.timeout)
-            headers = {"Authorization": f"Bearer {self.auth_token}"} if self.auth_token else {}
+            headers = cluster_auth_headers(self.leader_url, self.auth_token)
             self._session = aiohttp.ClientSession(timeout=timeout, headers=headers)
         return self._session
 
@@ -703,7 +703,6 @@ async def discover_p2p_leader_url(
     if not seeds:
         return None
 
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
     timeout = aiohttp.ClientTimeout(total=float(timeout_seconds))
 
     def _candidate_base_urls(info: dict[str, Any]) -> list[str]:
@@ -757,7 +756,7 @@ async def discover_p2p_leader_url(
     async def _try_seed(session: aiohttp.ClientSession, seed: str) -> str | None:
         """Try to discover leader from a single seed. Returns leader URL or None."""
         try:
-            async with session.get(f"{seed}/status") as resp:
+            async with session.get(f"{seed}/status", headers=cluster_auth_headers(seed, auth_token)) as resp:
                 if resp.status != 200:
                     return None
                 status = await resp.json()
@@ -816,7 +815,7 @@ async def discover_p2p_leader_url(
         return None
 
     # Parallel discovery: try all seeds concurrently, return first successful result
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+    async with aiohttp.ClientSession(timeout=timeout) as session:
         tasks = [asyncio.create_task(_try_seed(session, seed)) for seed in seeds]
 
         # Use as_completed to return as soon as any seed succeeds

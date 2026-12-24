@@ -34,7 +34,7 @@ class AutonomousWorkMixin(P2PMixinBase):
                         async with session.post(
                             url,
                             json={"capabilities": capabilities},
-                            headers=self._auth_headers(),
+                            headers=self._auth_headers(url),
                             timeout=aiohttp.ClientTimeout(total=5.0),
                         ) as resp:
                             if resp.status == 200:
@@ -317,7 +317,7 @@ class AutonomousWorkMixin(P2PMixinBase):
                 async with session.post(
                     url,
                     json={"pattern": "selfplay", "signal": "SIGTERM"},
-                    headers=self._auth_headers(),
+                    headers=self._auth_headers(url),
                 ) as resp:
                     if resp.status == 200:
                         result = await resp.json()

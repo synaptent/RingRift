@@ -25,7 +25,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from app.config.cluster_auth import load_cluster_auth_token
+from app.config.cluster_auth import cluster_auth_headers, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT, get_local_p2p_url
 
 try:
@@ -118,10 +118,7 @@ class P2PAPIClient:
     def __init__(self, config: P2PIntegrationConfig):
         self.config = config
         self._session: ClientSession | None = None
-        self._headers = {}
-
-        if config.auth_token:
-            self._headers["Authorization"] = f"Bearer {config.auth_token}"
+        self._headers = cluster_auth_headers(config.p2p_base_url, config.auth_token or "")
 
     async def _get_session(self) -> ClientSession:
         """Get or create aiohttp session."""

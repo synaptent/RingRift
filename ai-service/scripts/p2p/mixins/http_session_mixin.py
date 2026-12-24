@@ -4,6 +4,7 @@ April 2026: Extracted from p2p_orchestrator.py (Part 3 Phase 2).
 """
 from __future__ import annotations
 
+from app.config.cluster_auth import cluster_auth_headers, may_receive_cluster_token
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.startup_infrastructure import *  # noqa: F401,F403
 
@@ -13,26 +14,23 @@ class HttpSessionMixin(P2PMixinBase):
 
     MIXIN_TYPE = "http_session"
 
-    def _auth_headers(self) -> dict[str, str]:
-        if not self.auth_token:
-            return {}
-        return {"Authorization": f"Bearer {self.auth_token}"}
+    def _auth_headers(self, url: str) -> dict[str, str]:
+        """Return the token header for a request to this URL, or {} if it must not get it."""
+        return cluster_auth_headers(url, self.auth_token or "")
 
     @property
     def http_session(self) -> "aiohttp.ClientSession":
         """Shared HTTP client session for outbound requests.
 
         Used by loop_registry (manifest collection, peer recovery probes).
-        Lazily created and re-created if closed.
+        Lazily created and re-created if closed. It carries no token of its own:
+        add _auth_headers(url) to each request that needs one.
         """
         if not hasattr(self, "_http_session") or self._http_session is None or self._http_session.closed:
             import time as _time
 
             timeout = aiohttp.ClientTimeout(total=30)
-            self._http_session = aiohttp.ClientSession(
-                timeout=timeout,
-                headers=self._auth_headers(),
-            )
+            self._http_session = aiohttp.ClientSession(timeout=timeout)
             self._http_session_created_at = _time.time()
         return self._http_session
 
@@ -124,6 +122,7 @@ class HttpSessionMixin(P2PMixinBase):
         for h in ("Authorization", "X-RingRift-Auth", "Content-Type"):
             if h in request.headers:
                 forward_headers[h] = request.headers[h]
+        no_token_headers = {h: v for h, v in forward_headers.items() if h == "Content-Type"}
 
         body: bytes | None = None
         if request.method not in ("GET", "HEAD", "OPTIONS"):
@@ -135,12 +134,14 @@ class HttpSessionMixin(P2PMixinBase):
         last_exc: Exception | None = None
         async with get_client_session(timeout) as session:
             for target_url in candidate_urls:
+                # The caller's token goes no further than our own would
+                private = may_receive_cluster_token(target_url)
                 try:
                     async with session.request(
                         request.method,
                         target_url,
                         data=body,
-                        headers=forward_headers,
+                        headers=forward_headers if private else no_token_headers,
                     ) as resp:
                         payload = await resp.read()
                         content_type = resp.headers.get("Content-Type")

@@ -562,7 +562,7 @@ class SyncPushDaemon(HandlerBase):
 
             # Send to coordinator
             url = f"{self._coordinator_url}/sync/push"
-            async with self._session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+            async with self._session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                 if resp.status != 200:
                     text = await resp.text()
                     logger.warning(

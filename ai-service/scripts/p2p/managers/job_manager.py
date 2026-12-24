@@ -708,7 +708,7 @@ class JobManager(EventSubscriptionMixin):
             timeout = ClientTimeout(total=30)
 
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=cluster_auth_headers(), json=config) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=config) as resp:
                     if resp.status == 200:
                         # Sprint 15.1.1: Record success for per-transport CB
                         record_peer_transport_success(peer_ip, "http")
@@ -2816,7 +2816,7 @@ class JobManager(EventSubscriptionMixin):
 
         for attempt in range(max_retries):
             try:
-                async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         # Sprint 15.1.1: Record success to per-transport circuit breaker
@@ -4025,7 +4025,7 @@ class JobManager(EventSubscriptionMixin):
             return []
 
         try:
-            async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                 if resp.status == 200:
                     # Sprint 15.1.1: Record success for per-transport CB
                     if host:

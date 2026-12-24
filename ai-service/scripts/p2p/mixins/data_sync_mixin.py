@@ -124,7 +124,7 @@ class DataSyncMixin(P2PMixinBase):
             async with get_client_session(timeout) as session:
                 for url in self._urls_for_peer(peer_info, "/data_manifest"):
                     try:
-                        async with session.get(url, headers=self._auth_headers()) as resp:
+                        async with session.get(url, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 continue
                             data = await resp.json()
@@ -246,7 +246,7 @@ class DataSyncMixin(P2PMixinBase):
                     last_err: str | None = None
                     for url in self._urls_for_peer(target_peer, "/sync/pull"):
                         try:
-                            async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                            async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                                 if resp.status != 200:
                                     last_err = f"http_{resp.status}"
                                     continue
