@@ -1,6 +1,15 @@
 import type { Socket } from 'socket.io-client';
 import { refreshAccessToken } from './api';
 
+function readStoredToken(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem('token');
+  } catch {
+    return null;
+  }
+}
+
 /** The server could not be reached, as opposed to it refusing the connection. */
 export class ServerUnreachableError extends Error {
   constructor(readonly original: Error) {
@@ -22,7 +31,7 @@ export function bindSocketSession(
   let connectedEpoch = 0;
   const attempt = () => {
     if (closed) return;
-    const token = localStorage.getItem('token');
+    const token = readStoredToken();
     socket.auth = token ? { token } : {};
     retry?.();
   };
@@ -36,7 +45,7 @@ export function bindSocketSession(
       fail(err);
       return;
     }
-    const previous = localStorage.getItem('token');
+    const previous = readStoredToken();
     if (!previous) {
       fail(err);
       return;
@@ -45,9 +54,17 @@ export function bindSocketSession(
     const epoch = connectedEpoch;
     retry?.();
     const old = (socket.auth as { token?: string })?.token;
-    const token = old && previous !== old ? previous : await refreshAccessToken();
+    let token: string | null = previous;
+    if (!old || previous === old) {
+      try {
+        token = await refreshAccessToken();
+      } catch {
+        // Socket.IO ignores our promise. Report through fail only if this session is still current.
+        token = null;
+      }
+    }
     if (closed || connectedEpoch !== epoch) return;
-    if (!token || localStorage.getItem('token') !== token) {
+    if (!token || readStoredToken() !== token) {
       fail(err);
       return;
     }
