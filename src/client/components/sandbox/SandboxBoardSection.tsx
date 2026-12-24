@@ -1,5 +1,6 @@
 import React from 'react';
 import { BoardView, type MoveAnimationData } from '../BoardView';
+import type { StackDrag } from '../board/useStackDrag';
 import type { BoardState, Position } from '../../../shared/types/game';
 import type {
   BoardViewModel,
@@ -25,6 +26,8 @@ export interface SandboxBoardSectionProps {
   };
   decisionHighlights?: BoardDecisionHighlightsViewModel | undefined;
   onCellClick: (pos: Position) => void;
+  /** Left out whenever pressing a stack does not pick it up. */
+  stackDrag?: StackDrag | undefined;
   onCellDoubleClick: (pos: Position) => void;
   onCellContextMenu: (pos: Position) => void;
   /** Long press on a touch screen, usually the same as the context menu. */
@@ -50,6 +53,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   overlays,
   decisionHighlights,
   onCellClick,
+  stackDrag,
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
@@ -69,6 +73,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         selectedPosition={live ? selectedPosition : undefined}
         validTargets={live ? validTargets : []}
         onCellClick={live ? onCellClick : undefined}
+        stackDrag={live ? stackDrag : undefined}
         onCellDoubleClick={live ? onCellDoubleClick : undefined}
         onCellContextMenu={live ? onCellContextMenu : undefined}
         onCellLongPress={live ? onCellLongPress : undefined}

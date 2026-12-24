@@ -222,6 +222,7 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       },
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: () => mockMaybeRunSandboxAiIfNeeded(),
       clearSelection: () => {
         options.setSelected(undefined);

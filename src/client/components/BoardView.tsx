@@ -18,6 +18,7 @@ import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
 import { createBoardLayout, isHexBoardType } from './board/geometry';
 import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
+import { useStackDrag, type StackDrag } from './board/useStackDrag';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -183,6 +184,11 @@ export interface BoardViewProps {
    * When provided, shows a badge with the pending count on the specified cell.
    */
   pendingRingPlacement?: { positionKey: string; count: number; playerNumber: number } | null;
+  /**
+   * Lets the player drag a stack to a landing space. Leave it out whenever pressing a
+   * stack means something other than picking it, such as paying a cap.
+   */
+  stackDrag?: StackDrag | undefined;
 }
 
 const generateFileLabels = (size: number, skipI = false): string[] => {
@@ -259,6 +265,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   squareRankFromBottom = false,
   decisionHighlights: decisionHighlightsProp,
   pendingRingPlacement,
+  stackDrag,
 }) => {
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
   // Animation state tracking
@@ -267,7 +274,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // Keyboard navigation state
   const [focusedPosition, setFocusedPosition] = useState<Position | null>(null);
-  const boardContainerRef = useRef<HTMLDivElement>(null);
+  const dragging = useStackDrag({
+    drag: isSpectator ? undefined : stackDrag,
+    selected: selectedPosition,
+    onCellClick,
+    onClearSelection,
+  });
+  const { boardRef: boardContainerRef, dropped, setDropped } = dragging;
+  const draggedKey = dragging.dragged ? positionToString(dragging.dragged) : null;
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // Touch gesture state - persists across renders for double-tap detection
@@ -736,8 +750,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
           : [],
     [pendingAnimation]
   );
+  // The player has just carried this stack there by hand.
+  const carriedByHand =
+    !!dropped &&
+    !!pendingAnimation?.from &&
+    positionsEqual(dropped.from, pendingAnimation.from) &&
+    positionsEqual(dropped.to, pendingAnimation.to);
   const travelling =
     pendingAnimation !== undefined &&
+    !carriedByHand &&
     travelPath.length > 1 &&
     !effectiveReducedMotion &&
     arrivedAnimationId !== pendingAnimation.id;
@@ -747,8 +768,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const finishAnimation = useCallback(() => {
     if (pendingAnimationId === undefined) return;
     setArrivedAnimationId(pendingAnimationId);
+    setDropped(null);
     onAnimationComplete?.();
-  }, [pendingAnimationId, onAnimationComplete]);
+  }, [pendingAnimationId, onAnimationComplete, setDropped]);
   useEffect(() => {
     if (pendingAnimationId !== undefined && !travelling) finishAnimation();
   }, [pendingAnimationId, travelling, finishAnimation]);
@@ -770,6 +792,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
     () => new Set(validTargets.map(positionToString)),
     [validTargets]
   );
+  // A picked stack that cannot move leaves the places for a new ring marked.
+  const landingKeys = stackDrag ? new Set(stackDrag.targets.map(positionToString)) : null;
   const animatedKeys = new Set(
     animations.filter((anim) => anim.type !== 'place').map((anim) => anim.position)
   );
@@ -842,6 +866,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       cellVM?.isSelected ?? !!(selectedPosition && positionsEqual(selectedPosition, pos));
     const isValid = cellVM?.isValidTarget ?? validTargetKeys.has(key);
     const showTarget = isValid && !boardIsAsking;
+    const isLanding = showTarget && !!selectedPosition && (landingKeys?.has(key) ?? true);
 
     const highlight = highlightByKey.get(key);
     const intensity = highlight?.intensity;
@@ -868,6 +893,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const territoryOverlay = territoryOverlayByKey.get(key);
     const pendingRings =
       pendingRingPlacement?.positionKey === key && !cellVM?.stack ? pendingRingPlacement : null;
+    const canDrag =
+      !isSpectator &&
+      !!stackDrag &&
+      (stack?.controllingPlayer === stackDrag.player || (!!pendingRings && isSelected));
     const isFocused = !!focusedPosition && positionsEqual(focusedPosition, pos);
 
     const contents = stack
@@ -903,7 +932,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const className = [
       'board-space',
       layout.hex ? 'rounded-full' : 'rounded-[8%]',
-      isSpectator ? 'cursor-default' : 'cursor-pointer',
+      isSpectator ? 'cursor-default' : canDrag ? 'cursor-grab' : 'cursor-pointer',
       intensity === 'primary' && !isRingEliminationDecisionContext
         ? 'decision-highlight-primary'
         : '',
@@ -919,6 +948,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       ...(isLineDecisionContext ? groupIds.map((id) => lineSegmentClass(id, groupIds)) : []),
       isSelected ? 'selected-cell' : '',
       showTarget ? 'valid-move-cell' : '',
+      isLanding && !intensity ? 'landing-space' : '',
       shakingCellKey === key ? 'invalid-move-shake' : '',
     ]
       .filter(Boolean)
@@ -954,12 +984,15 @@ export const BoardView: React.FC<BoardViewProps> = ({
         }}
         onFocus={() => setFocusedPosition(pos)}
         {...touchHandlers(pos, key)}
+        onPointerDown={canDrag ? (e) => dragging.start(e, pos) : undefined}
         className={className}
         style={{
           left: `${((x - 50 - layout.view.x) / layout.view.width) * 100}%`,
           top: `${((y - 50 - layout.view.y) / layout.view.height) * 100}%`,
           width: `${(100 / layout.view.width) * 100}%`,
           height: `${(100 / layout.view.height) * 100}%`,
+          // The picked stack follows a finger; anywhere else the page scrolls.
+          touchAction: canDrag && isSelected ? 'none' : undefined,
         }}
         disabled={isSpectator}
         tabIndex={isFocused ? 0 : -1}
@@ -972,13 +1005,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
             {showTarget && (
               <TargetArt
                 kind={
-                  stack
-                    ? 'stack'
-                    : marker !== undefined
-                      ? 'marker'
-                      : selectedPosition
-                        ? 'free'
-                        : 'open'
+                  stack ? 'stack' : marker !== undefined ? 'marker' : isLanding ? 'free' : 'open'
                 }
               />
             )}
@@ -1010,7 +1037,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 className={`${getAnimationClass(key) ?? ''} ${
                   isEliminationTarget ? 'decision-elimination-stack-pulse' : ''
                 }`.trim()}
-                opacity={travellingKey === key ? 0 : undefined}
+                opacity={travellingKey === key ? 0 : draggedKey === key ? 0.3 : undefined}
               >
                 <StackArt rings={rings} mode={colorVisionMode} />
               </g>
@@ -1053,6 +1080,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
       ))
     : [];
 
+  const draggedRings =
+    draggedKey === null
+      ? null
+      : (board.stacks.get(draggedKey)?.rings ??
+        (pendingRingPlacement?.positionKey === draggedKey
+          ? Array<number>(pendingRingPlacement.count).fill(pendingRingPlacement.playerNumber)
+          : null));
+
   return (
     // The board is as wide as its column, unless that would make it taller than
     // the room its host leaves for it (--board-max-height).
@@ -1075,7 +1110,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         <div
           role="grid"
           aria-label={layout.hex ? 'Hexagonal game board' : `${boardAriaName} game board`}
-          className="absolute inset-0"
+          className={`absolute inset-0 ${draggedKey ? 'dragging-stack' : ''}`}
+          onClickCapture={dragging.swallowClick}
         >
           <BoardSurface
             layout={layout}
@@ -1096,6 +1132,22 @@ export const BoardView: React.FC<BoardViewProps> = ({
               mode={colorVisionMode}
               onArrive={finishAnimation}
             />
+          )}
+          {draggedRings && (
+            <div
+              ref={dragging.ghostRef}
+              className="dragged-stack"
+              data-testid="dragged-stack"
+              aria-hidden="true"
+              style={{
+                width: `${(100 / layout.view.width) * 100}%`,
+                height: `${(100 / layout.view.height) * 100}%`,
+              }}
+            >
+              <svg viewBox="-50 -50 100 100" className="board-space-art">
+                <StackArt rings={draggedRings} mode={colorVisionMode} />
+              </svg>
+            </div>
           )}
         </div>
       )}
