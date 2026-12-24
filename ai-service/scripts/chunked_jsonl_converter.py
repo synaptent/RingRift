@@ -16,6 +16,9 @@ This utility supports:
 - Graceful handling of corrupted/incomplete files
 - Integration with P2P orchestrator marker files
 
+Files with games from the GPU simulator are refused, and nothing is written from
+them. The other files are still converted, and the exit code is 1.
+
 Usage:
     # Process all selfplay JSONL files with defaults
     python scripts/chunked_jsonl_converter.py
@@ -39,6 +42,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -58,8 +62,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Unified logging and file format utilities
 from scripts.lib.file_formats import open_jsonl_file
 from scripts.lib.logging_config import setup_script_logging
+from scripts.lib.simulator_games import SIMULATOR_ROUTE, SIMULATOR_SOURCES, is_simulator_game
 
 logger = setup_script_logging("chunked_jsonl_converter")
+
+
+class SimulatorFileError(ValueError):
+    """The file holds games from the GPU simulator. Nothing was written from it."""
 
 
 @dataclass
@@ -397,6 +406,19 @@ def process_chunk(
     return added, duplicates, invalid
 
 
+def refuse_simulator_file(filepath: Path) -> None:
+    """Raise SimulatorFileError if any line of the file is a GPU simulator game."""
+    marks = [*SIMULATOR_SOURCES, '"move_type"']
+    # A read error is left to the conversion, which counts it and reads the file again next time.
+    with contextlib.suppress(OSError), open_jsonl_file(filepath) as f:
+        for line_num, line in enumerate(f, 1):
+            if not any(mark in line for mark in marks):
+                continue
+            with contextlib.suppress(json.JSONDecodeError):
+                if is_simulator_game(json.loads(line)):
+                    raise SimulatorFileError(f"line {line_num} is a GPU simulator game")
+
+
 def process_file(
     filepath: Path,
     output_dir: Path,
@@ -407,6 +429,7 @@ def process_file(
     """Process a single JSONL file.
 
     Returns (filepath, added, duplicates, invalid).
+    Raises SimulatorFileError, before writing anything, for GPU simulator files.
     """
     # Detect board type from path
     detected_board, detected_players = detect_board_type(filepath)
@@ -416,6 +439,8 @@ def process_file(
         return str(filepath), 0, 0, 0
     if num_players_filter and detected_players != num_players_filter:
         return str(filepath), 0, 0, 0
+
+    refuse_simulator_file(filepath)
 
     # Determine output database
     db_name = f"jsonl_converted_{detected_board}_{detected_players}p.db"
@@ -626,6 +651,7 @@ def main():
     # Process files
     stats = ConversionStats()
     newly_converted: set[str] = set()
+    refused = 0
 
     logger.info("Starting conversion...")
 
@@ -677,6 +703,11 @@ def main():
                 if stats.files_processed % 50 == 0:
                     logger.info(f"Progress: {stats.summary()}")
 
+            except SimulatorFileError as e:
+                stats.files_failed += 1
+                refused += 1
+                logger.error(f"REFUSED {filepath}: {e}. Nothing was converted from this file")
+
             except Exception as e:
                 stats.files_failed += 1
                 logger.warning(f"Failed to process {filepath}: {e}")
@@ -693,6 +724,9 @@ def main():
     logger.info(stats.summary())
     logger.info(f"Marker file updated: {marker_path}")
 
+    if refused:
+        logger.error(f"REFUSED {refused} file(s). {SIMULATOR_ROUTE}")
+        return 1
     return 0
 
 

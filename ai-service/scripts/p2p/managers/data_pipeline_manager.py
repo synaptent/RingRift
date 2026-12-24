@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+BACKGROUND_CONVERTER_LOG = Path("/tmp/chunked_converter.log")
+
 
 # ============================================================================
 # Helper: JSONL file opener (supports gzip)
@@ -364,22 +366,28 @@ class DataPipelineManager:
             )
             if converter_script.exists():
                 try:
-                    subprocess.Popen(
-                        [
-                            "python3",
-                            str(converter_script),
-                            "--input-dir",
-                            str(selfplay_dir),
-                            "--output-dir",
-                            str(games_dir),
-                            "--workers",
-                            "2",
-                            "--chunk-size",
-                            "500",
-                        ],
-                        stdout=open("/tmp/chunked_converter.log", "a"),
-                        stderr=subprocess.STDOUT,
-                        cwd=str(Path(self._get_ai_service_path())),
+                    with open(BACKGROUND_CONVERTER_LOG, "a") as log:
+                        log_start = log.tell()
+                        converter = subprocess.Popen(
+                            [
+                                "python3",
+                                str(converter_script),
+                                "--input-dir",
+                                str(selfplay_dir),
+                                "--output-dir",
+                                str(games_dir),
+                                "--workers",
+                                "2",
+                                "--chunk-size",
+                                "500",
+                            ],
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(Path(self._get_ai_service_path())),
+                        )
+                    safe_create_task(
+                        self._report_background_converter(converter, log_start),
+                        name="jsonl-background-converter",
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.error(f"Failed to spawn background converter: {e}")
@@ -447,6 +455,28 @@ class DataPipelineManager:
             )
 
         return total_converted
+
+    async def _report_background_converter(
+        self, converter: subprocess.Popen, log_start: int
+    ) -> None:
+        """Wait for the background converter, and report a failure or refused files as an error."""
+        while (code := converter.poll()) is None:
+            await asyncio.sleep(1)
+        if code == 0:
+            return
+
+        self._stats.conversion_errors += 1
+        with open(BACKGROUND_CONVERTER_LOG, encoding="utf-8", errors="replace") as log:
+            log.seek(log_start)
+            refusals = [line.strip() for line in log if "REFUSED" in line]
+        logger.error(
+            "\n".join(
+                [
+                    f"Background converter failed (exit code {code}), see {BACKGROUND_CONVERTER_LOG}",
+                    *refusals,
+                ]
+            )
+        )
 
     def _convert_board_type_to_db(
         self,
