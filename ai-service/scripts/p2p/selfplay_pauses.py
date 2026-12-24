@@ -22,6 +22,10 @@ FAILURES_BEFORE_PAUSE = 3
 FIRST_PAUSE_SECONDS = 300.0
 MAX_PAUSE_SECONDS = 3600.0
 
+# A node with a pause asks the leader for this instead of "selfplay". A leader too
+# old to skip the paused work doesn't know the word and gives it no self-play at all.
+UNPAUSED_SELFPLAY = "unpaused_selfplay"
+
 
 def pause_key(board_type: str, num_players: int, engine_mode: str | None) -> str:
     """The name of a combination, also sent to the leader with a claim."""

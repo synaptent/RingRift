@@ -6,15 +6,18 @@ Stand-ins only: no process, daemon or network is started.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qsl
 
 import pytest
 
 from app.coordination.work_queue import WorkItem, WorkQueue, WorkType
+from scripts.p2p.handlers.work_queue import WorkQueueHandlersMixin
 from scripts.p2p.managers.job_manager import JobManager
 from scripts.p2p.managers.worker_pull_controller import WorkerPullController
 from scripts.p2p.orchestrators.process_spawner_orchestrator import ProcessSpawnerOrchestrator
@@ -187,12 +190,6 @@ async def test_the_queue_learns_of_a_failure_at_the_start(result, clock, monkeyp
 # The leader leaves paused work to other nodes
 
 
-def test_the_claim_names_what_is_paused(clock):
-    assert WorkerPullController._paused_param() == ""
-    fail(selfplay_pauses, clock, 3)
-    assert WorkerPullController._paused_param() == "&paused_selfplay=hex8%3A2%3Agumbel-mcts"
-
-
 @pytest.fixture
 def queue(tmp_path):
     queue = WorkQueue(db_path=tmp_path / "queue.db")
@@ -207,17 +204,46 @@ def queue(tmp_path):
         yield queue
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_the_leader_skips_only_paused_selfplay(queue, batch):
-    def claim(node, paused):
-        if batch:
-            return queue.claim_work_batch(node, 5, None, paused)
-        return [item for _ in range(5) if (item := queue.claim_work(node, None, paused))]
+async def claim(queue, node, batch, leader):
+    """Claim until nothing is left, with the address the node really sends."""
+    query = dict(parse_qsl(WorkerPullController._capabilities_param(["selfplay", "tournament"])))
+    items = []
+    for _ in range(4):
+        if leader == "old":  # It knows nothing of pauses
+            capabilities = query["capabilities"].split(",")
+            found = queue.claim_work_batch(node, 5, capabilities) if batch else [queue.claim_work(node, capabilities)]
+            items += [item.to_dict() for item in found if item]
+            continue
+        handler = WorkQueueHandlersMixin()
+        handler.is_leader = True
+        handler._is_unknown_node = lambda _: False
+        handler._check_code_version = lambda _: None
+        handler._check_node_capacity = MagicMock(return_value=(True, ""))
+        handle = handler.handle_work_claim_batch if batch else handler.handle_work_claim
+        with patch("scripts.p2p.handlers.work_queue.get_work_queue", return_value=queue):
+            response = await handle(SimpleNamespace(query=query | {"node_id": node}))
+        answer = json.loads(response.body)
+        assert answer["status"] in ("claimed", "no_work_available")
+        assert "selfplay" in [call.args[1] for call in handler._check_node_capacity.call_args_list]
+        items += answer.get("items", []) + ([answer["work"]] if "work" in answer else [])
+    return sorted((item["work_type"], item["config"]["num_players"], item["attempts"]) for item in items)
 
-    broken = [(item.work_type, item.config["num_players"]) for item in claim("broken", {KEY})]
-    assert sorted(broken, key=str) == [(WorkType.SELFPLAY, 3), (WorkType.TOURNAMENT, 2)]
-    (left,) = claim("healthy", ())
-    assert (left.config, left.attempts) == (JOB, 1)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize(
+    "leader, claimed, left",
+    [
+        ("new", [("selfplay", 3, 1), ("tournament", 2, 1)], [("selfplay", 2, 1)]),
+        ("old", [("tournament", 2, 1)], [("selfplay", 2, 1), ("selfplay", 3, 1)]),
+    ],
+)
+async def test_a_paused_node_uses_up_no_attempts(queue, clock, batch, leader, claimed, left):
+    """An old leader ignores the list, so it must not see a wish for self-play at all."""
+    fail(selfplay_pauses, clock, 3)
+    assert await claim(queue, "paused", batch, leader) == claimed
+    selfplay_pauses.clear()
+    assert await claim(queue, "healthy", batch, leader) == left  # each on its first attempt
 
 
 # Jobs that the node starts for itself

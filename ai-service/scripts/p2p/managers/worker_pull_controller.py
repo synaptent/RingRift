@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote
 
-from scripts.p2p.selfplay_pauses import selfplay_pauses
+from scripts.p2p.selfplay_pauses import UNPAUSED_SELFPLAY, selfplay_pauses
 
 if TYPE_CHECKING:
     from aiohttp import ClientTimeout
@@ -221,10 +221,12 @@ class WorkerPullController:
         return {}
 
     @staticmethod
-    def _paused_param() -> str:
-        """Self-play this node has paused, so that the leader leaves it to other nodes."""
-        paused = selfplay_pauses.active()
-        return f"&paused_selfplay={quote(','.join(paused))}" if paused else ""
+    def _capabilities_param(capabilities: list[str]) -> str:
+        """What this node can do, and the self-play it has paused, for a claim."""
+        if not (paused := selfplay_pauses.active()):
+            return f"capabilities={','.join(capabilities)}"
+        names = [UNPAUSED_SELFPLAY if name == "selfplay" else name for name in capabilities]
+        return f"capabilities={','.join(names)}&paused_selfplay={quote(','.join(paused))}"
 
     # ========================================================================
     # Work claiming
@@ -271,10 +273,9 @@ class WorkerPullController:
             try:
                 timeout = aiohttp.ClientTimeout(total=self.config.claim_timeout)
                 async with get_client_session(timeout) as session:
-                    caps_str = ",".join(capabilities)
                     url = self._url_for_peer(
                         peer,
-                        f"/work/claim?node_id={node_id}&capabilities={caps_str}{self._paused_param()}"
+                        f"/work/claim?node_id={node_id}&{self._capabilities_param(capabilities)}"
                     )
                     async with session.get(url, headers=self._auth_headers()) as resp:
                         if resp.status == 200:
@@ -341,11 +342,10 @@ class WorkerPullController:
             try:
                 timeout = aiohttp.ClientTimeout(total=self.config.batch_claim_timeout)
                 async with get_client_session(timeout) as session:
-                    caps_str = ",".join(capabilities)
                     url = self._url_for_peer(
                         peer,
-                        f"/work/claim_batch?node_id={node_id}&capabilities={caps_str}&max_items={max_items}"
-                        f"{self._paused_param()}"
+                        f"/work/claim_batch?node_id={node_id}&{self._capabilities_param(capabilities)}"
+                        f"&max_items={max_items}"
                     )
                     async with session.get(url, headers=self._auth_headers()) as resp:
                         if resp.status == 200:
