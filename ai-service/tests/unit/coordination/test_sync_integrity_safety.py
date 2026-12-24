@@ -20,6 +20,8 @@ from app.coordination.sync_integrity import (
     IntegrityStatus,
     SqliteIntegrityResult,
     check_sqlite_integrity,
+    prepare_database_for_transfer,
+    verified_database_copy,
     verify_and_retry_sync,
     verify_sync_checksum,
 )
@@ -567,3 +569,211 @@ class TestVerifyAndRetrySyncSafety:
         else:
             assert host._stats.databases_verification_failed == 1
             assert host._stats.databases_verification_not_checked == 0
+
+
+class TestPrepareDatabaseForTransferSafety:
+    """prepare_database_for_transfer must never unlink -wal/-shm by hand, must check
+    wal_checkpoint(TRUNCATE) and journal_mode=DELETE results, and callers must not
+    count an unprepared copy as complete.
+    """
+
+    def test_stray_wal_and_shm_are_never_unlinked_and_return_false(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "stray.db"
+        _create_valid_db(db_path)
+        wal_path = tmp_path / "stray.db-wal"
+        shm_path = tmp_path / "stray.db-shm"
+        wal_path.write_bytes(b"uncheckpointed-wal-data")
+        shm_path.write_bytes(b"shm-data")
+
+        ok, msg = prepare_database_for_transfer(db_path)
+
+        assert ok is False
+        assert "wal" in msg.lower()
+        assert wal_path.read_bytes() == b"uncheckpointed-wal-data"
+        assert shm_path.read_bytes() == b"shm-data"
+
+    def test_wal_written_after_close_is_never_unlinked_and_returns_false(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "race.db"
+        _create_valid_db(db_path)
+        wal_path = tmp_path / "race.db-wal"
+        shm_path = tmp_path / "race.db-shm"
+
+        real_connect = sqlite3.connect
+
+        def connect_with_post_close_writer(*args, **kwargs):
+            real_conn = real_connect(*args, **kwargs)
+            wrapper = MagicMock(wraps=real_conn)
+            wrapper.__enter__.return_value = wrapper
+            wrapper.__exit__.side_effect = real_conn.__exit__
+
+            def close_and_spawn_wal() -> None:
+                real_conn.close()
+                # Simulate another program reopening the DB in WAL mode and writing games
+                wal_path.write_bytes(b"new-games-written-after-close")
+                shm_path.write_bytes(b"new-shm")
+
+            wrapper.close.side_effect = close_and_spawn_wal
+            return wrapper
+
+        with patch(
+            "app.coordination.sync_integrity.sqlite3.connect",
+            side_effect=connect_with_post_close_writer,
+        ):
+            ok, msg = prepare_database_for_transfer(db_path)
+
+        assert ok is False
+        assert "wal" in msg.lower()
+        assert wal_path.read_bytes() == b"new-games-written-after-close"
+        assert shm_path.read_bytes() == b"new-shm"
+
+    def test_zero_byte_db_with_wal_is_refused_without_opening_sqlite(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "zero.db"
+        wal_path = tmp_path / "zero.db-wal"
+        db_path.write_bytes(b"")
+        wal_path.write_bytes(b"games-only-in-wal")
+
+        ok, msg = prepare_database_for_transfer(db_path)
+
+        assert ok is False
+        assert "0 bytes" in msg
+        assert wal_path.read_bytes() == b"games-only-in-wal"
+
+    def test_busy_wal_checkpoint_returns_false_and_keeps_wal(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "busy_wal.db"
+        _create_valid_db(db_path)
+
+        reader = sqlite3.connect(str(db_path), isolation_level=None)
+        writer = sqlite3.connect(str(db_path), isolation_level=None)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            reader.execute("BEGIN DEFERRED")
+            reader.execute("SELECT COUNT(*) FROM games").fetchone()
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("INSERT INTO games VALUES ('g2')")
+            writer.execute("COMMIT")
+
+            wal_path = tmp_path / "busy_wal.db-wal"
+            assert wal_path.exists() and wal_path.stat().st_size > 0
+
+            ok, msg = prepare_database_for_transfer(db_path)
+
+            assert ok is False
+            assert "busy" in msg.lower() or "locked" in msg.lower() or "incomplete" in msg.lower()
+            assert wal_path.exists() and wal_path.stat().st_size > 0
+        finally:
+            reader.execute("ROLLBACK")
+            reader.close()
+            writer.close()
+
+    def test_failed_journal_mode_delete_returns_false(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "stuck_wal.db"
+        _create_valid_db(db_path)
+
+        fake_conn = MagicMock()
+
+        def fake_execute(sql: str):
+            cur = MagicMock()
+            if sql == "PRAGMA journal_mode":
+                cur.fetchone.return_value = ("wal",)
+            elif sql == "PRAGMA wal_checkpoint(TRUNCATE)":
+                cur.fetchone.return_value = (0, 2, 2)
+            elif sql == "PRAGMA journal_mode=DELETE":
+                cur.fetchone.return_value = ("wal",)
+            return cur
+
+        fake_conn.__enter__.return_value = fake_conn
+        fake_conn.__exit__.return_value = False
+        fake_conn.execute.side_effect = fake_execute
+
+        with patch("app.coordination.sync_integrity.sqlite3.connect", return_value=fake_conn):
+            ok, msg = prepare_database_for_transfer(db_path)
+
+        assert ok is False
+        assert "DELETE" in msg
+
+    def test_verified_database_copy_stops_when_prepare_fails(self, tmp_path: Path) -> None:
+        src = tmp_path / "src.db"
+        dst = tmp_path / "dst.db"
+        _create_valid_db(src)
+        dst.write_bytes(b"existing-backup")
+
+        with patch(
+            "app.coordination.sync_integrity.prepare_database_for_transfer",
+            return_value=(False, "WAL checkpoint incomplete (busy=1, log=4, checkpointed=0)"),
+        ):
+            ok, msg = verified_database_copy(src, dst, prepare_source=True)
+
+        assert ok is False
+        assert "prepare" in msg.lower()
+        assert dst.read_bytes() == b"existing-backup"
+
+    @pytest.mark.asyncio
+    async def test_broadcast_sync_stops_when_prepare_fails(self, tmp_path: Path) -> None:
+        class _PushHost(SyncPushMixin):
+            def __init__(self) -> None:
+                self.node_id = "coordinator-test"
+                self._stats = SyncStats()
+
+            def get_bandwidth_for_node(self, node_id: str, provider: str) -> int:
+                return 10000
+
+            def _check_memory_for_sync(self, label: str) -> bool:
+                return True
+
+            async def _try_aria2_chunked_pull(self, *args, **kwargs):
+                raise AssertionError("transfer must not start when prepare fails")
+
+            async def _emit_sync_failure(self, *args, **kwargs):
+                pass
+
+            async def _emit_sync_stalled(self, *args, **kwargs):
+                pass
+
+        src = tmp_path / "canonical_hex8_2p.db"
+        _create_valid_db(src)
+        host = _PushHost()
+
+        with patch(
+            "app.coordination.sync_integrity.prepare_database_for_transfer",
+            return_value=(False, "WAL file still present"),
+        ):
+            res = await host.broadcast_sync_to_target(
+                src, {"node_id": "node-a", "host": "192.0.2.40"}
+            )
+
+        assert res["success"] is False
+        assert "prepare" in res["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_ephemeral_rsync_stops_when_prepare_fails(self, tmp_path: Path) -> None:
+        class _EphemeralHost(SyncEphemeralMixin):
+            def __init__(self) -> None:
+                self.node_id = "ephemeral-test"
+                self._stats = SyncStats()
+                self._circuit_breaker = None
+
+            async def _emit_sync_failure(self, *args, **kwargs):
+                pass
+
+            async def _emit_sync_stalled(self, *args, **kwargs):
+                pass
+
+        src = tmp_path / "selfplay_hex8_2p.db"
+        _create_valid_db(src)
+        host = _EphemeralHost()
+        host._direct_rsync = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+        with (
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch(
+                "app.coordination.sync_integrity.prepare_database_for_transfer",
+                return_value=(False, "WAL checkpoint incomplete (busy=1, log=3, checkpointed=0)"),
+            ),
+        ):
+            ok = await host._rsync_to_target(str(src), "node-b")
+
+        assert ok is False
+        host._direct_rsync.assert_not_awaited()

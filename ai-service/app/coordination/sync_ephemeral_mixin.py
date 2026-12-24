@@ -624,7 +624,7 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
         # Without this, WAL mode databases may transfer without their -wal files,
-        # resulting in missing transactions and data corruption
+        # and returning True would clear pending-sync records on an ephemeral host.
         try:
             from app.coordination.sync_integrity import prepare_database_for_transfer
             prep_success, msg = prepare_database_for_transfer(Path(db_path))
@@ -632,12 +632,12 @@ class SyncEphemeralMixin(SyncMixinBase):
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
                 )
-                # Continue anyway - may still work for non-WAL databases
+                return False
         except ImportError:
             logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping prepare step")
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database: {e}")
-            # Continue anyway - database may still be transferable
+            return False
 
         # Check circuit breaker before attempting sync (December 2025)
         if self._circuit_breaker and not self._circuit_breaker.allow_request(target_node):

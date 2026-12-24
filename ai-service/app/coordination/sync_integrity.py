@@ -998,6 +998,26 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
     if not db_path.exists():
         return False, f"Database not found: {db_path}"
 
+    wal_path = Path(f"{db_path}-wal")
+    if wal_path.exists():
+        try:
+            with open(db_path, "rb") as f:
+                header = f.read(20)
+        except OSError as e:
+            return False, f"Cannot read database header: {e}"
+        if len(header) == 0:
+            return False, f"Database is 0 bytes while WAL file exists: {wal_path}"
+        if (
+            len(header) >= 20
+            and header[:16] == _SQLITE_HEADER_MAGIC
+            and (header[18] != 2 or header[19] != 2)
+            and wal_path.stat().st_size > 0
+        ):
+            return (
+                False,
+                f"Non-empty WAL file exists next to non-WAL database: {wal_path}",
+            )
+
     # Check VACUUM cache - skip if recently VACUUMed and unchanged
     cached_entry = _load_vacuum_cache_entry(db_path)
     if cached_entry is not None:
@@ -1013,16 +1033,38 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         conn = sqlite3.connect(str(db_path))
         with conn:
             # Check current journal mode
-            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+            mode = str(mode_row[0]) if mode_row else ""
             logger.info(f"[TransferSafety] {db_path.name}: current journal mode = {mode}")
 
-            # Checkpoint any WAL data
+            # Checkpoint any WAL data and verify completion (busy != 0 is failure)
             if mode.upper() == "WAL":
                 logger.info(f"[TransferSafety] {db_path.name}: checkpointing WAL...")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                ckpt_row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                if not ckpt_row or len(ckpt_row) < 3:
+                    return False, f"WAL checkpoint returned unexpected result: {ckpt_row!r}"
+                busy, log_frames, checkpointed = (
+                    int(ckpt_row[0]),
+                    int(ckpt_row[1]),
+                    int(ckpt_row[2]),
+                )
+                if busy != 0 or log_frames < 0 or checkpointed != log_frames:
+                    return (
+                        False,
+                        f"WAL checkpoint incomplete (busy={busy}, log={log_frames}, "
+                        f"checkpointed={checkpointed})",
+                    )
+            elif wal_path.exists() and wal_path.stat().st_size > 0:
+                return (
+                    False,
+                    f"Non-empty WAL file exists while journal_mode={mode}: {wal_path}",
+                )
 
-            # Switch to DELETE mode (simpler, no sidecar files)
-            conn.execute("PRAGMA journal_mode=DELETE")
+            # Switch to DELETE mode (simpler, no sidecar files) and verify SQLite switched
+            new_mode_row = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+            new_mode = str(new_mode_row[0]).upper() if new_mode_row else ""
+            if new_mode != "DELETE":
+                return False, f"Failed to switch journal mode to DELETE (got {new_mode or 'empty'})"
             conn.commit()
 
             # VACUUM to consolidate database
@@ -1039,15 +1081,14 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
                 conn.close()
 
     try:
-        # Verify no WAL files remain
-        wal_path = Path(f"{db_path}-wal")
-        shm_path = Path(f"{db_path}-shm")
+        # Never unlink -wal or -shm by hand: SQLite removes them when switching to DELETE
+        # mode and closing the last connection. If a -wal file is still present, another
+        # program may have opened the database and written games into it.
         if wal_path.exists():
-            wal_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned WAL file: {wal_path}")
-        if shm_path.exists():
-            shm_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned SHM file: {shm_path}")
+            logger.warning(
+                f"[TransferSafety] WAL file still present after preparation: {wal_path}"
+            )
+            return False, f"WAL file still present after preparation: {wal_path}"
 
         # Update VACUUM cache after the DB reaches its final post-VACUUM state.
         _store_vacuum_cache_entry(db_path, time.time())
@@ -1193,7 +1234,7 @@ def verified_database_copy(
             success, msg = prepare_database_for_transfer(source_path)
             if not success:
                 logger.warning(f"[TransferSafety] Could not prepare source: {msg}")
-                # Continue anyway - copying an unprepared DB is better than not copying
+                return False, f"Could not prepare source database: {msg}"
 
         # Step 2: Compute source checksum
         source_checksum = compute_file_checksum(source_path)

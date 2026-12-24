@@ -475,10 +475,26 @@ class SyncPushMixin(SyncMixinBase):
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {source} for broadcast: {prep_msg}"
                 )
+                return {
+                    "source": str(source),
+                    "target": target["node_id"],
+                    "success": False,
+                    "bytes_transferred": 0,
+                    "duration_seconds": time.time() - start_time,
+                    "error": f"Failed to prepare database for transfer: {prep_msg}",
+                }
         except ImportError:
             pass  # sync_integrity not available
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database for broadcast: {e}")
+            return {
+                "source": str(source),
+                "target": target["node_id"],
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": time.time() - start_time,
+                "error": f"Error preparing database for transfer: {e}",
+            }
 
         # Get provider-specific bandwidth limit
         bandwidth_kbps = self.get_bandwidth_for_node(

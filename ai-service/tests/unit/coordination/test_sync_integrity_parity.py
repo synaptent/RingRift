@@ -141,14 +141,34 @@ def test_prepare_database_for_transfer_invalidates_cache_when_wal_reappears(tmp_
     ok1, _ = prepare_database_for_transfer(db_path)
     assert ok1 is True
 
-    # Simulate a WAL sidecar appearing without altering main db_path size/mtime
+    # Reopen in WAL mode with autocheckpoint disabled and leave an uncheckpointed write on disk.
     wal_path = Path(str(db_path) + "-wal")
-    wal_path.write_bytes(b"dirty-wal-frames")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute("INSERT INTO games VALUES (2, 'from-wal')")
+        conn.commit()
+        saved_db = db_path.read_bytes()
+        saved_wal = wal_path.read_bytes()
+    finally:
+        conn.close()
+    db_path.write_bytes(saved_db)
+    wal_path.write_bytes(saved_wal)
+    assert wal_path.exists() and wal_path.stat().st_size > 0
 
     ok2, msg2 = prepare_database_for_transfer(db_path)
     assert ok2 is True
     assert "cached" not in msg2.lower()
     assert not wal_path.exists()
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        assert check_conn.execute("SELECT id, val FROM games ORDER BY id").fetchall() == [
+            (1, "ok"),
+            (2, "from-wal"),
+        ]
+    finally:
+        check_conn.close()
 
 
 def test_prepare_database_cache_rejects_nan_timestamp_in_marker(tmp_path) -> None:
