@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from app.core.async_context import safe_create_task
+from app.utils.file_names import is_pulled_copy
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
@@ -559,6 +560,8 @@ class TrainingControlHandlersMixin:
                 for db_path in data_dir.glob(pattern):
                     if not db_path.is_file():
                         continue
+                    if is_pulled_copy(db_path, data_dir / "games"):
+                        continue  # Its games are in canonical too, or not checked yet
                     path_lower = str(db_path).lower()
                     if players_token not in path_lower:
                         continue

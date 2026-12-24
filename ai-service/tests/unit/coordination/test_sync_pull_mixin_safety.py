@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
+from tests.unit.coordination.test_data_consolidation_keeps_games import _hide_last_moves
 
 DB = "selfplay_hex8_2p.db"
 
@@ -141,7 +143,7 @@ def test_finished_games_are_merged_and_the_copy_is_deleted(daemon, tmp_path, gam
     """Needs real tables: they have a trigger that refuses a finished game before its moves."""
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"old": 8, "new": 9})) == 2
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"old": 8, "new": 9})) == 1
 
     assert _move_counts(canonical) == {"old": 8, "new": 9}
     assert _all_files(games / "pulled") == set()
@@ -174,6 +176,37 @@ def test_unfinished_game_is_kept_out_until_it_is_finished(daemon, tmp_path, game
     # Its games of today must arrive although a copy from yesterday was kept
     _pull(daemon, tmp_path, lambda p: make_db(p, {"done": 7, "running": 10, "next": 8}))
     assert _move_counts(canonical) == {"old": 8, "done": 7, "running": 10, "next": 8}
+
+
+def test_first_pull_with_an_unfinished_game_does_not_keep_it_out(daemon, tmp_path, games, make_db):
+    canonical = games / "canonical_hex8_2p.db"
+
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"running": -6})) == 0
+    assert not canonical.exists()
+
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"running": -7, "done": 8})) == 1
+    assert _move_counts(canonical) == {"done": 8}
+
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"running": 9, "done": 8})) == 1
+    assert _move_counts(canonical) == {"running": 9, "done": 8}
+
+
+@pytest.mark.parametrize("has_canonical", [True, False])
+def test_damaged_copy_is_not_merged_in_part(games, make_db, has_canonical):
+    """An index that hides a move. A pull of more than 100 MB only gets a check that misses it."""
+    canonical = games / "canonical_hex8_2p.db"
+    if has_canonical:
+        make_db(canonical, {"old": 8})
+    pulled = make_db(games / "pulled" / DB, {"a": 8})
+    _hide_last_moves(pulled)
+
+    merged, problem = pulled_databases.merge_pulled(pulled, canonical)
+
+    assert merged == 0
+    assert "damaged" in problem
+    assert canonical.exists() == has_canonical
+    if has_canonical:
+        assert _move_counts(canonical) == {"old": 8}
 
 
 def test_kept_copies_of_one_node_do_not_grow(daemon, tmp_path, games, make_db):
@@ -329,6 +362,21 @@ def test_old_wal_of_a_missing_canonical_is_not_mixed_in(games, make_db):
     assert _move_counts(pulled) == {"first": 8}
 
 
+def test_wal_of_an_empty_canonical_is_not_deleted(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"first": 8})
+    canonical = games / "canonical_hex8_2p.db"
+    canonical.touch()
+    wal = canonical.with_name(canonical.name + "-wal")
+    wal.write_bytes(b"games that were never moved into the database")
+
+    merged, problem = pulled_databases.merge_pulled(pulled, canonical)
+
+    assert merged == 0
+    assert wal.name in problem
+    assert wal.read_bytes() == b"games that were never moved into the database"
+    assert _move_counts(pulled) == {"first": 8}
+
+
 def test_canonical_made_meanwhile_is_not_replaced(games, make_db):
     pulled = make_db(games / "pulled" / DB, {"first": 8})
     canonical = games / "canonical_hex8_2p.db"
@@ -363,9 +411,140 @@ def test_failed_merge_leaves_canonical_with_its_trigger(games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     pulled = make_db(games / "pulled" / DB, {"new": 8})
 
-    with patch.object(pulled_databases, "copy_game_data", side_effect=RuntimeError("stopped")), pytest.raises(RuntimeError):
+    with (
+        patch.object(pulled_databases, "copy_game_data", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
         pulled_databases.merge_pulled(pulled, canonical)
 
     assert _move_counts(canonical) == {"old": 8}
     with closing(sqlite3.connect(canonical)) as conn:
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'enforce_moves_on_insert'").fetchone()
+
+
+def test_error_in_one_game_leaves_only_that_game_out(games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    pulled = make_db(games / "pulled" / DB, {"bad": 8, "good": 9})
+    copy_game_data = pulled_databases.copy_game_data
+
+    def fail_after_copying(source, target, game_id):
+        copy_game_data(source, target, game_id)
+        if game_id == "bad":
+            raise ValueError("a move that can't be read")
+
+    with patch.object(pulled_databases, "copy_game_data", side_effect=fail_after_copying):
+        merged, problem = pulled_databases.merge_pulled(pulled, canonical)
+
+    assert merged == 1
+    assert "bad" in problem
+    assert _move_counts(canonical) == {"old": 8, "good": 9}
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "no moves"])
+def test_game_that_never_merges_does_not_add_a_copy_at_every_pull(daemon, tmp_path, games, make_db, fault):
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
+
+    def download(path, count):
+        make_db(path, {"bad": 8, **{f"game{i}": 8 for i in range(count)}})
+        with closing(sqlite3.connect(path)) as conn, conn:
+            if fault == "unreadable":
+                conn.execute("UPDATE game_moves SET move_json = '{' WHERE game_id = 'bad' AND move_number = 3")
+            else:
+                conn.execute("DELETE FROM game_moves WHERE game_id = 'bad'")
+        return path
+
+    for count in (1, 2, 3):
+        assert _pull(daemon, tmp_path, lambda p, count=count: download(p, count)) == 1
+
+    assert {f for f in _all_files(games / "pulled") if f.endswith(".db")} == {f"node-a/{DB}"}
+
+
+def test_copy_that_could_not_be_checked_is_kept_and_merged_later(daemon, tmp_path, games, make_db):
+    from app.coordination.sync_integrity import IntegrityStatus, SqliteIntegrityResult
+
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    not_checked = SqliteIntegrityResult(False, ["timeout"], IntegrityStatus.NOT_CHECKED)
+    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=not_checked):
+        assert _pull(daemon, tmp_path, lambda p: make_db(p, {"new": 8})) == 0
+
+    assert _move_counts(games / "pulled" / "node-a" / DB) == {"new": 8}
+    assert _move_counts(canonical) == {"old": 8}
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
+    assert _move_counts(canonical) == {"old": 8, "new": 8}
+
+
+def test_database_open_elsewhere_keeps_its_side_files(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"new": 8})
+    with closing(sqlite3.connect(pulled)) as other:
+        other.execute("SELECT COUNT(*) FROM games").fetchall()
+        before = sorted(pulled.parent.iterdir())
+        assert len(before) == 3  # With -wal and -shm
+
+        with pytest.raises(pulled_databases.PulledDatabaseError):
+            pulled_databases._fold_wal_in(pulled)
+
+        assert sorted(pulled.parent.iterdir()) == before
+    pulled_databases._fold_wal_in(pulled)
+    assert list(pulled.parent.iterdir()) == [pulled]
+
+
+@pytest.fixture
+def ours_among_pulled(games, make_db):
+    for folder in ("node-a", "node-a/incoming", "node-a/older-20261224_000000"):
+        make_db(games / "pulled" / folder / DB, {"b": 8})
+    return make_db(games / "synced" / "pulled" / DB, {"a": 8})  # Only the one right below data/games is skipped
+
+
+def test_consolidation_skips_pulled_copies(games, ours_among_pulled):
+    from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
+
+    daemon = DataConsolidationDaemon(ConsolidationConfig(data_dir=games, canonical_dir=games))
+    assert daemon._find_source_databases("hex8", 2) == [ours_among_pulled.resolve()]
+
+
+def test_maintenance_does_not_register_pulled_copies(tmp_path, ours_among_pulled):
+    from app.coordination.maintenance_daemon import MaintenanceConfig, MaintenanceDaemon
+
+    daemon = MaintenanceDaemon(config=MaintenanceConfig(orphan_auto_cleanup=False))
+    daemon._ai_service_dir = tmp_path
+    daemon._recover_orphan_databases = AsyncMock(return_value=0)
+    with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=MagicMock()) as manifest:
+        manifest.return_value.get_all_db_paths.return_value = []
+        asyncio.run(daemon._detect_orphan_files())
+    assert daemon._recover_orphan_databases.await_args.args[1] == [ours_among_pulled]
+
+
+def test_sync_does_not_offer_pulled_copies_to_other_nodes(tmp_path, ours_among_pulled):
+    from scripts.p2p.managers.sync_planner import SyncPlanner
+
+    planner = SyncPlanner(
+        node_id="test-node",
+        data_directory=tmp_path / "data",
+        get_peers=dict,
+        get_self_info=MagicMock,
+        peers_lock=threading.Lock(),
+        is_leader=lambda: True,
+    )
+    files = planner.collect_local_manifest(use_cache=False).files
+    assert [tmp_path / "data" / file.path for file in files] == [ours_among_pulled]
+
+
+def test_training_does_not_get_pulled_copies(tmp_path, ours_among_pulled):
+    from scripts.p2p.handlers import training_control
+
+    handler = training_control.TrainingControlHandlersMixin()
+    handler._get_ai_service_path = lambda: str(tmp_path)
+    handler.get_data_directory = lambda: tmp_path / "data"
+    handler._monitor_training_process = MagicMock()
+    request = MagicMock(json=AsyncMock(return_value={"board_type": "hex8", "num_players": 2}))
+    # No program is started
+    start = AsyncMock(return_value=MagicMock(pid=1))
+    with (
+        patch.object(training_control.asyncio, "create_subprocess_exec", start),
+        patch.object(training_control, "safe_create_task"),
+    ):
+        asyncio.run(handler.handle_nnue_start(request))
+    command = start.await_args.args
+    assert command[command.index("--db") + 1 : command.index("--board-type")] == (str(ours_among_pulled.resolve()),)

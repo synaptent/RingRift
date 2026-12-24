@@ -181,6 +181,20 @@ class TestCheckSqliteIntegrityThreeWayStatus:
         assert corrupt_res[0] is False
         assert corrupt_res.status == IntegrityStatus.DAMAGED
 
+    @pytest.mark.parametrize("fast", [False, True])
+    def test_empty_database_keeps_its_wal(self, tmp_path: Path, fast: bool) -> None:
+        """Opening it would delete the -wal file, which can hold every game."""
+        db_path = tmp_path / "empty.db"
+        db_path.touch()
+        wal = tmp_path / "empty.db-wal"
+        wal.write_bytes(b"games that were never moved into the database")
+
+        result = check_sqlite_integrity(db_path, use_fast_check=fast)
+
+        assert result.status == IntegrityStatus.NOT_CHECKED
+        assert wal.read_bytes() == b"games that were never moved into the database"
+
+    def test_fast_check_of_an_empty_file_is_not_checked(self, tmp_path: Path) -> None:
         zero_db = tmp_path / "zero.db"
         zero_db.write_bytes(b"")
         zero_res = check_sqlite_integrity(zero_db, use_fast_check=True)

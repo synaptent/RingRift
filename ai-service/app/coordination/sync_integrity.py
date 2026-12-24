@@ -116,9 +116,8 @@ def _connect_to_check(db_path: Path, timeout: float) -> sqlite3.Connection:
         return conn
     except sqlite3.OperationalError as e:
         conn.close()
-        # Beside an empty database, SQLite would delete the -wal file, with the games in it
-        alone = db_path.stat().st_size and not db_path.with_name(db_path.name + "-wal").exists()
-        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or not alone:
+        has_wal = db_path.with_name(db_path.name + "-wal").exists()
+        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or has_wal:
             raise
     except BaseException:
         conn.close()
@@ -712,6 +711,12 @@ def check_sqlite_integrity(
     if not db_path.is_file():
         return SqliteIntegrityResult(
             False, [f"Path is not a file: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
+
+    # Merely opening an empty database deletes the -wal file beside it, with the games in it
+    if not db_path.stat().st_size:
+        return SqliteIntegrityResult(
+            False, [f"Database file is empty: {db_path}"], IntegrityStatus.NOT_CHECKED
         )
 
     # Dec 2025: Fast check mode - validates header and basic structure only

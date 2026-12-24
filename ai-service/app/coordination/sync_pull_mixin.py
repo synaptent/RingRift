@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
-    count_games,
     delete_pulled,
     keep_pulled,
     kept_databases,
@@ -32,7 +31,7 @@ from app.coordination.pulled_databases import (
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
-from app.utils.file_names import SAFE_FILE_NAME
+from app.utils.file_names import PULLED_FOLDER, SAFE_FILE_NAME
 
 # Threshold for using ResilientTransfer vs simple rsync
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
@@ -173,9 +172,11 @@ class SyncPullMixin(SyncMixinBase):
             problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
             if problem:
                 logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
-            game_count = await asyncio.to_thread(count_games, kept)
-            if not problem and await self._merge_into_canonical(kept, source_node, games_dir=games_dir):
-                merged_games += game_count
+                complete = False
+            else:
+                merged, complete = await self._merge_into_canonical(kept, source_node, games_dir=games_dir)
+                merged_games += merged
+            if complete:
                 delete_pulled(kept)
                 attempts.pop(kept, None)
             else:
@@ -196,9 +197,9 @@ class SyncPullMixin(SyncMixinBase):
             base_dir: Optional repository ai-service root override (for tests)
 
         Returns:
-            Number of games successfully pulled and merged into canonical DBs.
+            Number of games that canonical DBs didn't have before.
         """
-        from app.coordination.sync_integrity import check_sqlite_integrity
+        from app.coordination.sync_integrity import IntegrityStatus, check_sqlite_integrity
 
         # Its name becomes a folder below
         if not SAFE_FILE_NAME.fullmatch(source_node):
@@ -208,7 +209,7 @@ class SyncPullMixin(SyncMixinBase):
         # Each node has its own folder, as many nodes use the same database names
         resolved_base = base_dir if base_dir is not None else Path(__file__).resolve().parent.parent.parent
         games_dir = resolved_base / "data" / "games"
-        node_dir = games_dir / "pulled" / source_node
+        node_dir = games_dir / PULLED_FOLDER / source_node
         incoming_dir = node_dir / "incoming"
 
         # First, as the node may be gone by now
@@ -294,23 +295,29 @@ class SyncPullMixin(SyncMixinBase):
                 # Dec 29, 2025: Use fast check for DBs >100MB to prevent timeouts
                 db_size_mb = local_path.stat().st_size / (1024 * 1024)
                 use_fast = db_size_mb > 100  # Fast check for DBs > 100MB
-                is_intact, errors = check_sqlite_integrity(
+                integrity = check_sqlite_integrity(
                     local_path,
                     use_fast_check=use_fast,
                     timeout_seconds=15.0 if use_fast else 30.0,
                 )
-                if not is_intact:
+                if integrity.status == IntegrityStatus.NOT_CHECKED:
+                    kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
                     logger.warning(
-                        f"[AutoSyncDaemon] {remote_db} from {source_node} failed integrity: {errors}"
+                        f"[AutoSyncDaemon] {remote_db} from {source_node} couldn't be checked, "
+                        f"so it isn't merged yet: {integrity[1]}. It is kept as {kept}"
+                    )
+                    continue
+                if not integrity[0]:
+                    logger.warning(
+                        f"[AutoSyncDaemon] {remote_db} from {source_node} failed integrity: {integrity[1]}"
                     )
                     delete_pulled(local_path)
                     continue
 
-                game_count = await asyncio.to_thread(count_games, local_path)
-
                 # Delete the pulled copy only if canonical has every game of it
-                if await self._merge_into_canonical(local_path, source_node, games_dir=games_dir):
-                    games_pulled += game_count
+                merged, complete = await self._merge_into_canonical(local_path, source_node, games_dir=games_dir)
+                games_pulled += merged
+                if complete:
                     delete_pulled(local_path)
                 else:
                     kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
@@ -725,7 +732,7 @@ class SyncPullMixin(SyncMixinBase):
         pulled_db: Path,
         source_node: str,
         games_dir: Path | None = None,
-    ) -> bool:
+    ) -> tuple[int, bool]:
         """Merge a pulled database into the appropriate canonical database.
 
         Args:
@@ -734,7 +741,7 @@ class SyncPullMixin(SyncMixinBase):
             games_dir: Optional data/games directory override (for tests)
 
         Returns:
-            True only if canonical now has every game of the pulled database.
+            The number of new games, and whether canonical now has every game of the pulled database.
         """
         # Determine canonical database from pulled db name
         # e.g., "selfplay_hex8_2p.db" -> "canonical_hex8_2p.db"
@@ -747,7 +754,7 @@ class SyncPullMixin(SyncMixinBase):
             logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
         if problem:
             logger.warning(f"[AutoSyncDaemon] {pulled_db} isn't completely merged: {problem}")
-        return problem is None
+        return merged, problem is None
 
     def _get_canonical_name(self, db_name: str) -> str:
         """Convert a database name to its canonical form.
