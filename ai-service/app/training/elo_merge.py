@@ -29,6 +29,7 @@ import os
 import sqlite3
 import sys
 import time
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from app.training.elo_algorithms import (
 )
 from app.training.elo_aliases import (
     find_rating_in_other_database,
+    held_content,
     mark_unrated_metadata,
     parse_match_metadata,
     refresh_known_content_hashes,
@@ -130,6 +132,8 @@ class MatchRater:
         self.cursor, self.unchecked = cursor, unchecked
         self.rating_columns = table_columns(cursor, "elo_ratings")
         self.has_aliases = bool(table_columns(cursor, "participant_aliases"))
+        # Names that got a result of a known model, while nothing here says which one they hold
+        self.without_model: set[str] = set()
 
     def rate(self, match: dict[str, Any], finished: bool = True) -> bool:
         """Rate a normalized match and set the metadata to save with it.
@@ -178,6 +182,11 @@ class MatchRater:
             if target is None:
                 return reason, [], {}
             resolved[player] = target, sync_alias
+        self.without_model.update(
+            player for player, (target, _) in resolved.items()
+            if player in hashes and target == player and held_content(self.cursor, player) is None
+            and get_pinned_baseline_rating(player) is None
+        )
         return None, pairings, resolved
 
     def resolve_player(self, player: str, hashes: dict[str, str]) -> tuple[str | None, bool, str | None]:
@@ -197,6 +206,33 @@ class MatchRater:
         if reason is not None or target is None:
             return None, False, reason or f"unknown player {player}"
         return target, sync_alias, None
+
+    def find_mixed(self) -> dict[str, list[int]]:
+        """Find the names whose rating has results of several models, after the matches were saved.
+
+        Only looks at names that got a result from rate(), and that this database has no
+        model file or link for. Gives the number of rated matches of each model.
+        """
+        if not self.without_model or "metadata" not in table_columns(self.cursor, "match_history"):
+            return {}
+        models: dict[str, Counter[str]] = defaultdict(Counter)
+        for (raw,) in self.cursor.execute(
+            "SELECT metadata FROM match_history WHERE metadata LIKE '%content_sha256%'"
+        ):
+            if "elo_unrated" not in raw:
+                _, hashes, _ = parse_match_metadata(raw)
+                for name in self.without_model & hashes.keys():
+                    models[name][hashes[name]] += 1
+        mixed = {
+            name: sorted(counts.values(), reverse=True)
+            for name, counts in sorted(models.items()) if len(counts) > 1
+        }
+        for name, counts in mixed.items():
+            logger.warning(
+                "%s has one rating for %d models (%s matches), because this database has no model "
+                "file or link for the name", name, len(counts), " and ".join(map(str, counts)),
+            )
+        return mixed
 
     def _update(
         self,
@@ -285,7 +321,10 @@ def write_transaction(db_path: Path) -> Iterable[tuple[sqlite3.Cursor, set[str]]
 
 
 def merge_matches(
-    db_path: Path, rows: Iterable[dict[str, Any]], rejected: list[Any] | None = None
+    db_path: Path,
+    rows: Iterable[dict[str, Any]],
+    rejected: list[Any] | None = None,
+    mixed: dict[str, list[int]] | None = None,
 ) -> tuple[int, int]:
     """Add the matches that a database does not have yet, in the given order, and rate them.
 
@@ -295,6 +334,7 @@ def merge_matches(
         rejected: Gets the rows that cannot be saved, among them games without a result
             if EloService would take them for draws in this database. If this is left out,
             such a game counts as a draw, and any other bad row raises an error.
+        mixed: Gets what MatchRater.find_mixed() returns. It is also logged.
 
     Returns:
         How many matches were added, and how many of those could not be rated.
@@ -329,6 +369,9 @@ def merge_matches(
             known_ids.add(match["game_id"])
             inserted += 1
             unrated += not rated
+        found = rater.find_mixed()
+        if mixed is not None:
+            mixed.update(found)
     log = logger.warning if unrated else logger.info
     log("Merged %d matches into %s (%d left unrated)", inserted, db_path, unrated)
     return inserted, unrated
@@ -370,7 +413,7 @@ def sort_by_time(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(rows, key=key)
 
 
-def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
+def take_in_database(db_path: Path, received_path: Path) -> dict[str, Any]:
     """Take over the ratings of the coordinator's database without losing this node's matches.
 
     In one transaction on this node's own database, which other programs can keep open:
@@ -385,7 +428,10 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
     Ratings of candidates stay, because they belong to the node that tests them.
 
     Returns:
-        Counts of the matches that were added, are only here, and could not be rated.
+        Counts of the matches that were added, are only here, and could not be rated. Also,
+        if there are any: `only_here_since`, the time of the oldest match that is only here;
+        `dropped`, the ratings that went or lost games because the coordinator lacks them;
+        and `mixed`, what MatchRater.find_mixed() returns.
     """
     with contextlib.closing(sqlite3.connect(f"file:{received_path.absolute()}?mode=rw", uri=True)) as received:
         if received.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -427,7 +473,7 @@ def _take_in(
     received: sqlite3.Connection,
     theirs: dict[str, dict[str, Any]],
     rejected: list[Any],
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Do the three steps of take_in_database()."""
     _add_missing_columns(cursor, received)
     columns = match_columns(cursor)
@@ -456,6 +502,7 @@ def _take_in(
             except sqlite3.IntegrityError:
                 rejected.append(match)
 
+    before, known_there = _read_games(cursor), _read_games(received)
     _take_over_models(cursor, received)
     _take_over_ratings(cursor, received)
 
@@ -465,7 +512,35 @@ def _take_in(
         unrated += not rater.rate(rated)
         if "metadata" in columns:
             save_metadata(cursor, match, rated["metadata"])
-    return {"added": added, "only_here": len(only_here), "unrated": unrated}
+    after = _read_games(cursor)
+    dropped = [
+        f"{name} {board_type} {num_players}p"
+        for (name, board_type, num_players), games in sorted(before.items())
+        if (name, board_type, num_players) not in known_there
+        and after.get((name, board_type, num_players), -1) < games
+    ]
+    if dropped:
+        logger.warning(
+            "%d rating(s) that the coordinator lacks were dropped or lost games: %s",
+            len(dropped), ", ".join(dropped),
+        )
+    result = {"added": added, "only_here": len(only_here), "unrated": unrated}
+    details = {
+        "only_here_since": min((match["timestamp"] for match in only_here), default=None),
+        "dropped": dropped,
+        "mixed": rater.find_mixed(),
+    }
+    return result | {name: value for name, value in details.items() if value}
+
+
+def _read_games(conn: sqlite3.Connection | sqlite3.Cursor) -> dict[tuple[str, str, int], int]:
+    """Get the number of games of each rating, except for candidates."""
+    return {
+        (name, *configuration): games or 0
+        for name, *configuration, games in conn.execute(
+            "SELECT participant_id, board_type, num_players, games_played FROM elo_ratings"
+        ) if not name.startswith(CANDIDATE_PREFIX)
+    }
 
 
 def _read_table(conn: sqlite3.Connection | sqlite3.Cursor, table: str) -> list[dict[str, Any]]:
@@ -637,8 +712,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "add":
-        inserted, unrated = merge_matches(args.db, json.load(sys.stdin))
-        print(json.dumps({"added": inserted, "unrated": unrated}))
+        mixed: dict[str, list[int]] = {}
+        inserted, unrated = merge_matches(args.db, json.load(sys.stdin), mixed=mixed)
+        print(json.dumps({"added": inserted, "unrated": unrated} | ({"mixed": mixed} if mixed else {})))
         return 0
     try:
         with open(args.received, "rb") as file:

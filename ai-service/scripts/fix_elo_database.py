@@ -157,7 +157,7 @@ def deduplicate_matches(db_path: Path, dry_run: bool = False) -> int:
         if unsure:
             print(f"KEPT {sum(map(len, unsure.values()))} matches with the same players, result and "
                   "second as another, because they can be different games:")
-            for (players, winner, board, count, second), found in unsure.items():
+            for (players, winner, _, board, count, second), found in unsure.items():
                 print(f"  {' vs '.join(players)}, winner {winner or 'none'}, {board} {count}p, "
                       f"time {second}: {', '.join(found)}")
         reused = {match_id: found for match_id, found in ids.items() if len(found) > 1}
@@ -175,12 +175,13 @@ def deduplicate_matches(db_path: Path, dry_run: bool = False) -> int:
 
 
 def _describe(row: dict) -> tuple:
-    """Get the players, winner, board and number of players of a match."""
+    """Get the players, result, board and number of players of a match."""
     try:
         players = tuple(map(str, get_participants(row)))
     except ValueError:
         players = (str(row.get("participant_ids")),)
-    return players, row.get("winner") or row.get("winner_id"), row.get("board_type"), row.get("num_players")
+    order = row.get("rankings") if len(players) > 2 else None  # Of the players behind the winner
+    return players, row.get("winner") or row.get("winner_id"), order, row.get("board_type"), row.get("num_players")
 
 
 def _get_second(row: dict) -> str:

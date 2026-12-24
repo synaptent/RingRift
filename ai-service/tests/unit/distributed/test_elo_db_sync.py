@@ -602,6 +602,7 @@ def test_a_match_that_a_pull_found_only_here_is_pushed_later(network, worker, co
     row = {**elo_db_sync.get_new_matches(coordinator.path, 0)[0], "game_id": match_id}
     elo_db_sync.merge_matches_into_db(worker.path, [{**row, "timestamp": time.time() - 3600}])
 
+    elo_db_sync.save_sync_timestamp(time.time())  # A push that reached other nodes only
     _pull(server, worker)
     assert "1 matches are only here" in capsys.readouterr().out
     server.push(worker)
@@ -611,6 +612,23 @@ def test_a_match_that_a_pull_found_only_here_is_pushed_later(network, worker, co
     assert elo_db_sync.get_last_sync_timestamp() == pytest.approx(
         time.time() - elo_db_sync.SYNC_OVERLAP_SEC, abs=30
     )
+
+
+def test_a_pull_names_the_ratings_that_it_drops(network, worker, coordinator, capsys):
+    server = network(coordinator.path)
+    coordinator.play("m1", "m2", "m1")
+    conn = sqlite3.connect(worker.path)
+    conn.execute("INSERT INTO elo_ratings (participant_id, board_type, num_players, rating) "
+                 "VALUES ('by_hand', 'square8', 2, 1700)")
+    conn.commit()
+    conn.close()
+    _pull(server, worker)
+    assert "1 ratings that the coordinator lacks were dropped or lost games: by_hand square8 2p" in (
+        capsys.readouterr().out
+    )
+    assert "by_hand" in _ratings(Path(f"{worker.path}.backup"))
+    _pull(server, worker)
+    assert "dropped" not in capsys.readouterr().out
 
 
 def test_a_pull_does_not_disturb_programs_that_have_the_database_open(network, worker, coordinator):

@@ -107,6 +107,16 @@ def test_other_third_players_make_another_game(tmp_path, capsys):
     assert "KEPT" not in capsys.readouterr().out
 
 
+def test_another_order_behind_the_winner_is_another_result(tmp_path):
+    db = tmp_path / "three.db"
+    EloDatabase(db).record_match_and_update(["m1", "m2", "m3"], [0, 1, 2], "square8", 3, "t", game_id="g0")
+    copy_row(db, "g0", worker="other")
+    query(db, "UPDATE match_history SET worker = 'first' WHERE rowid = 1")
+    assert deduplicate_matches(db) == 1
+    copy_row(db, "g0", rankings="[0, 2, 1]")
+    assert deduplicate_matches(db) == 0
+
+
 @pytest.mark.parametrize("shared", [False, True])
 def test_a_database_of_the_service_keeps_every_match_and_id(tmp_path, shared, capsys):
     db = tmp_path / "service.db"

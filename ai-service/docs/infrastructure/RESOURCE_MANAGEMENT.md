@@ -391,7 +391,7 @@ distributed SyncCoordinator (aria2/SSH/P2P + NFS-aware) for model collection.
 `scripts/elo_db_sync.py` does the same from the node's side:
 
 - **`--mode push`** and **`--mode worker`** send new matches to the coordinator, which adds and rates them.
-- **`--mode pull`** downloads the coordinator's database and does what a push does. It saves the node's database from before as `unified_elo.db.backup`, and says how many matches the coordinator does not have yet. Nodes with older code still replace their file. It downloads from the coordinator only.
+- **`--mode pull`** downloads the coordinator's database and does what a push does. It saves the node's database from before as `unified_elo.db.backup`, which lasts until the next pull. It says how many matches the coordinator does not have yet, and which ratings were dropped. Nodes with older code still replace their file. It downloads from the coordinator only.
 
 `POST /elo/sync/upload` adds the matches of the database that is sent, and leaves other ratings alone.
 
@@ -400,5 +400,7 @@ After a push or a pull:
 - A rating that the coordinator lacks is gone from the node, also one that was set by hand or imported there. Set ratings by hand on the coordinator only. Ratings of `candidate_*` names stay.
 - If a name holds another model on the node, it shows the rating of that model. If the coordinator has no rating for that model, it shows the coordinator's rating for the name.
 - A match that cannot be rated is kept, with the reason under `elo_unrated` in its `metadata`.
+
+**Two models in one rating.** If a database has no model file or link for a name, all results under the name count for one rating, even if the matches say that different models played. The merge logs a warning with the name and the number of matches of each model, such as "champion has one rating for 2 models (12 and 3 matches)". Don't compare such a rating with others. To get one that can be trusted, register the model on the coordinator under a name of its own.
 
 Consolidation enforced starting 2025-12-16.

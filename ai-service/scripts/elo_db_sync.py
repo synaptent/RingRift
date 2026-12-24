@@ -44,9 +44,7 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -383,9 +381,13 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
                 Path(f"{received}{suffix}").unlink(missing_ok=True)
 
     print(f"Pulled {result['added']} new matches and the ratings from {coordinator}")
+    if result.get("dropped"):
+        print(f"{len(result['dropped'])} ratings that the coordinator lacks were dropped or lost games: "
+              f"{', '.join(result['dropped'])}. {db_path}.backup has them until the next pull")
     if result["only_here"]:
-        # The next push must still send them
-        print(f"{result['only_here']} matches are only here. Push them to the coordinator")
+        print(f"{result['only_here']} matches are only here. The next push sends them")
+        # Also if an earlier push reached other nodes, but not the coordinator
+        save_sync_timestamp(min(get_last_sync_timestamp(), result["only_here_since"] - 1))
     else:
         save_sync_timestamp(started - SYNC_OVERLAP_SEC)
 

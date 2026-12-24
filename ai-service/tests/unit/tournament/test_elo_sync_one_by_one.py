@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from app.coordination.database_sync_manager import SyncNodeInfo
 from app.tournament import elo_sync_manager
 from app.tournament.elo_sync_manager import EloSyncManager, NodeInfo
 from app.tournament.unified_elo_db import EloDatabase
@@ -87,6 +88,10 @@ def match_ids(path: Path) -> list[str]:
 def unrated(path: Path) -> list[str]:
     found = query(path, "SELECT metadata FROM match_history WHERE metadata LIKE '%elo_unrated%'")
     return [json.loads(metadata)["elo_unrated"] for (metadata,) in found]
+
+
+def counts(result: dict) -> dict[str, int]:
+    return {name: result[name] for name in ("added", "only_here", "unrated")}
 
 
 def copy_of(path: Path, to: Path) -> Path:
@@ -335,12 +340,12 @@ def test_a_failure_halfway_changes_nothing(received, tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="stop"):
             elo_merge.take_in_database(node.path, received)
     assert (ratings(node.path), match_ids(node.path)) == before
-    assert elo_merge.take_in_database(node.path, received) == {"added": 1, "only_here": 1, "unrated": 0}
+    assert counts(elo_merge.take_in_database(node.path, received)) == {"added": 1, "only_here": 1, "unrated": 0}
     assert ratings(node.path)["m1"][1:] == (2, 1, 1, 0)
     # The node's match counts as its own until the coordinator has it, but only once
     copy = copy_of(received, tmp_path / "again.db")
     again = ratings(node.path)
-    assert elo_merge.take_in_database(node.path, copy) == {"added": 0, "only_here": 1, "unrated": 0}
+    assert counts(elo_merge.take_in_database(node.path, copy)) == {"added": 0, "only_here": 1, "unrated": 0}
     assert ratings(node.path) == again
 
 
@@ -355,7 +360,7 @@ def test_the_node_takes_over_corrections(received, tmp_path):
 
     result = elo_merge.take_in_database(node.path, received)
     after = ratings(node.path)
-    assert result == {"added": 1, "only_here": 2, "unrated": 1}
+    assert counts(result) == {"added": 1, "only_here": 2, "unrated": 1}
     assert after["m2"][0] == 1800
     assert after["candidate_x"][0] == 1300
     assert after["m1"][1] == 2
@@ -548,7 +553,7 @@ def test_a_match_without_a_hash_is_not_rated_if_only_the_coordinator_knows_the_n
     coordinator.hold("canonical_x", b"B")
     coordinator.play("canonical_x", "m1", "canonical_x")
     node.play("canonical_x", "m1", "m1")
-    assert coordinator.push_to(node, "canonical_x") == {"added": 1, "only_here": 1, "unrated": 1}
+    assert counts(coordinator.push_to(node, "canonical_x")) == {"added": 1, "only_here": 1, "unrated": 1}
     assert unrated(node.path) == ["missing content_sha256 for canonical_x"]
 
 
@@ -601,7 +606,7 @@ def test_a_damaged_match_does_not_stop_a_push(received, tmp_path, kind):
     node.play("m1", "m2", "m1")
     damage(node.path, kind)
     node.play("m4", "m5", "m4")
-    assert elo_merge.take_in_database(node.path, received) == {"added": 1, "only_here": 2, "unrated": 1}
+    assert counts(elo_merge.take_in_database(node.path, received)) == {"added": 1, "only_here": 2, "unrated": 1}
     assert set(ratings(node.path)) == {"m1", "m2", "m4", "m5"}
     assert ratings(node.path)["m1"][1] == 1
 
@@ -653,14 +658,99 @@ def test_databases_without_the_newer_tables(received, tmp_path, on_both):
     for path in (node.path, received) if on_both else (received,):
         for table in elo_merge.MODEL_TABLES:
             change(path, f"DROP TABLE {table}")
-    assert elo_merge.take_in_database(node.path, received) == {"added": 1, "only_here": 1, "unrated": 0}
+    assert counts(elo_merge.take_in_database(node.path, received)) == {"added": 1, "only_here": 1, "unrated": 0}
     assert ratings(node.path)["m1"][1:] == (2, 2, 0, 0)
 
 
 def test_a_database_without_the_tables_gets_them(received, tmp_path):
     empty = tmp_path / "node.db"
     change(empty, "CREATE TABLE something_else (a TEXT)")
-    assert elo_merge.take_in_database(empty, received) == {"added": 1, "only_here": 0, "unrated": 0}
+    assert counts(elo_merge.take_in_database(empty, received)) == {"added": 1, "only_here": 0, "unrated": 0}
     node = Recorder(empty)
     assert ratings(empty) == ratings(received)
     node.play("m1", "m2", "m1")
+
+
+# --- What a merge reports --------------------------------------------------------------
+
+
+def as_models(path: Path, *models: str) -> None:
+    """Say in each match which model played as "champion"."""
+    for number, model in enumerate(models, 1):
+        change(path, "UPDATE match_history SET metadata = ? WHERE rowid = ?",
+               json.dumps({"content_sha256": {"champion": model}}), number)
+
+
+def test_two_models_under_an_unknown_name_are_reported_and_rated(tmp_path, coordinator_path, caplog):
+    coordinator, node = Recorder(coordinator_path), Recorder(tmp_path / "node.db")
+    for _ in range(5):
+        node.play("champion", "m1", "champion")
+    as_models(node.path, "A", "A", "B", "B", "B")
+    matches = elo_merge.sort_by_time(elo_merge.read_matches(sqlite3.connect(node.path)))
+    mixed = {}
+    assert elo_merge.merge_matches(coordinator.path, matches[:2], [], mixed) == (2, 0)
+    assert (mixed, caplog.text.count("one rating for")) == ({}, 0)
+    # Also if the first model came with an earlier merge
+    assert elo_merge.merge_matches(coordinator.path, matches, [], mixed) == (3, 0)
+    assert mixed == {"champion": [3, 2]}
+    assert "champion has one rating for 2 models (3 and 2 matches)" in caplog.text
+    assert ratings(coordinator.path) == ratings(node.path)
+    # Not again without a new match
+    elo_merge.merge_matches(coordinator.path, matches, [], again := {})
+    assert again == {}
+
+
+def test_a_name_with_a_known_model_is_not_reported(tmp_path, coordinator_path):
+    coordinator, node = Recorder(coordinator_path), Recorder(tmp_path / "node.db")
+    file = tmp_path / "champion.pth"
+    file.write_bytes(b"A" * 100)
+    coordinator.elo.register_model("champion", *BOARD, model_path=str(file))
+    for _ in range(2):
+        node.play("champion", "m1", "champion")
+    as_models(node.path, hashlib.sha256(file.read_bytes()).hexdigest(), "B")
+    matches = list(elo_merge.read_matches(sqlite3.connect(node.path)))
+    mixed = {}
+    assert elo_merge.merge_matches(coordinator.path, matches, [], mixed) == (2, 1)
+    assert mixed == {}
+
+
+def test_a_push_reports_mixed_models_and_dropped_ratings(tmp_path, coordinator_path, caplog):
+    coordinator, node = Recorder(coordinator_path), Recorder(tmp_path / "node.db")
+    coordinator.play("champion", "m1", "champion")
+    as_models(coordinator.path, "A")
+    node.play("champion", "m1", "champion")
+    as_models(node.path, "B")
+    node.play("mine", "m1", "m1")
+    change(node.path, "UPDATE elo_ratings SET games_played = 30 WHERE participant_id = 'mine'")
+    change(node.path, "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating) "
+                      "VALUES ('by_hand', 'square8', 2, 1700), ('candidate_1', 'square8', 2, 1600)")
+    since = query(node.path, "SELECT MIN(timestamp) FROM match_history")[0][0]
+    result = elo_merge.take_in_database(node.path, copy_of(coordinator.path, tmp_path / "r.db"))
+    assert result == {
+        "added": 1, "only_here": 2, "unrated": 0, "only_here_since": elo_merge.epoch_seconds(since),
+        "dropped": ["by_hand square8 2p", "mine square8 2p"], "mixed": {"champion": [1, 1]},
+    }
+    assert "2 rating(s) that the coordinator lacks were dropped or lost games" in caplog.text
+    assert "candidate_1" in ratings(node.path)
+
+
+@pytest.mark.asyncio
+async def test_a_pull_over_http_succeeds_with_one_download(tmp_path, coordinator_path, make_manager):
+    """The merge deletes the downloaded file, which is not an error."""
+    coordinator, node = Recorder(coordinator_path), Recorder(tmp_path / "node.db")
+    node.play("m1", "m2", "m1")
+    sent = copy_of(node.path, tmp_path / "sent.db").read_bytes()
+    downloads = []
+
+    async def answer(reader, writer):
+        downloads.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.0 200 OK\r\n\r\n" + sent)
+        await writer.drain()
+        writer.close()
+
+    async with await asyncio.start_server(answer, "127.0.0.1", 0) as listener:
+        port = listener.sockets[0].getsockname()[1]
+        source = SyncNodeInfo(name="n", http_url=f"http://127.0.0.1:{port}")
+        assert await make_manager(coordinator.path)._sync_via_http(source)
+    assert len(downloads) == 1
+    assert match_ids(coordinator.path) == match_ids(node.path)
