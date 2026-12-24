@@ -279,6 +279,40 @@ class TestConsolidateSelfplaySafety:
         assert tracked_conns
         assert all(c.closed for c in tracked_conns)
 
+    def test_db_that_can_be_read_but_not_written_is_a_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """While another program writes, counting works but nothing can be imported."""
+        canonical_dir = tmp_path / "games"
+        canonical_dir.mkdir()
+        canonical_db = canonical_dir / "canonical_hex8_2p.db"
+        create_test_db(canonical_db, num_games=2)
+        src_dir = tmp_path / "source" / "hex8_2p" / "node1"
+        src_dir.mkdir(parents=True)
+        create_test_db(src_dir / "games.db", num_games=3)
+
+        real_connect = sqlite3.connect
+        writer = real_connect(str(canonical_db))
+        monkeypatch.setattr(
+            consolidate_selfplay.sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "timeout": 0})
+        )
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            assert consolidate_selfplay.main(base_dir=tmp_path / "source", dest_dir=canonical_dir) == 1
+        finally:
+            writer.close()
+        assert "hex8_2p" in capsys.readouterr().err
+
+        assert consolidate_selfplay.main(base_dir=tmp_path / "source", dest_dir=canonical_dir) == 0
+        reader = real_connect(str(canonical_db))
+        try:
+            assert reader.execute("SELECT COUNT(*) FROM games").fetchone() == (5,)
+        finally:
+            reader.close()
+
     def test_corrupt_db_left_alone_and_connection_closed(
         self,
         tmp_path: Path,

@@ -65,7 +65,7 @@ def test_cluster_update_rsync_never_deletes_and_excludes_game_files() -> None:
         "--exclude='*.bak'",
         "--exclude='data/games/'",
         "--exclude='data/selfplay/'",
-        "--exclude='*quarantine*'",
+        "--exclude='*quarantine*/'",  # folders only: some program files have the word in their name
     ):
         assert required_exclude in combined, f"Missing exclude {required_exclude} in rsync command"
 

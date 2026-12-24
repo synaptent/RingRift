@@ -172,7 +172,7 @@ sync_host() {
         --exclude='logs/' \
         --exclude='data/games/' \
         --exclude='data/selfplay/' \
-        --exclude='*quarantine*' \
+        --exclude='*quarantine*/' \
         --exclude='models/*.pth' \
         ai-service/ "$host:$remote_dir/ai-service/"
 

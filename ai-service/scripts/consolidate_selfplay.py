@@ -120,6 +120,10 @@ def consolidate_config(
     min_moves_required = 3  # DATA QUALITY GATE: Require at least 3 moves per game
 
     with closing(sqlite3.connect(str(dest_db))) as dest_conn:
+        # Fail here if another program is writing. Otherwise every insert below would
+        # fail one by one, unnoticed, and the run would look like a success.
+        dest_conn.execute("BEGIN IMMEDIATE")
+
         # Find all source DBs and import
         for db_path in source_dbs:
             try:
