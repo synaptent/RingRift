@@ -17,6 +17,7 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
+import { DELETED_USER_PREFIX, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -33,6 +34,13 @@ import { RatingService } from '../services/RatingService';
 import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
+
+export {
+  DELETED_USER_DISPLAY_NAME,
+  DELETED_USER_PREFIX,
+  getDisplayUsername,
+  isDeletedUserUsername,
+} from '../utils/deletedUsers';
 
 // Module-level reference to the WebSocket server for session termination
 let wsServer: WebSocketServer | null = null;
@@ -758,17 +766,6 @@ router.get(
   })
 );
 
-/**
- * Placeholder username prefix for deleted users.
- * Used to identify anonymized accounts in game history displays.
- */
-export const DELETED_USER_PREFIX = 'DeletedPlayer_';
-
-/**
- * Display name shown in UI for deleted/anonymized users.
- */
-export const DELETED_USER_DISPLAY_NAME = 'Deleted Player';
-
 function anonymizedEmail(user: { id: string; email: string }): string {
   return `deleted+${user.id}@example.invalid`;
 }
@@ -784,28 +781,6 @@ function anonymizedEmail(user: { id: string; email: string }): string {
  */
 function anonymizedUsername(user: { id: string; username: string }): string {
   return `${DELETED_USER_PREFIX}${user.id.slice(-8)}`;
-}
-
-/**
- * Check if a username represents a deleted/anonymized user.
- */
-export function isDeletedUserUsername(username: string): boolean {
-  return username.startsWith(DELETED_USER_PREFIX);
-}
-
-/**
- * Get a user-friendly display name, showing "Deleted Player" for anonymized users.
- * @param username The username to format
- * @returns The display-friendly name
- */
-export function getDisplayUsername(username: string | null | undefined): string {
-  if (!username) {
-    return DELETED_USER_DISPLAY_NAME;
-  }
-  if (isDeletedUserUsername(username)) {
-    return DELETED_USER_DISPLAY_NAME;
-  }
-  return username;
 }
 
 /**
@@ -826,26 +801,6 @@ export function formatPlayerForDisplay<T extends { username: string } | null | u
   return {
     ...player,
     displayName: getDisplayUsername(player.username),
-  };
-}
-
-type NamedSeat = { username: string } | null;
-
-/**
- * Show deleted accounts in a game's seats as "Deleted Player". Their ids stay, so
- * two deleted players in one game are still different players.
- */
-function withDisplayNames<
-  T extends { player1: NamedSeat; player2: NamedSeat; player3: NamedSeat; player4: NamedSeat },
->(game: T): T {
-  const shown = <P extends NamedSeat>(player: P): P =>
-    player && { ...player, username: getDisplayUsername(player.username) };
-  return {
-    ...game,
-    player1: shown(game.player1),
-    player2: shown(game.player2),
-    player3: shown(game.player3),
-    player4: shown(game.player4),
   };
 }
 
