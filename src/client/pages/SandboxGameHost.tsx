@@ -765,6 +765,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // What the board shows runs a little behind the game, so each move can be followed.
   const playback = useBoardPlayback(sandboxGameState, {
+    practice: true,
     over: !!sandboxEngine?.getVictoryResult(),
     enabled: !isInReplayMode && !isViewingHistory,
     rate: onlyComputers && watchSpeed === 'Fast' ? 2.5 : 1,

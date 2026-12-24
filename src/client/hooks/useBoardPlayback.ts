@@ -26,6 +26,8 @@ import {
 const SLIDE_GRACE_MS = 250;
 
 export interface UseBoardPlaybackOptions {
+  /** In practice the human clock waits while the computer's move is shown. */
+  practice?: boolean;
   /** The game has a result, which waits until the last move has been shown. */
   over: boolean;
   /** False while the board shows something else, such as an earlier move. */
@@ -71,6 +73,7 @@ export function useBoardPlayback(
   {
     over,
     enabled = true,
+    practice = false,
     rate = 1,
     localSeats,
     connected = true,
@@ -83,6 +86,7 @@ export function useBoardPlayback(
   const motion = !effectiveReducedMotion;
   const [stored, setPlayback] = useState(IDLE);
   const options: PlaybackOptions = {
+    practice,
     motion,
     rate,
     turnLimitMs,
