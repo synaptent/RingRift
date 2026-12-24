@@ -40,6 +40,8 @@ interface UseSandboxInteractionsOptions {
   /** Hold the computers, and how long each of their moves stays up. */
   aiPaused?: boolean;
   aiMinMoveMs?: number;
+  /** Resolves once the board has shown that many moves. */
+  whenShown?: ((moves: number) => Promise<void>) | undefined;
 }
 
 export function useSandboxInteractions({
@@ -50,6 +52,7 @@ export function useSandboxInteractions({
   choiceResolverRef,
   aiPaused = false,
   aiMinMoveMs = 0,
+  whenShown,
 }: UseSandboxInteractionsOptions) {
   const { sandboxEngine, setSandboxStateVersion, sandboxPendingChoice, setSandboxPendingChoice } =
     useSandbox();
@@ -76,6 +79,7 @@ export function useSandboxInteractions({
     setValidTargets,
     paused: aiPaused,
     minMoveMs: aiMinMoveMs,
+    whenShown,
   });
 
   // Decision handlers

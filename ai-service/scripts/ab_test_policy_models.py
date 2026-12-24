@@ -31,6 +31,7 @@ Output:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -64,13 +65,15 @@ logger = setup_script_logging("ab_test_policy_models")
 class MatchResult:
     """Result of a single match."""
     game_id: str
-    winner: int | None  # 1 or 2, None for draw
+    winner: int | None  # 1 or 2, None for draw or error
     model_a_player: int  # Which player number model A was
     model_b_player: int
     num_moves: int
     game_duration_sec: float
     model_a_think_time_sec: float
     model_b_think_time_sec: float
+    error: str | None = None
+    completed: bool = True
 
 
 @dataclass
@@ -82,10 +85,11 @@ class ABTestResults:
     num_players: int
     num_games: int
 
-    # Win/loss/draw counts
+    # Win/loss/draw/error counts
     model_a_wins: int = 0
     model_b_wins: int = 0
     draws: int = 0
+    errors: int = 0
 
     # Win rates
     model_a_win_rate: float = 0.0
@@ -154,6 +158,31 @@ class ABTestResults:
                 self.significant_at_95 = self.p_value < 0.05
 
 
+def _normalize_optional_model_path(path: str | None) -> str | None:
+    if path is None:
+        return None
+    stripped = path.strip()
+    if not stripped or stripped.lower() == "none":
+        return None
+    return stripped
+
+
+def _write_json_atomic(path: str | Path, payload: Any) -> None:
+    target = Path(path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
 def create_mcts_ai(
     player_number: int,
     policy_model_path: str | None,
@@ -163,11 +192,15 @@ def create_mcts_ai(
     prior_uniform_mix: float = 0.3,
 ) -> MCTSAI:
     """Create MCTS AI with optional policy model."""
+    resolved_model_path = _normalize_optional_model_path(policy_model_path)
+    if resolved_model_path is not None and not os.path.exists(resolved_model_path):
+        raise FileNotFoundError(f"Policy model not found: {resolved_model_path}")
+
     config = AIConfig(
         difficulty=4,
         think_time=think_time_ms,
         use_neural_net=False,  # Don't use full neural net
-        use_nnue_policy_priors=(policy_model_path is not None),
+        use_nnue_policy_priors=(resolved_model_path is not None),
     )
     ai = MCTSAI(player_number=player_number, config=config)
 
@@ -175,8 +208,8 @@ def create_mcts_ai(
     ai.policy_temperature = policy_temperature
     ai.prior_uniform_mix = prior_uniform_mix
 
-    # Manually load policy model if specified
-    if policy_model_path and os.path.exists(policy_model_path):
+    # Manually load policy model if specified — fail closed on load error
+    if resolved_model_path is not None:
         try:
             import re
 
@@ -185,7 +218,7 @@ def create_mcts_ai(
             from app.ai.nnue_policy import RingRiftNNUEWithPolicy
             from app.utils.torch_utils import safe_load_checkpoint
 
-            checkpoint = safe_load_checkpoint(policy_model_path, map_location="cpu")
+            checkpoint = safe_load_checkpoint(resolved_model_path, map_location="cpu")
             state_dict = checkpoint
             hidden_dim = 256
             num_hidden_layers = 2
@@ -225,9 +258,10 @@ def create_mcts_ai(
             ai.nnue_policy_model.load_state_dict(state_dict)
             ai.nnue_policy_model.eval()
             ai._pending_nnue_policy_init = False
-            logger.debug(f"Loaded policy model: {policy_model_path}")
+            logger.debug(f"Loaded policy model: {resolved_model_path}")
         except Exception as e:
-            logger.warning(f"Failed to load policy model {policy_model_path}: {e}")
+            logger.error(f"Failed to load policy model {resolved_model_path}: {e}")
+            raise RuntimeError(f"Failed to load policy model {resolved_model_path}: {e}") from e
 
     return ai
 
@@ -249,6 +283,7 @@ def play_match(
     model_b_think_time = 0.0
     start_time = time.time()
     num_moves = 0
+    error_msg: str | None = None
 
     while game_state.game_status == GameStatus.ACTIVE and num_moves < max_moves:
         current_player = game_state.current_player
@@ -273,18 +308,23 @@ def play_match(
                 model_b_think_time += move_time
 
             if move is None:
+                error_msg = f"AI returned None move while game active (player {current_player})"
                 break
 
             game_state = engine.apply_move(game_state, move)
             num_moves += 1
         except Exception as e:
             logger.warning(f"Move failed: {e}")
+            error_msg = str(e)
             break
 
     game_duration = time.time() - start_time
+    completed = game_state.game_status != GameStatus.ACTIVE and error_msg is None
+    if not completed and error_msg is None:
+        error_msg = f"Game incomplete after {num_moves} moves (status={game_state.game_status.value})"
 
-    # Use the game state's winner field (set by game engine on completion)
-    winner = game_state.winner
+    # Use the game state's winner field only when genuinely completed
+    winner = game_state.winner if completed else None
 
     return MatchResult(
         game_id=game_id,
@@ -295,6 +335,8 @@ def play_match(
         game_duration_sec=game_duration,
         model_a_think_time_sec=model_a_think_time,
         model_b_think_time_sec=model_b_think_time,
+        error=error_msg,
+        completed=completed,
     )
 
 
@@ -310,15 +352,26 @@ def run_ab_test(
     prior_uniform_mix: float = 0.3,
 ) -> ABTestResults:
     """Run A/B test between two policy models."""
+    if isinstance(num_games, bool) or not isinstance(num_games, int) or num_games <= 0:
+        raise ValueError(f"num_games must be a positive integer, got {num_games!r}")
+    if isinstance(num_players, bool) or num_players != 2:
+        raise ValueError(f"Head-to-head A/B test requires num_players == 2, got {num_players!r}")
+    if isinstance(think_time_ms, bool) or not isinstance(think_time_ms, int) or think_time_ms <= 0:
+        raise ValueError(f"think_time_ms must be a positive integer, got {think_time_ms!r}")
+    if isinstance(max_moves, bool) or not isinstance(max_moves, int) or max_moves <= 0:
+        raise ValueError(f"max_moves must be a positive integer, got {max_moves!r}")
+
+    resolved_model_b = _normalize_optional_model_path(model_b_path)
+
     logger.info("Starting A/B test:")
     logger.info(f"  Model A: {model_a_path}")
-    logger.info(f"  Model B: {model_b_path or 'none (baseline)'}")
+    logger.info(f"  Model B: {resolved_model_b or 'none (baseline)'}")
     logger.info(f"  Games: {num_games}")
 
     engine = GameEngine()
     results = ABTestResults(
         model_a_path=model_a_path,
-        model_b_path=model_b_path or "none",
+        model_b_path=resolved_model_b or "none",
         board_type=board_type.value,
         num_players=num_players,
         num_games=num_games,
@@ -338,7 +391,7 @@ def run_ab_test(
             policy_temperature, prior_uniform_mix
         )
         ai_b = create_mcts_ai(
-            3 - model_a_player, model_b_path, think_time_ms, board_type,
+            3 - model_a_player, resolved_model_b, think_time_ms, board_type,
             policy_temperature, prior_uniform_mix
         )
 
@@ -348,13 +401,22 @@ def run_ab_test(
             board_type, num_players
         )
 
-        # Record result
-        if match_result.winner is None:
+        # Record result — never count errors or incomplete games as draws
+        if not match_result.completed or match_result.error is not None:
+            results.errors += 1
+        elif match_result.winner is None:
             results.draws += 1
         elif match_result.winner == model_a_player:
             results.model_a_wins += 1
-        else:
+        elif match_result.winner == match_result.model_b_player:
             results.model_b_wins += 1
+        else:
+            logger.error(
+                f"Unexpected winner seat {match_result.winner!r} for game {match_result.game_id}"
+            )
+            match_result.error = f"Unexpected winner seat: {match_result.winner!r}"
+            match_result.completed = False
+            results.errors += 1
 
         total_game_length += match_result.num_moves
         total_model_a_time += match_result.model_a_think_time_sec
@@ -400,6 +462,11 @@ def run_multi_time_test(
     Returns:
         Exit code (0 for success)
     """
+    if not think_times or any(
+        isinstance(t, bool) or not isinstance(t, int) or t <= 0 for t in think_times
+    ):
+        raise ValueError(f"think_times must be a non-empty list of positive ints, got {think_times!r}")
+
     logger.info("=" * 60)
     logger.info("MULTI-TIME A/B TEST")
     logger.info("=" * 60)
@@ -502,9 +569,7 @@ def run_multi_time_test(
 
             report["results_by_think_time"][think_time] = convert_numpy(asdict(r))
 
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        with open(output_path, "w") as f:
-            json.dump(report, f, indent=2)
+        _write_json_atomic(output_path, report)
         logger.info(f"Report saved to: {output_path}")
 
     return 0
@@ -551,7 +616,7 @@ def main():
         "--board-type",
         type=str,
         default="square8",
-        choices=["square8", "square19", "hexagonal"],
+        choices=["square8", "square19", "hex8", "hexagonal"],
         help="Board type (default: square8)",
     )
     parser.add_argument(
@@ -601,20 +666,28 @@ def main():
     board_type_map = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
     }
     board_type = board_type_map[args.board_type]
 
-    # Check model A exists
+    # Validate explicit model paths
+    model_b_path = _normalize_optional_model_path(args.model_b)
     if not os.path.exists(args.model_a):
         logger.error(f"Model A not found: {args.model_a}")
+        return 1
+    if model_b_path is not None and not os.path.exists(model_b_path):
+        logger.error(f"Model B not found: {model_b_path}")
+        return 1
+    if args.num_games <= 0 or args.think_time <= 0 or args.max_moves <= 0:
+        logger.error("--num-games, --think-time, and --max-moves must be positive")
         return 1
 
     # Multi-time test mode
     if args.multi_time:
         return run_multi_time_test(
             model_a_path=args.model_a,
-            model_b_path=args.model_b,
+            model_b_path=model_b_path,
             num_games=args.num_games,
             board_type=board_type,
             think_times=args.multi_time_values,
@@ -627,7 +700,7 @@ def main():
     # Run single test
     results = run_ab_test(
         model_a_path=args.model_a,
-        model_b_path=args.model_b,
+        model_b_path=model_b_path,
         num_games=args.num_games,
         board_type=board_type,
         think_time_ms=args.think_time,
@@ -654,12 +727,9 @@ def main():
         return obj
 
     report = convert_numpy(asdict(results))
-    report_json = json.dumps(report, indent=2)
 
     if args.output:
-        os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-        with open(args.output, "w") as f:
-            f.write(report_json)
+        _write_json_atomic(args.output, report)
         logger.info(f"Report saved to: {args.output}")
     else:
         print("\n" + "=" * 60)
@@ -672,6 +742,7 @@ def main():
         print(f"Model A wins: {results.model_a_wins} ({results.model_a_win_rate:.1%})")
         print(f"Model B wins: {results.model_b_wins} ({results.model_b_win_rate:.1%})")
         print(f"Draws: {results.draws} ({results.draw_rate:.1%})")
+        print(f"Errors (crashed or unfinished, not in the rates): {results.errors}")
         print()
         print(f"95% CI for A win rate: [{results.confidence_interval_95[0]:.1%}, {results.confidence_interval_95[1]:.1%}]")
         print(f"P-value (A > B): {results.p_value:.4f}")

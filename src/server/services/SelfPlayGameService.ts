@@ -134,7 +134,7 @@ function completionSql(db: Database.Database) {
     ? "NULLIF(completed_at, '') IS NOT NULL"
     : 'CASE WHEN winner IS NOT NULL THEN 1 END';
   const completed = names.has('game_status')
-    ? `COALESCE(NULLIF(game_status, '') = 'completed', ${legacy})`
+    ? `COALESCE(NULLIF(game_status, '') IN ('completed', 'finished'), ${legacy})`
     : legacy;
   return { completed, timestamp: names.has('completed_at') ? 'completed_at' : 'NULL' };
 }

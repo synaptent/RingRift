@@ -724,7 +724,8 @@ class TestIntegrityHardeningRegressions:
         assert not wal_path.exists()
         assert not shm_path.exists()
         archived = {p.name.split(".corrupted")[1]: p.read_bytes() for p in (tmp_path / "corrupted").iterdir()}
-        assert archived == {"": b"corrupt", "-wal": b"stale wal", "-shm": b"stale shm"}
+        assert archived.pop("-shm") is not None  # SQLite rebuilds this index when it opens a database
+        assert archived == {"": b"corrupt", "-wal": b"stale wal"}
 
     def test_check_and_repair_does_not_skip_when_parent_dir_contains_corrupted(self, tmp_path):
         parent = tmp_path / "corrupted_test_run"

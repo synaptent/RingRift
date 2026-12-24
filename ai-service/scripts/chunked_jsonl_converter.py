@@ -16,6 +16,10 @@ This utility supports:
 - Graceful handling of corrupted/incomplete files
 - Integration with P2P orchestrator marker files
 
+Files with games from the GPU simulator are refused, and nothing is written from
+them. The other files are still converted, and the exit code is 1. With
+--refused-record, a file already refused is not reported again.
+
 Usage:
     # Process all selfplay JSONL files with defaults
     python scripts/chunked_jsonl_converter.py
@@ -58,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Unified logging and file format utilities
 from scripts.lib.file_formats import open_jsonl_file
 from scripts.lib.logging_config import setup_script_logging
+from scripts.lib.simulator_games import SIMULATOR_ROUTE, RefusedFiles, SimulatorFileError, refuse_simulator_file
 
 logger = setup_script_logging("chunked_jsonl_converter")
 
@@ -407,6 +412,7 @@ def process_file(
     """Process a single JSONL file.
 
     Returns (filepath, added, duplicates, invalid).
+    Raises SimulatorFileError, before writing anything, for GPU simulator files.
     """
     # Detect board type from path
     detected_board, detected_players = detect_board_type(filepath)
@@ -416,6 +422,8 @@ def process_file(
         return str(filepath), 0, 0, 0
     if num_players_filter and detected_players != num_players_filter:
         return str(filepath), 0, 0, 0
+
+    refuse_simulator_file(filepath)
 
     # Determine output database
     db_name = f"jsonl_converted_{detected_board}_{detected_players}p.db"
@@ -557,6 +565,11 @@ def main():
         help="Force reprocess all files (ignore marker)",
     )
     parser.add_argument(
+        "--refused-record",
+        type=Path,
+        help="For repeated runs: remember refused files here, and report each only once",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -604,6 +617,9 @@ def main():
 
     # Scan for files to process
     files_to_process = scan_jsonl_files(input_dir, converted_files)
+    refused_files = RefusedFiles(args.refused_record) if args.refused_record else None
+    if refused_files:
+        files_to_process = [f for f in files_to_process if not refused_files.unchanged(f)]
     total_size = sum(f.stat().st_size for f in files_to_process)
 
     logger.info(f"Files to process: {len(files_to_process)}")
@@ -626,6 +642,7 @@ def main():
     # Process files
     stats = ConversionStats()
     newly_converted: set[str] = set()
+    refused = 0
 
     logger.info("Starting conversion...")
 
@@ -677,6 +694,12 @@ def main():
                 if stats.files_processed % 50 == 0:
                     logger.info(f"Progress: {stats.summary()}")
 
+            except SimulatorFileError as e:
+                stats.files_failed += 1
+                if refused_files is None or refused_files.add(filepath):
+                    refused += 1
+                    logger.error(f"REFUSED {filepath}: {e}. Nothing was converted from this file")
+
             except Exception as e:
                 stats.files_failed += 1
                 logger.warning(f"Failed to process {filepath}: {e}")
@@ -693,6 +716,9 @@ def main():
     logger.info(stats.summary())
     logger.info(f"Marker file updated: {marker_path}")
 
+    if refused:
+        logger.error(f"REFUSED {refused} file(s). {SIMULATOR_ROUTE}")
+        return 1
     return 0
 
 

@@ -45,4 +45,8 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import os, httpx; port = os.getenv('AI_SERVICE_PORT', '8001'); resp = httpx.get(f'http://localhost:{port}/health', timeout=2.0); raise SystemExit(0 if resp.status_code == 200 else 1)"
 
 # Run the application (no hot-reload in containers; bind to AI_SERVICE_PORT)
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${AI_SERVICE_PORT}"]
+# `exec` makes Uvicorn the main process, so it gets Docker's stop signal. Docker
+# kills the container after 10 seconds, so moves have 5 seconds to finish first.
+# The game server drops idle connections after 5 seconds. This side must keep them
+# longer, or it can close one just as the next move is sent.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${AI_SERVICE_PORT} --timeout-graceful-shutdown 5 --timeout-keep-alive 75"]

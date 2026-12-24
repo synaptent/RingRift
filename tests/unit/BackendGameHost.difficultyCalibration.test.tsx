@@ -160,13 +160,6 @@ jest.mock('../../src/client/hooks/useDecisionCountdown', () => ({
   })),
 }));
 
-jest.mock('../../src/client/hooks/useMoveAnimation', () => ({
-  useAutoMoveAnimation: jest.fn(() => ({
-    pendingAnimation: null,
-    clearAnimation: jest.fn(),
-  })),
-}));
-
 jest.mock('../../src/client/hooks/useInvalidMoveFeedback', () => ({
   useInvalidMoveFeedback: jest.fn(() => ({
     shakingCellKey: null,

@@ -46,8 +46,10 @@ import { getRematchService, type RematchRequestDTO } from '../services/RematchSe
 import { readGameSnapshot } from '../services/replayMetadata';
 import { CreateGameSchema } from '../../shared/validation/schemas';
 import { generateGameSeed } from '../../shared/utils/rng';
+import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
-import { serializeBoardState } from '../../shared/engine/contracts/serialization';
+import { toClientState } from '../game/clientState';
+import { sendGameState } from '../game/sendGameState';
 import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
@@ -116,6 +118,8 @@ export class WebSocketServer {
       // so clients that lose connectivity are detected within the same
       // timeframe used by our server-side reconnection grace period.
       pingTimeout: config.server.wsReconnectionTimeoutMs,
+      // The page counts on this rhythm to tell a quiet game from a dead server.
+      pingInterval: SOCKET_PING_INTERVAL_MS,
     });
 
     this.sessionManager = new GameSessionManager(this.io, this.userSockets);
@@ -1253,14 +1257,11 @@ export class WebSocketServer {
       markConnected(gameId, userId, number, this.playerConnectionStates.get(key))
     );
     const intermediate = live.intermediateState ?? latest;
-    socket.emit('game_state', {
+    sendGameState(socket, {
       type: 'game_update',
       data: {
         gameId,
-        gameState: {
-          ...intermediate,
-          board: serializeBoardState(intermediate.board),
-        } as unknown as GameState,
+        gameState: toClientState(intermediate),
         validMoves: [],
       },
       timestamp: new Date().toISOString(),
@@ -1444,13 +1445,7 @@ export class WebSocketServer {
       }
 
       // Send current game state with full RingRift state
-      // Serialize board Maps to plain objects for JSON transport while keeping
-      // all other GameState fields intact. The client's hydrateBoardState()
-      // reconstructs Maps from the plain objects.
-      const transportState = {
-        ...gameState,
-        board: serializeBoardState(gameState.board),
-      };
+      const transportState = toClientState(gameState);
 
       const aiFallback = session.getAIFallbackMeta?.();
       const delivered = resumed && resumed.sent;
@@ -1459,11 +1454,11 @@ export class WebSocketServer {
         (!delivered.result &&
           (!delivered.state || !isDeepStrictEqual(delivered.state, transportState)))
       ) {
-        socket.emit('game_state', {
+        sendGameState(socket, {
           type: 'game_update' as const,
           data: {
             gameId,
-            gameState: transportState as unknown as GameState,
+            gameState: transportState,
             validMoves:
               isPlayer && gameState.gameStatus === 'active'
                 ? session.getValidMoves(gameState.currentPlayer)
@@ -1485,7 +1480,7 @@ export class WebSocketServer {
       if (gameResult && ['completed', 'abandoned'].includes(gameState.gameStatus)) {
         socket.emit('game_over', {
           type: 'game_over',
-          data: { gameId, gameState: transportState as unknown as GameState, gameResult },
+          data: { gameId, gameState: transportState, gameResult },
           timestamp: new Date().toISOString(),
         });
       }

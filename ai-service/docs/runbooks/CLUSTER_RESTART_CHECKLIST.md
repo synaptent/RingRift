@@ -129,7 +129,7 @@ connect to the machines over SSH, `--dry-run` included.
 - [ ] The script does not install Python packages. In each machine's `ai-service/` folder:
 
   ```bash
-  venv/bin/python -m pip install -r requirements.txt
+  venv/bin/python -m pip install -r requirements-dev.txt
   ```
 
 ## 5. Set a new cluster password
@@ -217,7 +217,7 @@ programs whose names look like RingRift jobs.
 **Prepare both machines**
 
 - [ ] Clone the repository into a new folder, for example `~/ringrift-trial`, on the same commit,
-      and install `requirements.txt` into `ai-service/venv`. An empty clone has no games to
+      and install `requirements-dev.txt` into `ai-service/venv`. An empty clone has no games to
       damage and no saved peers.
 - [ ] Give both clones the same `config/distributed_hosts.yaml`. List only these two machines,
       with `selfplay_enabled: false` and `training_enabled: false`, and name both under

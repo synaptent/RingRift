@@ -46,7 +46,7 @@ python -c "from app.coordination.auto_sync_daemon import AutoSyncDaemon; print('
 
 | Cause                    | Fix                                       |
 | ------------------------ | ----------------------------------------- |
-| Missing dependency       | `pip install -r requirements.txt`         |
+| Missing dependency       | `pip install -r requirements-dev.txt`     |
 | Wrong PYTHONPATH         | `export PYTHONPATH=.` from ai-service dir |
 | Circular import          | Check import order in `__init__.py`       |
 | EVENT_ROUTER not started | Start EVENT_ROUTER first (dependency)     |

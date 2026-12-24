@@ -16,9 +16,11 @@ import type {
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
+import { ClaimFill, LeavingRings, fillDelay } from './board/BoardEffects';
 import { createBoardLayout, isHexBoardType } from './board/geometry';
 import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
 import { useStackDrag, type StackDrag } from './board/useStackDrag';
+import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -66,6 +68,14 @@ export interface MoveAnimationData {
   capHeight?: number;
   /** Unique ID for this animation (used for React keys and deduplication) */
   id: string;
+  /** The rings that travel, from the top. Read from the board when left out. */
+  rings?: readonly number[];
+  /** A marker moves instead of a stack. */
+  asMarker?: boolean;
+  /** Time for each leg of the path, in milliseconds. */
+  hopMs?: number;
+  /** Already shown: only its trace is drawn. */
+  settled?: boolean;
 }
 
 export interface BoardViewProps {
@@ -151,6 +161,10 @@ export interface BoardViewProps {
    * Callback when an animation completes. Used to clear the animation state.
    */
   onAnimationComplete?: () => void;
+  /** Spaces being claimed right now, still drawn unclaimed in `board`. */
+  claim?: BoardClaim | undefined;
+  /** Rings leaving for a player's total, already gone from `board`. */
+  leaving?: BoardDeparture | undefined;
   /**
    * Optional callback to show keyboard shortcuts help overlay.
    * Triggered when user presses "?" key while focused on the board.
@@ -258,6 +272,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
   showTerritoryRegionOverlays = false,
   pendingAnimation,
   onAnimationComplete,
+  claim,
+  leaving,
   onShowKeyboardHelp,
   onClearSelection,
   chainCapturePath,
@@ -653,6 +669,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // Equal snapshots (for example, a clock update) must not cancel a
   // placement animation or enqueue another render. Keep one timer per board.
+  const slideEnd = useRef<string | undefined>(undefined);
+  slideEnd.current =
+    pendingAnimation?.settled && pendingAnimation.from
+      ? positionToString(pendingAnimation.to)
+      : undefined;
   const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(
     () => () => {
@@ -665,6 +686,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const prevBoard = prevBoardRef.current;
     prevBoardRef.current = board;
     if (!prevBoard) return;
+    // A stack that slid into place has been seen to arrive.
+    const slidTo = slideEnd.current;
     if (
       board.type === prevBoard.type &&
       board.stacks.size === prevBoard.stacks.size &&
@@ -684,6 +707,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
     // Detect new stacks (pieces placed or moved to new positions)
     board.stacks.forEach((currentStack, posKey) => {
+      if (posKey === slidTo) return;
       const prevStack = prevBoard.stacks.get(posKey);
 
       if (!prevStack) {
@@ -758,6 +782,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     positionsEqual(dropped.to, pendingAnimation.to);
   const travelling =
     pendingAnimation !== undefined &&
+    !pendingAnimation.settled &&
     !carriedByHand &&
     travelPath.length > 1 &&
     !effectiveReducedMotion &&
@@ -848,6 +873,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Choices about which cap to pay or which area to claim take the whole board:
   // ordinary targets step back until they are settled.
   const boardIsAsking = isRingEliminationDecisionContext || isTerritoryRegionDecisionContext;
+
+  const claimDelays =
+    claim && new Map(claim.cells.map((cell, i) => [positionToString(cell), fillDelay(claim, i)]));
 
   const renderSpace = ({ position: pos, key, x, y }: (typeof layout.spaces)[number]) => {
     const cellVM = cellByKey?.get(key);
@@ -1023,7 +1051,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
               </text>
             )}
             {marker !== undefined && (
-              <g data-piece="marker" data-player={marker}>
+              <g
+                data-piece="marker"
+                data-player={marker}
+                {...(claimDelays?.has(key) && {
+                  className: 'claimed-marker',
+                  style: { animationDelay: `${claimDelays.get(key)}ms` },
+                })}
+              >
                 <MarkerArt player={marker} mode={colorVisionMode} />
               </g>
             )}
@@ -1074,7 +1109,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   const ratio = layout.view.width / layout.view.height;
   const carriedRings = pendingAnimation
-    ? (board.stacks.get(positionToString(pendingAnimation.to))?.rings ??
+    ? (pendingAnimation.rings ??
+      board.stacks.get(positionToString(pendingAnimation.to))?.rings ??
       Array<number>(Math.max(1, pendingAnimation.stackHeight ?? 1)).fill(
         pendingAnimation.playerNumber
       ))
@@ -1120,6 +1156,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
             showLines={showMovementGrid}
             edgeLabels={edgeLabels}
           />
+          {claim && (
+            <ClaimFill key={claim.id} layout={layout} claim={claim} mode={colorVisionMode} />
+          )}
           {showLastMove && <LastMoveTrace layout={layout} path={lastMovePath} />}
           {chainCapturePath && <ChainPath layout={layout} path={chainCapturePath} />}
           {layout.spaces.map(renderSpace)}
@@ -1129,6 +1168,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
               layout={layout}
               path={travelPath}
               rings={carriedRings}
+              marker={pendingAnimation.asMarker ? pendingAnimation.playerNumber : undefined}
+              hopMs={pendingAnimation.hopMs}
               mode={colorVisionMode}
               onArrive={finishAnimation}
             />
@@ -1150,6 +1191,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
             </div>
           )}
         </div>
+      )}
+      {leaving && (
+        <LeavingRings
+          key={leaving.id}
+          board={boardContainerRef}
+          departure={leaving}
+          mode={colorVisionMode}
+        />
       )}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement}

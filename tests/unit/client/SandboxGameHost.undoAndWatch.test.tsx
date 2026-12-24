@@ -1,5 +1,5 @@
 /** The sandbox page's Undo button, and its controls while only computers play. */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -12,7 +12,9 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import * as rng from '../../../src/shared/utils/rng';
 import * as storage from '../../../src/client/services/LocalGameStorage';
+import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import type { GameState, Position } from '../../../src/shared/types/game';
 
@@ -170,6 +172,63 @@ describe('sandbox undo', () => {
     expect(moves).toHaveLength(4);
   });
 
+  it.each([
+    ['a saved game', false],
+    ['a finished game', true],
+  ])('opens %s that began with pieces on the board', async (_name, ended) => {
+    const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+    const load = jest.spyOn(ClientSandboxEngine.prototype, 'initFromSerializedState');
+    const game = await open('You and a friend');
+    const start = game.engine().getSerializedState();
+    start.board.stacks['0,0'] = {
+      position: { x: 0, y: 0 },
+      rings: [2],
+      controllingPlayer: 2,
+      capHeight: 1,
+      stackHeight: 1,
+    };
+    start.players[1].ringsInHand--;
+    const interactionHandler = { requestChoice: jest.fn() };
+    const saved = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+      interactionHandler,
+    });
+    saved.initFromSerializedState(start, ['human', 'human'], interactionHandler);
+    await saved.handleHumanCellClick({ x: 3, y: 4 });
+    const opening = saved.getSerializedOpening();
+    if (!opening) throw new Error('no opening');
+    if (ended) expect(saved.forfeitOnTime(1)).toBe(true);
+    load.mockClear();
+
+    await act(async () => {
+      modal.mock.calls.at(-1)?.[0].onSelectScenario({
+        id: 'custom_1',
+        name: 'Saved',
+        description: '',
+        category: 'custom',
+        tags: [],
+        boardType: 'square8',
+        playerCount: 2,
+        createdAt: '2026-01-01T00:00:00Z',
+        source: 'custom',
+        state: saved.getSerializedState(),
+        opening,
+      });
+    });
+    expect(load.mock.calls[0][5]).toBe(opening);
+    const state = game.engine().getGameState();
+    expect(state.board.stacks.get('0,0')?.rings).toEqual([2]);
+    expect(state.gameStatus).toBe('active');
+    expect(state.winner).toBeUndefined();
+    if (ended) return;
+
+    await act(async () => {
+      fireEvent.click(game.undoButton());
+    });
+    expect(game.moves()).toEqual([]);
+    expect([...game.engine().getGameState().board.stacks.keys()]).toEqual(['0,0']);
+  });
+
   it('changes the look from inside a game', async () => {
     const game = await open('You and a friend');
     await game.press({ x: 3, y: 4 });
@@ -181,6 +240,11 @@ describe('sandbox undo', () => {
 });
 
 describe('two computers', () => {
+  // The same game every time: a long chain of captures takes as long as several turns.
+  beforeEach(() => {
+    jest.spyOn(rng, 'generateGameSeed').mockReturnValue(1);
+    jest.useFakeTimers();
+  });
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
@@ -188,7 +252,6 @@ describe('two computers', () => {
 
   it('pauses, steps one move at a time and plays on', async () => {
     const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
-    jest.useFakeTimers();
     const pass = async (ms: number) => {
       for (let at = 0; at < ms; at += 100)
         await act(async () => {
@@ -211,6 +274,7 @@ describe('two computers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
     const held = turn.mock.calls.length;
+    expect(screen.getByText(/^Paus(ed|ing after this turn)$/)).toBeInTheDocument();
     await pass(20000);
     expect(turn).toHaveBeenCalledTimes(held);
     expect(screen.getByText('Paused')).toBeInTheDocument();
@@ -222,7 +286,29 @@ describe('two computers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Fast' }));
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    await pass(2000);
-    expect(turn.mock.calls.length).toBeGreaterThan(held + 4);
+    await pass(3000);
+    expect(turn.mock.calls.length).toBeGreaterThan(held + 1);
+  });
+
+  it('plays the same game in less than half the time at the fast speed', async () => {
+    const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
+    const watch = async (speed: 'Normal' | 'Fast') => {
+      turn.mockClear();
+      const game = await open('Two computers');
+      fireEvent.click(screen.getByRole('button', { name: speed }));
+      let ms = 0;
+      for (; turn.mock.calls.length < 9 && ms < 60000; ms += 50)
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(50);
+        });
+      const moves = game.moves();
+      cleanup();
+      return { ms, moves };
+    };
+    const normal = await watch('Normal');
+    const fast = await watch('Fast');
+    expect(fast.moves.length).toBeGreaterThan(8);
+    expect(fast.moves).toEqual(normal.moves);
+    expect(fast.ms).toBeLessThan(normal.ms / 2);
   });
 });

@@ -71,6 +71,96 @@ describe('LobbyPage', () => {
     localStorage.clear();
   });
 
+  it.each(['public', 'own'])(
+    'lets a player resume a live three-seat game before the %s waiting list responds',
+    async (slow) => {
+      jest.useFakeTimers();
+      try {
+        let release!: () => void;
+        const pending = new Promise((resolve) => {
+          release = () => resolve({ games: [] });
+        });
+        const empty = Promise.resolve({ games: [] });
+        (gameApi.getAvailableGames as jest.Mock).mockReturnValueOnce(
+          slow === 'public' ? pending : empty
+        );
+        (gameApi.getGames as jest.Mock).mockReturnValueOnce(slow === 'own' ? pending : empty);
+        (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+          games: [
+            createMockGame({
+              id: 'clock-running',
+              status: 'active',
+              maxPlayers: 3,
+              playerCount: 3,
+              player3Id: 'test-user',
+              moveCount: 19,
+            }),
+          ],
+        });
+        await act(async () => {
+          render(
+            <BrowserRouter>
+              <LobbyPage />
+            </BrowserRouter>
+          );
+        });
+        // Do not advance the clock or let a findBy query advance it for us.
+        fireEvent.click(screen.getByRole('button', { name: 'Resume game' }));
+        expect(mockNavigate.mock.calls).toEqual([['/game/clock-running']]);
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+        expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+        expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+        await act(async () => release());
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('retires waiting controls as soon as a private room starts, even across an older list reply', async () => {
+    const room = createMockGame({
+      id: 'starting',
+      allowSpectators: false,
+      maxPlayers: 3,
+      player2Id: 'test-user',
+    });
+    const other = createMockGame({ id: 'other' });
+    let finish!: () => void;
+    (gameApi.getAvailableGames as jest.Mock)
+      .mockResolvedValueOnce({ games: [other] })
+      .mockResolvedValueOnce({ games: [other] });
+    (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [room] }).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ games: [room] });
+      })
+    );
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+    const refresh = mockSocket.on.mock.calls.find(
+      ([name]) => name === 'lobby:my_games_changed'
+    )?.[1];
+    expect(refresh).toBeDefined();
+    (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+      games: [{ ...room, status: 'active', moveCount: 0, playerCount: 3 }],
+    });
+    await act(async () => {
+      void refresh();
+    });
+    expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+    expect(screen.queryByTestId('lobby-game-starting')).toBeNull();
+    expect(screen.getByTestId('lobby-game-other')).toBeVisible();
+    await act(async () => finish());
+    expect(screen.queryByTestId('lobby-game-starting')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+  });
+
   it('keeps both resume buttons usable despite damaged active resume metadata', async () => {
     const active = {
       status: 'active',

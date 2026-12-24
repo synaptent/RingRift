@@ -19,7 +19,8 @@ from __future__ import annotations
 import logging
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -37,6 +38,9 @@ if TYPE_CHECKING:
     from app.ai.mutable import MutableGameState
 
 logger = logging.getLogger(__name__)
+
+# Earlier positions stacked behind the current one; the training export's default.
+HISTORY_LENGTH = 3
 
 
 class UniversalAI(BaseAI):
@@ -116,6 +120,66 @@ class UniversalAI(BaseAI):
         self._encoder = None
         self._action_encoder = None
 
+        # The training export's encoder, and the game's last positions as
+        # (state, frame), oldest first. Filled by observe_position().
+        self._export_encoder: Any | None = None
+        self._observed: list[tuple[GameState, np.ndarray]] = []
+
+    def reset_for_new_game(self, *, rng_seed: int | None = None) -> None:
+        """Also forget the positions of the previous game."""
+        super().reset_for_new_game(rng_seed=rng_seed)
+        self._observed.clear()
+
+    def observe_position(self, game_state: GameState) -> None:
+        """Remember a position of the game, whoever is to move.
+
+        CNN and hex networks are trained on the current position plus the ones
+        just before it, one per move by any player. ``select_move`` only sees
+        this player's own turns, so the match loop has to show every position,
+        in order, before each move. Without that the current position is
+        repeated in place of the earlier ones, which no network was trained on.
+        """
+        if self.loaded_model is None or self.loaded_model.architecture in (
+            ModelArchitecture.NNUE_VALUE_ONLY,
+            ModelArchitecture.NNUE_WITH_POLICY,
+        ):
+            return
+        if not game_state.move_history:
+            self._observed.clear()
+        try:
+            frame, _ = self._export_input(game_state, [], 0)
+        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
+            logger.warning(f"UniversalAI: could not encode a position of the game: {e}")
+            self._observed.clear()
+            return
+        self._observed.append((game_state, frame))
+        del self._observed[: -(HISTORY_LENGTH + 1)]
+
+    def _export_input(
+        self, game_state: GameState, frames: list[np.ndarray], history_length: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Encode a position exactly as the training export does."""
+        from app.training.export_core import encode_state_with_history
+
+        if self._export_encoder is None:
+            if self.board_type in (BoardType.HEX8, BoardType.HEXAGONAL):
+                self._export_encoder = SimpleNamespace(_hex_encoder=self._get_encoder())
+            else:
+                from app.ai.neural_net import NeuralNetAI
+
+                # Without a board type it loads no network; only its encoder is used.
+                self._export_encoder = NeuralNetAI(self.player_number, self.config)
+        return encode_state_with_history(self._export_encoder, game_state, frames, history_length)
+
+    def _policy_input(self, encoder: Any, game_state: GameState) -> tuple[np.ndarray, np.ndarray]:
+        """Network input for the position to move in."""
+        if self._observed and self._observed[-1][0] is game_state:
+            frames = [frame for _, frame in self._observed[:-1]]
+            return self._export_input(game_state, frames, HISTORY_LENGTH)
+        if hasattr(encoder, "encode"):
+            return encoder.encode(game_state)
+        return encoder.extract(game_state), np.zeros(20)  # Legacy encoder
+
     def _get_action_encoder(self):
         """Get the canonical action encoder for this board type."""
         if self._action_encoder is not None:
@@ -168,9 +232,13 @@ class UniversalAI(BaseAI):
         heuristics_tensor = None
         if hasattr(model, "num_heuristics") and getattr(model, "num_heuristics", 0) > 0:
             try:
+                from app.training.fast_heuristic_features import NUM_HEURISTIC_FEATURES
+
                 num_h = model.num_heuristics
                 player = game_state.current_player if hasattr(game_state, "current_player") else 1
-                if num_h >= 21:
+                # Same choice as NeuralNetAI: 21-wide networks are trained on the
+                # fast features, which are not the first 21 full ones.
+                if num_h != NUM_HEURISTIC_FEATURES:
                     from app.training.fast_heuristic_features import (
                         extract_full_heuristic_features,
                     )
@@ -216,7 +284,7 @@ class UniversalAI(BaseAI):
             self._encoder = get_encoder_for_board_type(
                 self.board_type,
                 version=version,
-                feature_version=1,
+                feature_version=self.loaded_model.config.feature_version if self.loaded_model else 1,
             )
 
             if self._encoder is None:
@@ -380,13 +448,7 @@ class UniversalAI(BaseAI):
         try:
             encoder = self._get_encoder()
 
-            # Encode state
-            if hasattr(encoder, "encode"):
-                features, globals_vec = encoder.encode(game_state)
-            else:
-                # Legacy encoder
-                features = encoder.extract(game_state)
-                globals_vec = np.zeros(20)
+            features, globals_vec = self._policy_input(encoder, game_state)
 
             with torch.no_grad():
                 x = torch.tensor(features, dtype=torch.float32, device=device).unsqueeze(

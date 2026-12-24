@@ -1386,6 +1386,8 @@ from typing import Any
 
 from torch.utils.data import Dataset
 
+from app.db.replay_serialization import UnreadableMovesError, _unwrap_move_json, read_all_moves
+
 from .nnue import extract_features_from_gamestate
 
 logger = logging.getLogger(__name__)
@@ -1396,13 +1398,14 @@ def _process_game_batch(
     game_ids: list[str],
     config_dict: dict[str, Any],
     board_size: int,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Worker function to process a batch of games in a separate process.
 
     Returns serialized sample dicts (not NNUEPolicySample objects) to avoid
-    pickling issues with numpy arrays.
+    pickling issues with numpy arrays, and the games left out as their moves
+    can't be read, with the reason.
     """
-    from ..models import BoardType, GameState, Move
+    from ..models import BoardType, GameState
     from ..rules.default_engine import DefaultRulesEngine
 
     # Reconstruct config from dict
@@ -1418,6 +1421,7 @@ def _process_game_batch(
     max_move_number = config_dict.get('max_move_number', 999999)
 
     samples = []
+    unreadable_games: dict[str, str] = {}
     engine = DefaultRulesEngine()
 
     conn = sqlite3.connect(db_path)
@@ -1490,15 +1494,16 @@ def _process_game_batch(
                 "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
                 (game_id,)
             )
-            moves = cursor.fetchall()
-
-            if not moves:
+            move_rows = cursor.fetchall()
+            try:
+                moves = read_all_moves(game_id, [row['move_json'] for row in move_rows], game_length)
+            except UnreadableMovesError as e:
+                unreadable_games[game_id] = e.reason
                 continue
 
             # Replay and sample
-            for move_row in moves:
+            for move_row, played_move in zip(move_rows, moves, strict=True):
                 move_number = move_row['move_number']
-                move_json_str = move_row['move_json']
 
                 if move_number % sample_every_n == 0:
                     current_player = state.current_player or 1
@@ -1522,9 +1527,6 @@ def _process_game_batch(
                         try:
                             legal_moves = engine.get_valid_moves(state, current_player)
                             if legal_moves:
-                                move_dict = json.loads(move_json_str)
-                                played_move = Move(**move_dict)
-
                                 # Find move index
                                 target_idx = _find_move_index_static(played_move, legal_moves)
 
@@ -1559,21 +1561,17 @@ def _process_game_batch(
                                         'move_number': move_number,
                                         'sample_weight': sample_weight,
                                     })
-                        except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-                            # json.JSONDecodeError: invalid move JSON
-                            # TypeError: invalid Move construction or feature extraction
+                        except (TypeError, ValueError, AttributeError):
+                            # TypeError: invalid data in feature extraction
                             # ValueError: invalid move or feature values
                             # AttributeError: missing state/move attributes
                             pass
 
                 # Advance state
                 try:
-                    move_dict = json.loads(move_json_str)
-                    move = Move(**move_dict)
-                    state = engine.apply_move(state, move)
-                except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-                    # json.JSONDecodeError: invalid move JSON
-                    # TypeError: invalid Move construction
+                    state = engine.apply_move(state, played_move)
+                except (TypeError, ValueError, AttributeError):
+                    # TypeError: invalid move data
                     # ValueError: invalid move application
                     # AttributeError: missing move/state attributes
                     break
@@ -1585,7 +1583,7 @@ def _process_game_batch(
             continue
 
     conn.close()
-    return samples
+    return samples, unreadable_games
 
 
 def _find_move_index_static(played_move, legal_moves: list) -> int:
@@ -1720,8 +1718,16 @@ class NNUEPolicyDataset(Dataset):
         self.board_size = get_board_size(self.config.board_type)
         self.feature_dim = get_feature_dim(self.config.board_type)
         self.samples: list[NNUEPolicySample] = []
+        # Games left out as their moves can't be read, with the reason
+        self.unreadable_games: dict[str, str] = {}
 
         self._extract_samples()
+        if self.unreadable_games:
+            game_id, reason = next(iter(self.unreadable_games.items()))
+            logger.warning(
+                f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
+                f"such as {game_id}: {reason}"
+            )
 
     def _extract_samples(self) -> None:
         """Extract training samples from SQLite databases and JSONL files.
@@ -2355,7 +2361,8 @@ class NNUEPolicyDataset(Dataset):
             completed = 0
             for future in as_completed(futures):
                 try:
-                    batch_samples = future.result()
+                    batch_samples, unreadable_games = future.result()
+                    self.unreadable_games.update(unreadable_games)
                     all_sample_dicts.extend(batch_samples)
                     completed += 1
                     if completed % 5 == 0 or completed == len(batches):
@@ -2401,7 +2408,7 @@ class NNUEPolicyDataset(Dataset):
         phase synthesis logic as parity testing to bridge the gap.
         """
         from ..game_engine import GameEngine
-        from ..models import GameState, Move
+        from ..models import GameState
         from ..rules.default_engine import DefaultRulesEngine
 
         def _advance_to_phase(state: GameState, target_phase_str: str, max_steps: int = 50) -> GameState:
@@ -2517,17 +2524,18 @@ class NNUEPolicyDataset(Dataset):
                 "SELECT move_number, phase, move_type, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
                 (game_id,)
             )
-            moves = cursor.fetchall()
-
-            if not moves:
+            move_rows = cursor.fetchall()
+            try:
+                moves = read_all_moves(game_id, [row['move_json'] for row in move_rows], game_length)
+            except UnreadableMovesError as e:
+                self.unreadable_games[game_id] = e.reason
                 continue
 
             # Replay and sample
-            for move_row in moves:
+            for move_row, played_move in zip(move_rows, moves, strict=True):
                 move_number = move_row['move_number']
                 recorded_phase = move_row['phase']
                 move_type = move_row['move_type']
-                move_json_str = move_row['move_json']
 
                 # Advance state to match the recorded phase
                 # GPU selfplay records phases in a different order than CPU expects
@@ -2567,10 +2575,6 @@ class NNUEPolicyDataset(Dataset):
                         try:
                             legal_moves = engine.get_valid_moves(state, current_player)
                             if legal_moves:
-                                # Parse the move that was played
-                                move_dict = json.loads(move_json_str)
-                                played_move = Move(**move_dict)
-
                                 # Find which legal move matches the played move
                                 target_idx = self._find_move_index(
                                     played_move, legal_moves
@@ -2601,6 +2605,7 @@ class NNUEPolicyDataset(Dataset):
 
                                     # Extract MCTS policy distribution if available
                                     mcts_visit_dist = None
+                                    move_dict = json.loads(_unwrap_move_json(move_row['move_json']))
                                     mcts_policy_dict = move_dict.get('mcts_policy') or move_dict.get('mctsPolicy')
                                     if mcts_policy_dict and isinstance(mcts_policy_dict, dict):
                                         # Convert sparse dict to dense array
@@ -2638,12 +2643,9 @@ class NNUEPolicyDataset(Dataset):
 
                 # Apply move to advance state
                 try:
-                    move_dict = json.loads(move_json_str)
-                    move = Move(**move_dict)
-                    state = engine.apply_move(state, move)
-                except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-                    # json.JSONDecodeError: invalid move JSON
-                    # TypeError: invalid Move construction
+                    state = engine.apply_move(state, played_move)
+                except (TypeError, ValueError, AttributeError):
+                    # TypeError: invalid move data
                     # ValueError: invalid move application
                     # AttributeError: missing move/state attributes
                     break

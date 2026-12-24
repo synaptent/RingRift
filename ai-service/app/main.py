@@ -106,6 +106,7 @@ from .models import (
 from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
+from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
 logging.basicConfig(
@@ -141,14 +142,10 @@ except (ImportError, FileNotFoundError, ValueError, KeyError):  # pragma: no cov
 
 # Import CoordinatorRegistry for graceful shutdown
 try:
-    from app.coordination.coordinator_base import (
-        get_coordinator_registry,
-        shutdown_all_coordinators,
-    )
+    from app.coordination.coordinator_base import shutdown_all_coordinators
     HAS_COORDINATOR_REGISTRY = True
 except ImportError:  # pragma: no cover
     HAS_COORDINATOR_REGISTRY = False
-    get_coordinator_registry = None  # type: ignore[assignment]
     shutdown_all_coordinators = None  # type: ignore[assignment]
 
 # Import DaemonManager for unified background service management
@@ -194,8 +191,12 @@ def _should_run_coordination_daemons() -> bool:
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context manager for startup/shutdown.
 
-    - On startup: Validate configs, install signal handlers, start daemon manager
+    - On startup: Validate configs, start daemon manager
     - On shutdown: Gracefully shutdown daemons, then coordinators
+
+    Uvicorn handles SIGTERM and SIGINT and then runs the shutdown part below.
+    A handler installed here would replace Uvicorn's, and the service would
+    keep running until it was killed.
     """
     del app
     # Startup
@@ -237,15 +238,6 @@ async def lifespan(app: FastAPI):
     if HAS_EVENT_HELPERS and has_event_router():
         set_use_router_by_default(True)
         logger.info("Enabled unified event router for all event emissions")
-
-    if HAS_COORDINATOR_REGISTRY:
-        registry = get_coordinator_registry()
-        # Install signal handlers (SIGTERM/SIGINT)
-        try:
-            registry.install_signal_handlers()
-            logger.info("Installed coordinator signal handlers for graceful shutdown")
-        except Exception as e:
-            logger.warning(f"Could not install signal handlers: {e}")
 
     # Phase 18: Auto-start critical daemons for full automation (December 2025)
     # EVENT_ROUTER is required for all event-driven daemons
@@ -317,6 +309,10 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("RingRift AI Service shutting down")
+
+    # Uvicorn does not wait for requests it has just cancelled for taking too
+    # long. Leave them a moment to send their refusal.
+    await asyncio.sleep(0.2)
 
     # 0. Shutdown daemon manager first (background tasks)
     if HAS_DAEMON_MANAGER:
@@ -477,6 +473,7 @@ def _ai_cache_key(
             str(config.gpu_tree_eval_mode),
             str(bool(config.gumbel_network_tree)),
             str(config.gumbel_simulation_budget or ""),
+            str(config.network_history or ""),
         ]
     )
 
@@ -1473,6 +1470,12 @@ async def _while_connected(connection: Request, operation: Coroutine[Any, Any, _
             return search.result()
         watcher.result()
         raise HTTPException(status_code=499, detail="client_disconnected")
+    except asyncio.CancelledError:
+        # Only a stopping server cancels a route: see --timeout-graceful-shutdown
+        # in the Dockerfile.
+        raise HTTPException(
+            status_code=503, detail="ai_service_stopping", headers={"Connection": "close"}
+        ) from None
     finally:
         for task in (watcher, search):
             if not task.done():
@@ -1525,7 +1528,7 @@ async def _move_ai(
         AI_INSTANCE_CACHE_LOOKUPS.labels(ai_type.value, "miss" if ai is None else "hit").inc()
     if ai is None:
         ai = await slot.run(
-            _create_ai_instance, ai_type, request.player_number, config,
+            _create_ai_for_request, ai_type, request.player_number, config,
             board_type=request.game_state.board_type,
         )
         if key is not None:
@@ -2098,6 +2101,8 @@ async def _get_ai_move(
         if isinstance(e, HTTPException):
             raise
         logger.error("Error generating AI move: %s", str(e), exc_info=True)
+        if isinstance(e, LinkedModelCorruptionError):
+            raise HTTPException(status_code=503, detail="checkpoint_checksum_mismatch") from e
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
 
 
@@ -3455,6 +3460,27 @@ def _select_ai_type(difficulty: int) -> AIType:
 def _get_randomness_for_difficulty(difficulty: int) -> float:
     """Get randomness factor for difficulty level from canonical profile."""
     return _get_difficulty_profile(difficulty)["randomness"]
+
+
+def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig, board_type: BoardType):
+    """Build the player for a live move.
+
+    The level's own network is checked before this point. Only a request that
+    names MCTS itself can still meet a wrong file: it plays without the network
+    and the response reports requested_neural_net_unavailable. Scripts call
+    _create_ai_instance, which stops.
+    """
+    try:
+        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+    except LinkedModelCorruptionError:
+        raise
+    except ModelCorruptionError:
+        required = os.getenv("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes", "on"}
+        if ai_type != AIType.MCTS or required:
+            raise
+        logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
+        config = config.model_copy(update={"use_neural_net": False})
+        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
 
 
 def _create_ai_instance(

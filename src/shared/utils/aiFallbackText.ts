@@ -17,7 +17,7 @@ const REASON_TEXT: Record<string, string> = {
   nnue_model_missing: PART_MISSING,
   heuristic_profile_missing: PART_MISSING,
   timeout: 'it took too long to answer',
-  overloaded: 'too many games are being played at once',
+  overloaded: 'it is still busy with other moves',
   service_unavailable: UNREACHABLE,
   service_unreachable: UNREACHABLE,
   connection_refused: UNREACHABLE,

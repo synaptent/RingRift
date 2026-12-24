@@ -67,6 +67,7 @@ warnings.warn(
     stacklevel=2,
 )
 
+from app.training.elo_aliases import merge_match_content_hashes, refresh_match_content_hashes, serialize_match_metadata
 from app.training.elo_match_layout import (
     epoch_seconds,
     has_text_id,
@@ -985,6 +986,14 @@ class EloDatabase:
         model_b = participant_ids[1] if len(participant_ids) > 1 else None
 
         conn = self._get_connection()
+        def _commit_identity(fn):
+            try:
+                fn(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()  # An open transaction would block saving the match
+                raise
+        verified_hashes = refresh_match_content_hashes(conn, _commit_identity, participant_ids)
 
         # Check if this is the simple schema (elo_leaderboard.db) without participant_ids column
         if self._uses_model_id_schema:
@@ -1021,7 +1030,7 @@ class EloDatabase:
                 "timestamp": timestamp,
                 "tournament_id": tournament_id,
                 "worker": worker,
-                "metadata": json.dumps(metadata) if metadata else None,
+                "metadata": serialize_match_metadata(merge_match_content_hashes(metadata, verified_hashes)),
             })
         match_id = cursor.lastrowid
         conn.commit()
@@ -1090,6 +1099,14 @@ class EloDatabase:
             self.ensure_participant(pid)
 
         conn = self._get_connection()
+        def _commit_identity(fn):
+            try:
+                fn(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()  # An open transaction would block saving the match
+                raise
+        verified_hashes = refresh_match_content_hashes(conn, _commit_identity, participant_ids)
         now = time.time()
         in_transaction = False
 
@@ -1170,7 +1187,7 @@ class EloDatabase:
                 "timestamp": now,
                 "tournament_id": tournament_id,
                 "worker": worker,
-                "metadata": json.dumps(metadata) if metadata else None,
+                "metadata": serialize_match_metadata(merge_match_content_hashes(metadata, verified_hashes)),
             })
             match_id = cursor.lastrowid
 

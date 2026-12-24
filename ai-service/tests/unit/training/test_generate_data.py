@@ -4,6 +4,7 @@ Tests the core data generation utilities without requiring neural networks or GP
 """
 
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,6 +29,7 @@ from app.training.generate_data import (
     calculate_multi_player_outcome,
     _calculate_player_score,
     extract_mcts_visit_distribution,
+    generate_dataset_gpu_parallel,
 )
 from scripts.generate_final_ranking_cases import build_position
 
@@ -674,3 +676,86 @@ def test_square_policy_transform_compat_matches_legacy(
     )
 
     assert actual == expected
+
+
+class TestGPUParallelWeights:
+    """generate_dataset_gpu_parallel() with the real simulator, on the CPU."""
+
+    @staticmethod
+    def _play_real_games(
+        out_path: Path, board_type: BoardType, num_players: int, weights: dict[str, float]
+    ) -> tuple[int, list[list[dict]]]:
+        """Play real simulated games. Return the simulator's board size and move records."""
+        from app.ai import gpu_parallel_games
+
+        runners = []
+
+        class RecordingRunner(gpu_parallel_games.ParallelGameRunner):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                runners.append(self)
+
+        fake_nn = MagicMock()
+        fake_nn._extract_features.return_value = (
+            np.zeros((1, 9, 9), dtype=np.float32),
+            np.zeros((4,), dtype=np.float32),
+        )
+        with (
+            patch("app.ai.gpu_parallel_games.ParallelGameRunner", RecordingRunner),
+            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
+            patch(
+                "app.training.generate_data.augment_data",
+                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
+            ),
+            patch("app.training.generate_data.check_disk_space", return_value=True),
+        ):
+            generate_dataset_gpu_parallel(
+                num_games=2,
+                output_file=str(out_path),
+                board_type=board_type,
+                seed=5,
+                max_moves=40,
+                num_players=num_players,
+                history_length=0,
+                gpu_batch_size=2,
+                heuristic_weights=weights,
+            )
+        (runner,) = runners
+        return runner.board_size, [runner.state.extract_move_history(g) for g in range(2)]
+
+    @pytest.mark.parametrize("num_players", [2, 3, 4])
+    @pytest.mark.parametrize(
+        ("board_type", "board_size"), [(BoardType.SQUARE8, 8), (BoardType.HEX8, 9)]
+    )
+    def test_gpu_parallel_weights_change_the_games(
+        self, tmp_path: Path, board_type: BoardType, board_size: int, num_players: int
+    ) -> None:
+        """Opposite weights must give different games; the same weights must repeat them."""
+        centre = {"WEIGHT_CENTER_CONTROL": 10.0, "WEIGHT_ADJACENCY": 0.0}
+        edge = {"WEIGHT_CENTER_CONTROL": -10.0, "WEIGHT_ADJACENCY": 0.0}
+        out = tmp_path / "games.npz"
+
+        size, centre_games = self._play_real_games(out, board_type, num_players, centre)
+        _, repeated = self._play_real_games(out, board_type, num_players, centre)
+        _, edge_games = self._play_real_games(out, board_type, num_players, edge)
+
+        assert size == board_size
+        assert {m["player"] for m in centre_games[0]} == set(range(1, num_players + 1))
+        assert repeated == centre_games
+        for centre_game, edge_game in zip(centre_games, edge_games, strict=True):
+            assert centre_game != edge_game
+
+    def test_gpu_parallel_marks_its_files_and_names_the_weights_it_reads(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The file says what made it, readable without pickle; unused weights are announced."""
+        from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+
+        out = tmp_path / "games.npz"
+        self._play_real_games(out, BoardType.SQUARE8, 2, {"WEIGHT_CENTER_CONTROL": 1.0})
+
+        with np.load(out, allow_pickle=False) as data:
+            assert str(data["generator"]) == "gpu_parallel"
+            assert int(data["generator_version"]) == 2
+        (warning,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")]
+        assert all(name in warning for name in GPU_TUNABLE_WEIGHTS)

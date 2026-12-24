@@ -1082,9 +1082,10 @@ class AutoExportDaemon(HandlerBase):
                 # February 2026: Cap per-export workers on coordinator to prevent
                 # multiprocessing fan-out OOM. Default is os.cpu_count()-1 which
                 # spawns 15 workers per export on a 16-core Mac Studio.
+                from app.config.env import env
+
                 workers = self.config.max_export_workers
                 if workers is None:
-                    from app.config.env import env
                     if env.is_coordinator:
                         workers = 2  # Coordinator: minimal workers (I/O-bound anyway)
                 if workers is not None:
@@ -1109,6 +1110,7 @@ class AutoExportDaemon(HandlerBase):
                     "PYTHONPATH": str(base_dir),
                     "RINGRIFT_ALLOW_PENDING_GATE": "true",
                 }
+                games_at_start = state.games_since_last_export
                 process = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -1123,7 +1125,9 @@ class AutoExportDaemon(HandlerBase):
                         timeout=self.config.export_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
-                    process.kill()
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
                     logger.error(f"[AutoExportDaemon] Export timed out for {config_key}")
                     state.consecutive_failures += 1
                     # Dec 30, 2025: Wrap blocking SQLite I/O with asyncio.to_thread()
@@ -1153,8 +1157,9 @@ class AutoExportDaemon(HandlerBase):
 
                     # Success
                     state.last_export_time = time.time()
-                    state.last_export_games = state.games_since_last_export
-                    state.games_since_last_export = 0
+                    # Games that arrived during the export wait for the next one
+                    state.last_export_games = games_at_start
+                    state.games_since_last_export = max(0, state.games_since_last_export - games_at_start)
                     state.consecutive_failures = 0
 
                     # Parse sample count from output if available
@@ -1335,9 +1340,10 @@ class AutoExportDaemon(HandlerBase):
                     cmd.append("--include-tournaments")
 
                 # Cap workers on coordinator (same logic as primary export)
+                from app.config.env import env
+
                 workers = self.config.max_export_workers
                 if workers is None:
-                    from app.config.env import env
                     if env.is_coordinator:
                         workers = 2
                 if workers is not None:
@@ -1371,7 +1377,9 @@ class AutoExportDaemon(HandlerBase):
                         timeout=self.config.export_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
-                    process.kill()
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
                     logger.error(
                         f"[AutoExportDaemon] v5-heavy export timed out for {config_key}"
                     )

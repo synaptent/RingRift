@@ -370,11 +370,27 @@ def test_a_merge_leaves_other_stored_ratings_alone(tmp_path, worker, coordinator
 def test_a_renamed_model_starts_from_the_rating_of_the_original(tmp_path, worker, coordinator):
     """EloService knows two ids of one model file by participant_aliases."""
     reference = ServiceNode(tmp_path / "reference.db")
+    import hashlib
+    renamed_file = tmp_path / "renamed.pth"
+    renamed_file.write_bytes(b"renamed-model-content")
+    renamed_hash = hashlib.sha256(renamed_file.read_bytes()).hexdigest()
+    for node in (coordinator, reference, worker):
+        with node.db._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
+                "VALUES (?, ?, ?, ?)",
+                (str(renamed_file), renamed_hash, renamed_file.stat().st_size, renamed_file.stat().st_ctime + 1.0),
+            )
+            for name in ("original", "copy", "copy-of-copy"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, ?, 1.0)",
+                    (name, str(renamed_file)),
+                )
     for node in (coordinator, reference):
         for _ in range(3):
             node.play("original", "m2", "original")
-        node.db._create_participant_alias("original", "copy", "hash")
-        node.db._create_participant_alias("copy", "copy-of-copy", "hash")
+        node.db._create_participant_alias("original", "copy", renamed_hash)
+        node.db._create_participant_alias("copy", "copy-of-copy", renamed_hash)
     sent = [("copy", "m2", "copy"), ("m2", "copy-of-copy", "m2"), ("copy", "m2", None)]
     for node in (worker, reference):
         _play_all(node.db, sent, 2)

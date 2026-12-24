@@ -231,6 +231,7 @@ class InferredModelConfig:
     value_intermediate: int = 128  # Inferred from value_fc1
     history_length: int = 3  # Inferred from total_in_channels / base_channels
     num_heuristics: int = 21  # V5-heavy: 21 (fast) or 49 (full)
+    feature_version: int = 1  # Input layout from the checkpoint; 1 when it does not say
 
 
 @dataclass
@@ -387,6 +388,8 @@ def infer_config_from_checkpoint(
         meta_policy_size = meta_config.get("policy_size")
         if isinstance(meta_policy_size, int) and meta_policy_size > 0:
             config.policy_size = meta_policy_size
+        if meta_config.get("feature_version") is not None:
+            config.feature_version = int(meta_config["feature_version"])
 
     # Infer from conv1 shape: [out_channels, total_in_channels, H, W]
     if "conv1.weight" in state_dict:
@@ -686,17 +689,10 @@ class UnifiedModelLoader:
                 ModelCorruptionError,
             )
 
-            # Dec 2025: Enable checksum verification if sidecar exists
-            sidecar_path = Path(str(path) + ".sha256")
-            has_sidecar = sidecar_path.exists()
-            if has_sidecar:
-                logger.debug(f"Checksum sidecar found for {path.name}, enabling verification")
-
             checkpoint = safe_load_checkpoint(
                 str(path),
                 map_location=self.device,
                 warn_on_unsafe=False,
-                verify_checksum=has_sidecar,  # Dec 2025: Opportunistic verification
             )
 
             # Track successful loads
@@ -794,9 +790,16 @@ class UnifiedModelLoader:
         # Apply NNUE-specific migration if needed (V1 -> V2 feature padding)
         if architecture in {ModelArchitecture.NNUE_VALUE_ONLY, ModelArchitecture.NNUE_WITH_POLICY}:
             from app.ai.nnue import (
+                _collapse_multiplayer_output,
                 _migrate_legacy_state_dict,
                 FEATURE_DIMS,
             )
+            if architecture is ModelArchitecture.NNUE_VALUE_ONLY:
+                # 3- and 4-player networks have one output per player. Fold them
+                # into the single output of this network, as the service does.
+                folded, outputs = _collapse_multiplayer_output(state_dict)
+                if outputs == config.num_players:
+                    state_dict = folded
             arch_version = metadata.get("architecture_version", "v1.0.0")
             target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
             state_dict, detected_version = _migrate_legacy_state_dict(

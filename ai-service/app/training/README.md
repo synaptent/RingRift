@@ -510,6 +510,10 @@ Neural network inputs are encoded as multi-channel tensors:
 - `v1`: Base features (legacy)
 - `v2`: Added chain/forced-elimination signals (current)
 
+**Files not to train on:** square8 and square19 files made before 24 December 2026 by
+`gpu_mcts_selfplay.py` or `generate_antiheuristic_data.py`. Their opponent numbers (global
+features 6 and 8) are wrong. Files from `export_replay_dataset.py` are not affected.
+
 ### Value Target Encoding
 
 Outcome labels are rank-aware for multiplayer:
