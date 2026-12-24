@@ -11,46 +11,13 @@ from unittest.mock import patch
 import pytest
 
 from scripts import disk_monitor
+from tests.fixtures.only_inside import only_inside
 
 
 @pytest.fixture(autouse=True)
-def only_touch_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail before anything outside tmp_path is searched or deleted.
-
-    Independent of the redirects below: a clean-up that still has a fixed path such
-    as /tmp, or that reaches another folder through a link, stops here.
-    """
-    allowed = tmp_path.resolve()
-    real_glob, real_unlink, real_rmtree = disk_monitor.glob.glob, Path.unlink, disk_monitor.shutil.rmtree
-
-    def check(path: str | Path) -> None:
-        # A link itself may go, so only its folder is resolved
-        path = Path(path)
-        place = path.parent.resolve() / path.name
-        assert place.is_relative_to(allowed), f"outside the test folder: {place}"
-
-    def guarded_glob(pattern: str, *args, **kwargs) -> list[str]:
-        check(pattern.split("*")[0] + "x")
-        found = real_glob(pattern, *args, **kwargs)
-        for path in found:
-            check(path)
-        return found
-
-    def guarded_unlink(self: Path, *args, **kwargs) -> None:
-        check(self)
-        real_unlink(self, *args, **kwargs)
-
-    def guarded_rmtree(path: str | Path, *args, **kwargs) -> None:
-        check(path)
-        real_rmtree(path, *args, **kwargs)
-
-    def refuse(*args, **kwargs) -> None:
-        raise AssertionError("disk_monitor must not delete in another way")
-
-    monkeypatch.setattr(disk_monitor.glob, "glob", guarded_glob)
-    monkeypatch.setattr(Path, "unlink", guarded_unlink)
-    monkeypatch.setattr(disk_monitor.shutil, "rmtree", guarded_rmtree)
-    monkeypatch.setattr(disk_monitor.os, "remove", refuse)
+def stay_in_the_test_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script has fixed paths such as /tmp. Without this, a mistake here deletes real files."""
+    only_inside(tmp_path, monkeypatch)
     monkeypatch.setattr(disk_monitor, "TEMP_DIR", str(tmp_path / "no_tmp"))
     monkeypatch.setattr(disk_monitor, "SYSTEM_LOG_DIR", str(tmp_path / "no_var_log"))
 
@@ -114,11 +81,12 @@ def test_cleanup_temp_files_keeps_game_files_and_deletes_temp_logs(
     pytest_dir = fake_tmp / "pytest-old"
     pytest_dir.mkdir()
     (pytest_dir / "cache.txt").write_text("cached")
-    _age(pytest_dir, days=3)
     claude_dir = fake_tmp / "claude"
     claude_dir.mkdir()
     claude_file = claude_dir / "note.tmp"
     claude_file.write_text("ephemeral")
+    for path in (db_file, jsonl_file, selfplay_file, log_file, pytest_dir / "cache.txt", pytest_dir, claude_file):
+        _age(path, days=3)
 
     results = disk_monitor.cleanup_temp_files(dry_run=False)
 
@@ -137,6 +105,46 @@ def test_cleanup_temp_files_keeps_game_files_and_deletes_temp_logs(
         for r in results
         if any(name in r.path for name in ("scratch_games.db", "scratch_games.jsonl", "selfplay_"))
     )
+
+
+def test_cleanup_temp_files_keeps_files_in_use_links_and_files_of_other_users(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_tmp = tmp_path / "fake_tmp"
+    elsewhere = tmp_path / "elsewhere"
+    busy_dir = fake_tmp / "pytest-busy"
+    for folder in (fake_tmp, elsewhere, busy_dir):
+        folder.mkdir()
+    monkeypatch.setattr(disk_monitor, "TEMP_DIR", str(fake_tmp))
+
+    fresh_log = fake_tmp / "server.log"
+    fresh_in_old_dir = busy_dir / "output.txt"
+    linked_log = elsewhere / "linked.log"
+    behind_folder_link = elsewhere / "note.txt"
+    kept = (fresh_log, fresh_in_old_dir, linked_log, behind_folder_link)
+    for path in kept:
+        path.write_text("keep")
+    for path in (busy_dir, linked_log, behind_folder_link):
+        _age(path, days=3)
+    (fake_tmp / "linked.log").symlink_to(linked_log)
+    os.utime(fake_tmp / "linked.log", (0, 0), follow_symlinks=False)
+    (fake_tmp / "claude").symlink_to(elsewhere)
+
+    assert disk_monitor.cleanup_temp_files() == []
+
+    old_log = fake_tmp / "old.log"
+    old_log.write_text("done")
+    _age(old_log, days=3)
+    owner = old_log.stat().st_uid
+    with monkeypatch.context() as other_user:
+        other_user.setattr(disk_monitor.os, "getuid", lambda: owner + 1)
+        assert disk_monitor.cleanup_temp_files() == []
+
+    assert [result.path for result in disk_monitor.cleanup_temp_files()] == [str(old_log)]
+    assert not old_log.exists()
+    assert (fake_tmp / "linked.log").is_symlink()
+    assert [path.read_text() for path in kept] == ["keep"] * len(kept)
 
 
 def test_cleanup_old_logs_keeps_jsonl_and_quarantine_deletes_plain_logs(
@@ -189,6 +197,34 @@ def test_cleanup_venv_cache_still_deletes_pycache(tmp_path: Path) -> None:
     assert any(r.path == str(cache_dir) and r.deleted for r in results)
 
 
+def test_cleanup_venv_cache_does_not_follow_links(tmp_path: Path) -> None:
+    repository = tmp_path / "ringrift"
+    repository.mkdir()
+    other_cache = tmp_path / "other_project" / "__pycache__"
+    other_cache.mkdir(parents=True)
+    (other_cache / "module.pyc").write_bytes(b"bytecode")
+    (repository / "linked_project").symlink_to(other_cache.parent)
+    (repository / "__pycache__").symlink_to(other_cache)
+
+    assert disk_monitor.cleanup_venv_cache(str(repository)) == []
+
+    assert (other_cache / "module.pyc").read_bytes() == b"bytecode"
+
+
+@pytest.mark.parametrize(("above_default", "exit_code"), [(-1, 0), (1, 1)])
+def test_main_without_a_threshold_uses_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, above_default: int, exit_code: int
+) -> None:
+    percent = disk_monitor.DISK_WARNING + above_default
+    monkeypatch.setattr("sys.argv", ["disk_monitor.py", "--ringrift-path", str(tmp_path)])
+    monkeypatch.setattr(disk_monitor, "get_disk_usage", lambda path: (percent, 100, float(percent)))
+
+    with pytest.raises(SystemExit) as exit_info:
+        disk_monitor.main()
+
+    assert exit_info.value.code == exit_code
+
+
 @pytest.mark.parametrize("force_flag", [False, True])
 def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     tmp_path: Path,
@@ -239,7 +275,7 @@ def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     _make_game_db(bundle_db, ["b1"])
     dep_jsonl.write_bytes(b'{"game_id": "dep1"}\n')
 
-    for p in (log_jsonl, sp_jsonl, sp_db, synced_bundle, dep_dir, tmp_copy.parent):
+    for p in (log_jsonl, sp_jsonl, sp_db, synced_bundle, dep_dir, tmp_copy, tmp_copy.parent):
         _age(p, days=20)
 
     # Non-game files that SHOULD still be deleted
@@ -249,6 +285,7 @@ def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     tmp_log.write_bytes(b"temp log")
     old_log.write_bytes(b"daemon log")
     pyc.write_bytes(b"pyc")
+    _age(tmp_log, days=2)
     _age(old_log, days=10)
 
     # Simulate a very full disk (96% used, 1.0 GB free)

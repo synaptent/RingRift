@@ -151,20 +151,36 @@ def find_large_files(directory: str, min_size_mb: int = 100) -> list[tuple[Path,
     return sorted(large_files, key=lambda x: x[1], reverse=True)
 
 
+def _is_ours_and_old(path: Path, min_age_seconds: float = 86400) -> bool:
+    """Whether path belongs to this user, is no link, and nothing in it changed for a day."""
+    for item in (path, *path.rglob("*")) if path.is_dir() and not path.is_symlink() else (path,):
+        info = item.lstat()
+        if info.st_uid != os.getuid() or time.time() - info.st_mtime < min_age_seconds:
+            return False
+    return not path.is_symlink()
+
+
 def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up temporary files, except those that may hold games."""
+    """Clean up temporary files that belong to this user and did not change for a day.
+
+    Links, and files that may hold games, stay. A program can still have an old
+    log open that it no longer writes to: such a log is deleted.
+    """
     results = []
 
     temp_patterns = [
         os.path.join(TEMP_DIR, "*.log"),
         os.path.join(TEMP_DIR, "pytest-*"),
-        os.path.join(TEMP_DIR, "claude/*"),
     ]
+    if not os.path.islink(os.path.join(TEMP_DIR, "claude")):
+        temp_patterns.append(os.path.join(TEMP_DIR, "claude/*"))
 
     for pattern in temp_patterns:
         for filepath in glob.glob(pattern):
             try:
                 path = Path(filepath)
+                if not _is_ours_and_old(path):
+                    continue
                 if path.is_file():
                     size = path.stat().st_size
                     if may_hold_games(path):
@@ -177,7 +193,7 @@ def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
                         deleted=not dry_run,
                         reason="temp_file"
                     ))
-                elif path.is_dir() and time.time() - path.stat().st_mtime > 86400:
+                elif path.is_dir():
                     size = sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
                     if any(may_hold_games(f) for f in path.rglob("*")):
                         continue
@@ -257,29 +273,27 @@ def _size_bytes(path: Path) -> int:
 
 
 def cleanup_venv_cache(ringrift_path: str, dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up Python cache in venv."""
+    """Clean up Python cache folders, without following links out of ringrift_path."""
     results = []
-    cache_dirs = [
-        os.path.join(ringrift_path, "ai-service/venv/lib/python*/site-packages/*/__pycache__"),
-        os.path.join(ringrift_path, "**/__pycache__"),
-    ]
 
-    for pattern in cache_dirs:
-        for dirpath in glob.glob(pattern, recursive=True):
-            try:
-                path = Path(dirpath)
-                if path.is_dir():
-                    size = sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
-                    if not dry_run:
-                        shutil.rmtree(path)
-                    results.append(CleanupResult(
-                        path=str(path),
-                        size_bytes=size,
-                        deleted=not dry_run,
-                        reason="pycache"
-                    ))
-            except (OSError, PermissionError):
-                continue
+    for folder, subfolders, _ in os.walk(ringrift_path):
+        cache = Path(folder) / "__pycache__"
+        has_cache = "__pycache__" in subfolders and not cache.is_symlink()
+        subfolders[:] = [name for name in subfolders if name != "__pycache__" and not name.startswith(".")]
+        if not has_cache:
+            continue
+        try:
+            size = sum(f.stat().st_size for f in cache.rglob('*') if f.is_file())
+            if not dry_run:
+                shutil.rmtree(cache)
+            results.append(CleanupResult(
+                path=str(cache),
+                size_bytes=size,
+                deleted=not dry_run,
+                reason="pycache"
+            ))
+        except (OSError, PermissionError):
+            continue
 
     return results
 
@@ -358,6 +372,7 @@ def main():
                         help="Path to RingRift directory")
 
     args = parser.parse_args()
+    threshold = DISK_WARNING if args.threshold is None else args.threshold
 
     # Log threshold source for debugging
     if HAS_THRESHOLDS:
@@ -367,14 +382,14 @@ def main():
 
     result = run_cleanup(
         ringrift_path=args.ringrift_path,
-        threshold=args.threshold,
+        threshold=threshold,
         force=args.force,
         dry_run=args.dry_run,
         aggressive=args.aggressive,
     )
 
     # Exit with error if still over threshold after cleanup
-    if result.get("new_percent", 0) > args.threshold and not args.dry_run:
+    if result.get("new_percent", 0) > threshold and not args.dry_run:
         print("\nWARNING: Still above threshold after cleanup!")
         sys.exit(1)
 
