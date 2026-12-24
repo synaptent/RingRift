@@ -27,9 +27,9 @@ export class LoginPage {
     this.heading = page.getByRole('heading', { name: 'Sign in', exact: true });
     this.emailInput = page.getByLabel('Email');
     this.passwordInput = page.getByLabel('Password', { exact: true });
-    this.loginButton = page.getByRole('button', { name: /login/i });
+    this.loginButton = page.getByRole('button', { name: /sign in/i });
     this.createAccountLink = page.getByRole('link', { name: /create an account/i });
-    this.sandboxLink = page.getByRole('link', { name: /play local sandbox game/i });
+    this.sandboxLink = page.getByRole('link', { name: 'Play', exact: true });
     this.errorMessage = page.locator('.text-red-300');
   }
 
@@ -86,7 +86,7 @@ export class LoginPage {
   async loginAndWaitForHome(email: string, password: string): Promise<void> {
     await this.login(email, password);
     await this.page.waitForURL('**/', { timeout: 30_000 });
-    await expect(this.page.getByRole('button', { name: /logout/i })).toBeVisible({
+    await expect(this.page.getByRole('button', { name: /sign out/i })).toBeVisible({
       timeout: 10_000,
     });
   }

@@ -11,6 +11,11 @@ import {
 import { getPlayerColors } from '../../../src/client/adapters/gameViewModels';
 import { compactChainBank, type ChainPuzzle } from '../../../src/shared/puzzles/compactChainBank';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
 const source = readFileSync(
@@ -76,7 +81,7 @@ describe('puzzle loading', () => {
       const stale = { ...bank, count: 1, puzzles: bank.puzzles.slice(0, 1) };
       release(stage === 'fetch' ? { ok: true, json: async () => stale } : stale);
       await advance(9000);
-      expect(screen.getByText('Hex8 · Puzzle 1 of ' + bank.count)).toBeVisible();
+      expect(screen.getByText('Puzzle 1 of ' + bank.count)).toBeVisible();
       expect(screen.queryByRole('alert')).toBeNull();
     }
   );
@@ -90,8 +95,8 @@ describe('puzzle loading', () => {
     });
 
     it.each<[ColorVisionMode, number, string]>([
-      ['normal', 1, 'green'],
-      ['normal', 2, 'blue'],
+      ['normal', 1, 'orange'],
+      ['normal', 2, 'teal'],
       ['deuteranopia', 1, 'blue'],
       ['deuteranopia', 2, 'orange'],
       ['protanopia', 1, 'blue'],

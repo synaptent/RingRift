@@ -5,6 +5,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import LoadingSpinner from '../components/LoadingSpinner';
+import { AccountPage } from '../components/AccountPage';
+import { BOARD_CHOICES } from '../components/BoardPicker';
 import { Button } from '../components/ui/Button';
 import { extractErrorMessage } from '../utils/errorReporting';
 
@@ -181,58 +183,46 @@ function InviteAttempt({
     };
   }, [inviteCode, userId, navigate]);
 
-  if (isJoining && !error) {
+  if (!error) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
+      <AccountPage title={isJoining ? 'Joining the game…' : 'Opening the invitation…'}>
         <LoadingSpinner size="lg" />
-        <p className="text-slate-300 text-lg">Joining game...</p>
-      </div>
+      </AccountPage>
     );
   }
 
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center px-4">
-        <div className="bg-slate-800/70 rounded-xl border border-slate-700 p-8 max-w-md w-full text-center space-y-4">
-          <div className="text-5xl">
-            {error.includes('full') ? '🚫' : error.includes('progress') ? '🎮' : '⚠️'}
-          </div>
-          <h2 className="text-xl font-semibold text-ink">Cannot Join Game</h2>
-          <p className="text-slate-300">{error}</p>
-          {gameInfo && (
-            <div className="text-sm text-slate-400 space-y-1">
-              <p>
-                Board: {gameInfo.boardType} | Players: {gameInfo.playerCount}/{gameInfo.maxPlayers}
-              </p>
-            </div>
-          )}
-          <div className="flex gap-3 justify-center pt-2">
-            {canRetry && (
-              <Button type="button" onClick={onRetry}>
-                Try again
-              </Button>
-            )}
-            <Button type="button" onClick={() => navigate('/lobby')}>
-              Go to Lobby
-            </Button>
-            {gameInfo?.allowSpectators && gameInfo.status === 'active' && (
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => navigate(`/spectate/${gameInfo.id}`)}
-              >
-                Spectate
-              </Button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+  const board = BOARD_CHOICES.find(({ value }) => value === gameInfo?.boardType);
   return (
-    <div className="min-h-screen flex items-center justify-center">
-      <LoadingSpinner size="lg" />
-    </div>
+    <AccountPage title="You can’t join this game" intro={error}>
+      {gameInfo && (
+        <p className="text-soft">
+          {board?.name ?? gameInfo.boardType} board, {gameInfo.playerCount} of {gameInfo.maxPlayers}{' '}
+          seats taken
+        </p>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {canRetry && (
+          <Button type="button" onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant={canRetry ? 'secondary' : 'primary'}
+          onClick={() => navigate('/lobby')}
+        >
+          Go to the lobby
+        </Button>
+        {gameInfo?.allowSpectators && gameInfo.status === 'active' && (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => navigate(`/spectate/${gameInfo.id}`)}
+          >
+            Watch this game
+          </Button>
+        )}
+      </div>
+    </AccountPage>
   );
 }

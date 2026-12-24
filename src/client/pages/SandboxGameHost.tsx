@@ -52,11 +52,10 @@ import { useFirstTimePlayer } from '../hooks/useFirstTimePlayer';
 import { useTutorialHints } from '../hooks/useTutorialHints';
 import { TutorialHintBanner } from '../components/tutorial/TutorialHintBanner';
 import { TeachingOverlay, type TeachingTopic } from '../components/TeachingOverlay';
-import {
-  SandboxGameConfig,
-  BOARD_PRESETS,
-  QUICK_START_PRESETS,
-} from '../components/SandboxGameConfig';
+import { SandboxGameConfig } from '../components/SandboxGameConfig';
+import { SiteNav } from '../components/SiteNav';
+import { BOARD_CHOICES } from '../components/BoardPicker';
+import { QUICK_START_PRESETS } from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -288,10 +287,8 @@ export const SandboxGameHost: React.FC = () => {
   const { user } = useAuth();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
   const {
-    shouldShowWelcome,
     markWelcomeSeen,
     markGameCompleted,
-    isFirstTimePlayer,
     state: onboardingState,
     markPhaseHintSeen,
     setTutorialHintsEnabled,
@@ -952,6 +949,7 @@ export const SandboxGameHost: React.FC = () => {
   // containing object is recreated on each render.
   const applyQuickStartPreset = lifecycleActions.applyQuickStartPreset;
 
+  const [showIntro, setShowIntro] = useState(false);
   const presetHandledRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1374,11 +1372,9 @@ export const SandboxGameHost: React.FC = () => {
       : null;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
-  const boardPresetInfo = BOARD_PRESETS.find((preset) => preset.value === boardTypeValue);
-  const boardDisplayLabel = boardPresetInfo?.label ?? boardTypeValue;
-  const boardDisplaySubtitle = boardPresetInfo?.subtitle ?? 'Custom configuration';
-  const _boardDisplayBlurb =
-    boardPresetInfo?.blurb ?? 'Custom layout selected for this local sandbox match.';
+  const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
+  const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
+  const boardDisplaySubtitle = boardChoice?.note ?? '';
 
   // When a ring elimination decision is active in the sandbox, repurpose the
   // heuristic/status chip under the board as an explicit elimination prompt so
@@ -2390,34 +2386,39 @@ export const SandboxGameHost: React.FC = () => {
   // Pre-game setup view
   if (!isConfigured || !sandboxEngine) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100">
-        <fieldset
-          className="m-0 min-w-0 border-0 p-0"
-          disabled={!!launchStage}
-          aria-busy={!!launchStage}
-        >
-          <SandboxGameConfig
-            config={config}
-            onConfigChange={handleSetupChange}
-            onPlayerTypeChange={handlePlayerTypeChange}
-            onAIDifficultyChange={handleAIDifficultyChange}
-            clockEnabled={sandboxClockEnabled}
-            onClockEnabledChange={setSandboxClockEnabled}
-            timeControl={sandboxTimeControl}
-            onResetPlayerTimes={resetSandboxPlayerTimes}
-            onStartGame={handleStartLocalGame}
-            onQuickStartPreset={applyQuickStartPreset}
-            onShowScenarioPicker={() => setShowScenarioPicker(true)}
-            onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
-            isBeginnerMode={isBeginnerMode}
-            onModeChange={setSandboxMode}
-            developerToolsEnabled={developerToolsEnabled}
-            isFirstTimePlayer={isFirstTimePlayer}
-            isLoggedIn={!!user}
-            backendSandboxError={backendSandboxError}
-          />
-        </fieldset>
-        {launchProgress && <div className="fixed inset-x-3 bottom-4 z-40">{launchProgress}</div>}
+      <div className="min-h-screen bg-ground text-ink">
+        <SiteNav />
+        <main id="main-content">
+          <fieldset
+            className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
+            disabled={!!launchStage}
+            aria-busy={!!launchStage}
+          >
+            <SandboxGameConfig
+              config={config}
+              onConfigChange={handleSetupChange}
+              onPlayerTypeChange={handlePlayerTypeChange}
+              onAIDifficultyChange={handleAIDifficultyChange}
+              clockEnabled={sandboxClockEnabled}
+              onClockEnabledChange={setSandboxClockEnabled}
+              timeControl={sandboxTimeControl}
+              onResetPlayerTimes={resetSandboxPlayerTimes}
+              onStartGame={handleStartLocalGame}
+              onQuickStartPreset={applyQuickStartPreset}
+              onShowScenarioPicker={() => setShowScenarioPicker(true)}
+              onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
+              onShowIntro={() => setShowIntro(true)}
+              isBeginnerMode={isBeginnerMode}
+              onModeChange={setSandboxMode}
+              developerToolsEnabled={developerToolsEnabled}
+              isLoggedIn={!!user}
+              backendSandboxError={backendSandboxError}
+            />
+          </fieldset>
+        </main>
+        {launchProgress && (
+          <div className="fixed inset-x-3 bottom-24 z-40 sm:bottom-4">{launchProgress}</div>
+        )}
         <ScenarioPickerModal
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
@@ -2433,10 +2434,13 @@ export const SandboxGameHost: React.FC = () => {
           />
         )}
 
-        {/* First-time player onboarding modal */}
+        {/* The rules in four steps, opened from the setup screen */}
         <OnboardingModal
-          isOpen={shouldShowWelcome}
-          onClose={markWelcomeSeen}
+          isOpen={showIntro}
+          onClose={() => {
+            setShowIntro(false);
+            markWelcomeSeen();
+          }}
           onStartTutorial={handleStartTutorial}
         />
       </div>

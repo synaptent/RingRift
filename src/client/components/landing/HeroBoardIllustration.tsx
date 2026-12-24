@@ -1,103 +1,91 @@
-/**
- * Decorative hex board illustration for the landing page hero section.
- * Shows a small cluster of ~7 hex cells with colored ring stacks,
- * giving visitors an instant visual taste of the game.
- *
- * Colours come from the current look (styles/looks.css).
- */
-export function HeroBoardIllustration() {
-  // Hex cell positions for a small flower cluster (center + 6 around)
-  // pointy-top hex, spacing ~52px horizontal, ~45px vertical offset
-  const cells: Array<{
-    cx: number;
-    cy: number;
-    rings?: Array<{ color: string; className?: string }>;
-  }> = [
-    { cx: 130, cy: 120 }, // center
-    { cx: 130, cy: 72, rings: [{ color: 'var(--color-p1)' }] }, // top
-    {
-      cx: 175,
-      cy: 96,
-      rings: [{ color: 'var(--color-p2)' }, { color: 'var(--color-p1)', className: 'hero-pulse' }],
-    }, // top-right
-    { cx: 175, cy: 144, rings: [{ color: 'var(--color-p3)' }] }, // bottom-right
-    { cx: 130, cy: 168 }, // bottom
-    { cx: 85, cy: 144, rings: [{ color: 'var(--color-p1)' }, { color: 'var(--color-p4-shine)' }] }, // bottom-left
-    { cx: 85, cy: 96, rings: [{ color: 'var(--color-p2)', className: 'hero-pulse-delayed' }] }, // top-left
-  ];
+import { HexSpaceArt, MarkerArt, StackArt } from '../board/pieces';
 
-  const hexR = 24; // hex radius
-  const hexPoints = (cx: number, cy: number) => {
-    // pointy-top hexagon
-    return Array.from({ length: 6 }, (_, i) => {
-      const angle = (Math.PI / 180) * (60 * i - 30);
-      return `${cx + hexR * Math.cos(angle)},${cy + hexR * Math.sin(angle)}`;
-    }).join(' ');
-  };
+const ROW = 50 * Math.sqrt(3);
+const place = (q: number, r: number): [number, number] => [(q + r / 2) * 100, r * ROW];
 
+/** A small hex board in the middle of a game. Stacks list their rings top first. */
+const STACKS: ReadonlyArray<[number, number, number[]]> = [
+  [-1, -3, [1, 1, 1, 2]],
+  [-1, -1, [2, 1]],
+  [0, 3, [1, 2]],
+  [1, 2, [2]],
+];
+const MARKERS: ReadonlyArray<[number, number, number]> = [
+  [3, -4, 1],
+  [0, -2, 2],
+  [0, -1, 1],
+  [3, -1, 1],
+  [-4, 0, 1],
+  [-3, 1, 2],
+  [-1, 1, 2],
+  [3, 1, 2],
+  [-4, 2, 1],
+  [-3, 2, 1],
+  [-3, 3, 2],
+];
+const GROUND: Record<string, number> = {
+  '2,-4': 1,
+  '-2,-2': 1,
+  '-1,-2': 2,
+  '0,0': 1,
+  '1,0': 1,
+  '2,0': 1,
+  '3,0': 1,
+  '4,0': 1,
+};
+
+const SPACES: Array<[number, number]> = [];
+for (let r = -4; r <= 4; r++) {
+  for (let q = Math.max(-4, -4 - r); q <= Math.min(4, 4 - r); q++) SPACES.push([q, r]);
+}
+
+const EDGE = Array.from({ length: 6 }, (_, i) => {
+  const a = (Math.PI / 3) * i;
+  return `${(Math.cos(a) * 510).toFixed(0)},${(Math.sin(a) * 470).toFixed(0)}`;
+}).join(' ');
+
+export function HeroBoardIllustration({ className }: { className?: string }) {
+  const slab = { strokeWidth: 30, strokeLinejoin: 'round' as const };
   return (
     <svg
-      viewBox="0 0 260 240"
-      className="w-full max-w-[280px] sm:max-w-[320px] h-auto"
+      viewBox={`-545 ${-ROW * 4 - 170} 1090 ${ROW * 8 + 345}`}
+      className={className}
       aria-hidden="true"
     >
       <defs>
-        <filter id="hero-glow">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
+        <linearGradient id="hero-wood" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--color-wood-light)" />
+          <stop offset="1" stopColor="var(--color-wood-deep)" />
+        </linearGradient>
       </defs>
-
-      {/* Hex cells */}
-      {cells.map((cell, i) => (
-        <g key={i}>
-          <polygon
-            points={hexPoints(cell.cx, cell.cy)}
-            fill="var(--color-cell)"
-            stroke="var(--color-cell-edge)"
-            strokeWidth="1.5"
-          />
-          {/* Ring stacks */}
-          {cell.rings?.map((ring, ri) => {
-            const yOff = cell.cy - (cell.rings!.length - 1) * 5 + ri * 10;
-            return (
-              <circle
-                key={ri}
-                cx={cell.cx}
-                cy={yOff}
-                r={9 - ri * 0.5}
-                fill="none"
-                stroke={ring.color}
-                strokeWidth="4"
-                className={ring.className}
-                filter={ring.className ? 'url(#hero-glow)' : undefined}
-                opacity={0.9}
-              />
-            );
-          })}
-        </g>
-      ))}
-
-      <style>{`
-        .hero-pulse {
-          animation: hero-ring-pulse 3s ease-in-out infinite;
-        }
-        .hero-pulse-delayed {
-          animation: hero-ring-pulse 3s ease-in-out 1.5s infinite;
-        }
-        @keyframes hero-ring-pulse {
-          0%, 100% { opacity: 0.9; }
-          50% { opacity: 0.5; }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .hero-pulse, .hero-pulse-delayed {
-            animation: none;
-          }
-        }
-      `}</style>
+      <polygon
+        points={EDGE}
+        transform="translate(8 26)"
+        fill="#1a0d16"
+        stroke="#1a0d16"
+        opacity={0.55}
+        {...slab}
+      />
+      <polygon
+        points={EDGE}
+        transform="translate(0 13)"
+        fill="var(--color-wood-edge)"
+        stroke="var(--color-wood-edge)"
+        {...slab}
+      />
+      <polygon points={EDGE} fill="url(#hero-wood)" stroke="url(#hero-wood)" {...slab} />
+      {SPACES.map(([q, r]) => {
+        const [x, y] = place(q, r);
+        return <HexSpaceArt key={`${q},${r}`} x={x} y={y} owner={GROUND[`${q},${r}`]} />;
+      })}
+      {MARKERS.map(([q, r, player]) => {
+        const [x, y] = place(q, r);
+        return <MarkerArt key={`${q},${r}`} x={x} y={y} player={player} />;
+      })}
+      {STACKS.map(([q, r, rings]) => {
+        const [x, y] = place(q, r);
+        return <StackArt key={`${q},${r}`} x={x} y={y} rings={rings} />;
+      })}
     </svg>
   );
 }

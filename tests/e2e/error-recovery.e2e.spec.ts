@@ -321,7 +321,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await registerAndLogin(page);
 
     // Verify we're authenticated
-    await expect(page.getByRole('button', { name: /logout/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
 
     // Authentication is bearer-token based, so expiring only cookies leaves
     // the real session intact. Remove both browser credential stores and force

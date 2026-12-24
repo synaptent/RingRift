@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiPath } from '../utils/apiBase';
-import { BrandMark } from '../components/ui/BrandMark';
+import { AccountPage, accountLinkClasses } from '../components/AccountPage';
 import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
 
@@ -50,45 +50,27 @@ export default function VerifyEmailPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="container mx-auto px-2 sm:px-4 py-4 sm:py-8 space-y-4 sm:space-y-6">
-        <header className="flex flex-col gap-2 sm:gap-3">
-          <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold mb-1 flex items-center gap-2">
-            <BrandMark className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0" title="RingRift" />
-            <span>Confirm your email</span>
-          </h1>
-        </header>
-
-        <div className="max-w-md">
-          <section className="p-5 rounded-2xl bg-slate-800/70 border border-slate-700 shadow-lg space-y-4">
-            {success ? (
-              <InlineAlert variant="success">Your email address is confirmed.</InlineAlert>
-            ) : (
-              <>
-                {token && (
-                  <p className="text-sm text-slate-300">
-                    Confirm that this email address belongs to your RingRift account.
-                  </p>
-                )}
-                {error && <InlineAlert variant="error">{error}</InlineAlert>}
-                {token && (
-                  <Button type="button" fullWidth disabled={isSubmitting} onClick={handleConfirm}>
-                    {isSubmitting ? 'Confirming...' : 'Confirm my email'}
-                  </Button>
-                )}
-              </>
+    <AccountPage title="Confirm your email">
+      <div className="space-y-4">
+        {success ? (
+          <InlineAlert variant="success">Your email address is confirmed.</InlineAlert>
+        ) : (
+          <>
+            {token && <p>Confirm that this email address belongs to your RingRift account.</p>}
+            {error && <InlineAlert variant="error">{error}</InlineAlert>}
+            {token && (
+              <Button type="button" fullWidth disabled={isSubmitting} onClick={handleConfirm}>
+                {isSubmitting ? 'Confirming...' : 'Confirm my email'}
+              </Button>
             )}
-            <p className="text-sm text-slate-300">
-              <Link
-                to="/"
-                className="text-emerald-400 hover:text-emerald-300 underline font-medium"
-              >
-                Go to RingRift
-              </Link>
-            </p>
-          </section>
-        </div>
+          </>
+        )}
+        <p>
+          <Link to="/" className={accountLinkClasses}>
+            Go to RingRift
+          </Link>
+        </p>
       </div>
-    </div>
+    </AccountPage>
   );
 }

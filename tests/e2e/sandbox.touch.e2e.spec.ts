@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, assertNoErrors } from './helpers/test-utils';
+import { goToSandbox, assertNoErrors, startSharedDeviceGame } from './helpers/test-utils';
 
 /**
  * E2E Test Suite: Sandbox Touch-First Flows (Mobile)
@@ -25,7 +25,7 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
 
     // Launch Game: for unauthenticated runs this typically fails backend
     // /games creation and falls back to local ClientSandboxEngine on /sandbox.
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     // We expect to remain on /sandbox with a local board; tolerate environments
     // where routing may briefly change but ensure the sandbox layout is present.

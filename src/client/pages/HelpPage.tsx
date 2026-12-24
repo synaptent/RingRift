@@ -10,7 +10,9 @@ import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { BrandMark } from '../components/ui/BrandMark';
+import { Input } from '../components/ui/Input';
+import { SiteNav } from '../components/SiteNav';
+import { TurnSteps } from '../components/landing/TurnSteps';
 
 function searchText(text: string) {
   return text
@@ -51,86 +53,72 @@ export default function HelpPage() {
   }, [search]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="container mx-auto px-4 py-10 space-y-6">
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <h1 className="text-2xl sm:text-3xl font-bold flex items-center gap-2">
-              <BrandMark className="w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0" title="RingRift" />
-              <span>Help & Rules</span>
-            </h1>
-            <p className="text-sm text-slate-400 max-w-2xl">
-              Open a topic for a short, practical explanation of the mechanic and what to do next.
-            </p>
+    <div className="min-h-screen bg-ground text-ink">
+      <SiteNav />
+      <main id="main-content" className="mx-auto max-w-6xl space-y-14 px-4 pt-6 pb-16 sm:px-6">
+        <section className="space-y-8">
+          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+            <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">How to play</h1>
+            <ButtonLink to="/sandbox?preset=learn-basics">Start the guided game</ButtonLink>
           </div>
+          <p className="max-w-[60ch] text-lg text-soft">
+            You win by knocking enough rings out of the game, by owning enough of the board, or by
+            being the last player who can still move.
+          </p>
+          <TurnSteps />
+        </section>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <ButtonLink to="/sandbox?preset=learn-basics" size="sm">
-              Learn the Basics
-            </ButtonLink>
-            <ButtonLink to="/sandbox" variant="secondary" size="sm">
-              Open Sandbox
-            </ButtonLink>
-          </div>
-        </header>
-
-        {/* Search */}
-        <div className="relative max-w-md">
-          <svg
-            className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"
-            />
-          </svg>
-          <input
+        <section className="space-y-5">
+          <h2 className="text-3xl font-bold">Every rule, one at a time</h2>
+          <Input
             type="text"
             aria-label="Search topics"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search topics..."
-            className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
+            placeholder="Search the rules"
+            className="max-w-md"
           />
-        </div>
 
-        {hasInvalidTopicParam ? (
-          <StatusBanner
-            variant="error"
-            title="Unknown help topic"
-            actions={
-              <Button type="button" variant="secondary" size="sm" onClick={() => navigate('/help')}>
-                View topics
-              </Button>
-            }
-          >
-            <span className="font-mono text-xs">{topic}</span> is not a supported help topic.
-          </StatusBanner>
-        ) : null}
+          {hasInvalidTopicParam ? (
+            <StatusBanner
+              variant="error"
+              title="Unknown help topic"
+              actions={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate('/help')}
+                >
+                  View topics
+                </Button>
+              }
+            >
+              There is no topic called “{topic}”.
+            </StatusBanner>
+          ) : null}
 
-        {filteredTopics.length === 0 ? (
-          <div className="text-center py-8 text-slate-500">No topics match "{search}"</div>
-        ) : (
-          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredTopics.map((t) => (
-              <Link
-                key={t}
-                to={`/help/${t}`}
-                className="rounded-xl border border-slate-700 bg-slate-900/60 px-4 py-3 hover:border-emerald-500/60 hover:bg-slate-900 transition-colors"
-              >
-                <div className="text-sm font-semibold text-slate-100">
-                  {getTeachingContent(t).title}
-                </div>
-                <div className="text-xs text-slate-400 mt-0.5 font-mono">/help/{t}</div>
-              </Link>
-            ))}
-          </section>
-        )}
+          {filteredTopics.length === 0 ? (
+            <p className="py-8 text-soft">No topics match “{search}”</p>
+          ) : (
+            <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredTopics.map((t) => {
+                const { title, description } = getTeachingContent(t);
+                return (
+                  <li key={t}>
+                    <Link
+                      to={`/help/${t}`}
+                      className="block h-full rounded-2xl border-3 border-transparent bg-raised px-5 py-4 hover:border-line"
+                    >
+                      <span className="block font-display text-lg font-bold">{title}</span>
+                      <span className="mt-1 line-clamp-2 text-soft">{description}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
 
         <TeachingOverlay
           topic={parsedTopic ?? 'ring_placement'}
@@ -138,7 +126,7 @@ export default function HelpPage() {
           onClose={() => navigate('/help', { replace: true })}
           position="center"
         />
-      </div>
+      </main>
     </div>
   );
 }

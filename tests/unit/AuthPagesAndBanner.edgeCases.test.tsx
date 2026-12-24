@@ -80,7 +80,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
 
     const emailInput = screen.getByLabelText('Email');
     const passwordInput = screen.getByLabelText('Password');
-    const submitBtn = screen.getByRole('button', { name: 'Login' });
+    const submitBtn = screen.getByRole('button', { name: 'Sign in' });
 
     fireEvent.change(emailInput, { target: { value: '   ' } });
     fireEvent.change(passwordInput, { target: { value: 'secret123' } });
@@ -111,7 +111,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
     );
 
     const emailInput = screen.getByLabelText('Email');
-    const submitBtn = screen.getByRole('button', { name: 'Send Reset Link' });
+    const submitBtn = screen.getByRole('button', { name: 'Send reset link' });
 
     fireEvent.change(emailInput, { target: { value: '   ' } });
     fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);

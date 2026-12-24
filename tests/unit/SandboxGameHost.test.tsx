@@ -51,7 +51,6 @@ jest.mock('../../src/client/hooks/useFirstTimePlayer', () => ({
     shouldShowWelcome: false,
     markWelcomeSeen: jest.fn(),
     markGameCompleted: jest.fn(),
-    // isFirstTimePlayer: false ensures advanced options start expanded for testing
     isFirstTimePlayer: false,
     state: {
       seenTutorialPhases: [],
@@ -84,7 +83,6 @@ describe('SandboxGameHost', () => {
       shouldShowWelcome: false,
       markWelcomeSeen: jest.fn(),
       markGameCompleted: jest.fn(),
-      // isFirstTimePlayer: false ensures advanced options start expanded for testing
       isFirstTimePlayer: false,
       state: {
         seenTutorialPhases: [],
@@ -826,13 +824,13 @@ describe('SandboxGameHost', () => {
           );
         expect(notice()).toBeVisible();
         expect(screen.getByText(/we try to save this game to your account/i)).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(notice()).toBeVisible();
         expect(screen.getByText(/untimed games run on a local board/i)).toBeVisible();
         expect(
           screen.queryByText(/not saved to your account|backend first/i)
         ).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Launch Game' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
         expect(gameApi.createGame).not.toHaveBeenCalled();
       });
 
@@ -846,12 +844,12 @@ describe('SandboxGameHost', () => {
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
         expect(screen.queryByText(/may sync to the server/i)).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Launch Local Game' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
       });
     });
 
@@ -864,7 +862,7 @@ describe('SandboxGameHost', () => {
           </MemoryRouter>
         );
         const first = render(host());
-        const toggle = screen.getByRole('checkbox', { name: 'Use game clock' });
+        const toggle = screen.getByRole('checkbox', { name: 'Use a clock' });
         expect(toggle).toBeChecked();
         if (!timed) fireEvent.click(toggle);
         const active = createTestGameState({
@@ -1025,9 +1023,9 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    // New UI shows game mode selection buttons (may appear multiple times)
-    expect(screen.getAllByText(/Human vs AI/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Learn the Basics/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole('radio', { name: /The computer/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Small square/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start the guided game' })).toBeEnabled();
   });
 
   it('leaves the player on setup when they decline a downgrade', async () => {
@@ -1037,7 +1035,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
     await waitFor(() =>
       expect(checkOpponents).toHaveBeenCalledWith('square8', 2, [5], false, expect.any(AbortSignal))
     );
@@ -1057,7 +1055,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    const start = screen.getByRole('button', { name: /Launch Game/i });
+    const start = screen.getByRole('button', { name: 'Start game' });
     fireEvent.click(start);
     fireEvent.click(start);
     await act(async () => {
@@ -1080,7 +1078,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
     host.unmount();
     await act(async () => {
       finish('service');
@@ -1102,7 +1100,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    const start = screen.getByRole('button', { name: /Launch Game/i });
+    const start = screen.getByRole('button', { name: 'Start game' });
     fireEvent.click(start);
     expect(start).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
@@ -1126,7 +1124,7 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(createGameMock).toHaveBeenCalledTimes(1);
@@ -1157,7 +1155,7 @@ describe('SandboxGameHost', () => {
     );
 
     // Click Launch Game to trigger backend attempt + fallback.
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(createGameMock).toHaveBeenCalledTimes(1);
@@ -1199,9 +1197,9 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole('button', { name: /Launch Local Game/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start game' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Launch Local Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(initLocalSandboxEngine).toHaveBeenCalledTimes(1);
@@ -1211,10 +1209,10 @@ describe('SandboxGameHost', () => {
   });
 
   // The setup handler spread the change and then put the old seat list back,
-  // so "All Human" and "All AI" did nothing (found in the browser).
+  // so "All people" and "All computers" did nothing (found in the browser).
   it.each([
-    ['All AI', 'ai'],
-    ['All Human', 'human'],
+    ['All computers', 'ai'],
+    ['All people', 'human'],
   ])('"%s" sets every active seat', (label, type) => {
     sandboxValue.config = {
       ...sandboxValue.config,
@@ -1227,6 +1225,7 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('button', { name: label }));
 
     const setConfig = sandboxValue.setConfig as jest.Mock;

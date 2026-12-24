@@ -30,10 +30,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function startSquare8Tutorial(page: Page): Promise<void> {
-  await page
-    .getByRole('button', { name: /Learn the Basics/i })
-    .filter({ hasText: /sq8/i })
-    .click();
+  await page.getByRole('button', { name: 'Start the guided game' }).click();
   await waitForSandboxPreset(page);
 }
 
@@ -106,10 +103,10 @@ test.describe('Visual Regression Tests', () => {
       await page.goto('/');
 
       // The public entry route is intentionally useful without authentication.
-      await expect(page.getByRole('heading', { name: /RingRift/i }).first()).toBeVisible({
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
         timeout: 10_000,
       });
-      await expect(page.getByRole('link', { name: /Play Now/i }).first()).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Play the computer' })).toBeVisible();
 
       await expect(page).toHaveScreenshot('entry-guest.png', {
         fullPage: true,
@@ -236,11 +233,11 @@ test.describe('Visual Regression Tests', () => {
       await goToSandbox(page);
 
       // Wait for the setup form to render
-      await expect(page.getByRole('heading', { name: /Start a Game \(Sandbox\)/i })).toBeVisible({
+      await expect(page.getByRole('heading', { name: 'Start a game' })).toBeVisible({
         timeout: 10_000,
       });
 
-      await expect(page.getByRole('button', { name: /Launch(?: Local)? Game/i })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Start game' })).toBeVisible();
       await expect(page).toHaveScreenshot('sandbox-pregame-setup.png', {
         fullPage: true,
       });
@@ -329,10 +326,10 @@ test.describe('Mobile Viewport Visual Tests', () => {
     await mockSiteStats(page);
     await page.goto('/');
 
-    await expect(page.getByRole('heading', { name: /RingRift/i }).first()).toBeVisible({
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.getByRole('link', { name: /Play Now/i }).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Play the computer' })).toBeVisible();
     await expect(page).toHaveScreenshot('mobile-entry-guest.png', {
       fullPage: true,
     });
@@ -374,12 +371,12 @@ test.describe('Mobile Viewport Visual Tests', () => {
   test('sandbox page on mobile', async ({ page }) => {
     await goToSandbox(page);
 
-    await expect(page.getByRole('heading', { name: /Start a Game \(Sandbox\)/i })).toBeVisible({
+    await expect(page.getByRole('heading', { name: 'Start a game' })).toBeVisible({
       timeout: 10_000,
     });
     await page.waitForTimeout(500);
 
-    await expect(page.getByRole('button', { name: /Launch(?: Local)? Game/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start game' })).toBeVisible();
     await expect(page).toHaveScreenshot('mobile-sandbox-setup.png', {
       fullPage: true,
     });

@@ -112,7 +112,7 @@ export async function registerUser(
 ): Promise<void> {
   await waitForApiReady(page);
   await page.goto('/register');
-  await expect(page.getByRole('heading', { name: /create your account/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /create an account/i })).toBeVisible();
 
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Username').fill(username);
@@ -123,7 +123,7 @@ export async function registerUser(
 
   // Wait for redirect to authenticated home page
   await page.waitForURL('**/', { timeout: 30_000 });
-  await expect(page.getByRole('button', { name: /logout/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible({ timeout: 10_000 });
 }
 
 /**
@@ -138,11 +138,11 @@ export async function loginUser(page: Page, email: string, password: string): Pr
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
 
-  await page.getByRole('button', { name: /login/i }).click();
+  await page.getByRole('button', { name: /sign in/i }).click();
 
   // Wait for redirect to home
   await page.waitForURL('**/', { timeout: 30_000 });
-  await expect(page.getByRole('button', { name: /logout/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible({ timeout: 10_000 });
 }
 
 /**
@@ -151,7 +151,7 @@ export async function loginUser(page: Page, email: string, password: string): Pr
  * route instead of forcing a redirect to /login.
  */
 export async function logout(page: Page): Promise<void> {
-  const logoutButton = page.getByRole('button', { name: /logout/i });
+  const logoutButton = page.getByRole('button', { name: /sign out/i });
   await expect(logoutButton).toBeVisible({ timeout: 10_000 });
   await logoutButton.click();
 
@@ -527,7 +527,7 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
 
   await page.goto(url);
 
-  const setupHeading = page.getByRole('heading', { name: /Start a Game \(Sandbox\)/i });
+  const setupHeading = page.getByRole('heading', { name: 'Start a game' });
   const boardView = page.getByTestId('board-view');
 
   if (/[?&]preset=/.test(url)) {
@@ -535,6 +535,19 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
   } else {
     await expect(setupHeading.or(boardView)).toBeVisible({ timeout: 30_000 });
   }
+}
+
+/** On the setup screen, start a game for two people sharing this device. */
+export async function startSharedDeviceGame(page: Page): Promise<void> {
+  await page.getByText('A friend on this device', { exact: true }).click();
+  await page.getByRole('button', { name: 'Start game' }).click();
+}
+
+/** On the setup screen, start a game against the computer at one level. */
+export async function startComputerGame(page: Page, level: number): Promise<void> {
+  await page.getByText('The computer', { exact: true }).click();
+  await page.getByText(String(level), { exact: true }).click();
+  await page.getByRole('button', { name: 'Start game' }).click();
 }
 
 /** Resolve a preset's opponent choice explicitly before using the board. */
@@ -563,11 +576,11 @@ export async function goToGame(page: Page, gameId: string): Promise<void> {
  * for the current authentication state:
  *
  * The root route is the public landing page for both authenticated users and
- * guests, so assert its stable primary heading.
+ * guests, so assert the brand link that both show.
  */
 export async function goToHome(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'RingRift', exact: true })).toBeVisible({
+  await expect(page.getByRole('link', { name: 'RingRift', exact: true })).toBeVisible({
     timeout: 10_000,
   });
 }

@@ -21,7 +21,7 @@
   font-display: swap;
 }
 
-@theme {
+@theme static {
   --font-sans: 'Figtree', system-ui, sans-serif;
   --font-display: 'Gabarito', 'Figtree', system-ui, sans-serif;
 
@@ -255,5 +255,36 @@ html.light {
   input[type='checkbox'],
   input[type='radio'] {
     accent-color: var(--color-accent);
+  }
+
+  /* A radio button drawn as a card. The whole card is the target. */
+  .choice {
+    position: relative;
+    cursor: pointer;
+    border-radius: 1rem;
+    border: 3px solid transparent;
+    background: var(--color-raised);
+  }
+
+  .choice:hover {
+    border-color: var(--color-line);
+  }
+
+  .choice:has(:checked) {
+    border-color: var(--color-accent);
+  }
+
+  .choice:has(:focus-visible) {
+    outline: 3px solid var(--color-mark);
+    outline-offset: 3px;
+  }
+
+  html.light .choice:has(:focus-visible) {
+    outline-color: var(--color-ink);
+  }
+
+  .choice:has(:disabled) {
+    cursor: not-allowed;
+    opacity: 0.55;
   }
 }
