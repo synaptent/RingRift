@@ -46,6 +46,8 @@ override. Without Tailscale they listen on loopback until it comes up.
 | Daemon manager health server | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
 | Unified data sync API        | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
 | Data server                  | 8766 | `GET /health`          | Everything else                 |
+| Elo sync coordinator         | 8766 | `GET /health`          | Everything else                 |
+| Model server                 | 8765 | `GET /health`          | Everything else                 |
 | Gossip data sync             | 8771 | Nothing                | Every connection                |
 
 If no token is configured, the HTTP services answer health checks only and
@@ -59,6 +61,19 @@ those folders only. A link to a file outside its folder is neither listed nor
 served. The clients in this repository send the token themselves, so update the
 server and its clients together. Torrents cannot carry a token, so data servers
 are not added to them as web seeds.
+
+The same goes for the Elo sync coordinator (`scripts/elo_db_sync.py --mode
+coordinator`) and the model server (`scripts/p2p_model_distribution.py serve`).
+The coordinator shares its default port with the data server, so one machine
+cannot run both on it. To collect the coordinator's `/metrics`, give the
+Prometheus scrape job the token:
+
+```yaml
+authorization:
+  credentials_file: /etc/ringrift/cluster_auth_token
+```
+
+Prometheus must be able to read that file.
 
 ## Token sources (priority order)
 

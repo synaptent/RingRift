@@ -32,16 +32,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
-import http.server
 import json
 import os
 import shutil
 import socket
-import socketserver
 import sqlite3
 import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -56,8 +53,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.config.cluster_auth import load_cluster_auth_token
-from app.config.cluster_listener import PrivateListener, is_cluster_authorization
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import (
     aria2_input_entry,
     data_server_headers,
@@ -347,24 +343,11 @@ def find_data_file(path: str) -> Path | None:
     return None
 
 
-class DataHTTPHandler(http.server.BaseHTTPRequestHandler):
+class DataHTTPHandler(ClusterTokenHandler):
     """Serves the inventory and the files in it to other cluster nodes.
 
     Everything except a plain ``GET /health`` needs the cluster token.
     """
-
-    timeout = 60  # Seconds a silent client may hold a connection
-
-    def parse_request(self) -> bool:
-        """Refuse a request without the token before any handler sees it."""
-        if not super().parse_request():
-            return False
-        is_health_check = self.command == "GET" and self.path == "/health"
-        if is_health_check or is_cluster_authorization(self.headers.get("Authorization", "")):
-            return True
-        self.close_connection = True
-        self.send_error(401)
-        return False
 
     def do_GET(self):
         path = unquote(self.path.partition("?")[0]).removeprefix("/")
@@ -637,53 +620,20 @@ class DataHTTPHandler(http.server.BaseHTTPRequestHandler):
         logger.debug(f"HTTP: {args[0]}")
 
 
-class _DataServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """One listening socket. Threads keep a slow download from blocking health checks."""
-
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(self, host: str, port: int):
-        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
-        super().__init__((host, port), DataHTTPHandler)
-
-    def handle_error(self, request, client_address):
-        # A client that hangs up is normal. The default prints a traceback to
-        # stderr, which is a pipe nobody reads when the coordinator started us.
-        logger.debug(f"Request from {client_address} failed: {sys.exc_info()[1]}")
-
-
-async def _serve_data(port: int) -> None:
-    servers: list[_DataServer] = []
-
-    async def start_on(host: str) -> None:
-        server = _DataServer(host, port)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        servers.append(server)
-
-    listener = PrivateListener("Data server", start_on)
-    try:
-        await listener.bind()
-        logger.info(f"Data server listening on {listener.hosts}, port {port}")
-        if not load_cluster_auth_token():
-            logger.warning("No cluster auth token configured: only /health will answer")
-
-        inventory = await asyncio.to_thread(build_local_inventory)
-        logger.info(f"Serving {len(inventory.files)} files ({inventory.total_size_mb:.1f} MB)")
-
-        while True:
-            await asyncio.sleep(60)
-            await listener.bind()  # Tailscale may come up after this process
-    finally:
-        for server in servers:
-            await asyncio.to_thread(server.shutdown)
-            server.server_close()
+def _report_serving(hosts: list[str], port: int) -> None:
+    logger.info(f"Data server listening on {hosts}, port {port}")
+    inventory = build_local_inventory()
+    logger.info(f"Serving {len(inventory.files)} files ({inventory.total_size_mb:.1f} MB)")
 
 
 def run_data_server(port: int = DEFAULT_DATA_PORT):
     """Serve data files on loopback and this node's Tailscale addresses."""
     try:
-        asyncio.run(_serve_data(port))
+        asyncio.run(
+            serve_private_http(
+                "Data server", port, DataHTTPHandler, lambda hosts: _report_serving(hosts, port)
+            )
+        )
     except KeyboardInterrupt:
         logger.info("Server stopped")
 

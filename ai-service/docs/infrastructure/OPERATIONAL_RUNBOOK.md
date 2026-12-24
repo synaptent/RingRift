@@ -63,7 +63,7 @@ python scripts/vast_keepalive.py --keepalive
 | ---------------- | -------------- | ---- | ------------------ |
 | P2P Orchestrator | All nodes      | 8770 | Job coordination   |
 | Model Server     | Training nodes | 8766 | Model distribution |
-| aria2 RPC        | Vast nodes     | 6800 | Parallel downloads |
+| Data Server      | Vast nodes     | 8766 | Parallel downloads |
 | Tailscale SOCKS  | Vast nodes     | 1055 | Mesh connectivity  |
 
 ---

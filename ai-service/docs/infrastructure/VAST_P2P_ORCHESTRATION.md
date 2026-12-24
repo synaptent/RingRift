@@ -24,7 +24,6 @@ This document describes the automated P2P orchestration system for Vast.ai GPU i
 │  ┌──────▼──────┐    ┌──────▼──────┐    ┌──────▼──────┐             │
 │  │ cloud-vm-1  │    │ cloud-vm-2  │    │ cloud-vm-3  │  ... x N    │
 │  │ P2P:8770    │    │ P2P:8770    │    │ P2P:8770    │             │
-│  │ aria2:6800  │    │ aria2:6800  │    │ aria2:6800  │             │
 │  │ data:8766   │    │ data:8766   │    │ data:8766   │             │
 │  │ SOCKS:1055  │    │ SOCKS:1055  │    │ SOCKS:1055  │             │
 │  └─────────────┘    └─────────────┘    └─────────────┘             │
@@ -48,12 +47,13 @@ This document describes the automated P2P orchestration system for Vast.ai GPU i
 - Enables mesh connectivity through NAT/firewalls
 - P2P uses via `RINGRIFT_SOCKS_PROXY=socks5://localhost:1055`
 
-### 3. aria2 Data Server
+### 3. Data Server
 
-- RPC server on port 6800 for programmatic downloads
-- HTTP data server on port 8766 for file serving
-- 16 parallel connections per source
-- Multi-source metalink support
+- `scripts/aria2_data_sync.py serve` on port 8766
+- Listens on loopback and Tailscale only, and asks for the cluster token, which
+  must be on the instance before setup (`/etc/ringrift/cluster_auth_token`, see
+  [P2P_ORCHESTRATOR_AUTH.md](P2P_ORCHESTRATOR_AUTH.md))
+- Clients download with `aria2c`, 16 parallel connections per source
 
 ### 4. Cloudflare Tunnels (Optional)
 
@@ -187,12 +187,10 @@ curl http://localhost:8770/health
 curl http://localhost:8770/cluster/status
 ```
 
-### Check aria2 Status
+### Check the Data Server
 
 ```bash
-# Via JSON-RPC
-curl http://localhost:6800/jsonrpc \
-    -d '{"jsonrpc":"2.0","method":"aria2.getGlobalStat","id":1}'
+curl http://localhost:8766/health
 ```
 
 ## Troubleshooting
@@ -209,11 +207,12 @@ curl http://localhost:6800/jsonrpc \
 2. Test SOCKS: `curl --socks5 localhost:1055 http://COORDINATOR_IP:8770/health`
 3. Check auth: `tailscale status`
 
-### aria2 Not Responding
+### Data Server Not Responding
 
-1. Check process: `pgrep aria2c`
-2. Test RPC: `curl http://localhost:6800/jsonrpc -d '{"jsonrpc":"2.0","method":"aria2.getVersion","id":1}'`
-3. Check data server: `curl http://localhost:8766/health`
+1. Check process: `pgrep -f aria2_data_sync`
+2. Check health: `curl http://localhost:8766/health`
+3. If only `/health` answers, the token is missing: `ls -l /etc/ringrift/cluster_auth_token`
+4. Check log: `cat /var/log/ringrift/data_server.log`
 
 ## Keepalive Manager
 
