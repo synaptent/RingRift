@@ -442,6 +442,17 @@ export function useBackendBoardHandlers(
   const [pendingRingPlacement, setPendingRingPlacement] = useState<PendingRingPlacement | null>(
     null
   );
+  const openPendingPlacement = useRef(pendingRingPlacement);
+  const isMountedRef = useRef(true);
+  const recoveryRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      recoveryRequestIdRef.current += 1;
+    };
+  }, []);
 
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
@@ -509,15 +520,64 @@ export function useBackendBoardHandlers(
   // Use useLayoutEffect to ensure refs are updated synchronously before any user interaction
   const pendingChoiceRef = useRef(pendingChoice);
   const onRespondToChoiceRef = useRef(onRespondToChoice);
+  const liveTurnRef = useRef({
+    gameId: gameState?.id,
+    currentPlayer: gameState?.currentPlayer,
+    currentPhase: gameState?.currentPhase,
+    historyLength: gameState?.moveHistory.length ?? 0,
+    gameStatus: gameState?.gameStatus,
+    isPlayer,
+    isMyTurn,
+    isConnectionActive,
+  });
   useLayoutEffect(() => {
     pendingChoiceRef.current = pendingChoice;
     onRespondToChoiceRef.current = onRespondToChoice;
   }, [pendingChoice, onRespondToChoice]);
 
+  useLayoutEffect(() => {
+    const prev = liveTurnRef.current;
+    const next = {
+      gameId: gameState?.id,
+      currentPlayer: gameState?.currentPlayer,
+      currentPhase: gameState?.currentPhase,
+      historyLength: gameState?.moveHistory.length ?? 0,
+      gameStatus: gameState?.gameStatus,
+      isPlayer,
+      isMyTurn,
+      isConnectionActive,
+    };
+    if (
+      prev.gameId !== next.gameId ||
+      prev.currentPlayer !== next.currentPlayer ||
+      prev.currentPhase !== next.currentPhase ||
+      prev.historyLength !== next.historyLength ||
+      prev.gameStatus !== next.gameStatus ||
+      prev.isPlayer !== next.isPlayer ||
+      prev.isMyTurn !== next.isMyTurn ||
+      prev.isConnectionActive !== next.isConnectionActive
+    ) {
+      recoveryRequestIdRef.current += 1;
+    }
+    liveTurnRef.current = next;
+  }, [
+    gameState?.id,
+    gameState?.currentPlayer,
+    gameState?.currentPhase,
+    gameState?.moveHistory.length,
+    gameState?.gameStatus,
+    isPlayer,
+    isMyTurn,
+    isConnectionActive,
+  ]);
+
   // A reload or another tab can return directly to placement on a later
   // turn. Never apply a preview built from a different set of choices.
   useLayoutEffect(() => {
-    if (!pendingRingPlacement) return;
+    if (!pendingRingPlacement) {
+      openPendingPlacement.current = null;
+      return;
+    }
     if (
       !isPlayer ||
       !isConnectionActive ||
@@ -529,9 +589,15 @@ export function useBackendBoardHandlers(
       gameState.currentPlayer !== pendingRingPlacement.playerNumber ||
       gameState.moveHistory.length !== pendingRingPlacement.historyLength
     ) {
+      openPendingPlacement.current = null;
       setPendingRingPlacement(null);
       setSelected(undefined);
+      return;
     }
+    openPendingPlacement.current = pendingRingPlacement;
+    return () => {
+      openPendingPlacement.current = null;
+    };
   }, [gameState, isPlayer, isConnectionActive, isMyTurn, pendingRingPlacement, setSelected]);
 
   // Effect to auto-select capture source when entering capture or chain_capture phase
@@ -539,6 +605,9 @@ export function useBackendBoardHandlers(
   useEffect(() => {
     const phase = gameState?.currentPhase;
     if (
+      isPlayer &&
+      isMyTurn &&
+      gameState?.gameStatus === 'active' &&
       (phase === 'chain_capture' || phase === 'capture') &&
       Array.isArray(validMoves) &&
       validMoves.length > 0
@@ -552,37 +621,39 @@ export function useBackendBoardHandlers(
 
       if (captureMoves.length > 0 && captureMoves[0].from) {
         const from = captureMoves[0].from as Position;
-        const fromKey = positionToString(from);
 
         // RR-FIX-2026-01-15: Filter to only moves from the expected position.
         // During chain_capture, all moves MUST come from the chain capture position.
-        // This defensive check ensures we don't highlight wrong landing positions
-        // if the server ever returns moves from multiple stacks.
+        // Use positionsEqual so 2D and 3D hex coordinates match consistently.
         const movesFromPosition = captureMoves.filter(
-          (m) => m.from && positionToString(m.from) === fromKey
+          (m) => m.from && positionsEqual(m.from, from)
         );
 
         // Deduplicate landing positions
-        const landingSet = new Set<string>();
         const landings: Position[] = [];
         for (const m of movesFromPosition) {
-          if (m.to) {
-            const key = positionToString(m.to);
-            if (!landingSet.has(key)) {
-              landingSet.add(key);
-              landings.push(m.to);
-            }
+          if (m.to && !landings.some((existing) => positionsEqual(existing, m.to))) {
+            landings.push(m.to);
           }
         }
         setSelected(from);
         setValidTargets(landings);
       }
     }
-  }, [gameState?.currentPhase, validMoves, setSelected, setValidTargets]);
+  }, [
+    gameState?.currentPhase,
+    gameState?.gameStatus,
+    isPlayer,
+    isMyTurn,
+    validMoves,
+    setSelected,
+    setValidTargets,
+  ]);
 
   // Confirm the pending ring placement
   const confirmPendingRingPlacement = useCallback(() => {
-    if (!pendingRingPlacement) return;
+    if (!pendingRingPlacement || openPendingPlacement.current !== pendingRingPlacement) return;
+    openPendingPlacement.current = null;
 
     const chosen = pendingRingPlacement.placeMovesAtPos.find(
       (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
@@ -604,12 +675,25 @@ export function useBackendBoardHandlers(
 
   // Cancel/clear the pending ring placement
   const clearPendingRingPlacement = useCallback(() => {
+    openPendingPlacement.current = null;
     setPendingRingPlacement(null);
     setSelected(undefined);
-    setValidTargets(
-      (validMoves ?? []).filter((move) => move.type === 'place_ring').map((move) => move.to)
-    );
-  }, [setSelected, setValidTargets, validMoves]);
+    if (gameState?.currentPhase !== 'ring_placement') {
+      setValidTargets([]);
+      return;
+    }
+    const dedupedTargets: Position[] = [];
+    for (const move of validMoves ?? []) {
+      if (
+        move.type === 'place_ring' &&
+        move.to &&
+        !dedupedTargets.some((existing) => positionsEqual(existing, move.to))
+      ) {
+        dedupedTargets.push(move.to);
+      }
+    }
+    setValidTargets(dedupedTargets);
+  }, [gameState?.currentPhase, setSelected, setValidTargets, validMoves]);
 
   // Change how many rings the pending placement holds. A taller stack has to
   // travel further, so the landings change with it.
@@ -882,7 +966,7 @@ export function useBackendBoardHandlers(
         );
 
         // Case 1: Clicking on same position as pending placement - increment count
-        if (pendingRingPlacement && pendingRingPlacement.positionKey === posKey) {
+        if (pendingRingPlacement && positionsEqual(pendingRingPlacement.position, pos)) {
           const counts = pendingRingPlacement.placeMovesAtPos.map((m) => m.placementCount ?? 1);
           choosePlacementCount(
             counts[(counts.indexOf(pendingRingPlacement.currentCount) + 1) % counts.length]
@@ -1086,7 +1170,11 @@ export function useBackendBoardHandlers(
         );
 
         if (chainMoves.length > 0) {
-          const chainMove = chainMoves[0];
+          const preferredOrigin = selected ?? mustMoveFrom;
+          const chainMove =
+            (preferredOrigin
+              ? chainMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              : undefined) ?? chainMoves[0];
           // Include captureTarget for capture moves
           const captureTarget = extractCaptureTarget(chainMove);
           submitMove({
@@ -1131,7 +1219,11 @@ export function useBackendBoardHandlers(
         );
 
         if (captureMoves.length > 0) {
-          const captureMove = captureMoves[0];
+          const preferredOrigin = selected ?? mustMoveFrom;
+          const captureMove =
+            (preferredOrigin
+              ? captureMoves.find((m) => m.from && positionsEqual(m.from, preferredOrigin))
+              : undefined) ?? captureMoves[0];
           const captureTarget = extractCaptureTarget(captureMove);
           submitMove({
             type: captureMove.type,
@@ -1294,8 +1386,35 @@ export function useBackendBoardHandlers(
             setSelected(undefined);
             setValidTargets([]);
           };
-          if (recoveryMoves.length === 1) submit(recoveryMoves[0]);
-          else if (requestRecoveryChoice) void requestRecoveryChoice(recoveryMoves).then(submit);
+          if (recoveryMoves.length === 1) {
+            submit(recoveryMoves[0]);
+          } else if (requestRecoveryChoice) {
+            const reqId = ++recoveryRequestIdRef.current;
+            const snap = { ...liveTurnRef.current };
+            void Promise.resolve(requestRecoveryChoice(recoveryMoves))
+              .then((move) => {
+                if (!isMountedRef.current || recoveryRequestIdRef.current !== reqId) {
+                  return;
+                }
+                const cur = liveTurnRef.current;
+                if (
+                  !cur.isPlayer ||
+                  !cur.isMyTurn ||
+                  !cur.isConnectionActive ||
+                  cur.gameStatus !== 'active' ||
+                  cur.gameId !== snap.gameId ||
+                  cur.currentPlayer !== snap.currentPlayer ||
+                  cur.currentPhase !== snap.currentPhase ||
+                  cur.historyLength !== snap.historyLength
+                ) {
+                  return;
+                }
+                submit(move);
+              })
+              .catch(() => {
+                // Swallow rejected recovery modal promises to avoid unhandled rejections
+              });
+          }
           return;
         }
       }
@@ -1371,16 +1490,24 @@ export function useBackendBoardHandlers(
         });
         return;
       }
-      if (gameState.currentPhase !== 'ring_placement') {
+      if (!movementOwner || gameState.currentPhase !== 'ring_placement') {
         return;
       }
 
       const posKey = positionToString(pos);
 
       // If there's a pending placement at this position, confirm it with accumulated count
-      if (pendingRingPlacement && pendingRingPlacement.positionKey === posKey) {
-        const chosen = pendingRingPlacement.placeMovesAtPos[0];
+      if (
+        pendingRingPlacement &&
+        openPendingPlacement.current === pendingRingPlacement &&
+        positionsEqual(pendingRingPlacement.position, pos)
+      ) {
+        const chosen =
+          pendingRingPlacement.placeMovesAtPos.find(
+            (m) => (m.placementCount ?? 1) === pendingRingPlacement.currentCount
+          ) ?? pendingRingPlacement.placeMovesAtPos[0];
         if (chosen) {
+          openPendingPlacement.current = null;
           submitMove({
             type: 'place_ring',
             to: chosen.to,
@@ -1402,7 +1529,10 @@ export function useBackendBoardHandlers(
       const hasStack = !!board.stacks.get(posKey);
 
       const placeMovesAtPos = validMoves.filter(
-        (m) => m.type === 'place_ring' && positionsEqual(m.to, pos)
+        (m) =>
+          m.type === 'place_ring' &&
+          m.player === gameState.currentPlayer &&
+          positionsEqual(m.to, pos)
       );
       if (placeMovesAtPos.length === 0) {
         return;
@@ -1412,11 +1542,12 @@ export function useBackendBoardHandlers(
       const chosen = placeMovesAtPos.find((m) => m.placementCount === 2) ?? placeMovesAtPos[0];
       const placementCount = chosen.placementCount ?? 1;
 
+      openPendingPlacement.current = null;
       submitMove({
         type: 'place_ring',
         to: chosen.to,
         placementCount,
-        placedOnStack: hasStack,
+        placedOnStack: chosen.placedOnStack ?? hasStack,
       } as PartialMove);
 
       setPendingRingPlacement(null);
@@ -1426,6 +1557,7 @@ export function useBackendBoardHandlers(
     [
       gameState,
       validMoves,
+      movementOwner,
       isPlayer,
       isConnectionActive,
       submitMove,
