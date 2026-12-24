@@ -515,6 +515,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           });
         }
       },
+      // A board has to arrive first: until then the page is still joining.
+      onHeartbeat: () => setLastHeartbeatAt((prior) => (prior === null ? prior : Date.now())),
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;

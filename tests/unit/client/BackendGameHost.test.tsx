@@ -1310,11 +1310,25 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockCurrentPlayer = mockPlayers[0];
     mockValidMoves = [];
     mockConnectionStatus = 'connected';
-    mockLastHeartbeatAt = Date.now() - 10_000; // beyond HEARTBEAT_STALE_THRESHOLD
+    mockLastHeartbeatAt = Date.now() - 40_000; // the server's own check is overdue
 
     render(<BackendGameHost gameId="game-123" />);
 
     expect(screen.getByText(/this picture may be out of date/i)).toBeInTheDocument();
+  });
+
+  it('says nothing while a player thinks between two checks', () => {
+    const state = createGameState('movement');
+    mockGameState = state;
+    mockPlayers = state.players;
+    mockCurrentPlayer = mockPlayers[0];
+    mockValidMoves = [];
+    mockConnectionStatus = 'connected';
+    mockLastHeartbeatAt = Date.now() - 25_000;
+
+    render(<BackendGameHost gameId="game-123" />);
+
+    expect(screen.queryByText(/this picture may be out of date/i)).toBeNull();
   });
 
   // ───────────────────────────────────────────────────────────────────────────

@@ -55,6 +55,7 @@ import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
 import { namePlayers } from '../components/game/playerNames';
 import { describeGameResult } from '../utils/gameResultText';
+import { isServerQuiet } from '../utils/serverQuiet';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // HUD View Model
@@ -919,12 +920,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     lpsTracking,
   } = options;
 
-  const HEARTBEAT_STALE_THRESHOLD_MS = 8000;
-  const heartbeatAge = lastHeartbeatAt ? Date.now() - lastHeartbeatAt : null;
-  const isConnectionStale =
-    heartbeatAge !== null &&
-    heartbeatAge > HEARTBEAT_STALE_THRESHOLD_MS &&
-    connectionStatus === 'connected';
+  const isConnectionStale = isServerQuiet(connectionStatus, lastHeartbeatAt);
 
   let phase = toPhaseViewModel(gameState.currentPhase);
   const players = gameState.players.map((p) =>

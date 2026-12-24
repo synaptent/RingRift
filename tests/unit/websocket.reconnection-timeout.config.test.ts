@@ -2,6 +2,7 @@ import { Server as HTTPServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import { config as appConfig } from '../../src/server/config';
 import { WebSocketServer } from '../../src/server/websocket/server';
+import { SOCKET_PING_INTERVAL_MS } from '../../src/shared/utils/socketTimings';
 
 jest.mock('socket.io', () => {
   const actual = jest.requireActual('socket.io');
@@ -38,5 +39,6 @@ describe('WebSocket reconnection timeout configuration', () => {
 
     const options = MockedSocketServer.mock.calls[0][1] as any;
     expect(options.pingTimeout).toBe(appConfig.server.wsReconnectionTimeoutMs);
+    expect(options.pingInterval).toBe(SOCKET_PING_INTERVAL_MS);
   });
 });

@@ -43,6 +43,8 @@ export interface GameEventHandlers {
   onError: (payload: WebSocketErrorPayload | unknown) => void;
   onDisconnect: (reason: string) => void;
   onConnectionStatusChange?: (status: ConnectionStatus) => void;
+  /** The server's regular check arrived, so the connection still works. */
+  onHeartbeat?: () => void;
   /** Optional handler for decision-phase timeout warnings (countdown UX). */
   onDecisionPhaseTimeoutWarning?: (payload: DecisionPhaseTimeoutWarningPayload) => void;
   /** Optional handler for final decision-phase timeout + auto-resolve events. */
