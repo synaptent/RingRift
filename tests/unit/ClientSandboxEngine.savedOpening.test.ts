@@ -9,7 +9,7 @@ import {
 import { restoreOpening } from '../../src/client/sandbox/sandboxHistoryManager';
 import { getSerializedState } from '../../src/client/sandbox/sandboxStateManager';
 import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
-import { positionToString, type Move } from '../../src/shared/types/game';
+import { positionToString, type GameState, type Move } from '../../src/shared/types/game';
 
 const handler: SandboxInteractionHandler = {
   async requestChoice(choice) {
@@ -80,10 +80,16 @@ async function playRandomly(game: ClientSandboxEngine, seed: number, steps: numb
   }
 }
 
+/** A new game leaves out the count of eliminated rings while it is zero. A replay writes it. */
+const boardOf = (state: GameState) => {
+  const { board } = getSerializedState(state);
+  const { 1: first = 0, 2: second = 0 } = board.eliminatedRings;
+  return { ...board, eliminatedRings: { 1: first, 2: second } };
+};
 const boards = (game: ClientSandboxEngine) =>
   Array.from({ length: game.getGameState().moveHistory.length + 1 }, (_, index) => {
     const state = game.getStateAtMoveIndex(index);
-    return state && getSerializedState(state).board;
+    return state && boardOf(state);
   });
 
 /** One turn by clicks: a new ring, then a slide or capture with it. The rest is automatic. */
@@ -96,7 +102,7 @@ async function playTurn(game: ClientSandboxEngine, seen: Map<number, unknown>) {
     if (!move?.to) throw new Error(`no ${types.join(' or ')}`);
     await game.handleHumanCellClick(move.to);
     const state = game.getGameState();
-    seen.set(state.moveHistory.length, getSerializedState(state).board);
+    seen.set(state.moveHistory.length, boardOf(state));
     return move.to;
   };
   await click(['place_ring']);
@@ -268,14 +274,17 @@ describe('the opening saved with a custom sandbox game', () => {
       expect(shown.slice(0, before.length)).toEqual(before);
       for (const [index, board] of seen) expect(shown[index]).toEqual(board);
     };
-    // The automatic steps after a slide have no position of their own until they are replayed.
-    expect(loaded['_stateSnapshots'].length).toBeLessThan(loaded.getGameState().moveHistory.length);
+    check(loaded);
+    // If a move has no position of its own, all of them are worked out again from the moves.
+    loaded['_stateSnapshots'].pop();
     check(loaded);
 
     // The same goes for the game that Undo makes.
     const back = undo(loaded);
     expect(back.getGameState().gameStatus).toBe('active');
     await back.handleHumanCellClick(landing);
+    check(back);
+    back['_stateSnapshots'].pop();
     check(back);
   });
 
