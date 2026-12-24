@@ -95,6 +95,9 @@ function toIsoTimestamp(value: Date | string | null | undefined): string | null 
  *                             type: integer
  *                           maxPlayers:
  *                             type: integer
+ *                           outcomeAvailable:
+ *                             type: boolean
+ *                             description: False when the completed game lacks a recorded result.
  *                           winnerId:
  *                             type: string
  *                             nullable: true
@@ -222,6 +225,15 @@ export function registerUserGamesRoute(router: Router): void {
         const result = 'result' in metadata ? metadata.result : undefined;
         const resultReason = result?.reason;
         const winnerSeat = result?.winner;
+        // Match public profiles. An AI may win without a winning account,
+        // and missing result evidence alone does not establish a draw.
+        const unavailable =
+          game.status === 'completed' &&
+          !game.winnerId &&
+          winnerSeat == null &&
+          resultReason !== 'draw' &&
+          resultReason !== 'game_completed' &&
+          resultReason !== 'abandonment';
         const gameRecord = game as typeof game & { recordMetadata?: Prisma.JsonObject | null };
         const recordMetadata = gameRecord.recordMetadata;
         const source =
@@ -246,6 +258,7 @@ export function registerUserGamesRoute(router: Router): void {
           maxPlayers: game.maxPlayers,
           winnerId: game.winnerId,
           ...(winnerSeat != null && { winnerSeat }),
+          ...(unavailable && { outcomeAvailable: false }),
           winnerName: game.winner ? getDisplayUsername(game.winner.username) : null,
           createdAt: toIsoTimestamp(game.createdAt) ?? new Date(0).toISOString(),
           endedAt: toIsoTimestamp(game.endedAt),

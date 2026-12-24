@@ -97,6 +97,28 @@ describe('GameHistoryPage', () => {
     );
   }
 
+  it('keeps unavailable results out of draws on screen and in both downloads', async () => {
+    getUserGames.mockResolvedValueOnce(
+      reply([
+        makeGame('unknown', { winnerId: null, outcome: 'timeout', outcomeAvailable: false }),
+        makeGame('draw', { winnerId: null, outcome: 'draw', moveCount: 7 }),
+      ])
+    );
+    renderPage();
+    await screen.findByText('42 moves');
+    expect(screen.getByText('Unavailable')).toBeVisible();
+    expect(screen.getAllByText('Draw')).toHaveLength(1);
+    const [json, csv] = await downloadBoth();
+    expect(JSON.parse(json)).toEqual([
+      expect.objectContaining({ gameId: 'unknown', result: 'Unavailable' }),
+      expect.objectContaining({ gameId: 'draw', result: 'Draw' }),
+    ]);
+    expect(csv).toContain('"Unavailable","timeout"');
+    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
+    expect(screen.queryByText('42 moves')).toBeNull();
+    expect(screen.getByText('7 moves')).toBeVisible();
+  });
+
   describe('download scope', () => {
     it('identifies the visible subset by count and page on both downloads', async () => {
       const rows = Array.from({ length: 20 }, (_, i) => makeGame('first-' + i));
