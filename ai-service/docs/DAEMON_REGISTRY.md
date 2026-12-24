@@ -274,7 +274,7 @@ Data backup and external storage.
 | Daemon Type   | Priority | Description                                                                     | Dependencies                     |
 | ------------- | -------- | ------------------------------------------------------------------------------- | -------------------------------- |
 | `S3_BACKUP`   | MEDIUM   | Backs up models to S3 after promotion. Runs after MODEL_DISTRIBUTION completes. | EVENT_ROUTER, MODEL_DISTRIBUTION |
-| `DATA_SERVER` | MEDIUM   | HTTP server for serving game data and models over P2P network (port 8771).      | EVENT_ROUTER                     |
+| `DATA_SERVER` | MEDIUM   | HTTP server for serving game data and models over P2P network (port 8766).      | EVENT_ROUTER                     |
 
 **Factory Methods:**
 

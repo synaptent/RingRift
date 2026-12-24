@@ -497,6 +497,8 @@ class DatabaseSyncManager(SyncManagerBase):
             logger.debug(f"[{self.db_type}] aiohttp not available for HTTP sync")
             return False
 
+        from app.distributed.aria2_transport import data_server_headers
+
         url = f"{node.http_url.rstrip('/')}/data/{self.db_type}.db"
         last_error: Exception | None = None
 
@@ -504,7 +506,9 @@ class DatabaseSyncManager(SyncManagerBase):
             tmp_path: Path | None = None
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                    async with session.get(
+                        url, headers=data_server_headers(url), timeout=aiohttp.ClientTimeout(total=60)
+                    ) as resp:
                         if resp.status != 200:
                             # Non-retryable status codes
                             if resp.status in (404, 403, 401):

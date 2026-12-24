@@ -27,7 +27,7 @@ def _make_hanging_process() -> MagicMock:
     proc = MagicMock()
     proc.returncode = None
 
-    async def hanging_communicate():
+    async def hanging_communicate(**_kwargs):
         await asyncio.sleep(10)
         return b"", b""
 
@@ -65,7 +65,7 @@ async def test_download_file_kills_and_reaps_subprocess_on_timeout(tmp_path) -> 
 
 @pytest.mark.asyncio
 async def test_download_batch_kills_and_reaps_subprocess_on_timeout(tmp_path) -> None:
-    """download_batch must kill and reap aria2c subprocess on timeout and clean up temp url_file."""
+    """download_batch must kill and reap aria2c subprocess on timeout."""
     transport = Aria2Transport(Aria2Config(timeout=0.02))  # type: ignore[arg-type]
     proc = _make_hanging_process()
 
@@ -94,15 +94,17 @@ async def test_download_batch_formats_mirrors_tab_separated_and_blocks_injection
     captured_input_contents: list[str] = []
 
     async def fake_exec(*cmd, **kwargs):
-        for arg in cmd:
-            if isinstance(arg, str) and arg.startswith("--input-file="):
-                url_path = Path(arg.split("=", 1)[1])
-                captured_input_contents.append(url_path.read_text(encoding="utf-8"))
+        assert "--input-file=-" in cmd
         # Write the legitimate file so batch reports success for it
         (tmp_path / "good.db").write_bytes(b"ok")
         proc = MagicMock()
         proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
+
+        async def communicate(input):
+            captured_input_contents.append(input.decode())
+            return b"", b""
+
+        proc.communicate = communicate
         return proc
 
     with (

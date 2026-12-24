@@ -85,7 +85,7 @@ def remote_curl_command(arguments: str) -> str:
     )
 
 
-def remote_aria2_command(options: str, url: str, directory: str, filename: str) -> str:
+def remote_aria2_command(options: str, url: str | list[str], directory: str, filename: str) -> str:
     """Build a shell command that downloads with aria2c and the node's token.
 
     Like remote_curl_command(), but the token goes through aria2c's input list
@@ -94,16 +94,18 @@ def remote_aria2_command(options: str, url: str, directory: str, filename: str) 
 
     Args:
         options: aria2c options, already quoted for the shell
-        url, directory, filename: plain values; this function quotes them
+        url, directory, filename: plain values; this function quotes them.
+            url can be a list of mirrors, which must all be cluster nodes.
 
     Raises:
         ValueError: if a value has a control character. The input list is
             line-based, so a newline could add options.
     """
-    for value in (url, directory, filename):
+    urls = [url] if isinstance(url, str) else url
+    for value in (*urls, directory, filename):
         if not value.isprintable():
             raise ValueError(f"control character in {value!r}")
-    entry = " ".join(shlex.quote(v) for v in (url, f"  dir={directory}", f"  out={filename}"))
+    entry = " ".join(shlex.quote(v) for v in ("\t".join(urls), f"  dir={directory}", f"  out={filename}"))
     return (
         f"{_REMOTE_LOAD_TOKEN}; {{ printf '%s\\n' {entry}; "
         "printf '  header=Authorization: Bearer %s\\n' \"$RR_TOKEN\"; } | "

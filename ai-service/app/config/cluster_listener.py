@@ -1,8 +1,7 @@
 """Private, token-protected listeners for the smaller cluster services.
 
-The daemon manager's health server, the unified data sync API and the gossip
-server used to accept requests from anyone on every network interface. They now
-share these rules, which match the P2P orchestrator's
+The daemon manager's health server, the unified data sync API, the gossip server
+and the data server share these rules, which match the P2P orchestrator's
 (scripts/p2p/access_policy.py):
 
 1. Listen on loopback and this node's Tailscale addresses, nowhere else.
@@ -95,15 +94,20 @@ class PrivateListener:
             )
 
 
-def has_cluster_token(request: web.Request) -> bool:
-    """True if the request carries the cluster token. False if none is configured."""
+def is_cluster_authorization(header: str) -> bool:
+    """True if an Authorization header holds the cluster token. False if none is configured."""
     expected = load_cluster_auth_token()
-    scheme, _, given = request.headers.get("Authorization", "").partition(" ")
+    scheme, _, given = header.partition(" ")
     if not expected or scheme.lower() != "bearer":
         return False
     return hmac.compare_digest(
         given.strip().encode("utf-8", "surrogateescape"), expected.encode()
     )
+
+
+def has_cluster_token(request: web.Request) -> bool:
+    """True if the request carries the cluster token. False if none is configured."""
+    return is_cluster_authorization(request.headers.get("Authorization", ""))
 
 
 def cluster_token_middleware() -> Any:
