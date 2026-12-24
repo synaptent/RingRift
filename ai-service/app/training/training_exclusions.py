@@ -61,7 +61,7 @@ def is_sqlite(path: str | Path) -> bool:
 
 def reserved_in_sources(paths) -> set[str]:
     """Inspect source memberships before filtering, deduplication or capping."""
-    from app.training.export_source_policy import _is_truthy_db_value, _metadata_dict_from_game_meta
+    from app.training.export_source_policy import _is_truthy_db_value, _metadata_dict_from_game_meta, has_human_player
 
     reserved = set()
     for path in paths:
@@ -81,6 +81,7 @@ def reserved_in_sources(paths) -> set[str]:
                     or source_is_reserved(meta.get("source"))
                     or _is_truthy_db_value(excluded)
                     or _is_truthy_db_value(meta.get("excluded_from_training"))
+                    or has_human_player(meta)
                     or has_reserved_id(meta)
                     or is_reserved_id(str(identifier))
                 ):

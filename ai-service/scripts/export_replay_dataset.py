@@ -970,7 +970,6 @@ def export_replay_dataset_multi(
     games_processed = 0
     games_skipped = 0
     games_skipped_recovery = 0
-    games_passed = 0
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
@@ -1242,7 +1241,6 @@ def export_replay_dataset_multi(
                 games_skipped += 1
                 continue
             tally.used(copies, chosen)
-            games_passed += 1
             if chosen != loaded:
                 game_id, source_db = chosen.game_id, databases[chosen.db_path]
                 meta = source_db.get_game_metadata(game_id)
@@ -1655,7 +1653,7 @@ def export_replay_dataset_multi(
             break
 
     games_left_out, copies_left_out = tally.games, tally.copies
-    print(f"  {left_out_report(games_left_out, games_passed + games_left_out.total(), copies_left_out)}")
+    print(f"  {left_out_report(games_left_out, tally.games_used + games_left_out.total(), copies_left_out)}")
     if unusable_games:
         print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
 

@@ -77,7 +77,8 @@ evaluation, or marked as excluded, in one of the databases given is left out of 
 training export. Evaluation games that are in none of these databases can't be compared.
 
 `--max-games` counts games that pass with one process, but games before the check with
-several workers. Such an export can hold fewer games than asked for.
+several workers. Such an export can hold fewer games than asked for. All databases are read
+in both cases, as a later one can hold a better copy of a game.
 
 `--append` adds only games that the file doesn't have yet. It can't add to a file from
 before this check. Make such a file again.

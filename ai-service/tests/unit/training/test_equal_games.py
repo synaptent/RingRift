@@ -217,6 +217,36 @@ def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_ga
     assert (games, copies) == ({}, {})
 
 
+@BOTH
+def test_the_report_counts_games_and_not_records(tmp_path, game, other_game, path_option, capsys, caplog) -> None:
+    path = tmp_path / "games.db"
+    for game_id in ("x1", "x2", "x3"):
+        _store(path, game, game_id)
+    _change(path, "UPDATE games SET winner = 3 - winner")
+    _store(path, other_game, "good")
+    cut = _store(tmp_path / "cut.db", other_game, "good")
+    _change(cut, "DELETE FROM game_moves WHERE move_number > 30")
+    caplog.set_level("INFO")
+    assert _export([path, cut], tmp_path / "experimental_out.npz", *path_option) == 0
+    log = capsys.readouterr().out + caplog.text  # Several processes report through the logger
+    assert "left out 3 of 4 games (other_winner 3)" in log
+    assert "left out 1 copies (damaged 1)" in log
+    assert "from 1 games" in log
+
+
+@BOTH
+def test_a_cap_does_not_hide_a_better_copy(tmp_path, game, other_game, path_option) -> None:
+    plain = _store(tmp_path / "a.db", game, "q")
+    searched = _store(tmp_path / "b.db", other_game, "other")
+    _store(searched, game, "q")
+    _add_probabilities(searched, game, "q", 5)
+    out = tmp_path / "experimental_out.npz"
+    assert _export([plain, searched], out, "--max-games", "1", *path_option) == 0
+    with safe_load_npz(out) as data:
+        assert set(map(str, data["game_ids"])) == {"q"}
+        assert sum(len(policy) > 1 for policy in data["policy_values"]) == 5
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_the_copy_with_the_most_search_data_is_used(tmp_path, game, damaged) -> None:
     """If it doesn't pass the replay filter, the next one is used. The data isn't mixed."""
@@ -237,14 +267,16 @@ def test_the_copy_with_the_most_search_data_is_used(tmp_path, game, damaged) -> 
 
 
 @BOTH
-@pytest.mark.parametrize("excluded", [False, True])
-def test_a_game_equal_to_an_evaluation_game_is_left_out(tmp_path, game, other_game, path_option, excluded) -> None:
+@pytest.mark.parametrize("kind", ["tournament", "excluded", "human"])
+def test_a_game_equal_to_an_evaluation_game_is_left_out(tmp_path, game, other_game, path_option, kind) -> None:
     training = _store(tmp_path / "training.db", game, "copy")
     _store(training, game, "copy2")
     _store(training, other_game, "other")
-    evaluation = _store(tmp_path / "evaluation.db", game, "match", source="selfplay" if excluded else "tournament")
-    if excluded:
+    evaluation = _store(tmp_path / "evaluation.db", game, "match", source=kind if kind == "tournament" else "sandbox")
+    if kind == "excluded":
         _exclude(evaluation)
+    if kind == "human":
+        _change(evaluation, "UPDATE games SET metadata_json = ?", json.dumps({"playerTypes": ["human", "ai"]}))
 
     for number, order in enumerate(([training, evaluation], [evaluation, training])):
         out = tmp_path / f"experimental_{number}.npz"
@@ -255,15 +287,22 @@ def test_a_game_equal_to_an_evaluation_game_is_left_out(tmp_path, game, other_ga
         assert copies == {"equals_evaluation": 2}
 
 
-def test_an_unreadable_evaluation_game_does_not_stop_the_export(tmp_path, game, caplog) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE game_moves SET move_json = '{' WHERE move_number = 3",
+        "DELETE FROM game_moves WHERE move_number = (SELECT MAX(move_number) FROM game_moves)",
+    ],
+)
+def test_an_incomplete_evaluation_game_gives_a_warning(tmp_path, game, caplog, damage) -> None:
     training = _store(tmp_path / "training.db", game, "copy")
     evaluation = _store(tmp_path / "evaluation.db", game, "match")
     _exclude(evaluation)
-    _change(evaluation, "UPDATE game_moves SET move_json = '{' WHERE move_number = 3")
+    _change(evaluation, damage)
     out = tmp_path / "experimental_out.npz"
     assert _export([training, evaluation], out, "--sources", "selfplay", "--single-threaded") == 0
     assert set(_read(out)[0]["game_ids"]) == {"copy"}
-    assert "1 evaluation games can't be read" in caplog.text
+    assert "1 evaluation games can't be read completely" in caplog.text
 
 
 def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:

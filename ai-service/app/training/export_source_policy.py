@@ -44,6 +44,16 @@ def _categorize_game_source(source_raw: str) -> str:
     return "selfplay"
 
 
+def has_human_player(metadata: dict) -> bool:
+    types = metadata.get("playerTypes")
+    if isinstance(types, list) and any(str(t).lower() == "human" for t in types):
+        return True
+    players = metadata.get("players")
+    return isinstance(players, list) and any(
+        isinstance(p, dict) and str(p.get("playerType") or p.get("type")).lower() == "human" for p in players
+    )
+
+
 def _human_or_sandbox_game_is_training_ready(meta: dict, metadata_dict: dict) -> bool:
     """Honor the registry's human exclusion and require independent parity for sandbox AI."""
     if any(_is_truthy_db_value(row.get("excluded_from_training")) for row in (meta, metadata_dict)):
@@ -51,14 +61,9 @@ def _human_or_sandbox_game_is_training_ready(meta: dict, metadata_dict: dict) ->
     sources = [str(row.get("source") or "").lower() for row in (meta, metadata_dict)]
     if any("quarantine" in source or "human" in source for source in sources):
         return False
+    if has_human_player(metadata_dict):
+        return False
     types = metadata_dict.get("playerTypes")
-    if isinstance(types, list) and any(str(t).lower() == "human" for t in types):
-        return False
-    players = metadata_dict.get("players")
-    if isinstance(players, list) and any(
-        isinstance(p, dict) and str(p.get("playerType") or p.get("type")).lower() == "human" for p in players
-    ):
-        return False
     if not any("sandbox" in source for source in sources):
         return True
     # Metadata can be submitted by a client. Only a trusted database check counts.

@@ -917,7 +917,7 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
         assert run() == 2
     if case == "missing":
         b.unlink()
-    fail = case != "clean"
+    fail = case in ("warm", "cold")
     if case in ("warm", "missing", "cold"):
         before = snapshot()
         if case == "missing":
@@ -935,7 +935,7 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
     opened.clear()
     expected = ["a"] if case == "cap" else ["a", "b"]
     assert run(force=case == "warm") == len(expected)
-    assert opened == expected
+    assert opened == ["a", "b"]  # Also with a cap: b could hold a better copy
     with parallel.np.load(target, allow_pickle=False) as data:
         assert data["game_ids"].tolist() == expected
     opened.clear()

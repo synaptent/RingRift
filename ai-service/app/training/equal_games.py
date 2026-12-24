@@ -65,7 +65,11 @@ def _move_text(move: Move) -> str:
 
 
 def game_key(initial_state: GameState, moves: list[Move]) -> str:
-    """The same text for two records of the same game, and only for them."""
+    """The same text for two records of the same game, and only for them.
+
+    Left out of the start are fields that a new game doesn't use yet, such as the count of
+    last-player-standing rounds, and the territory thresholds, which older records lack.
+    """
     from app.training.replay_filter import _pieces
 
     options = {name: value for name, value in (initial_state.rules_options or {}).items() if value not in (None, False)}
@@ -111,6 +115,7 @@ class Tally:
     """Counts what an export leaves out: games under games, and more records of a used game under copies."""
 
     def __init__(self) -> None:
+        self.games_used = 0  # Games that passed, each once
         self._failed: list[tuple[str, str]] = []
         self._used: set[str] = set()
         self._copies: Counter[str] = Counter()
@@ -119,6 +124,7 @@ class Tally:
         self._failed.extend((game_id, problem) for game_id in game_ids)
 
     def used(self, copies: list[Copy], chosen: Copy) -> None:
+        self.games_used += 1
         self._used.update(copy.game_id for copy in copies)
         others = list(copies)
         others.remove(chosen)
@@ -147,14 +153,15 @@ def evaluation_keys(
 ) -> set[str]:
     """The keys of all games in these databases whose ids are kept out of training.
 
-    An evaluation game that is in none of the databases can't be compared.
+    An evaluation game that is in none of the databases can't be compared. Neither can one
+    whose record isn't complete: the log says how many of those there are.
     """
     from app.db import GameReplayDB
     from app.training.replay_filter import with_right_board_size
     from app.training.training_exclusions import is_sqlite
 
     keys: set[str] = set()
-    unreadable = 0
+    incomplete = 0
     for db_path in dict.fromkeys(map(str, db_paths)) if reserved else ():
         if not is_sqlite(db_path):
             continue  # The reader decides how other inputs are handled
@@ -170,12 +177,16 @@ def evaluation_keys(
             for game_id in game_ids:
                 try:
                     start, moves = db.get_initial_state(game_id), db.get_moves(game_id)
+                    if len(moves) != (db.get_game_metadata(game_id) or {}).get("total_moves", len(moves)):
+                        incomplete += 1
                     if start is not None and moves:
                         keys.add(game_key(with_right_board_size(start), moves))
                 except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
-                    unreadable += 1
+                    incomplete += 1
         finally:
             db.close()
-    if unreadable:
-        logger.warning("%d evaluation games can't be read. A training game equal to one of them isn't noticed.", unreadable)
+    if incomplete:
+        logger.warning(
+            "%d evaluation games can't be read completely. A training game equal to one of them isn't noticed.", incomplete
+        )
     return keys
