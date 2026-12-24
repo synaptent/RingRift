@@ -59,6 +59,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   private stopSession: (() => void) | undefined;
+  private readonly onPing = () => this.handlers.onHeartbeat?.();
 
   async connect(targetGameId: string): Promise<void> {
     // If already connected to this game, do nothing.
@@ -98,6 +99,9 @@ export class SocketGameConnection implements GameConnection {
       },
       () => this.setStatus('reconnecting')
     );
+
+    // Another socket may share the Manager, so disconnect() removes this again.
+    socket.io.on('ping', this.onPing);
 
     socket.on('connect', () => {
       this._gameId = targetGameId;
@@ -205,6 +209,7 @@ export class SocketGameConnection implements GameConnection {
     this.stopSession = undefined;
     if (this.socket) {
       const socket = this.socket;
+      socket.io.off('ping', this.onPing);
       socket.disconnect();
       socket.removeAllListeners?.();
       this.socket = null;

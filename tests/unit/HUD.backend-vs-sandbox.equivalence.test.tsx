@@ -567,7 +567,7 @@ describe('HUD equivalence – intentional differences documentation', () => {
   it('documents intentional difference: backend tracks heartbeat staleness, sandbox does not', () => {
     const { gameState } = createMovementPhaseState();
 
-    const staleHeartbeat = Date.now() - 15000; // 15s ago, past threshold
+    const staleHeartbeat = Date.now() - 40_000; // the server's own check is overdue
 
     const backendHud = toHUDViewModel(
       gameState,

@@ -120,7 +120,7 @@ describe('useGameConnection', () => {
     });
 
     it('returns isStale true when heartbeat exceeds threshold', () => {
-      const staleTime = Date.now() - 10000; // 10 seconds ago (> 8s threshold)
+      const staleTime = Date.now() - 40_000;
       mockContextValue = createMockGameContext({
         connectionStatus: 'connected',
         lastHeartbeatAt: staleTime,
@@ -174,7 +174,7 @@ describe('useGameConnection', () => {
     });
 
     it('returns "Awaiting update…" when stale', () => {
-      const staleTime = Date.now() - 10000;
+      const staleTime = Date.now() - 40_000;
       mockContextValue = createMockGameContext({
         connectionStatus: 'connected',
         lastHeartbeatAt: staleTime,
@@ -224,7 +224,7 @@ describe('useGameConnection', () => {
     });
 
     it('returns amber color when stale', () => {
-      const staleTime = Date.now() - 10000;
+      const staleTime = Date.now() - 40_000;
       mockContextValue = createMockGameContext({
         connectionStatus: 'connected',
         lastHeartbeatAt: staleTime,
@@ -388,7 +388,7 @@ describe('useIsConnected', () => {
   });
 
   it('returns false when heartbeat is stale', () => {
-    const staleTime = Date.now() - 10000; // 10 seconds ago
+    const staleTime = Date.now() - 40_000;
     mockContextValue = createMockGameContext({
       connectionStatus: 'connected',
       lastHeartbeatAt: staleTime,

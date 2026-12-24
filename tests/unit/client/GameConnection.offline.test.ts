@@ -3,6 +3,7 @@ import type { Move, PlayerChoice } from '../../../src/shared/types/game';
 
 const events = new Map<string, (reason?: string) => void>();
 const mockSocket = {
+  io: { on: jest.fn(), off: jest.fn() },
   connected: false,
   on: (event: string, listener: (reason?: string) => void) => events.set(event, listener),
   emit: jest.fn(),
