@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.coordination import pulled_databases
+from app.coordination.sync_integrity import IntegrityStatus, SqliteIntegrityResult, check_sqlite_integrity
 from app.coordination.sync_pull_mixin import MAX_KEPT_MERGE_ATTEMPTS, SyncPullMixin
 from app.db import GameReplayDB
 from app.game_engine import GameEngine
@@ -432,9 +433,58 @@ def test_game_that_never_merges_does_not_add_a_copy_at_every_pull(daemon, tmp_pa
     assert {f for f in _all_files(games / "pulled") if f.endswith(".db")} == {f"node-a/{DB}"}
 
 
-def test_copy_that_could_not_be_checked_is_kept_and_merged_later(daemon, tmp_path, games, make_db):
-    from app.coordination.sync_integrity import IntegrityStatus, SqliteIntegrityResult
+def _count_copies(games):
+    return len([f for f in _all_files(games / "pulled") if f.endswith(".db")])
 
+
+def test_copies_of_a_damaged_database_stop_growing(daemon, tmp_path, games, make_db):
+    """Of more than 100 MB, so that the check of a pull doesn't see the damage."""
+
+    def download(path):
+        make_db(path, {"a": 8})
+        _hide_last_moves(path)
+        return path
+
+    healthy = SqliteIntegrityResult(True, [], IntegrityStatus.HEALTHY)
+
+    def check(path, **kwargs):  # Only a kept copy gets the complete check
+        return healthy if path.parent.name == "incoming" else check_sqlite_integrity(path)
+
+    copies = []
+    for _ in range(6):
+        with patch("app.coordination.sync_integrity.check_sqlite_integrity", side_effect=check):
+            _pull(daemon, tmp_path, download)
+        copies.append(_count_copies(games))
+
+    assert copies == [1, 2, 3, 4, 4, 4]  # The kept one, and MAX_SET_ASIDE older ones
+
+    # Other names and nodes go on
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"b": 8}), names=("other_hex8_2p.db",)) == 1
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"c": 8}), node="node-b") == 1
+
+
+@pytest.mark.parametrize("table", ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"])
+def test_rows_without_their_game_are_kept_once(daemon, tmp_path, games, make_db, table):
+    def download(path, changed=False):
+        make_db(path, {"a": 8, "lost": 8})
+        with closing(sqlite3.connect(path)) as conn, conn:
+            for other in {"games", "game_moves", "game_initial_state", "game_state_snapshots", "game_players"} - {table}:
+                conn.execute(f"DELETE FROM {other} WHERE game_id = 'lost'")
+            if changed:
+                conn.execute(f"DELETE FROM {table} WHERE game_id = 'lost'")
+            # Canonical never gets a choice, so this copy is always kept
+            conn.execute("INSERT INTO game_choices VALUES ('a', 1, 'x', 1, '[]', '{}', NULL)")
+        return path
+
+    for _ in range(4):
+        _pull(daemon, tmp_path, download)
+    assert _count_copies(games) == 1
+
+    _pull(daemon, tmp_path, lambda p: download(p, changed=True))
+    assert _count_copies(games) == 2  # The rows are only in the older copy now
+
+
+def test_copy_that_could_not_be_checked_is_kept_and_merged_later(daemon, tmp_path, games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     not_checked = SqliteIntegrityResult(False, ["timeout"], IntegrityStatus.NOT_CHECKED)
     with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=not_checked):

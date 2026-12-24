@@ -34,6 +34,7 @@ from app.utils.sqlite_utils import connect_safe
 
 SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 FINISHED_STATUSES = ("completed", "finished", "victory")
+MAX_SET_ASIDE = 3
 
 
 class PulledDatabaseError(RuntimeError):
@@ -179,10 +180,12 @@ def _has_all_games_of(newer: Path, older: Path) -> bool:
         with _open_read_only(newer) as new, _open_read_only(older) as old:
             if old.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok":
                 return False
-            if old.execute(
-                "SELECT 1 FROM game_moves WHERE game_id NOT IN (SELECT game_id FROM games) LIMIT 1"
-            ).fetchone():
-                return False
+            for table in (*_GAME_TABLES, *_OTHER_GAME_TABLES):
+                if not _columns(old, table):
+                    continue
+                without_game = f"SELECT DISTINCT game_id FROM {table} WHERE game_id NOT IN (SELECT game_id FROM games)"
+                if not all(_has_same_rows(old, new, game_id) for (game_id,) in old.execute(without_game).fetchall()):
+                    return False
             known = {row[0] for row in new.execute("SELECT game_id FROM games")}
             for game_id, status in old.execute("SELECT game_id, game_status FROM games").fetchall():
                 if game_id not in known:
@@ -229,8 +232,15 @@ def set_aside(db_path: Path, node_dir: Path) -> Path:
 def check_kept(kept: Path) -> None:
     """Raise if the next pull couldn't take the place of a kept copy, or stand beside it.
 
-    Called before a download, as its file would otherwise be set aside at every round.
+    Called before a download, as its file would otherwise be set aside at every round. The
+    limit covers every other reason for that, such as a damaged database.
     """
+    older = list(kept.parent.glob(f"older-*/{kept.name}"))
+    if len(older) >= MAX_SET_ASIDE:
+        raise PulledDatabaseError(
+            f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "
+            "their games are merged or somebody has looked at them"
+        )
     if kept.exists():
         fold_wal_in(kept)
     elif unsaved := _find_unsaved(kept):
