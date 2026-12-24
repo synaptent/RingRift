@@ -75,6 +75,7 @@ logger = logging.getLogger(__name__)
 # Chunk sizes (December 27, 2025: Centralized in coordination_defaults.py)
 from app.config.coordination_defaults import SyncIntegrityDefaults
 from app.coordination.event_emission_helpers import safe_emit_event
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 DEFAULT_CHUNK_SIZE = SyncIntegrityDefaults.DEFAULT_CHUNK_SIZE
 LARGE_CHUNK_SIZE = SyncIntegrityDefaults.LARGE_CHUNK_SIZE
@@ -90,39 +91,6 @@ _REMOTE_HASH_COMMANDS: dict[str, tuple[str, int]] = {
     "blake2b": ("b2sum", 128),
 }
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
-
-
-def _sqlite_readonly_uri(db_path: Path) -> str:
-    """Build a properly percent-encoded read-only SQLite file URI."""
-    return f"{db_path.resolve().as_uri()}?mode=ro"
-
-
-def _connect_to_check(db_path: Path, timeout: float) -> sqlite3.Connection:
-    """Open a database for reading, also one in WAL mode that has no -wal file.
-
-    macOS's own SQLite can't open that with mode=ro, though it is how a closed database
-    is left and how a pulled one arrives.
-    """
-    conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=timeout)
-    try:
-        conn.execute("PRAGMA schema_version").fetchone()
-        return conn
-    except sqlite3.OperationalError as e:
-        conn.close()
-        has_wal = db_path.with_name(db_path.name + "-wal").exists()
-        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or has_wal:
-            raise
-    except BaseException:
-        conn.close()
-        raise
-    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True, timeout=timeout)
-    try:
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA schema_version").fetchone()
-        return conn
-    except BaseException:
-        conn.close()
-        raise
 
 
 def _validate_positive_timeout(timeout: float, name: str = "timeout_seconds") -> float:
@@ -576,7 +544,7 @@ def _run_fast_integrity_check(db_path: Path) -> SqliteIntegrityResult:
                 )
 
         # Step 2-5: Open and run quick queries (explicitly closed in finally)
-        conn = _connect_to_check(db_path, timeout=5)
+        conn = open_readonly_sqlite(db_path, timeout=5)
         cursor = conn.cursor()
         cursor.execute("PRAGMA busy_timeout = 2000")
 
@@ -726,7 +694,7 @@ def check_sqlite_integrity(
         conn: sqlite3.Connection | None = None
         try:
             # Open read-only with percent-encoded URI and explicit close in finally
-            conn = _connect_to_check(db_path, timeout=min(10.0, timeout_seconds))
+            conn = open_readonly_sqlite(db_path, timeout=min(10.0, timeout_seconds))
             if hasattr(conn, "set_progress_handler"):
                 conn.set_progress_handler(
                     lambda: 1 if time.monotonic() >= deadline else 0,

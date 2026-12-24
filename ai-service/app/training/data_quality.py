@@ -83,6 +83,7 @@ from typing import Any
 import numpy as np
 
 from app.utils.numpy_utils import safe_load_npz
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -348,7 +349,7 @@ class DatabaseQualityChecker:
             return False
 
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
 
@@ -404,7 +405,7 @@ class DatabaseQualityChecker:
         issues = []
 
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
 
@@ -610,7 +611,7 @@ class DatabaseQualityChecker:
         issues = []
 
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
 
@@ -721,7 +722,7 @@ class DatabaseQualityChecker:
         report = DataQualityReport(database_path=str(db_path))
 
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
 
@@ -999,7 +1000,7 @@ def validate_database_for_export(
     # 2. Legacy format: move_type + position_q + position_r columns
     move_columns: set[str] = set()
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+        conn = open_readonly_sqlite(db_path, timeout=10.0)
         try:
             cursor = conn.cursor()
             cursor.execute(
@@ -1027,7 +1028,7 @@ def validate_database_for_export(
     # Check for games matching the requested config
     if board_type and num_players:
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
                 cursor.execute("""
@@ -1066,7 +1067,7 @@ def validate_database_for_export(
     )
     if num_players and num_players >= 3 and move_json_col is not None:
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+            conn = open_readonly_sqlite(db_path, timeout=10.0)
             try:
                 cursor = conn.cursor()
                 # Sample a few moves to check for corruption

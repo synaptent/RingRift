@@ -31,6 +31,7 @@ from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
 from app.utils.remote_database import push_database
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
@@ -46,12 +47,8 @@ def _database_identity(db_path: Path) -> str | None:
 
     Returns None when the database has no games or cannot be read.
     """
-    from app.coordination.sync_integrity import _connect_to_check
-
     try:
-        if not db_path.is_file() or db_path.stat().st_size == 0:
-            return None
-        with closing(_connect_to_check(db_path, timeout=5.0)) as conn:
+        with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
             row = conn.execute(
                 "SELECT game_id, created_at FROM games ORDER BY rowid ASC LIMIT 1"
             ).fetchone()
