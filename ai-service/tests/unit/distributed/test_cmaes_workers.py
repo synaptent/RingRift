@@ -502,16 +502,17 @@ def _discover(announced: dict[str, list[str]]) -> dict[str, str]:
 
 def test_discovery_ignores_workers_outside_tailscale(monkeypatch):
     """Whoever is found gets the token, and anyone on the local network can announce a worker."""
-    mine = ("100.64.0.1", "fd7a:115c:a1e0::9")
+    mine = {4: "100.64.0.1", 6: "fd7a:115c:a1e0::9"}
     routes = {  # Announced address: the local address that this machine reaches it from
-        "192.168.1.66": mine[0],  # As with a Tailscale exit node or subnet router
-        "100.64.1.1": mine[0],
-        "fd7a:115c:a1e0::1": mine[1],
+        "192.168.1.66": mine[4],  # As with a Tailscale exit node or subnet router
+        "100.64.1.1": mine[4],
+        "fd7a:115c:a1e0::1": mine[6],
         "100.64.9.9": "192.168.1.5",  # In the range, but no peer
         "100.64.8.8": "",  # No route
     }
     monkeypatch.setattr(tailscale_address, "_source_for", routes.__getitem__)
-    monkeypatch.setattr(tailscale_address, "get_local_tailscale_ips", lambda: mine)
+    monkeypatch.setattr(tailscale_address, "_from_interfaces", lambda n: mine[n.version])
+    monkeypatch.setattr(tailscale_address, "_from_command", lambda n: "")
     announced = {
         "lan": ["192.168.1.66"],
         "mixed": ["192.168.1.66", "100.64.1.1"],
@@ -521,8 +522,10 @@ def test_discovery_ignores_workers_outside_tailscale(monkeypatch):
     }
     assert _discover(announced) == {"mixed": "100.64.1.1", "v6": "fd7a:115c:a1e0::1"}
 
-    # A machine without Tailscale finds nobody
-    monkeypatch.setattr(tailscale_address, "get_local_tailscale_ips", lambda: ("", ""))
+    # A machine without Tailscale finds nobody, even if its ordinary network has the same range
+    monkeypatch.setattr(tailscale_address, "_from_interfaces", lambda n: "")
+    monkeypatch.setattr(tailscale_address, "_from_hostname", lambda n: mine[n.version])
+    assert tailscale_address.get_local_tailscale_ipv4() == mine[4]
     assert _discover(announced) == {}
 
 

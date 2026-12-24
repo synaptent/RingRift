@@ -111,7 +111,9 @@ def is_reached_over_tailscale(address: str) -> bool:
     The range alone proves little: without Tailscale here, or for an address that is
     no peer, the traffic can go out on an ordinary network.
     """
-    if not any(_in_network(address, n) for n in (TAILSCALE_CGNAT_NETWORK, TAILSCALE_IPV6_NETWORK)):
-        return False
-    source = _source_for(address)
-    return bool(source) and source in get_local_tailscale_ips()
+    for network in (TAILSCALE_CGNAT_NETWORK, TAILSCALE_IPV6_NETWORK):
+        if _in_network(address, network):
+            # Not from the hostname: some providers use the IPv4 range for ordinary networks
+            own = _from_interfaces(network) or _from_command(network)
+            return bool(own) and _source_for(address) == own
+    return False
