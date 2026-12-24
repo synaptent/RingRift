@@ -292,12 +292,15 @@ class TestCreateScheduler:
         scheduler = create_scheduler("default")
         assert scheduler is not None
 
-    def test_creates_aggressive_exploration_preset(self):
+    def test_creates_aggressive_exploration_preset(self, monkeypatch):
         scheduler = create_scheduler("aggressive_exploration")
-        assert scheduler is not None
-        # Should have higher temperature
-        temp = scheduler.get_temperature(10)
-        assert temp >= 1.0
+        # The preset adds random noise, so choose the draw: none, then one
+        # standard deviation down.
+        gauss = "app.training.temperature_scheduling.random.gauss"
+        monkeypatch.setattr(gauss, lambda mean, deviation: mean)
+        assert scheduler.get_temperature(10) == pytest.approx(1.5)
+        monkeypatch.setattr(gauss, lambda mean, deviation: mean - deviation)
+        assert scheduler.get_temperature(10) == pytest.approx(1.5 * 0.85)
 
     def test_creates_conservative_preset(self):
         scheduler = create_scheduler("conservative")
