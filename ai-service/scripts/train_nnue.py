@@ -69,6 +69,7 @@ from app.ai.nnue import (
     get_feature_dim,
     get_nnue_model_path,
     nnue_checkpoint_metadata,
+    without_spectral_norm,
 )
 from app.models import BoardType
 from app.training.distributed import (
@@ -1475,6 +1476,24 @@ class ModelEMA:
     def get_shadow_model_state(self) -> dict[str, torch.Tensor]:
         """Get EMA weights as state dict."""
         return {k: v.clone() for k, v in self.shadow.items()}
+
+
+def exported_states(
+    model: nn.Module, model_ema: ModelEMA | None = None,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
+    """The trained and the averaged weights, in the plain form players load."""
+    state = model.state_dict()
+    if model_ema is None:
+        return without_spectral_norm(state), None
+    # Averaging runs on the multi-GPU wrapper, which prefixes every name.
+    averaged = {key.removeprefix("module."): value for key, value in model_ema.get_shadow_model_state().items()}
+    # Validation scored the averaged weights with the model's own vectors.
+    return without_spectral_norm(state), without_spectral_norm(averaged, state)
+
+
+def transfer_source_name(name: str, source_state: dict[str, torch.Tensor]) -> str:
+    """Where a parameter is in a source file: spectral-norm models are saved plain."""
+    return name if name in source_state else name.removesuffix("_orig")
 
 
 # Training enhancements are imported from consolidated module for maintainability.
@@ -4229,8 +4248,9 @@ def train_nnue(
             transferred = 0
             skipped = 0
             for name, param in model.named_parameters():
-                if name in source_state:
-                    source_param = source_state[name]
+                source_name = transfer_source_name(name, source_state)
+                if source_name in source_state:
+                    source_param = source_state[source_name]
                     if param.shape == source_param.shape:
                         param.data.copy_(source_param)
                         transferred += 1
@@ -4920,12 +4940,9 @@ def train_nnue(
             if not distributed or is_main_process():
                 os.makedirs(os.path.dirname(save_path), exist_ok=True)
                 # Get model state dict (unwrap DDP if needed)
-                if distributed and hasattr(model, 'module'):
-                    model_state = model.module.state_dict()
-                    arch_version = model.module.ARCHITECTURE_VERSION
-                else:
-                    model_state = model.state_dict()
-                    arch_version = model.ARCHITECTURE_VERSION
+                raw_model = model.module if distributed and hasattr(model, 'module') else model
+                model_state, ema_state = exported_states(raw_model, model_ema)
+                arch_version = raw_model.ARCHITECTURE_VERSION
 
                 checkpoint = {
                     "model_state_dict": model_state,
@@ -4939,7 +4956,7 @@ def train_nnue(
 
                 # Save EMA weights if available (often better for inference)
                 if model_ema is not None:
-                    checkpoint["ema_state_dict"] = model_ema.get_shadow_model_state()
+                    checkpoint["ema_state_dict"] = ema_state
 
                 # Save value whitening stats if available
                 if value_whitener is not None:
@@ -4952,7 +4969,7 @@ def train_nnue(
                 if model_ema is not None:
                     ema_path = save_path.replace('.pt', '_ema.pt').replace('.pth', '_ema.pth')
                     ema_checkpoint = {
-                        "model_state_dict": model_ema.get_shadow_model_state(),
+                        "model_state_dict": ema_state,
                         "hidden_dim": hidden_dim,
                         "num_hidden_layers": num_hidden_layers,
                         "epoch": epoch + 1,
