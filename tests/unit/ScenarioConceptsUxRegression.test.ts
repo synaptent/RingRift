@@ -1,4 +1,4 @@
-import curatedBundle from '../../public/scenarios/curated.json';
+import curatedBundle from '../../src/client/public/scenarios/curated.json';
 import type {
   CuratedScenarioBundle,
   ScenarioRulesConcept,
@@ -29,9 +29,14 @@ const ConceptToPhrases: Partial<Record<ScenarioRulesConcept, readonly string[]>>
 
   victory_ring_elimination: RulesUxPhrases.victory.ringElimination,
 
-  anm_forced_elimination: RulesUxPhrases.feAnm.forcedElimination,
+  anm_forced_elimination: [
+    ...RulesUxPhrases.feAnm.activeNoMoves,
+    ...RulesUxPhrases.feAnm.forcedElimination,
+  ],
+  structural_stalemate: RulesUxPhrases.victory.structuralStalemate,
+  anm_last_player_standing: ['three full rounds in a row', 'at the start of your next turn'],
 
-  turn_multi_phase: ['movement or capture', 'line processing', 'Territory processing'],
+  turn_multi_phase: ['movement or capture', 'chain capture, then lines, and finally Territory'],
   // board_intro_* and placement_basic / puzzle_capture concepts are intentionally
   // left without mandatory snippets here; they are covered by more general UX checks.
 };
