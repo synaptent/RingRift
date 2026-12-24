@@ -63,6 +63,36 @@ AGGREGATION_INTERVAL = ResourceManagerDefaults.AGGREGATION_INTERVAL  # 10 minute
 # Cleanup settings
 MIN_FILE_AGE_HOURS = 24  # Only clean files older than 24 hours
 CLEANUP_BATCH_SIZE = 100  # Max files to clean per batch
+DEFAULT_CLEANUP_PATTERNS = ("*.tmp", "*.log")
+_QUARANTINE_DIR_PREFIXES = ("quarantine_", "quarantine-")
+_QUARANTINE_DIR_SUFFIXES = ("_quarantine", "-quarantine")
+
+
+def _path_is_game_or_quarantined(file_path: Path) -> bool:
+    name_lower = file_path.name.lower()
+    if ".jsonl" in name_lower or ".db" in name_lower or ".sqlite" in name_lower:
+        return True
+    for part in file_path.parts[:-1]:
+        part_lower = part.lower()
+        if (
+            part_lower in {"quarantine", "quarantined"}
+            or part_lower.startswith(_QUARANTINE_DIR_PREFIXES)
+            or part_lower.endswith(_QUARANTINE_DIR_SUFFIXES)
+        ):
+            return True
+    return False
+
+
+def _is_protected_game_file(file_path: Path) -> bool:
+    """Return True for game records, databases/sidecars, or anything in a quarantine folder."""
+    if _path_is_game_or_quarantined(file_path):
+        return True
+    if file_path.is_symlink():
+        try:
+            return _path_is_game_or_quarantined(file_path.resolve())
+        except OSError:
+            return True
+    return False
 
 # Default paths
 DEFAULT_NFS_PATH = "/mnt/nfs/ringrift"
@@ -305,12 +335,15 @@ class AdaptiveResourceManager:
         patterns: list[str] | None = None,
         dry_run: bool = False,
     ) -> CleanupResult:
-        """Clean up old files to free disk space.
+        """Clean up old temporary and log files to free disk space.
+
+        Game files (.db, .sqlite, .jsonl, .jsonl.gz) and files in quarantine
+        directories are reported only and never deleted, regardless of patterns.
 
         Args:
             path: Directory to clean
             min_age_hours: Only delete files older than this
-            patterns: File patterns to match (e.g., ["*.jsonl", "*.tmp"])
+            patterns: File patterns to match (default: ["*.tmp", "*.log"])
             dry_run: If True, only report what would be deleted
 
         Returns:
@@ -319,16 +352,27 @@ class AdaptiveResourceManager:
         result = CleanupResult(success=True)
         start_time = time.time()
 
-        patterns = patterns or ["*.jsonl.gz", "*.jsonl", "*.tmp", "*.log"]
+        patterns = patterns or list(DEFAULT_CLEANUP_PATTERNS)
         min_age_seconds = min_age_hours * 3600
         now = time.time()
 
         try:
-            files_to_delete = []
+            files_to_delete: list[Path] = []
+            seen: set[Path] = set()
+            protected_reported: list[tuple[Path, int]] = []
 
             for pattern in patterns:
                 for file_path in path.rglob(pattern):
-                    if not file_path.is_file():
+                    if file_path in seen or not file_path.is_file():
+                        continue
+                    seen.add(file_path)
+
+                    if _is_protected_game_file(file_path):
+                        try:
+                            size = file_path.stat().st_size
+                        except OSError:
+                            size = 0
+                        protected_reported.append((file_path, size))
                         continue
 
                     try:
@@ -337,6 +381,12 @@ class AdaptiveResourceManager:
                             files_to_delete.append(file_path)
                     except (FileNotFoundError, OSError):
                         continue
+
+            for protected_path, size in protected_reported:
+                logger.info(
+                    f"Keeping game/quarantined file {protected_path} "
+                    f"({size / (1024**2):.2f} MB; reported only, not deleted)"
+                )
 
             # Sort by age (oldest first) and limit
             files_to_delete.sort(key=lambda f: f.stat().st_mtime)
