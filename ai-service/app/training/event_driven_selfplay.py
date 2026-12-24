@@ -272,7 +272,7 @@ class EventDrivenSelfplay:
 
         # Create neural network if we have a model
         neural_net = None
-        if self._current_model_path and self._current_model_path.exists():
+        if self._current_model_path:
             neural_net = await self._load_neural_net(self._current_model_path)
 
         if self.use_gpu_mcts:
@@ -311,8 +311,12 @@ class EventDrivenSelfplay:
             model_path: Path to model file.
 
         Returns:
-            NeuralNetAI instance or None.
+            NeuralNetAI instance.
+
+        Raises an error when the network cannot be loaded.
         """
+        if not model_path.exists():
+            raise FileNotFoundError(f"Self-play network not found: {model_path}")
         try:
             from app.ai.neural_net import NeuralNetAI
             from app.models import BoardType
@@ -331,6 +335,7 @@ class EventDrivenSelfplay:
                 ai_type=AIType.POLICY_ONLY,
                 difficulty=7,
                 use_neural_net=True,
+                nn_model_id=str(model_path),  # a .pth path is loaded as it is
             )
 
             nn = NeuralNetAI(
@@ -339,13 +344,11 @@ class EventDrivenSelfplay:
                 board_type=board_type_enum,
             )
 
-            nn.load_model(str(model_path))
             logger.info(f"Loaded neural network from {model_path}")
             return nn
 
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to load neural network: {e}")
-            return None
+        except Exception as e:
+            raise RuntimeError(f"Self-play network {model_path} cannot be loaded: {e}") from e
 
     async def _run_batch(self, batch_size: int) -> list[dict]:
         """Run a batch of games.
@@ -636,7 +639,7 @@ class EventDrivenSelfplay:
                         logger.warning(f"Model update callback error: {e}")
 
         except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError) as e:
-            logger.error(f"Failed to apply model update: {e}")
+            logger.error(f"Failed to apply model update, keeping {self._current_model_path}: {e}")
 
     def on_model_update(self, callback: Callable[[Path], None]) -> None:
         """Register callback for model updates.
