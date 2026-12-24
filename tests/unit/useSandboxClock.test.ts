@@ -192,6 +192,47 @@ describe('useSandboxClock', () => {
       expect(returned.result.current.playerTimes).toEqual({ 1: full, 2: full });
     });
 
+    // A saved game does not hold the clocks, so it reopens on full ones. Undo can go
+    // back past that point, where no earlier times were ever recorded.
+    it.each([
+      ['a loss on time', true],
+      ['an ordinary turn', false],
+    ])('gives back the times a saved game reopened with after %s', (_name, lost) => {
+      const engine = {};
+      const game = (player: number, moves: number) => {
+        const board = state(player, moves);
+        board.players[1].type = 'ai';
+        return board;
+      };
+      const opened = mount(engine, game(1, 4));
+      const full = opened.result.current.timeControl.initialTimeMs;
+      if (lost) {
+        act(() => jest.advanceTimersByTime(full + 1000));
+        expect(opened.result.current.flaggedPlayer).toBe(1);
+        opened.rerender({ board: { ...game(1, 4), gameStatus: 'completed' }, key: engine });
+      } else {
+        act(() => jest.advanceTimersByTime(60_000));
+        opened.rerender({ board: game(2, 5), key: engine });
+        expect(opened.result.current.playerTimes[1]).toBeLessThan(full);
+      }
+
+      const earlier = {};
+      continueClock(engine, earlier);
+      opened.rerender({ board: { ...game(1, 2), id: 'resumed' }, key: earlier });
+      expect(opened.result.current.playerTimes).toEqual({ 1: full, 2: full });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(opened.result.current.flaggedPlayer).toBeNull();
+      expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
+
+      // So does a second Undo, further back still.
+      const start = {};
+      continueClock(earlier, start);
+      opened.rerender({ board: { ...game(1, 0), id: 'resumed' }, key: start });
+      expect(opened.result.current.playerTimes).toEqual({ 1: full, 2: full });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
+    });
+
     it('keeps zero on return even when leaving between ticks', () => {
       const engine = {};
       const first = mount(engine);

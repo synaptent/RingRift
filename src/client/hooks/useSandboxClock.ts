@@ -172,13 +172,12 @@ export function useSandboxClock(
   const timesByMoveRef = useRef(restored?.timesByMove ?? new Map<number, Record<number, number>>());
   let earlierTimes = playerTimes;
   if (isTakenBack) {
-    let nearest = -1;
-    timesByMoveRef.current.forEach((times, move) => {
-      if (move <= historyLen && move > nearest) {
-        nearest = move;
-        earlierTimes = times;
-      }
-    });
+    // A reopened save has no times from before it was opened. Going back past
+    // that point gives back the times it opened with, the earliest recorded.
+    const latestFirst = [...timesByMoveRef.current].sort(([a], [b]) => b - a);
+    const checkpoint =
+      latestFirst.find(([move]) => move <= historyLen) ?? latestFirst[latestFirst.length - 1];
+    if (checkpoint) earlierTimes = checkpoint[1];
   }
   useEffect(() => {
     if (!gameState) {
