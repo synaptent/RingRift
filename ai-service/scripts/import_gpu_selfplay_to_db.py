@@ -5,6 +5,10 @@ This script converts GPU selfplay JSONL records (which contain full move data)
 into the canonical GameReplayDB format with state snapshots, enabling parity
 validation and training pipeline usage.
 
+It stores the first position, all moves, and the position after every 20th move
+and at the end. The positions before and after every move are left out. They
+took over 95% of the file, and any position can be worked out from the moves.
+
 Usage:
     python scripts/import_gpu_selfplay_to_db.py \
         --input data/games/gpu_generated/square8_512.jsonl \
@@ -252,7 +256,7 @@ def import_game(
             final_state=final_state,
             moves=canonical_moves,
             metadata=metadata,
-            store_history_entries=True,
+            store_history_entries=False,
         )
         return True
     except Exception as e:
