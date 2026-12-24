@@ -1437,12 +1437,17 @@ class ModelEMA:
     The EMA model often generalizes better than the final training model.
     Typical accuracy improvement: 1-2%.
 
+    The first updates use a smaller decay, (1 + n) / (10 + n) after n updates,
+    until it reaches ``decay``. A fixed 0.999 would leave 82% of the untrained
+    starting weights in the average after 200 steps, and 37% after 1,000.
+
     Reference: 'Averaging Weights Leads to Wider Optima' (UAI 2018)
     """
 
     def __init__(self, model: nn.Module, decay: float = 0.999, device: torch.device | None = None):
         self.decay = decay
         self.device = device
+        self.updates = 0
         self.shadow = {}
         self.backup = {}
 
@@ -1455,9 +1460,11 @@ class ModelEMA:
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
         """Update EMA weights after each training step."""
+        self.updates += 1
+        decay = min(self.decay, (1 + self.updates) / (10 + self.updates))
         for name, param in model.named_parameters():
             if param.requires_grad and name in self.shadow:
-                self.shadow[name].mul_(self.decay).add_(param.data, alpha=1 - self.decay)
+                self.shadow[name].mul_(decay).add_(param.data, alpha=1 - decay)
 
     def apply_shadow(self, model: nn.Module) -> None:
         """Apply EMA weights to model (for evaluation)."""
@@ -1482,13 +1489,18 @@ def exported_states(
     model: nn.Module, model_ema: ModelEMA | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
     """The trained and the averaged weights, in the plain form players load."""
-    state = model.state_dict()
+    # Quantization-aware training adds helper entries that a plain network refuses.
+    state = {
+        key: value for key, value in model.state_dict().items()
+        if "fake_quant" not in key and "activation_post_process" not in key
+    }
     if model_ema is None:
         return without_spectral_norm(state), None
     # Averaging runs on the multi-GPU wrapper, which prefixes every name.
     averaged = {key.removeprefix("module."): value for key, value in model_ema.get_shadow_model_state().items()}
-    # Validation scored the averaged weights with the model's own vectors.
-    return without_spectral_norm(state), without_spectral_norm(averaged, state)
+    # Validation ran the averaged weights with the model's own buffers: the
+    # spectral-norm vectors and the batch-norm statistics.
+    return without_spectral_norm(state), without_spectral_norm({**state, **averaged})
 
 
 def transfer_source_name(name: str, source_state: dict[str, torch.Tensor]) -> str:
@@ -3562,6 +3574,7 @@ class NNUETrainer:
         self.gradient_clipper = None  # AdaptiveGradientClipper
         self.noise_injector = None    # GradientNoiseInjector
         self.bootstrapper = None      # OnlineBootstrapper
+        self.model_ema = None         # ModelEMA, updated after every optimizer step
 
         # Choose optimizer: LARS for distributed large-batch, AdamW otherwise
         initial_lr = learning_rate if lr_schedule != "warmup_cosine" else 1e-7
@@ -3737,11 +3750,17 @@ class NNUETrainer:
                 if self.noise_injector is not None:
                     self.noise_injector.add_noise(self.model.parameters(), self.current_epoch)
 
+                stepped = True
                 if self.scaler is not None:
+                    scale = self.scaler.get_scale()
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
+                    # The scaler skips a step with infinite gradients, and only then lowers its scale.
+                    stepped = self.scaler.get_scale() >= scale
                 else:
                     self.optimizer.step()
+                if stepped and self.model_ema is not None:
+                    self.model_ema.update(self.model)
                 self.optimizer.zero_grad()
 
             # Track unscaled loss for reporting
@@ -4441,6 +4460,7 @@ def train_nnue(
     model_ema = None
     if ema:
         model_ema = ModelEMA(model, decay=ema_decay, device=device)
+        trainer.model_ema = model_ema
         logger.info(f"Model EMA enabled (decay={ema_decay})")
 
     # Hard example mining for focused training
@@ -4820,10 +4840,6 @@ def train_nnue(
                 if anomaly_summary.get('total_anomalies', 0) > 0:
                     logger.warning(f"Anomaly summary: {anomaly_summary['total_anomalies']} total, "
                                    f"types: {anomaly_summary.get('by_type', {})}")
-
-        # Update Model EMA after training epoch
-        if model_ema is not None:
-            model_ema.update(model)
 
         # Reduce train loss across all processes for distributed training
         if distributed:
