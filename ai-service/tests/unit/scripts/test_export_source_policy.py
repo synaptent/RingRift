@@ -29,7 +29,11 @@ def row(name, source="selfplay", **fields):
 
 
 @pytest.fixture
-def select(tmp_path):
+def select(tmp_path, monkeypatch):
+    # The games here are plain objects, each another one
+    monkeypatch.setattr("app.training.equal_games.game_key", lambda *_: object())
+    monkeypatch.setattr("app.training.replay_filter.with_right_board_size", lambda state: state)
+
     class Reader:
         unreadable_games = {}
 
@@ -119,6 +123,7 @@ def test_cap_counts_accepted_across_databases(select):
 
 def test_rejected_duplicate_stays_seen(select):
     assert select([row("x", "human")], [row("x"), row("y")]) == ["y"]
+    assert select([row("x"), row("y")], [row("x", "human")]) == ["y"]
 
 
 def test_cap_after_multiple_pages(select):
