@@ -82,12 +82,14 @@ done
 `PROBLEM` can also mean that a program saved a game between the copy and the count. Copy again when it is idle.
 
 Send the folder only if every line says `COPIED`, or `EMPTY` for a database you don't need. It gets the same name
-on the node:
+on the node. Use the same terminal, because `COPIES` is only set there. Keep the `:?` part: with an empty `COPIES`,
+`rsync` would otherwise send the whole computer.
 
 ```bash
 NODE=ubuntu@nebius-backbone-1
-ssh "$NODE" "mkdir -p ~/ringrift/ai-service/$COPIES"
-rsync -avz --ignore-existing "$COPIES/" "$NODE:~/ringrift/ai-service/$COPIES/"
+ssh "$NODE" "mkdir -p ~/ringrift/ai-service/${COPIES:?Make the copies first}"
+rsync -avz --ignore-existing "${COPIES:?Make the copies first}/" "$NODE:~/ringrift/ai-service/$COPIES/"
+echo "Folder on the node: $COPIES"
 ```
 
 The databases in the node's own `data/games` stay as they are. They can hold games that the copy doesn't have, so
@@ -98,10 +100,11 @@ replacing one is the owner's decision.
 ```bash
 cd ~/ringrift/ai-service
 
-# The newest folder of copies
-COPIES=$(ls -d data/parity_copies/*/ | tail -1)
+# The folder you sent (change this example)
+COPIES=data/parity_copies/20261224_120000
 
-for db in "$COPIES"*.db; do
+for db in "$COPIES"/*.db; do
+  [ -s "$db" ] || { echo "No copies in $COPIES"; continue; }
   # Check TS hash status, then validate against the stored TS hashes
   python scripts/run_python_parity_gate.py --db "$db" --check-ts-hash-status
   python scripts/run_python_parity_gate.py --db "$db" --use-ts-hashes
@@ -235,7 +238,7 @@ COPIES=data/parity_copies/$(date +%Y%m%d_%H%M%S)
 ssh "$NODE" "cd ~/ringrift/ai-service && [ -s data/games/canonical_hex8_2p.db ] && mkdir -p $COPIES &&
   sqlite3 data/games/canonical_hex8_2p.db \".backup '$COPIES/canonical_hex8_2p.db'\""
 mkdir -p "$COPIES"
-rsync -avz --ignore-existing "$NODE:~/ringrift/ai-service/$COPIES/" "$COPIES/"
+rsync -avz --ignore-existing "$NODE:~/ringrift/ai-service/${COPIES:?Make the copies first}/" "$COPIES/"
 
 # Go on only if this prints "ok" and the expected number of games
 DB=$COPIES/canonical_hex8_2p.db
@@ -361,13 +364,14 @@ EOF
 
 ### Step 4: Send Copies to the Cluster
 
-Make the copies as shown under [Quick Start](#quick-start), then send that folder to each node:
+Make the copies as shown under [Quick Start](#quick-start), then send that folder to each node from the same
+terminal:
 
 ```bash
 # Send to all GPU nodes
 for host in nebius-backbone-1 runpod-h100 vast-12345; do
-  ssh "root@$host" "mkdir -p ~/ringrift/ai-service/$COPIES"
-  rsync -avz --ignore-existing "$COPIES/" "root@$host:~/ringrift/ai-service/$COPIES/"
+  ssh "root@$host" "mkdir -p ~/ringrift/ai-service/${COPIES:?Make the copies first}"
+  rsync -avz --ignore-existing "${COPIES:?Make the copies first}/" "root@$host:~/ringrift/ai-service/$COPIES/"
 done
 ```
 
