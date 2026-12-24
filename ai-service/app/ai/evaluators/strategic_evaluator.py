@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from ...rules.core import territory_needed_to_win
+
 if TYPE_CHECKING:
     from ...models import GameState, Player
     from ..fast_geometry import FastGeometry
@@ -191,6 +193,7 @@ class StrategicEvaluator:
         self,
         weights: Optional[StrategicWeights] = None,
         fast_geo: Optional["FastGeometry"] = None,
+        multiplayer_territory_rule: bool = False,
     ) -> None:
         """Initialize StrategicEvaluator with optional weight overrides.
         
@@ -199,9 +202,12 @@ class StrategicEvaluator:
                 default weights matching HeuristicAI class constants.
             fast_geo: Optional FastGeometry instance for adjacency lookup.
                 If None, lazily fetches singleton instance when needed.
+            multiplayer_territory_rule: See
+                ``AIConfig.multiplayer_territory_rule``.
         """
         self.weights = weights or StrategicWeights()
         self._fast_geo = fast_geo
+        self._multiplayer_territory_rule = multiplayer_territory_rule
     
     @property
     def fast_geo(self) -> "FastGeometry":
@@ -390,9 +396,12 @@ class StrategicEvaluator:
                 return self.weights.victory_threshold_bonus * (0.90 + 0.09 * frac)
 
         rings_needed = state.victory_threshold - player.eliminated_rings
-        territory_needed = (
-            state.territory_victory_threshold - player.territory_spaces
-        )
+        if self._multiplayer_territory_rule and len(state.players) > 2:
+            territory_needed = territory_needed_to_win(state, player)
+        else:
+            territory_needed = (
+                state.territory_victory_threshold - player.territory_spaces
+            )
 
         if rings_needed <= 0 or territory_needed <= 0:
             return self.weights.victory_threshold_bonus

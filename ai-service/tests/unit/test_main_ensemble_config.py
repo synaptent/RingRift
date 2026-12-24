@@ -225,13 +225,14 @@ class TestAICacheKeyIncludesBudget:
             "reuse the full-budget cached instance"
         )
 
-    def test_race_scoring_changes_the_key(self):
+    @pytest.mark.parametrize("setting", ("race_scoring", "multiplayer_territory_rule"))
+    def test_evaluation_settings_change_the_key(self, setting):
         """Players that value positions differently must not share an instance."""
         from app.main import _ai_cache_key
         from app.models import AIType
         gs = self._build_game_state()
         keys = {
-            _ai_cache_key(gs, 1, AIType.MINIMAX, self._build_config(race_scoring=on))
+            _ai_cache_key(gs, 1, AIType.MINIMAX, self._build_config(**{setting: on}))
             for on in (False, True)
         }
         assert len(keys) == 2
