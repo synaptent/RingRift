@@ -89,6 +89,7 @@ class PipelineStats:
     aggregation_completed: str | None = None
     cmaes_triggered: bool = False
     errors: list[str] = field(default_factory=list)
+    conversion_failed: bool = False
 
 
 # Default sync sources - loaded from config/distributed_hosts.yaml
@@ -351,8 +352,11 @@ class DataPipeline:
                 logger.info("Chunked conversion completed successfully")
                 logger.info(f"Games converted: {stats.get('games_converted', 'unknown')}")
             else:
-                logger.error(f"Chunked conversion failed: {result.stderr[:500]}")
-                self.stats.errors.append(f"Chunked conversion failed: {result.stderr[:200]}")
+                # The converter names the files it refused in its log, which goes to stdout.
+                refusals = [line for line in result.stdout.splitlines() if "REFUSED" in line]
+                detail = "\n".join(refusals) or result.stderr[-500:]
+                logger.error(f"Chunked conversion failed: {detail}")
+                self.stats.errors.append(f"Chunked conversion failed: {detail}")
 
             return stats
 
@@ -550,11 +554,12 @@ class DataPipeline:
 
         # Phase 2: Chunked Conversion (new, recommended)
         if convert:
-            self.run_chunked_conversion(
+            conversion = self.run_chunked_conversion(
                 board_type=board_type,
                 num_players=num_players,
                 workers=workers,
             )
+            self.stats.conversion_failed = not conversion["success"]
 
         # Phase 3: Aggregate (legacy method, can run in addition to convert)
         if aggregate and not convert:
@@ -807,7 +812,11 @@ def main():
                 "errors": stats.errors,
             }, f, indent=2)
         logger.info(f"\nStats saved to: {stats_file}")
+        if stats.conversion_failed:
+            return 1
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

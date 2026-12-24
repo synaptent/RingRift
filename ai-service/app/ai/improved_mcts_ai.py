@@ -24,6 +24,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.ai.base import BaseAI
+from app.ai.mcts_tree import _move_key
+from app.ai.turn_budget import out_of_time
 from app.mcts import GameState as MCTSGameState
 from app.mcts import ImprovedMCTS, MCTSConfig, NeuralNetworkInterface
 from app.models import AIConfig, GameState, GameStatus, Move
@@ -65,6 +67,7 @@ class RingRiftGameStateAdapter(MCTSGameState):
         self._index_to_move = index_to_move
         self._legal_moves: list[Move] | None = None
         self._cached_hash: str | None = None
+        self._actions: list[int] | None = None
 
     @property
     def game_state(self) -> GameState:
@@ -84,9 +87,18 @@ class RingRiftGameStateAdapter(MCTSGameState):
         """The legal Move object of *this* position for a position-local action index."""
         return self._ensure_moves()[action]
 
-    def get_legal_moves(self) -> list[int]:
-        """Legal actions: indices into this position's own legal-move list."""
+    def limit_to(self, moves: list[Move]) -> None:
+        """Search only ``moves`` from this position; their indices stay the same."""
+        keys = {_move_key(m) for m in moves}
+        self._actions = [i for i, m in enumerate(self._ensure_moves()) if _move_key(m) in keys]
+
+    def all_actions(self) -> list[int]:
+        """Every legal action, also those ``limit_to`` leaves out."""
         return list(range(len(self._ensure_moves())))
+
+    def get_legal_moves(self) -> list[int]:
+        """Actions to search: indices into this position's own legal-move list."""
+        return self.all_actions() if self._actions is None else list(self._actions)
 
     def apply_move(self, move: int) -> RingRiftGameStateAdapter:
         """Apply move and return new state."""
@@ -230,7 +242,8 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
             raise TypeError("Expected RingRiftGameStateAdapter")
 
         game_state = state.game_state
-        legal_moves = state.get_legal_moves()
+        # The result is kept for the position, so it covers every legal move.
+        legal_moves = state.all_actions()
 
         if not legal_moves:
             return [], 0.0
@@ -624,6 +637,7 @@ class ImprovedMCTSAI(BaseAI):
         Returns:
             The selected move, or None if no valid moves
         """
+        stop = out_of_time(self.config.think_time)
         valid_moves = self.get_valid_moves(game_state)
         if not valid_moves:
             return None
@@ -655,13 +669,14 @@ class ImprovedMCTSAI(BaseAI):
             self._index_to_move,
         )
 
-        # Ensure legal moves are populated
-        state_adapter.get_legal_moves()
+        if self.root_choice is not None:  # turn_guard: only these moves
+            state_adapter.limit_to(valid_moves)
+            mcts.root = None  # a kept tree may hold the others
 
         # Run search
-        best_action = mcts.search(state_adapter, add_noise=True)
+        best_action = mcts.search(state_adapter, add_noise=True, should_stop=stop)
 
-        if best_action is not None and 0 <= best_action < len(state_adapter.get_legal_moves()):
+        if best_action is not None and best_action in state_adapter.get_legal_moves():
             self.move_count += 1
             return state_adapter.legal_move(best_action)
 

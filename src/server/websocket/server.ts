@@ -46,6 +46,7 @@ import { getRematchService, type RematchRequestDTO } from '../services/RematchSe
 import { readGameSnapshot } from '../services/replayMetadata';
 import { CreateGameSchema } from '../../shared/validation/schemas';
 import { generateGameSeed } from '../../shared/utils/rng';
+import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
 import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
@@ -116,6 +117,8 @@ export class WebSocketServer {
       // so clients that lose connectivity are detected within the same
       // timeframe used by our server-side reconnection grace period.
       pingTimeout: config.server.wsReconnectionTimeoutMs,
+      // The page counts on this rhythm to tell a quiet game from a dead server.
+      pingInterval: SOCKET_PING_INTERVAL_MS,
     });
 
     this.sessionManager = new GameSessionManager(this.io, this.userSockets);

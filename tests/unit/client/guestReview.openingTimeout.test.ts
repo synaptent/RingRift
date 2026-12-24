@@ -1,0 +1,272 @@
+import { act, renderHook } from '@testing-library/react';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
+import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import {
+  getGuestGame,
+  storeGameLocally,
+  type LocalGameRecord,
+} from '../../../src/client/services/LocalGameStorage';
+import { loadGuestReview } from '../../../src/client/services/gameReview';
+
+jest.mock('../../../src/client/services/LocalGameStorage', () => ({
+  storeGameLocally: jest.fn(),
+  getGuestGame: jest.fn(),
+}));
+jest.mock('react-hot-toast', () => ({ success: jest.fn(), error: jest.fn() }));
+
+function start(boardType: 'square8' | 'hex8', numPlayers: number, legacy: boolean, ai = false) {
+  const playerKinds = Array(numPlayers).fill('human');
+  if (ai) playerKinds[1] = 'ai';
+  const interactionHandler = {
+    requestChoice: async () => {
+      throw new Error('unexpected choice');
+    },
+  };
+  const engine = new ClientSandboxEngine({
+    config: { boardType, numPlayers, playerKinds },
+    interactionHandler,
+  });
+  if (legacy) {
+    // Old multiplayer saves had no departure protocol. Replay those exact
+    // rules, without turning the first timeout in a new game into a win.
+    const opening = serializeGameState(engine.getGameState());
+    delete opening.rulesOptions;
+    engine.initFromSerializedState(opening, playerKinds, interactionHandler);
+    expect(engine.getGameState().rulesOptions?.departureProtocol).toBeUndefined();
+  }
+  const hook = renderHook(() =>
+    useSandboxPersistence({
+      engine,
+      numPlayers,
+      playerTypes: playerKinds,
+      serverPersistenceEnabled: false,
+      defaultAutoSave: true,
+    })
+  );
+  return { engine, hook };
+}
+
+async function save(boardType: 'square8' | 'hex8', numPlayers: number, ai = false) {
+  const { engine, hook } = start(boardType, numPlayers, numPlayers > 2, ai);
+  expect(engine.forfeitOnTime(1)).toBe(true);
+  await act(async () => {
+    hook.rerender();
+  });
+  hook.unmount();
+  expect(storeGameLocally).toHaveBeenCalledTimes(1);
+  const [initialState, finalState, moves, metadata] = jest.mocked(storeGameLocally).mock.calls[0];
+  expect(moves).toEqual([]);
+  expect(finalState.moveHistory).toEqual([]);
+  expect(metadata.victoryReason).toBe('timeout');
+  const saved: LocalGameRecord = {
+    id: 'local',
+    initialState,
+    finalState,
+    moves,
+    metadata,
+    createdAt: new Date(0).toISOString(),
+    synced: false,
+  };
+  return saved;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(storeGameLocally).mockResolvedValue({ success: true, id: 'local' });
+});
+
+describe('opening timeout ends two-seat and legacy guest games', () => {
+  it.each([
+    ['square8', 2, false],
+    ['hex8', 2, false],
+    ['square8', 3, false],
+    ['hex8', 4, false],
+    ['square8', 2, true],
+  ] as const)(
+    'recovers only the opening on %s with %i players (AI opponent %s)',
+    async (board, seats, ai) => {
+      const saved = await save(board, seats, ai);
+      jest.mocked(getGuestGame).mockResolvedValue(saved);
+      const review = await loadGuestReview(saved.id);
+      expect(review.moves).toEqual([]);
+      expect(review.boardAt(0)).toEqual(saved.initialState.board);
+      for (const step of [-1, 0.5, 1]) expect(review.boardAt(step)).toBeNull();
+      expect(saved.initialState.gameStatus).toBe('active');
+      expect(saved.finalState.moveHistory).toEqual([]);
+    }
+  );
+});
+
+describe('zero actions do not excuse an inconsistent result', () => {
+  async function reject(row: LocalGameRecord) {
+    jest.mocked(getGuestGame).mockResolvedValue(row);
+    await expect(loadGuestReview(row.id)).rejects.toThrow(/recorded|score|winner|timeout|replay/i);
+  }
+
+  it.each([2, 3])('rejects the wrong clock or winner for %i seats', async (seats) => {
+    const row = await save('square8', seats);
+    const { finalState, metadata } = row;
+    await reject({ ...row, finalState: { ...finalState, currentPlayer: 2 } });
+    await reject({ ...row, metadata: { ...metadata, winnerPlayerNumber: 1 } });
+    await reject({
+      ...row,
+      metadata: { ...metadata, winnerPlayerNumber: 1 },
+      finalState: { ...finalState, winner: 1 },
+    });
+    const noWinner = { ...finalState };
+    delete noWinner.winner;
+    await reject({
+      ...row,
+      metadata: { ...metadata, winnerPlayerNumber: null },
+      finalState: noWinner,
+    });
+  });
+
+  it.each([
+    ['square8', 3, 'r185-v1'],
+    ['hex8', 4, 'r185-v1'],
+    ['square8', 3, 'play-on-v1'],
+    ['hex8', 4, 'play-on-v1'],
+  ] as const)(
+    'rejects an empty %s timeout for %i seats when the final snapshot switches to %s',
+    async (board, seats, departureProtocol) => {
+      const row = await save(board, seats);
+      const { initialState, finalState } = row;
+      const opening = {
+        ...initialState,
+        rulesOptions: { ...initialState.rulesOptions, departureProtocol },
+      };
+      const ending = {
+        ...finalState,
+        rulesOptions: { ...finalState.rulesOptions, departureProtocol },
+      };
+      await reject({ ...row, finalState: ending });
+      await reject({ ...row, initialState: opening });
+      // Matching headers still require an actual departure action.
+      await reject({ ...row, initialState: opening, finalState: ending });
+    }
+  );
+
+  it('requires explicit empty lists and a completed timeout', async () => {
+    const row = await save('hex8', 2);
+    const { finalState, metadata } = row;
+    for (const victoryReason of [
+      'ring_elimination',
+      'last_player_standing',
+      'game_completed',
+      'draw',
+      '',
+    ]) {
+      await reject({ ...row, metadata: { ...metadata, victoryReason } });
+    }
+    const missing = { ...metadata };
+    delete missing.victoryReason;
+    await reject({ ...row, metadata: missing });
+    await reject({ ...row, moves: undefined } as unknown as LocalGameRecord);
+    await reject({ ...row, moves: [{}] });
+    for (const moveHistory of [undefined, { length: 0 }]) {
+      await reject({
+        ...row,
+        finalState: { ...finalState, moveHistory },
+      } as unknown as LocalGameRecord);
+      await reject({
+        ...row,
+        initialState: { ...row.initialState, moveHistory },
+      } as unknown as LocalGameRecord);
+    }
+    await reject({ ...row, initialState: { ...row.initialState, winner: 1 } });
+    await reject({ ...row, finalState: { ...finalState, gameStatus: 'active' } });
+    await reject({ ...row, finalState: { ...finalState, currentPhase: 'ring_placement' } });
+  });
+
+  it('rejects changed board, identity, holdings, score or AI clock', async () => {
+    const row = await save('square8', 2);
+    const { initialState, finalState } = row;
+    const players = finalState.players;
+    const first = players[0];
+    const markers = new Map(finalState.board.markers);
+    markers.set('0,0', { position: { x: 0, y: 0 }, player: 1, type: 'regular' });
+    await reject({
+      ...row,
+      finalState: { ...finalState, board: { ...finalState.board, markers } },
+    });
+    await reject({ ...row, finalState: { ...finalState, id: 'other' } });
+    await reject({ ...row, finalState: { ...finalState, boardType: 'hex8' } });
+    for (const change of [{ ringsInHand: 0 }, { eliminatedRings: 1 }, { playerNumber: 2 }]) {
+      await reject({
+        ...row,
+        finalState: { ...finalState, players: [{ ...first, ...change }, players[1]] },
+      });
+    }
+    const ai = [{ ...first, type: 'ai' as const }, players[1]];
+    await reject({
+      ...row,
+      initialState: { ...initialState, players: ai },
+      finalState: { ...finalState, players: ai },
+    });
+  });
+});
+
+describe('new multiplayer saves before any placement', () => {
+  it.each([
+    ['square8', 3],
+    ['hex8', 4],
+  ] as const)('records all departures before saving %s for %i', async (board, seats) => {
+    const { engine, hook } = start(board, seats, false);
+    expect(engine.getGameState().rulesOptions?.departureProtocol).toBe('play-on-v1');
+    for (let actor = 1; actor < seats; actor++) {
+      expect(engine.forfeitOnTime(actor)).toBe(true);
+      await act(async () => {
+        hook.rerender();
+      });
+      if (actor < seats - 1) {
+        expect(engine.getGameState()).toMatchObject({
+          gameStatus: 'active',
+          currentPlayer: actor + 1,
+        });
+        expect(storeGameLocally).not.toHaveBeenCalled();
+      }
+    }
+    hook.unmount();
+    expect(storeGameLocally).toHaveBeenCalledTimes(1);
+    const [initialState, finalState, moves, metadata] = jest.mocked(storeGameLocally).mock.calls[0];
+    const row = {
+      id: 'local',
+      initialState,
+      finalState,
+      moves,
+      metadata,
+      createdAt: new Date(0).toISOString(),
+      synced: false,
+    };
+    const actors = Array.from({ length: seats - 1 }, (_, i) => i + 1);
+    expect(moves).toMatchObject(actors.map((player) => ({ type: 'timeout', player })));
+    expect(metadata).toMatchObject({ victoryReason: 'timeout', winnerPlayerNumber: seats });
+    jest.mocked(getGuestGame).mockResolvedValue(row);
+    const review = await loadGuestReview(row.id);
+    expect(review.moves).toEqual(moves);
+    for (const actor of actors) {
+      expect(review.stateAt?.(actor - 1)).toMatchObject({
+        gameStatus: 'active',
+        currentPlayer: actor,
+      });
+    }
+    expect(review.stateAt?.(actors.length)).toMatchObject({
+      gameStatus: 'completed',
+      winner: seats,
+    });
+    expect(review.boardAt(seats)).toBeNull();
+    const legacyEnd = { ...finalState };
+    delete legacyEnd.rulesOptions;
+    jest.mocked(getGuestGame).mockResolvedValue({ ...row, finalState: legacyEnd });
+    await expect(loadGuestReview(row.id)).rejects.toThrow(/recorded/i);
+
+    jest.mocked(getGuestGame).mockResolvedValue({
+      ...row,
+      moves: [],
+      finalState: { ...finalState, moveHistory: [], history: [] },
+    });
+    await expect(loadGuestReview(row.id)).rejects.toThrow();
+  });
+});

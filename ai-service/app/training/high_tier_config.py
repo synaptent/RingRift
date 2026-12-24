@@ -73,7 +73,6 @@ class HighTierSelfplayConfig:
 
     # Quality settings
     record_mcts_distribution: bool = True  # Soft policy targets
-    validate_parity: bool = True  # Canonical spec compliance
 
     # GPU settings
     use_gpu: bool = True
@@ -198,9 +197,6 @@ def create_multi_config_selfplay_args(
 
         if config.use_gpu:
             args.append("--use-gpu")
-
-        if config.validate_parity:
-            args.append("--validate-parity")
 
         all_args.append(args)
 

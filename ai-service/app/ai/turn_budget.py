@@ -67,6 +67,13 @@ def decision_expired() -> bool:
     return deadline is not None and time.monotonic() >= deadline
 
 
+def out_of_time(think_ms: float | None) -> Callable[[], bool]:
+    """A check that turns true ``think_ms`` from now (None or 0: no limit of its
+    own) or when the caller's deadline passes, whichever is first."""
+    end = time.monotonic() + think_ms / 1000 if think_ms else float("inf")
+    return lambda: time.monotonic() >= end or decision_expired()
+
+
 # All fractions are of the same turn's remaining time, for both opponents.
 # Capture chains and line/territory payments may have several more choices.
 DECISION_FRACTIONS = {
