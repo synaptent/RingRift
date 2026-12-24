@@ -539,7 +539,7 @@ class TestParallelGameRunner:
         )
 
         # Run games with short limit
-        results = runner.run_games(max_moves=10)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=10)
 
         # Should return a dict with results
         assert isinstance(results, dict)

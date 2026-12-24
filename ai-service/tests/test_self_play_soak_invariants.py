@@ -485,3 +485,29 @@ def test_portable_band_never_needs_a_checkpoint(seats):
         levels.update(info[f"player_{seat}_difficulty"] for seat in range(1, seats + 1))
         assert not any(k.endswith("_nn_model_id") for k in info)
     assert levels == {1, 2}
+
+
+def test_explicit_max_moves_cutoff_is_not_an_anomaly(monkeypatch, tmp_path) -> None:
+    """A short run stops at --max-moves; the unfinished game is skipped, not a failure."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_self_play_soak.py",
+            "--board-type", "square8",
+            "--engine-mode", "random-only",
+            "--num-games", "1",
+            "--max-moves", "8",
+            "--seed", "7",
+            "--log-jsonl", str(tmp_path / "log.jsonl"),
+            "--record-db", str(tmp_path / "games.db"),
+            "--fail-on-anomaly",
+        ],
+    )
+    records, _ = soak.run_self_play_soak(soak._parse_args())
+
+    assert len(records) == 1
+    assert records[0].status == "active"
+    assert records[0].length <= 8
+    assert records[0].skipped
+    assert not soak._has_anomalies(records)

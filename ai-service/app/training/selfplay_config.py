@@ -244,7 +244,8 @@ class SelfplayConfig:
     device: str | None = None  # CUDA device string (e.g., "cuda:0")
 
     # Game limits
-    max_moves: int = 1000  # Maximum moves per game before termination
+    max_moves: int = 1000  # Raised to the proven maximum game length
+    allow_early_cutoff: bool = False  # True keeps a lower max_moves; games cut off have no winner
     record_samples: bool = True  # Record training samples during selfplay
 
     # Disk monitoring thresholds - from app.config.thresholds (canonical source)

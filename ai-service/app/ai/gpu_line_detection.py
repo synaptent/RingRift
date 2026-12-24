@@ -395,6 +395,7 @@ def process_lines_batch(
     state: BatchGameState,
     game_mask: torch.Tensor | None = None,
     option2_probability: float = 0.3,
+    exact_length_games: set[int] | None = None,
 ) -> dict[int, tuple[int, int]]:
     """Process formed marker lines for all players (in-place).
 
@@ -409,10 +410,12 @@ def process_lines_batch(
         state: BatchGameState to modify
         game_mask: Mask of games to process
         option2_probability: Probability of choosing Option 2 for overlength lines
+        exact_length_games: If given, collects the games whose returned line has
+            exactly the required length (recorded as process_line, not a choice)
 
     Returns:
         Dictionary mapping game_idx to (y, x) of the first position of the processed line.
-        Used for recording CHOOSE_LINE_OPTION moves with correct target position.
+        Used for recording the line move with the correct target position.
     """
     batch_size = state.batch_size
     board_size = state.board_size
@@ -478,7 +481,7 @@ def process_lines_batch(
                 if requires_elimination:
                     state.pending_line_elimination[g] = True
 
-                # Record first line position for CHOOSE_LINE_OPTION move recording
+                # Record first line position for line move recording
                 # Only record first line for each game (CPU exports first line position)
                 # BUG FIX 2025-12-22: Use canonical ordering to match CPU.
                 # CPU orders line positions by (x, y), so we find min by (x, y) coords.
@@ -486,6 +489,8 @@ def process_lines_batch(
                 if g not in line_positions and positions_to_collapse:
                     canonical_first = min(positions_to_collapse, key=lambda p: (p[1], p[0]))
                     line_positions[g] = canonical_first
+                    if exact_length_games is not None and not line.is_overlength:
+                        exact_length_games.add(g)
 
                 for (y, x) in positions_to_collapse:
                     state.marker_owner[g, y, x] = 0

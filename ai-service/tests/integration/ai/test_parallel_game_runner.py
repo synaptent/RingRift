@@ -116,7 +116,7 @@ class TestRunGames:
 
     def test_run_short_games(self, small_runner):
         """Should run games and return results."""
-        results = small_runner.run_games(max_moves=100)
+        results = small_runner.run_games(allow_early_cutoff=True, max_moves=100)
 
         assert 'winners' in results
         assert 'move_counts' in results
@@ -126,7 +126,7 @@ class TestRunGames:
     def test_all_games_complete_or_max_moves(self, small_runner):
         """Games should either complete or hit max_moves."""
         max_moves = 50
-        results = small_runner.run_games(max_moves=max_moves)
+        results = small_runner.run_games(allow_early_cutoff=True, max_moves=max_moves)
 
         for count in results['move_counts']:
             # Count should be positive (games progressed)
@@ -139,7 +139,7 @@ class TestRunGames:
         def callback(move_num, state):
             callback_count[0] += 1
 
-        small_runner.run_games(max_moves=20, callback=callback)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=20, callback=callback)
 
         # Should have been called at least a few times
         assert callback_count[0] > 0
@@ -154,6 +154,7 @@ class TestRunGames:
         results = small_runner.run_games(
             weights_list=weights_list,
             max_moves=50,
+            allow_early_cutoff=True,
         )
 
         assert len(results['winners']) == small_runner.batch_size
@@ -179,7 +180,7 @@ class TestPhaseTransitions:
         small_runner.reset_games()
 
         # Run a few moves to potentially transition
-        small_runner.run_games(max_moves=100)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=100)
         state = small_runner.state
 
         # At least some games should have transitioned or completed
@@ -198,7 +199,7 @@ class TestStateConsistency:
 
     def test_stack_owner_values_valid(self, small_runner):
         """Stack owner should only have valid player values."""
-        small_runner.run_games(max_moves=50)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=50)
         state = small_runner.state
 
         # Stack owner should be 0 (empty) or 1-num_players
@@ -208,14 +209,14 @@ class TestStateConsistency:
 
     def test_stack_height_non_negative(self, small_runner):
         """Stack heights should never be negative."""
-        small_runner.run_games(max_moves=50)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=50)
         state = small_runner.state
 
         assert (state.stack_height >= 0).all()
 
     def test_current_player_valid(self, small_runner):
         """Current player should be 1-num_players."""
-        small_runner.run_games(max_moves=50)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=50)
         state = small_runner.state
 
         for g in range(small_runner.batch_size):
@@ -224,7 +225,7 @@ class TestStateConsistency:
 
     def test_rings_in_hand_non_negative(self, small_runner):
         """Rings in hand should never be negative."""
-        small_runner.run_games(max_moves=50)
+        small_runner.run_games(allow_early_cutoff=True, max_moves=50)
         state = small_runner.state
 
         assert (state.rings_in_hand >= 0).all()
@@ -247,7 +248,7 @@ class TestMultiPlayer:
             device=device,
         )
 
-        results = runner.run_games(max_moves=100)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=100)
 
         assert len(results['winners']) == 4
         # Winners should be 0 (draw/incomplete) or 1-4
@@ -282,8 +283,8 @@ class TestPerformance:
         )
 
         # Both should complete
-        small_results = small_runner.run_games(max_moves=20)
-        large_results = large_runner.run_games(max_moves=20)
+        small_results = small_runner.run_games(allow_early_cutoff=True, max_moves=20)
+        large_results = large_runner.run_games(allow_early_cutoff=True, max_moves=20)
 
         assert len(small_results['winners']) == 10
         assert len(large_results['winners']) == 100
@@ -307,7 +308,7 @@ class TestConfiguration:
             use_heuristic_selection=True,
         )
 
-        results = runner.run_games(max_moves=50)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=50)
         assert len(results['winners']) == 4
 
     def test_temperature_setting(self, device):
@@ -320,7 +321,7 @@ class TestConfiguration:
             temperature=0.5,
         )
 
-        results = runner.run_games(max_moves=50)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=50)
         assert len(results['winners']) == 4
 
     def test_random_opening_moves(self, device):
@@ -333,7 +334,7 @@ class TestConfiguration:
             random_opening_moves=5,
         )
 
-        results = runner.run_games(max_moves=50)
+        results = runner.run_games(allow_early_cutoff=True, max_moves=50)
         assert len(results['winners']) == 4
 
 
@@ -347,20 +348,20 @@ class TestEdgeCases:
 
     def test_very_short_games(self, small_runner):
         """Should handle very short max_moves."""
-        results = small_runner.run_games(max_moves=5)
+        results = small_runner.run_games(allow_early_cutoff=True, max_moves=5)
 
         assert len(results['winners']) == small_runner.batch_size
 
     def test_empty_weights_list_uses_defaults(self, small_runner):
         """None weights_list should use defaults."""
-        results = small_runner.run_games(weights_list=None, max_moves=20)
+        results = small_runner.run_games(allow_early_cutoff=True, weights_list=None, max_moves=20)
 
         assert len(results['winners']) == small_runner.batch_size
 
     def test_run_games_multiple_times(self, small_runner):
         """Should be able to run games multiple times on same runner."""
-        results1 = small_runner.run_games(max_moves=20)
-        results2 = small_runner.run_games(max_moves=20)
+        results1 = small_runner.run_games(allow_early_cutoff=True, max_moves=20)
+        results2 = small_runner.run_games(allow_early_cutoff=True, max_moves=20)
 
         assert len(results1['winners']) == small_runner.batch_size
         assert len(results2['winners']) == small_runner.batch_size

@@ -37,6 +37,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -520,7 +521,7 @@ async def dispatch_selfplay_direct(
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url,
+                url, headers=cluster_auth_headers(),
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
@@ -827,10 +828,7 @@ async def acquire_distributed_lock(
         payload = {"timeout": timeout_seconds}
 
         # Get auth token if available
-        auth_token = os.environ.get("RINGRIFT_P2P_AUTH_TOKEN", "")
-        headers = {}
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
+        headers = cluster_auth_headers()
 
         timeout = aiohttp.ClientTimeout(total=30.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -894,10 +892,7 @@ async def release_distributed_lock(lock_name: str) -> bool:
         url = f"{leader_url}/raft/lock/{lock_name}"
 
         # Get auth token if available
-        auth_token = os.environ.get("RINGRIFT_P2P_AUTH_TOKEN", "")
-        headers = {}
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
+        headers = cluster_auth_headers()
 
         timeout = aiohttp.ClientTimeout(total=30.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:

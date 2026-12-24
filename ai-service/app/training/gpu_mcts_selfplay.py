@@ -60,7 +60,8 @@ class GPUMCTSSelfplayConfig:
 
     # Batch configuration
     batch_size: int = 64           # Games per batch
-    max_moves_per_game: int = 300  # Safety limit
+    max_moves_per_game: int = 300  # Raised to the proven maximum game length
+    allow_early_cutoff: bool = False  # True keeps a lower max_moves_per_game
 
     # Feature encoding
     encoder_version: str = "v3"    # v2 or v3
@@ -147,6 +148,7 @@ class GPUMCTSSelfplayRunner:
 
         from ..ai.tensor_gumbel_tree import MultiTreeMCTS, MultiTreeMCTSConfig
         from ..models import BoardType
+        from ..rules.core import host_move_cap
         from ..rules.default_engine import DefaultRulesEngine
         from .encoding import get_encoder_for_board_type
 
@@ -182,6 +184,12 @@ class GPUMCTSSelfplayRunner:
 
         self._board_type = board_type
         self._board_size = board_size
+        self._max_moves_per_game = host_move_cap(
+            self._max_moves_per_game,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
 
         # Initialize MCTS
         mcts_config = MultiTreeMCTSConfig(
