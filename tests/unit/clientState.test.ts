@@ -1,6 +1,7 @@
 /** Updates to clients must stay small: see toClientState. */
 import { GameSession } from '../../src/server/game/GameSession';
 import { toClientState } from '../../src/server/game/clientState';
+import { rememberDeletedUser } from '../../src/server/utils/deletedUsers';
 import { createHistoryEntry } from '../../src/shared/engine/historyHelpers';
 import type { GameState, Move } from '../../src/shared/types/game';
 import { addMarker, addStack, createTestGameState, pos } from '../utils/fixtures';
@@ -76,6 +77,21 @@ describe('toClientState', () => {
     );
     expect(new Set(sent.players.map((player) => player.id)).size).toBe(2);
     // The engine's own players, which are saved, keep their names.
+    expect(state.players).toEqual(before);
+  });
+
+  it('names an account deleted while the game is loaded, and no other', () => {
+    const state = longGame(0);
+    state.players[0].id = 'deleted-during-the-game';
+    const before = structuredClone(state.players);
+    expect(toClientState(state).players).toEqual(before);
+
+    rememberDeletedUser('deleted-during-the-game');
+
+    expect(toClientState(state).players).toEqual([
+      { ...before[0], username: 'Deleted Player' },
+      ...before.slice(1),
+    ]);
     expect(state.players).toEqual(before);
   });
 

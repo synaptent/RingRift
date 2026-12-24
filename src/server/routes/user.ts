@@ -17,7 +17,12 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
-import { deletedAccountData, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
+import {
+  deletedAccountData,
+  getDisplayUsername,
+  rememberDeletedUser,
+  withDisplayNames,
+} from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -1363,6 +1368,9 @@ router.delete(
       // Best-effort cleanup of any persisted refresh tokens for this user.
       await tx.refreshToken.deleteMany({ where: { userId } });
     });
+
+    // Before the sockets close, because that sends the player's name to the opponents.
+    rememberDeletedUser(userId);
 
     // Terminate any active WebSocket connections for the deleted user.
     // This is done outside the transaction to ensure the DB changes are committed
