@@ -68,6 +68,31 @@ type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & {
   baseAtWarningMs: number | null;
 };
 
+// Mirror server decisionTimeoutPolicy.classifyDecisionSurface for warnings without a
+// prompt ID, narrowing ring_elimination by eliminationContext when present.
+function matchesWarningPhase(
+  choice: PlayerChoice,
+  phase: DecisionPhaseTimeoutWarningPayload['data']['phase'] | undefined
+): boolean {
+  if (phase === undefined) return true;
+  switch (choice.type) {
+    case 'line_order':
+    case 'line_reward_option':
+      return phase === 'line_processing';
+    case 'region_order':
+      return phase === 'territory_processing';
+    case 'capture_direction':
+      return phase === 'chain_capture';
+    case 'ring_elimination':
+      if (choice.eliminationContext === 'line') return phase === 'line_processing';
+      if (choice.eliminationContext === 'territory' || choice.eliminationContext === 'recovery') {
+        return phase === 'territory_processing';
+      }
+      if (choice.eliminationContext === 'forced') return false;
+      return phase === 'line_processing' || phase === 'territory_processing';
+  }
+}
+
 function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
   return (
     choice !== null &&
@@ -102,7 +127,9 @@ export function useDecisionCountdown({
       remainingMs !== null &&
       data.playerNumber === pendingChoice.playerNumber &&
       (!data.gameId || !pendingChoice.gameId || data.gameId === pendingChoice.gameId) &&
-      (!data.choiceId || data.choiceId === pendingChoice.id)
+      (data.choiceId
+        ? data.choiceId === pendingChoice.id
+        : matchesWarningPhase(pendingChoice, data.phase))
     ) {
       lastAppliedWarning.current = timeoutWarning;
       if (activeCap?.remainingMs !== remainingMs) {

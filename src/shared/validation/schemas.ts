@@ -291,7 +291,7 @@ export type MoveInput = z.infer<typeof MoveSchema>;
 /**
  * AI types that the AI service refuses to play. A new game cannot ask for them;
  * games saved with one still open. A test compares this list with the service's
- * own (_UNAVAILABLE_AI_TYPES in ai-service/app/main.py).
+ * own (_PLAYABLE_AI_TYPES in ai-service/app/main.py).
  */
 export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
 
@@ -418,17 +418,43 @@ const normalizedEmailField = () =>
       z.string().email('Invalid email address').max(255, 'Email must be at most 255 characters')
     );
 
+/** Start of the usernames the server gives to deleted accounts. */
+export const DELETED_USER_PREFIX = 'DeletedPlayer_';
+
+/** Addresses the server gives to deleted accounts: `deleted+<id>@example.invalid`. */
+export const DELETED_EMAIL_PREFIX = 'deleted+';
+export const DELETED_EMAIL_DOMAIN = '@example.invalid';
+
+/** Domain of the server's own accounts, such as the AI player. */
+export const INTERNAL_EMAIL_DOMAIN = '@ringrift.internal';
+
+/** A username a person chooses: not one that the server gives out itself. */
+const newUsernameField = () =>
+  z
+    .string()
+    .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
+    .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
+    .regex(
+      /^[a-zA-Z0-9_-]+$/,
+      'Username can only contain letters, numbers, underscores, and hyphens'
+    )
+    .refine((name) => !name.toLowerCase().startsWith(DELETED_USER_PREFIX.toLowerCase()), {
+      message: 'This username is not available',
+    });
+
+/** An address a person chooses: not one that the server gives out itself. */
+const newEmailField = () =>
+  normalizedEmailField().refine(
+    (email) =>
+      !email.endsWith(INTERNAL_EMAIL_DOMAIN) &&
+      !(email.startsWith(DELETED_EMAIL_PREFIX) && email.endsWith(DELETED_EMAIL_DOMAIN)),
+    { message: 'This email address cannot be used' }
+  );
+
 export const RegisterSchema = z
   .object({
-    username: z
-      .string()
-      .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
-      .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
-      .regex(
-        /^[a-zA-Z0-9_-]+$/,
-        'Username can only contain letters, numbers, underscores, and hyphens'
-      ),
-    email: normalizedEmailField(),
+    username: newUsernameField(),
+    email: newEmailField(),
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters')
@@ -474,16 +500,8 @@ export const ResetPasswordSchema = z.object({
 
 // Profile update validation
 export const UpdateProfileSchema = z.object({
-  username: z
-    .string()
-    .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
-    .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
-    .regex(
-      /^[a-zA-Z0-9_-]+$/,
-      'Username can only contain letters, numbers, underscores, and hyphens'
-    )
-    .optional(),
-  email: normalizedEmailField().optional(),
+  username: newUsernameField().optional(),
+  email: newEmailField().optional(),
 });
 
 // Password change validation
