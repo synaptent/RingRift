@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from ..models import GameState, Move, MoveType
 from . import fast_turn_search
+from .inference_evidence import record_no_search
 from .mcts_tree import _move_key
 
 if TYPE_CHECKING:
@@ -61,6 +62,7 @@ def select_move(ai: BaseAI, state: GameState) -> Move | None:
         return ai.select_move(state)
     if found[0]:
         ai.last_guard = "win"
+        record_no_search("win")
         return _same(moves, found[1][0])
     if mode != "full":
         return _timed(ai, state, started)
@@ -74,6 +76,7 @@ def select_move(ai: BaseAI, state: GameState) -> Move | None:
         return _timed(ai, state, started)
     if len(allowed) == 1:
         ai.last_guard = "only safe move"
+        record_no_search("only safe move")
         return allowed[0]
 
     ai.root_choice = (state, allowed)

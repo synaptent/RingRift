@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
-from .inference_evidence import checked_values, record_fallback
+from .inference_evidence import checked_values, record_fallback, record_no_search
 from .legal_priors import project_policy
 from ..errors import ModelVersioningError
 from ..models import AIConfig, BoardType, GameState, Move
@@ -865,6 +865,7 @@ class GumbelMCTSAI(BaseAI):
             return None
 
         if len(valid_moves) == 1:
+            record_no_search("only move")
             self.move_count += 1
             return valid_moves[0]
 

@@ -22,7 +22,7 @@ import time
 from enum import Enum
 from typing import Any
 
-from .inference_evidence import checked_values, record_fallback
+from .inference_evidence import checked_values, record_fallback, record_no_search
 from .legal_priors import project_policy, uniform_prior
 from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
 from ..rules.mutable_state import MutableGameState
@@ -596,6 +596,7 @@ class DescentAI(BaseAI):
         # One legal move (often a forced no_*_action step): nothing to decide.
         # Searching it used the whole think time (7-14 s on large boards).
         if len(valid_moves) == 1 and not self.collect_training_data:
+            record_no_search("only move")
             self.move_count += 1
             return valid_moves[0]
 
@@ -621,6 +622,7 @@ class DescentAI(BaseAI):
                 if win is not None:
                     legal_win = _matching_legal_move(win, valid_moves)
                     if legal_win is not None:
+                        record_no_search("win")
                         return legal_win
             used = time.time() - started
             reserve = total * self.turn_safety_share if self._turn_safety_applies(game_state) else used
