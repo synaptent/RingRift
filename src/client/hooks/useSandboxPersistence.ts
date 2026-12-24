@@ -29,7 +29,6 @@ import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { getReplayService } from '../services/ReplayService';
 import {
   storeGameLocally,
-  getPendingCount,
   deleteGame,
   withInitialUpload,
   acknowledgeAccountUpload,
@@ -197,10 +196,21 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   }, [autoSaveGames, engine]);
 
   const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
-  const [pendingLocalGames, setPendingLocalGames] = useState(0);
-  const [syncState, setSyncState] = useState<SyncState | null>(null);
+  const [syncSnapshot, setSyncSnapshot] = useState<{
+    accountId: string | undefined;
+    state: SyncState;
+  } | null>(null);
+  // React renders a new account before replacing the old subscription.
+  const syncState =
+    serverPersistenceEnabled && syncSnapshot?.accountId === accountId
+      ? (syncSnapshot?.state ?? null)
+      : null;
   // A pending count can outlive a sign-out and even the next sign-in.
   const syncSessionRef = useRef<symbol | null>(null);
+  const activeAccountRef = useRef<{ enabled: boolean; accountId: string | undefined }>({
+    enabled: serverPersistenceEnabled,
+    accountId,
+  });
 
   // Refs for tracking saves
   const initialGameStateRef = useRef<GameState | null>(null);
@@ -250,18 +260,19 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   // Start game sync service and subscribe to state updates
   useEffect(() => {
     if (!serverPersistenceEnabled) {
-      setSyncState(null);
-      setPendingLocalGames(0);
+      activeAccountRef.current = { enabled: false, accountId: undefined };
+      setSyncSnapshot(null);
       return;
     }
 
+    activeAccountRef.current = { enabled: true, accountId };
     syncSessionRef.current = Symbol();
     GameSyncService.start(accountId);
     const unsubscribe = GameSyncService.subscribe((state) => {
-      setSyncState(state);
-      setPendingLocalGames(state.pendingCount);
+      setSyncSnapshot({ accountId, state });
     });
     return () => {
+      activeAccountRef.current = { enabled: false, accountId: undefined };
       syncSessionRef.current = null;
       unsubscribe();
       GameSyncService.stop();
@@ -308,14 +319,23 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       };
 
       const owner = recording.accountId;
+      // Match the live owner across A -> B -> A returns while blocking foreign accounts and guests.
+      const ownerSessionActive = () =>
+        owner
+          ? activeAccountRef.current.enabled && activeAccountRef.current.accountId === owner
+          : !!syncSession && syncSession === syncSessionRef.current;
       const showLocalSave = async (localOnly: boolean) => {
-        if (!isCurrent()) return;
         if (!localOnly) {
-          if (syncSession !== syncSessionRef.current) return;
-          const newCount = await getPendingCount(owner).catch(() => null);
-          if (!isCurrent() || syncSession !== syncSessionRef.current) return;
-          if (newCount !== null) setPendingLocalGames(newCount);
+          if (owner) {
+            // Queue recount is service-scoped so a newly mounted board for the same
+            // owner sees the unlocked row even after this hook instance unmounted.
+            await GameSyncService.refreshPendingCount(owner);
+          } else if (isCurrent() && ownerSessionActive()) {
+            await GameSyncService.refreshPendingCount();
+          }
         }
+        if (!isCurrent()) return;
+        if (!localOnly && !ownerSessionActive()) return;
         toast.success(
           localOnly
             ? 'Game saved on this device'
@@ -362,8 +382,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         return;
       }
 
-      const ownerActive = () =>
-        !owner || (!!syncSession && owner === accountId && syncSession === syncSessionRef.current);
+      const ownerActive = () => !owner || ownerSessionActive();
 
       let notifyLocal = false;
       const upload = async (id?: string) => {
@@ -423,7 +442,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         if (receipt?.success) {
           if (owner && copy?.success) await acknowledgeAccountUpload(copy.id, owner);
           setRecordingStatus(recording, 'saved');
-          if (isCurrent()) toast.success(`Game saved (${receipt.totalMoves ?? 0} moves)`);
+          if (isCurrent() && ownerActive())
+            toast.success(`Game saved (${receipt.totalMoves ?? 0} moves)`);
           return;
         }
 
@@ -438,7 +458,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
               if (copy?.success) {
                 if (owner) deferAccountRemoval(copy.id, owner);
                 setRecordingStatus(recording, 'error');
-                if (isCurrent())
+                if (isCurrent() && ownerActive())
                   toast.error(
                     'Could not remove the local recording. It may still sync after reload.'
                   );
@@ -454,7 +474,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
             if (disabled()) continue;
             if (!copy?.success) {
               setRecordingStatus(recording, 'error');
-              if (isCurrent()) toast.error('Failed to save game');
+              if (isCurrent() && ownerActive()) toast.error('Failed to save game');
               return;
             }
           }
@@ -489,9 +509,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
-    // Hide account controls on the first guest render, before effect cleanup.
-    pendingLocalGames: serverPersistenceEnabled ? pendingLocalGames : 0,
-    syncState: serverPersistenceEnabled ? syncState : null,
+    pendingLocalGames: syncState?.pendingCount ?? 0,
+    syncState,
     initialGameStateRef,
     gameSavedRef,
     cloneInitialGameState,
