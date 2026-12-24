@@ -2018,6 +2018,15 @@ def generate_dataset(
     _save_npz_atomic(output_path, **save_kwargs)
 
 
+# Stored in every file generate_dataset_gpu_parallel() writes. Raise the version
+# whenever the games change in a way that makes old and new files unfit to mix.
+# Files without these fields predate version 2, which made the weights count.
+# The merge tools keep the mark of one input, so in a merged file it means
+# "contains such games", not "holds only such games".
+GPU_DATA_GENERATOR = "gpu_parallel"
+GPU_DATA_GENERATOR_VERSION = 2
+
+
 def generate_dataset_gpu_parallel(
     num_games: int = 20,
     output_file: str = "data/dataset_gpu.npz",
@@ -2034,9 +2043,8 @@ def generate_dataset_gpu_parallel(
 
     This function runs multiple games simultaneously on GPU using the
     ParallelGameRunner, providing 5-10x speedup over sequential CPU execution.
-    Move selection uses GPU heuristic evaluation (45 weights) rather than
-    tree search, making this suitable for initial training bootstrapping or
-    generating large volumes of diverse data quickly.
+    Move selection uses the GPU heuristic, which reads only the weights in
+    ``GPU_TUNABLE_WEIGHTS``, rather than tree search.
 
     Parameters
     ----------
@@ -2061,8 +2069,8 @@ def generate_dataset_gpu_parallel(
         Number of games to run in parallel on GPU. Higher values use more
         GPU memory but provide better throughput. Recommended: 10-50.
     heuristic_weights:
-        Optional heuristic weight dictionary for move selection. If None,
-        uses BASE_V1_BALANCED_WEIGHTS.
+        Optional heuristic weight dictionary for move selection, used by
+        every player. If None, uses BASE_V1_BALANCED_WEIGHTS.
 
     Notes
     -----
@@ -2072,7 +2080,8 @@ def generate_dataset_gpu_parallel(
     - Final game outcome propagated to all samples with depth discount
 
     The data format is compatible with the standard training pipeline and
-    can be mixed with data from generate_dataset().
+    can be mixed with data from generate_dataset(). Do not mix files from this
+    function that differ in ``generator_version``; its oldest files have none.
     """
     if isinstance(num_games, bool) or num_games < 1:
         raise ValueError(f"num_games must be >= 1, got {num_games!r}")
@@ -2090,6 +2099,7 @@ def generate_dataset_gpu_parallel(
     from app.ai.gpu_parallel_games import (
         ParallelGameRunner,
     )
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
     from app.ai.neural_net import NeuralNetAI, encode_move_for_board
 
@@ -2129,6 +2139,7 @@ def generate_dataset_gpu_parallel(
 
     print(f"GPU Parallel: Generating {num_games} games with batch_size={gpu_batch_size}")
     print(f"  Board: {board_type_str}, Players: {num_players}, Max moves: {max_moves}")
+    print(f"WARNING: GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Other weights have no effect.")
 
     # Accumulate training data
     all_features = []
@@ -2157,6 +2168,7 @@ def generate_dataset_gpu_parallel(
             board_size=board_size,
             num_players=num_players,
             board_type=board_type_str,
+            use_heuristic_selection=True,  # otherwise the runner ignores the weights
         )
 
         # Run games to completion
@@ -2383,6 +2395,8 @@ def generate_dataset_gpu_parallel(
         policy_encoding=np.asarray("board_aware"),
         history_length=np.asarray(int(history_length)),
         feature_version=np.asarray(int(feature_version)),
+        generator=np.asarray(GPU_DATA_GENERATOR),
+        generator_version=np.asarray(GPU_DATA_GENERATOR_VERSION),
     )
     print(f"Saved to {output_path}")
 
