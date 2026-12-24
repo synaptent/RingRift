@@ -1,6 +1,10 @@
 /** The board catches up with the game in its own time, and never holds the game up. */
 import { act, fireEvent, renderHook } from '@testing-library/react';
-import { useBoardPlayback, withShownTotals } from '../../../src/client/hooks/useBoardPlayback';
+import {
+  useBoardPlayback,
+  withShownTotals,
+  type UseBoardPlaybackOptions,
+} from '../../../src/client/hooks/useBoardPlayback';
 import { positionToString, type GameState, type Move } from '../../../src/shared/types/game';
 import { createTestBoard, createTestGameState, createTestPlayer } from '../../utils/fixtures';
 
@@ -43,10 +47,11 @@ const slid = state([slide], [stack(3, 0, [1, 1]), stack(5, 5, [2])]);
 const claimed = state([slide, claim], [stack(3, 0, [1, 1])], ['5,5', '5,6'], 1);
 const won = { ...claimed, gameStatus: 'completed' as const };
 
-const play = (initial: { game: GameState; over?: boolean; enabled?: boolean }) =>
+type Props = { game: GameState } & Partial<UseBoardPlaybackOptions>;
+const play = (initial: Props) =>
   renderHook(
-    ({ game, over = false, enabled = true }: typeof initial) =>
-      useBoardPlayback(game, { over, enabled, localSeats: [1] }),
+    ({ game, ...options }: Props) =>
+      useBoardPlayback(game, { over: false, localSeats: [1], ...options }),
     { initialProps: initial }
   );
 const board = document.createElement('div');
@@ -171,6 +176,100 @@ describe('useBoardPlayback', () => {
     rerender({ game: { ...slid, id: 'other' } });
     rerender({ game: { ...slid, id: 'other' }, enabled: false });
     expect(result.current.playing).toBe(false);
+  });
+
+  it('gets to the position at once when a player has to answer a question about it', async () => {
+    const { result, rerender } = play({ game: slid });
+    rerender({ game: claimed, asked: true });
+    expect(result.current).toMatchObject({ playing: false, shown: claimed });
+    // The slide that led to the question is still seen, and nothing after it.
+    const next = play({ game: start });
+    next.rerender({ game: { ...claimed, moveHistory: [slide, claim] }, asked: true });
+    expect(next.result.current.animation).toMatchObject({ to: { x: 3, y: 0 } });
+    await wait(1200);
+    expect(next.result.current.playing).toBe(false);
+  });
+
+  it('fits everything into the limit once a local player is on the clock', async () => {
+    const mine = { ...claimed, currentPlayer: 1 };
+    const { result, rerender } = play({ game: slid, turnLimitMs: 600 });
+    rerender({ game: mine, turnLimitMs: 600 });
+    expect(result.current.playing).toBe(true);
+    // Room for the renders between the steps.
+    await wait(850);
+    expect(result.current).toMatchObject({ playing: false, shown: mine });
+    // Somebody else's turn takes its time.
+    const other = play({ game: slid, turnLimitMs: 600 });
+    other.rerender({ game: claimed, turnLimitMs: 600 });
+    await wait(850);
+    expect(other.result.current.playing).toBe(true);
+  });
+
+  it('never plays a move with the press that skipped', () => {
+    const target = document.createElement('button');
+    target.className = 'valid-move-cell';
+    const plain = document.createElement('button');
+    board.append(target, plain);
+    const pressed = jest.fn();
+    for (const space of [target, plain]) space.addEventListener('click', () => pressed(space));
+    const { result, rerender } = play({ game: start });
+    rerender({ game: slid });
+    fireEvent.pointerDown(target);
+    fireEvent.click(target);
+    expect(result.current.playing).toBe(false);
+    expect(pressed).not.toHaveBeenCalled();
+    fireEvent.pointerDown(target);
+    fireEvent.click(target);
+    expect(pressed).toHaveBeenCalledTimes(1);
+    // Picking up a stack with that press is fine.
+    rerender({ game: claimed });
+    fireEvent.pointerDown(plain);
+    fireEvent.click(plain);
+    expect(pressed).toHaveBeenLastCalledWith(plain);
+    rerender({ game: start });
+    rerender({ game: slid });
+    expect(fireEvent.keyDown(target, { key: 'Enter' })).toBe(false);
+    expect(result.current.playing).toBe(false);
+    board.replaceChildren();
+  });
+
+  it('shows the real position when the page is hidden or comes back', () => {
+    const hide = (hidden: boolean) => {
+      jest.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+      fireEvent(document, new Event('visibilitychange'));
+    };
+    try {
+      const { result, rerender } = play({ game: start });
+      rerender({ game: slid });
+      hide(true);
+      expect(result.current).toMatchObject({ playing: false, shown: slid });
+      rerender({ game: claimed });
+      expect(result.current.playing).toBe(false);
+      hide(false);
+      expect(result.current).toMatchObject({ playing: false, shown: claimed });
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  it('does not play what happened while the connection was lost', () => {
+    const { result, rerender } = play({ game: start });
+    rerender({ game: start, connected: false });
+    rerender({ game: start, connected: true });
+    rerender({ game: slid, connected: true });
+    expect(result.current).toMatchObject({ playing: false, shown: slid });
+    rerender({ game: claimed, connected: true });
+    expect(result.current.playing).toBe(true);
+    rerender({ game: claimed, connected: false });
+    expect(result.current).toMatchObject({ playing: false, shown: claimed });
+  });
+
+  it('keeps the normal speed when the game ended without a move', () => {
+    const { result, rerender } = play({ game: slid });
+    rerender({ game: won, over: true, endedByMove: false });
+    expect(result.current.ending).toBe(true);
+    act(() => jest.advanceTimersByTime(600));
+    expect(result.current.claim?.cellMs).toBe(160);
   });
 
   it('puts the shown totals in the players’ panels', () => {

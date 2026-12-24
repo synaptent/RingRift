@@ -12,6 +12,7 @@ import { useAccessibility } from '../contexts/AccessibilityContext';
 import {
   IDLE,
   advance,
+  hurry,
   receive,
   settle,
   skipAhead,
@@ -32,6 +33,14 @@ export interface UseBoardPlaybackOptions {
   rate?: number;
   /** Seats played at this screen. */
   localSeats: readonly number[];
+  /** False while the connection is lost. Moves made meanwhile are not played. */
+  connected?: boolean;
+  /** A player here has to answer a question about the position. */
+  asked?: boolean;
+  /** With a clock: the longest a local player's turn may wait for the board. */
+  turnLimitMs?: number | undefined;
+  /** False when the game ended without a move. */
+  endedByMove?: boolean;
 }
 
 export interface BoardPlayback {
@@ -49,11 +58,23 @@ export interface BoardPlayback {
   whenShown: (moves: number) => Promise<void>;
 }
 
+/** Pressing one of these spaces plays a move or answers a question. */
+const ACTS = '.valid-move-cell, [data-decision-highlight]';
+
 const isModifier = (key: string) => ['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(key);
 
 export function useBoardPlayback(
   state: GameState | null,
-  { over, enabled = true, rate = 1, localSeats }: UseBoardPlaybackOptions
+  {
+    over,
+    enabled = true,
+    rate = 1,
+    localSeats,
+    connected = true,
+    asked = false,
+    turnLimitMs,
+    endedByMove = true,
+  }: UseBoardPlaybackOptions
 ): BoardPlayback {
   const { effectiveReducedMotion } = useAccessibility();
   const motion = !effectiveReducedMotion;
@@ -61,11 +82,25 @@ export function useBoardPlayback(
   const options: PlaybackOptions = {
     motion,
     rate,
+    turnLimitMs,
+    endedByMove,
     isLocal: (player) => localSeats.includes(player),
   };
 
+  // Nobody is watching a hidden page, and browsers slow its timers down.
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const onChange = () => setHidden(document.hidden);
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
   // Worked out while rendering, so the board never shows a result ahead of its move.
-  const playback = enabled ? receive(stored, state, over, options) : settle(stored, state, over);
+  let playback =
+    enabled && connected && !hidden
+      ? receive(stored, state, over, options)
+      : settle(stored, state, over, !connected);
+  if (asked && !over) playback = hurry(playback);
   if (playback !== stored) setPlayback(playback);
 
   const { latest, steps, scale, trace } = playback;
@@ -74,17 +109,18 @@ export function useBoardPlayback(
 
   useEffect(() => {
     if (!head) return;
-    // Nobody is watching a hidden page.
-    const ms = document.hidden
-      ? 0
-      : head.ms * scale + (head.kind === 'slide' && motion ? SLIDE_GRACE_MS : 0);
-    const timer = setTimeout(() => setPlayback((p) => advance(p, head.id, { motion, rate })), ms);
+    const ms = head.ms * scale + (head.kind === 'slide' && motion ? SLIDE_GRACE_MS : 0);
+    const timer = setTimeout(
+      () => setPlayback((p) => advance(p, head.id, { motion, rate, endedByMove })),
+      ms
+    );
     return () => clearTimeout(timer);
-  }, [head, scale, rate, motion]);
+  }, [head, scale, rate, motion, endedByMove]);
 
   const onAnimationComplete = useCallback(() => {
-    if (head?.kind === 'slide' && motion) setPlayback((p) => advance(p, head.id, { motion, rate }));
-  }, [head, rate, motion]);
+    if (head?.kind !== 'slide' || !motion) return;
+    setPlayback((p) => advance(p, head.id, { motion, rate, endedByMove }));
+  }, [head, rate, motion, endedByMove]);
 
   // Whoever is waiting for the board to catch up.
   const waiting = useRef(new Map<() => void, number>());
@@ -113,15 +149,45 @@ export function useBoardPlayback(
     []
   );
 
+  // A press that skipped may pick up a stack, but whoever made it had not seen
+  // where that stack can go: it never plays a move.
+  const skipped = useRef(false);
+  useEffect(() => {
+    const onDown = () => {
+      skipped.current = false;
+    };
+    const onClick = (event: Event) => {
+      if (!skipped.current) return;
+      skipped.current = false;
+      if (!(event.target instanceof Element) || !event.target.closest(ACTS)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('click', onClick, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('click', onClick, true);
+    };
+  }, []);
+
   useEffect(() => {
     if (!playing) return;
     const skip = () => setPlayback(skipAhead);
     if (!over) {
-      // Finish before the press reaches the board, so it acts on the real position.
       const onPress = (event: Event) => {
         if (!(event.target instanceof Element)) return;
         if (!event.target.closest('[data-testid="board-view"]')) return;
-        if (event instanceof KeyboardEvent && isModifier(event.key)) return;
+        if (event instanceof KeyboardEvent) {
+          if (isModifier(event.key)) return;
+          // The keys that press a space.
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        } else {
+          skipped.current = true;
+        }
         skip();
       };
       window.addEventListener('pointerdown', onPress, true);

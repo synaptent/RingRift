@@ -55,6 +55,10 @@ export interface Playback {
   steps: readonly PlaybackStep[];
   /** Stretches the time of the step on show: 2 is half speed. */
   scale: number;
+  /** Below 1 when the steps have to fit in `turnLimitMs`. */
+  rush: number;
+  /** Out of touch with the game. The next state is news, not something to watch. */
+  away: boolean;
   /** The last move that finished, kept for its trace. */
   trace: MoveAnimationData | null;
 }
@@ -66,9 +70,21 @@ export interface PlaybackOptions {
   isLocal: (player: number) => boolean;
   /** How much faster than normal to play. */
   rate: number;
+  /** Once it is a local player's turn, their clock runs: show the rest within this. */
+  turnLimitMs?: number | undefined;
+  /** False when nobody moved to end the game: someone resigned, left or ran out of time. */
+  endedByMove?: boolean | undefined;
 }
 
-export const IDLE: Playback = { latest: null, over: false, steps: [], scale: 1, trace: null };
+export const IDLE: Playback = {
+  latest: null,
+  over: false,
+  steps: [],
+  scale: 1,
+  rush: 1,
+  away: false,
+  trace: null,
+};
 
 /** How long the final position stays up before the result. */
 export const REST_MS = 1800;
@@ -160,13 +176,17 @@ const hopTime = (from: Position, to: Position) =>
         )
   );
 
-/** What one recorded move looks like, from the state before it to the state after. */
+/**
+ * What one recorded move looks like, from the state before it to the state after.
+ * With `arrived` its stack has been seen to move, and only what followed is new.
+ */
 function stepsForMove(
   before: GameState,
   after: GameState,
   move: Move,
   index: number,
-  { motion, isLocal }: PlaybackOptions
+  { motion, isLocal }: PlaybackOptions,
+  arrived = false
 ): PlaybackStep[] {
   const steps: PlaybackStep[] = [];
   const add = (step: Omit<PlaybackStep, 'id' | 'move' | 'player'>) =>
@@ -189,7 +209,8 @@ function stepsForMove(
 
   const claimed = [...b.collapsedSpaces].filter(([key]) => !a.collapsedSpaces.has(key));
   const outCount = total(after, 'eliminatedRings') - total(before, 'eliminatedRings');
-  const slides = !!from && !!fromKey && !!toKey && fromKey !== toKey && SLIDES.test(move.type);
+  const slides =
+    !arrived && !!from && !!fromKey && !!toKey && fromKey !== toKey && SLIDES.test(move.type);
 
   // Rings out, with the space each one leaves from.
   const out: { from: Position; color: number }[] = [];
@@ -370,6 +391,10 @@ function tighten(steps: readonly PlaybackStep[]): PlaybackStep[] {
   });
 }
 
+const isMidTurn = ({ gameStatus, currentPhase }: GameState) =>
+  gameStatus === 'active' &&
+  (currentPhase === 'line_processing' || currentPhase === 'territory_processing');
+
 const looksLike = (a: GameState, b: GameState) =>
   a.board.stacks.size === b.board.stacks.size &&
   a.board.markers.size === b.board.markers.size &&
@@ -379,6 +404,66 @@ const looksLike = (a: GameState, b: GameState) =>
   ) &&
   total(a, 'eliminatedRings') === total(b, 'eliminatedRings') &&
   total(a, 'territorySpaces') === total(b, 'territorySpaces');
+
+/** `before` already has this stack away from where the move takes it. */
+function hasArrived({ board }: GameState, { type, from }: Move): boolean {
+  if (!from || !SLIDES.test(type)) return false;
+  const key = positionToString(from);
+  return type === 'recovery_slide' ? !board.markers.has(key) : !board.stacks.has(key);
+}
+
+/**
+ * Before a server asks which line, area or stack, it sends the board with the move
+ * made but not yet recorded. Work out what moved from the two boards.
+ */
+function stepsToQuestion(
+  before: GameState,
+  after: GameState,
+  options: PlaybackOptions
+): PlaybackStep[] {
+  if (!isMidTurn(after) || looksLike(before, after)) return [];
+  const player = before.currentPlayer;
+  const a = before.board;
+  const b = after.board;
+  const left = [...a.stacks.values()].filter(({ position, controllingPlayer }) => {
+    const key = positionToString(position);
+    return (
+      controllingPlayer === player &&
+      !b.stacks.has(key) &&
+      (b.markers.get(key)?.player === player || b.collapsedSpaces.has(key))
+    );
+  });
+  const landed = [...b.stacks.values()].filter(
+    (stack) => !a.stacks.has(positionToString(stack.position))
+  );
+  // A last ring that lands on a marker goes out, and takes the marker with it.
+  const gone = [...a.markers.values()].filter(({ position }) => {
+    const key = positionToString(position);
+    return !b.markers.has(key) && !b.stacks.has(key) && !b.collapsedSpaces.has(key);
+  });
+  const [end] = landed.length === 0 && gone.length === 1 ? gone : landed;
+  // In a recovery a marker moves, sometimes into a line that is taken at once.
+  const recovered = [...b.markers.keys(), ...b.collapsedSpaces.keys()].filter(
+    (key) => !a.markers.has(key) && !a.collapsedSpaces.has(key) && !a.stacks.has(key)
+  );
+  let move = { type: 'move_stack', player } as Move;
+  if (left.length === 1 && landed.length <= 1 && end) {
+    const jumped = [...a.stacks.values()].find(
+      ({ position, rings }) =>
+        position !== left[0].position &&
+        (b.stacks.get(positionToString(position))?.rings.length ?? 0) < rings.length
+    );
+    move = { ...move, from: left[0].position, to: end.position };
+    if (jumped) {
+      move = { ...move, type: 'overtaking_capture', captureTarget: jumped.position };
+    }
+  } else if (landed.length === 0 && gone.length === 1 && recovered.length === 1) {
+    const [to] = recovered.map(stringToPosition);
+    move = { ...move, type: 'recovery_slide', from: gone[0].position, to };
+  }
+  // Half a place on, so that it stays apart from the move that is recorded next.
+  return stepsForMove(before, after, move, before.moveHistory.length - 0.5, options);
+}
 
 /** Everything that happened between two states of one game. */
 function stepsBetween(
@@ -391,59 +476,76 @@ function stepsBetween(
   const visible = moves.filter(isVisible);
   if (visible.length === 0 || countTurns(visible) > MAX_TURNS_PER_UPDATE) return [];
   const indexOf = (move: Move) => start + moves.indexOf(move);
+  const arrived = hasArrived(before, visible[0]);
+  if (arrived && looksLike(before, after)) return [];
   if (visible.length === 1) {
-    return stepsForMove(before, after, visible[0], indexOf(visible[0]), options);
+    return stepsForMove(before, after, visible[0], indexOf(visible[0]), options, arrived);
   }
 
   // One update can hold a whole turn. Play it through the rules to see each stage.
-  try {
-    const steps: PlaybackStep[] = [];
-    let state = before;
-    moves.forEach((move, i) => {
-      const { nextState } = processTurn(state, move, {
-        skipAutoLineProcessing: true,
-        skipSingleTerritoryAutoProcess: true,
-        recordedReplay: true,
-      });
-      if (isVisible(move)) steps.push(...stepsForMove(state, nextState, move, start + i, options));
-      // What a move may cost is read from the moves before it, so keep the record.
-      state =
-        nextState.moveHistory.length > state.moveHistory.length
-          ? nextState
-          : { ...nextState, moveHistory: [...state.moveHistory, move] };
-    });
-    if (looksLike(state, after)) return tighten(steps);
-  } catch {
-    // A state sent halfway through a move cannot be continued. Show the last slide.
+  // If the board was sent halfway, continue after the last move it already has.
+  const first = arrived ? moves.indexOf(visible[0]) + 1 : 0;
+  for (let from = first; from === first || (arrived && from < moves.length); from++) {
+    const steps = replay(before, moves, from, options);
+    if (steps) return tighten(steps);
   }
   const last = [...visible].reverse().find((move) => SLIDES.test(move.type)) ?? visible[0];
-  return stepsForMove(before, after, last, indexOf(last), options);
+  return stepsForMove(before, after, last, indexOf(last), options, arrived && last === visible[0]);
+
+  function replay(from: GameState, all: readonly Move[], skip: number, opts: PlaybackOptions) {
+    const steps: PlaybackStep[] = [];
+    let state = { ...from, moveHistory: [...from.moveHistory, ...all.slice(0, skip)] };
+    try {
+      all.slice(skip).forEach((move, i) => {
+        const { nextState } = processTurn(state, move, {
+          skipAutoLineProcessing: true,
+          skipSingleTerritoryAutoProcess: true,
+          recordedReplay: true,
+        });
+        if (isVisible(move)) {
+          steps.push(...stepsForMove(state, nextState, move, start + skip + i, opts));
+        }
+        // What a move may cost is read from the moves before it, so keep the record.
+        state =
+          nextState.moveHistory.length > state.moveHistory.length
+            ? nextState
+            : { ...nextState, moveHistory: [...state.moveHistory, move] };
+      });
+    } catch {
+      return null;
+    }
+    return looksLike(state, after) ? steps : null;
+  }
 }
 
 /** The first recorded move of the turn that ended the game. */
 function finalTurnStart({ moveHistory }: GameState): number {
   let i = moveHistory.length - 1;
-  const last = moveHistory[i]?.type;
-  if (last === 'resign' || last === 'timeout') return moveHistory.length;
   while (i >= 0 && !isVisible(moveHistory[i])) i--;
   const player = moveHistory[i]?.player;
   while (i > 0 && moveHistory[i - 1].player === player) i--;
   return Math.max(0, i);
 }
 
-type Pace = Pick<PlaybackOptions, 'motion' | 'rate'>;
+type Pace = Pick<PlaybackOptions, 'motion' | 'rate' | 'endedByMove'>;
 
-function withPace(playback: Playback, { motion, rate }: Pace): Playback {
+function withPace(playback: Playback, { motion, rate, endedByMove = true }: Pace): Playback {
   const [head] = playback.steps;
   let scale = 1;
   if (head && head.kind !== 'rest' && head.kind !== 'hold') {
     scale =
-      playback.over && playback.latest && head.move >= finalTurnStart(playback.latest)
+      endedByMove &&
+      playback.over &&
+      playback.latest &&
+      head.move >= finalTurnStart(playback.latest)
         ? // Half speed is for watching the movement. Without any, the pauses stay short.
           motion
           ? 2
           : 1
-        : 1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2)));
+        : Math.min(
+            playback.rush,
+            1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2)))
+          );
   }
   return { ...playback, scale };
 }
@@ -466,13 +568,19 @@ export function receive(
   if (!state || !latest || state.id !== latest.id || (playback.over && !over)) return settled;
   const count = latest.moveHistory.length;
   if (
+    playback.away ||
     state.moveHistory.length < count ||
     !sameMove(latest.moveHistory[count - 1], state.moveHistory[count - 1])
   ) {
     return settled;
   }
 
-  const added = state.moveHistory.length > count ? stepsBetween(latest, state, options) : [];
+  const added =
+    state.moveHistory.length > count
+      ? stepsBetween(latest, state, options)
+      : over
+        ? []
+        : stepsToQuestion(latest, state, options);
   const waiting = playback.steps.filter((step) => step.kind !== 'hold');
   const wasHeld = waiting.length < playback.steps.length;
   let steps = [...waiting, ...added];
@@ -495,9 +603,7 @@ export function receive(
   // A turn arrives in parts. Whether it wins the game comes last, and the whole
   // turn plays at half speed if it does, so give the rest a moment to arrive.
   const idle = playback.steps.length === 0 || wasHeld;
-  const midTurn =
-    !over &&
-    (state.currentPhase === 'line_processing' || state.currentPhase === 'territory_processing');
+  const midTurn = !over && isMidTurn(state);
   if (idle && midTurn && steps.length > 0 && !options.isLocal(state.currentPlayer)) {
     const shown = wasHeld ? playback.steps[0].state : latest;
     steps.unshift({
@@ -510,7 +616,18 @@ export function receive(
     });
   }
 
-  const next: Playback = { ...playback, latest: state, over, steps };
+  // My clock runs as soon as it is my turn, so the rest may not take long.
+  let rush = added.length > 0 ? 1 : playback.rush;
+  const { turnLimitMs } = options;
+  if (added.length > 0 && turnLimitMs && !over && options.isLocal(state.currentPlayer)) {
+    const time = () => steps.reduce((sum, step) => sum + step.ms, 0);
+    while (time() > turnLimitMs * 2.5 && countTurns(steps) > 1) {
+      steps = steps.slice(steps.findIndex((step) => step.player !== steps[0].player));
+    }
+    rush = Math.min(1, turnLimitMs / time());
+  }
+
+  const next: Playback = { ...playback, latest: state, over, steps, rush };
   return steps[0] === playback.steps[0] ? next : withPace(next, options);
 }
 
@@ -552,9 +669,27 @@ export function skipAhead(playback: Playback): Playback {
   return { ...playback, steps: resting ? [last] : [], scale: 1, trace };
 }
 
-/** Show `state` as it is, for looking back or a replay. */
-export function settle(playback: Playback, state: GameState | null, over: boolean): Playback {
-  return playback.latest === state && playback.over === over && playback.steps.length === 0
+/** The player has to answer a question about this position. Leave at most its last slide. */
+export function hurry(playback: Playback): Playback {
+  const { steps } = playback;
+  const slide = [...steps].reverse().find((step) => step.kind === 'slide');
+  if (steps.length === 0 || (steps.length === 1 && steps[0] === slide)) return playback;
+  const passed = slide ? steps.slice(0, steps.indexOf(slide)) : steps;
+  const trace = passed.reduce((earlier, step) => traceOf(step, earlier), playback.trace);
+  return { ...playback, steps: slide ? [slide] : [], trace, scale: 1 };
+}
+
+/** Show `state` as it is: looking back, a replay, a hidden page or a lost connection. */
+export function settle(
+  playback: Playback,
+  state: GameState | null,
+  over: boolean,
+  away = false
+): Playback {
+  return playback.latest === state &&
+    playback.over === over &&
+    playback.away === away &&
+    playback.steps.length === 0
     ? playback
-    : { ...IDLE, latest: state, over };
+    : { ...IDLE, latest: state, over, away };
 }

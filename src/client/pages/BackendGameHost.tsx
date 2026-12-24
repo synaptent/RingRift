@@ -32,7 +32,13 @@ import { ChatPanel } from '../components/game/ChatPanel';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { namePlayers } from '../components/game/playerNames';
-import { LAST_MOVE_GUIDE, whoIsMissing, type OptionalStep } from '../components/game/turnGuide';
+import {
+  GAME_ENDED_GUIDE,
+  LAST_MOVE_GUIDE,
+  endedByMove,
+  whoIsMissing,
+  type OptionalStep,
+} from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
 import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
@@ -76,6 +82,9 @@ import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
 import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
+
+/** How long the board may take to catch up once a player's clock is running. */
+const TURN_LIMIT_MS = 2000;
 
 export interface BackendGameHostProps {
   /** Game id from the route (e.g. /game/:gameId or /spectate/:gameId) */
@@ -133,20 +142,24 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
   const { colorVisionMode } = useAccessibility();
+  const { pendingChoice, choiceDeadline, respondToChoice } = useCurrentDecision();
+
   // What the board shows runs a little behind the game, so each move can be followed.
   const playback = useBoardPlayback(gameState, {
     over: !!victoryState || (!!gameState && gameState.gameStatus !== 'active'),
     localSeats: (gameState?.players ?? [])
       .filter((p) => !!user && p.id === user.id)
       .map((p) => p.playerNumber),
+    connected: connection.connectionStatus === 'connected',
+    asked: !!pendingChoice,
+    turnLimitMs: (gameState?.timeControl?.initialTime ?? 0) > 0 ? TURN_LIMIT_MS : undefined,
+    endedByMove: endedByMove(victoryState?.reason),
   });
 
   // Invalid move feedback - shake animation, and the reason in the turn guide
   const { shakingCellKey, triggerInvalidMove, invalidMoveMessage } = useInvalidMoveFeedback({
     showToast: false,
   });
-
-  const { pendingChoice, choiceDeadline, respondToChoice } = useCurrentDecision();
 
   // DiagnosticsPanel: phase/player/choice + connection status logs
   const { eventLog, showSystemEventsInLog, setShowSystemEventsInLog } = useBackendDiagnosticsLog(
@@ -1150,7 +1163,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isConnected={isConnectionActive}
               result={
                 playback.ending
-                  ? LAST_MOVE_GUIDE
+                  ? endedByMove(victoryState?.reason)
+                    ? LAST_MOVE_GUIDE
+                    : GAME_ENDED_GUIDE
                   : playing
                     ? null
                     : {
