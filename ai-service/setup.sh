@@ -6,19 +6,26 @@ set -e  # Exit on error
 
 echo "🔧 Setting up RingRift AI Service..."
 
-# Check Python version
-if ! command -v python3 &> /dev/null; then
-    echo "❌ Python 3 is not installed. Please install Python 3.10 or higher."
+# Stop unless the given Python is new enough; the required packages can't be installed on older ones
+require_python_311() {
+    "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' && return
+    echo "❌ RingRift's AI service needs Python 3.11 or newer. $1 is $("$1" --version 2>&1)."
+    echo "$2"
+    exit 1
+}
+
+# Another Python can be named: PYTHON=python3.11 ./setup.sh
+PYTHON="${PYTHON:-python3}"
+if ! command -v "$PYTHON" &> /dev/null; then
+    echo "❌ $PYTHON is not installed. Please install Python 3.11 or newer."
     exit 1
 fi
 
-PYTHON_VERSION=$(python3 --version | cut -d' ' -f2)
-echo "✅ Found Python $PYTHON_VERSION"
-
 # Create virtual environment if it doesn't exist
 if [ ! -d "venv" ]; then
+    require_python_311 "$PYTHON" "If a newer one is installed, name it, for example: PYTHON=python3.11 ./setup.sh"
     echo "📦 Creating virtual environment..."
-    python3 -m venv venv
+    "$PYTHON" -m venv venv
     echo "✅ Virtual environment created"
 else
     echo "✅ Virtual environment already exists"
@@ -27,6 +34,8 @@ fi
 # Activate virtual environment
 echo "🔌 Activating virtual environment..."
 source venv/bin/activate
+require_python_311 python "Please rename the folder venv, then run ./setup.sh again."
+echo "✅ Using $(python --version)"
 
 # Upgrade pip
 echo "📦 Upgrading pip..."

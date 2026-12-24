@@ -17,6 +17,12 @@ fi
 echo "🔌 Activating virtual environment..."
 source venv/bin/activate
 
+if ! python -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "❌ RingRift's AI service needs Python 3.11 or newer. The virtual environment has $(python --version 2>&1)."
+    echo "Please rename the folder venv, then run ./setup.sh again."
+    exit 1
+fi
+
 # Prefer local CMA-ES trained heuristic weights when available.
 # This keeps sandbox play aligned with the production ladder without requiring
 # manual env-var setup for local development.
