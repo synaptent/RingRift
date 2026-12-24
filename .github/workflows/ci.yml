@@ -45,7 +45,17 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  # Lets a GitHub merge queue run these jobs on the combined result.
+  merge_group:
 
+# A newer push to a pull request cancels that pull request's older run. Every
+# other run (main, develop, merge queue) has its own group, so it always finishes.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Jobs do not wait for each other: each checks out and builds what it needs, and
+# none downloads another job's output. Only all-checks waits, for every job.
 jobs:
   lint-and-typecheck:
     name: Lint and Type Check
@@ -123,7 +133,6 @@ jobs:
   ts-rules-engine:
     name: TS Rules Engine (rules-level)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Prevent test jobs from hanging indefinitely
     timeout-minutes: 20
     env:
@@ -150,7 +159,6 @@ jobs:
   ts-orchestrator-parity:
     name: TS Orchestrator Parity (adapter-ON)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Focused orchestrator-ON parity bundle.
     timeout-minutes: 25
     env:
@@ -175,7 +183,6 @@ jobs:
   ts-parity:
     name: TS Parity (trace-level & host parity)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Trace/parity lane; kept separate from rules-level gates
     timeout-minutes: 20
     env:
@@ -200,7 +207,6 @@ jobs:
   ts-integration:
     name: TS Integration (routes, WebSocket, AI integration)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Integration lane; exercises service wiring & transport
     timeout-minutes: 25
     env:
@@ -225,7 +231,6 @@ jobs:
   p0-robustness:
     name: P0 Robustness (rules + integration + parity/cancellation)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Focused but heavier P0 bundle; keep bounded
     timeout-minutes: 30
     env:
@@ -250,7 +255,6 @@ jobs:
   orchestrator-soak-smoke:
     name: Orchestrator Invariant Soak (smoke)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Single short backend game via shared orchestrator
     timeout-minutes: 10
     env:
@@ -274,7 +278,6 @@ jobs:
   orchestrator-short-soak:
     name: Orchestrator Invariant Soak (short)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, orchestrator-parity]
     # CI Safety: Deterministic short backend soak backing SLO-CI-ORCH-SHORT-SOAK
     timeout-minutes: 15
     env:
@@ -298,7 +301,6 @@ jobs:
   ssot-check:
     name: SSoT Drift Guards
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: SSoT checks are fast; keep a tight timeout
     timeout-minutes: 10
 
@@ -321,7 +323,6 @@ jobs:
   build:
     name: Build Application
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, test]
     # CI Safety: Build should complete quickly
     timeout-minutes: 15
 
@@ -385,7 +386,6 @@ jobs:
   docker-build:
     name: Docker Build Test
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, test]
     # CI Safety: Docker builds can be slow but shouldn't hang
     timeout-minutes: 20
 
@@ -408,7 +408,6 @@ jobs:
   ai-service-docker-smoke:
     name: AI Service Docker Build & Torch Import Smoke
     runs-on: ubuntu-latest
-    needs: [python-core, python-dependency-audit]
     # CI Safety: AI-service Docker build + minimal runtime smoke test
     timeout-minutes: 30
 
@@ -447,7 +446,6 @@ jobs:
   orchestrator-parity:
     name: Orchestrator Parity (TS orchestrator + Python contracts)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: Focused orchestrator + contract vectors gate
     timeout-minutes: 25
     env:
@@ -480,7 +478,6 @@ jobs:
   python-rules-parity:
     name: Python Rules Parity (fixture-based)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, test]
     # CI Safety: Python tests with fixture generation
     timeout-minutes: 20
 
@@ -510,7 +507,6 @@ jobs:
   python-core:
     name: Python Core Tests (non-parity)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: bounded top-level Python suite. The full ai-service/tests tree
     # collects ~38k cases and belongs in targeted/nightly lanes, not the push gate.
     timeout-minutes: 20
@@ -551,7 +547,6 @@ jobs:
   python-ai-healthcheck:
     name: Python AI Self-Play Healthcheck
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, python-core]
     # CI Safety: Bounded AI self-play healthcheck across multiple boards
     timeout-minutes: 30
 
@@ -590,7 +585,6 @@ jobs:
   python-parity-healthcheck:
     name: Python Parity Healthcheck (TS↔Python rules)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, python-core]
     # CI Safety: Bounded Python parity healthcheck across supported suites
     timeout-minutes: 30
 
@@ -622,7 +616,6 @@ jobs:
   canonical-selfplay-parity-gate:
     name: Canonical Selfplay Parity Gate (2p/3p/4p)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, python-core]
     # CI Safety: End-to-end selfplay + TS↔Python replay parity gate
     # Runs 3 configs (2p, 3p, 4p) × 5 games each; parity replay adds overhead.
     timeout-minutes: 45
@@ -757,7 +750,6 @@ jobs:
   python-ai-eval:
     name: Python AI Evaluation (baseline vs random)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, python-core]
     # CI Safety: Bounded AI-vs-AI evaluation; small game count for runtime
     timeout-minutes: 20
 
@@ -794,7 +786,6 @@ jobs:
   python-ai-strength-regression:
     name: Python AI Strength Regression Gate
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, python-core]
     # CI Safety: deterministic eval-pool matchups with a gate.
     timeout-minutes: 20
 
@@ -824,10 +815,37 @@ jobs:
           retention-days: 14
 
   e2e-tests:
-    name: Playwright E2E Tests
+    name: Playwright E2E Tests (${{ matrix.name }})
     # The locked Chromium build has no Ubuntu 26.04 distribution.
     runs-on: ubuntu-24.04
-    needs: [lint-and-typecheck, build]
+    strategy:
+      # Report every failing part, not only the first.
+      fail-fast: false
+      matrix:
+        # Playwright divides the functional tests between the numbered parts, so
+        # a new spec file is always picked up. Keep the "of" values equal to the
+        # number of parts. The latency contract gets a machine to itself.
+        include:
+          - {
+              name: 'part 1 of 3',
+              slug: 'part-1',
+              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=1/3',
+            }
+          - {
+              name: 'part 2 of 3',
+              slug: 'part-2',
+              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=2/3',
+            }
+          - {
+              name: 'part 3 of 3',
+              slug: 'part-3',
+              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=3/3',
+            }
+          - {
+              name: 'move latency',
+              slug: 'latency',
+              args: 'tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3',
+            }
     # CI Safety: E2E tests with full infrastructure
     timeout-minutes: 30
     # E2E tests are now CI-blocking. Infrastructure (Postgres, Redis) is
@@ -913,7 +931,8 @@ jobs:
         # actionable evidence instead of exhausting its 30-minute timeout.
         #
         # The latency contract is intentionally excluded from the four-worker
-        # functional pool, then run three times with one worker and no retries.
+        # functional pool. Its own matrix entry runs it three times with one
+        # worker and no retries.
         # This keeps the p95/p99 thresholds unchanged while preventing unrelated
         # browser-suite contention from being mistaken for WebSocket path
         # latency, and prevents a retry from hiding an SLO breach.
@@ -935,14 +954,13 @@ jobs:
           }
           # Collect the full visual suite on layout changes. A single failing
           # assertion still fails this job. Keep the cap for systemic outages.
-          npm run test:e2e:chromium -- --grep-invert "websocket move latency stays within SLOs" --max-failures=25
-          npm run test:e2e:chromium -- tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3
+          npm run test:e2e:chromium -- ${{ matrix.args }}
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.slug }}
           path: playwright-report/
           retention-days: 7
 
@@ -950,7 +968,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: ${{ failure() || cancelled() }}
         with:
-          name: e2e-test-results
+          name: e2e-test-results-${{ matrix.slug }}
           path: |
             test-results/
             playwright-report/
@@ -960,7 +978,6 @@ jobs:
   load-tests-validation:
     name: Load Tests Validation (k6 syntax)
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck]
     # CI Safety: k6 validation is fast, just checking syntax
     timeout-minutes: 10
 
@@ -992,7 +1009,6 @@ jobs:
   python-pipeline-smoke:
     name: Python Pipeline Smoke Test
     runs-on: ubuntu-latest
-    needs: [python-core]
     timeout-minutes: 15
 
     steps:
@@ -1059,3 +1075,46 @@ jobs:
               assert result.move_count > 0, 'Game had zero moves'
           print('Pipeline smoke test: PASSED')
           "
+
+  # One result for branch protection or a merge queue to require. It fails if any
+  # job failed, was cancelled or was skipped. A new job must be added to this list;
+  # test_workflow_policy_registry.py checks that none is missing.
+  all-checks:
+    name: All CI checks
+    runs-on: ubuntu-latest
+    if: always()
+    timeout-minutes: 5
+    needs:
+      - lint-and-typecheck
+      - test
+      - ts-rules-engine
+      - ts-orchestrator-parity
+      - ts-parity
+      - ts-integration
+      - p0-robustness
+      - orchestrator-soak-smoke
+      - orchestrator-short-soak
+      - ssot-check
+      - build
+      - security-scan
+      - docker-build
+      - ai-service-docker-smoke
+      - orchestrator-parity
+      - python-rules-parity
+      - python-core
+      - python-ai-healthcheck
+      - python-parity-healthcheck
+      - canonical-selfplay-parity-gate
+      - python-dependency-audit
+      - python-ai-eval
+      - python-ai-strength-regression
+      - e2e-tests
+      - load-tests-validation
+      - python-pipeline-smoke
+    steps:
+      - name: Require every job to have passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' | sort
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
