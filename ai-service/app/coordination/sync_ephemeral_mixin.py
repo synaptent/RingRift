@@ -407,11 +407,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             # Write-through mode - wait for confirmation
             if self.config.ephemeral_write_through:
                 try:
-                    success = await asyncio.wait_for(
+                    all_sent = await asyncio.wait_for(
                         self._push_pending_games_with_confirmation(),
                         timeout=self.config.ephemeral_write_through_timeout,
                     )
-                    if success:
+                    if all_sent or game_entry["synced"]:  # Another game may still be waiting
                         logger.debug(f"[AutoSyncDaemon] Write-through success for game {game_id}")
                         return True
                     else:
@@ -462,37 +462,34 @@ class SyncEphemeralMixin(SyncMixinBase):
         """Push the databases of all pending games, and return True if every one was sent.
 
         December 2025: Consolidated from ephemeral_sync.py
-        A game stays pending until its own database has been sent, also if this is cancelled.
+        A game stays pending until its own database has been sent. So if this fails or is
+        cancelled, or the daemon stops meanwhile, the final push still finds the game.
         """
-        if not self._pending_games:
-            return True
-
         async with self._push_lock:
             games = self._pending_games.copy()
-            self._pending_games.clear()
-            unsent = [game for game in games if game.get("db_path")]
-            if len(unsent) < len(games):
-                logger.warning(f"[AutoSyncDaemon] {len(games) - len(unsent)} games have no database path to push")
-            if not unsent:
-                return False
+            if not games:
+                return True
 
-            logger.info(f"[AutoSyncDaemon] Pushing {len(unsent)} games")
+            logger.info(f"[AutoSyncDaemon] Pushing {len(games)} games")
+            targets = await self._get_ephemeral_sync_targets()
+            if not targets:
+                logger.warning("[AutoSyncDaemon] No sync targets available")
+
             sent_to: dict[str, str] = {}
-            try:
-                targets = await self._get_ephemeral_sync_targets()
-                if not targets:
-                    logger.warning("[AutoSyncDaemon] No sync targets available")
-                for db_path in dict.fromkeys(game["db_path"] for game in unsent):
-                    target = await self._push_to_first(db_path, targets[:3])
-                    if target is None:
-                        continue
+            for db_path in dict.fromkeys(game.get("db_path") for game in games):
+                own = [game for game in games if game.get("db_path") == db_path]
+                target = await self._push_to_first(db_path, targets[:3]) if db_path else None
+                if target is not None:
                     sent_to[db_path] = target
-                    for game in unsent:
-                        if game["db_path"] == db_path:
-                            game["synced"] = True
-                    unsent = [game for game in unsent if game["db_path"] != db_path]
-            finally:
-                self._pending_games[:0] = unsent
+                    for game in own:
+                        game["synced"] = True
+                elif db_path and Path(db_path).exists():
+                    continue  # It may work the next time
+                else:
+                    ids = [game.get("game_id") for game in own]
+                    logger.error(f"[AutoSyncDaemon] Can't send games {ids}: their database ({db_path}) doesn't exist")
+                done = {id(game) for game in own}
+                self._pending_games[:] = [game for game in self._pending_games if id(game) not in done]
 
             if sent_to:
                 sent = sum(game.get("db_path") in sent_to for game in games)
@@ -502,10 +499,10 @@ class SyncEphemeralMixin(SyncMixinBase):
                     target_nodes=list(dict.fromkeys(sent_to.values())),
                     db_paths=list(sent_to),
                 )
-                if not self._pending_games:
-                    self._clear_wal()
+            if not self._pending_games:
+                self._clear_wal()
 
-            return not unsent
+            return all(game.get("synced") for game in games)
 
     async def _push_to_first(self, db_path: str, targets: list[str]) -> str | None:
         """Send a database to the first of the targets that takes it, and return that one."""

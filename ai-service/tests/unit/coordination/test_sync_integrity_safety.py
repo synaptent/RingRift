@@ -660,18 +660,25 @@ class TestPendingGamesStayUntilSent:
 
     @staticmethod
     def _daemon(tmp_path: Path, sent: dict[str, bool]) -> AutoSyncDaemon:
+        """Make a daemon with games 1 and 3 in a.db and game 2 in b.db."""
         daemon = _make_sender(tmp_path)
         daemon._is_ephemeral = True
         daemon._wal_initialized = True
         daemon._wal_path = tmp_path / "pending.jsonl"
         daemon._emit_game_synced = AsyncMock()
+        daemon._emit_sync_failed = AsyncMock()
         daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-a", "node-b"])
-        daemon._rsync_to_target = AsyncMock(side_effect=lambda db_path, _target: sent[db_path])
-        for game_id, db_path in (("1", "a.db"), ("2", "b.db"), ("3", "a.db")):
-            game = {"game_id": game_id, "db_path": db_path, "synced": False}
+        daemon._rsync_to_target = AsyncMock(side_effect=lambda db_path, _target: sent[Path(db_path).name])
+        for game_id, name in (("1", "a.db"), ("2", "b.db"), ("3", "a.db")):
+            (tmp_path / name).touch()
+            game = {"game_id": game_id, "db_path": str(tmp_path / name), "synced": False}
             daemon._pending_games.append(game)
             daemon._append_to_wal(game)
         return daemon
+
+    @staticmethod
+    def _pending(daemon: AutoSyncDaemon) -> list[str]:
+        return [game["game_id"] for game in daemon._pending_games]
 
     @pytest.mark.asyncio
     async def test_games_of_an_unsent_database_go_with_the_final_push(self, tmp_path: Path) -> None:
@@ -680,14 +687,16 @@ class TestPendingGamesStayUntilSent:
 
         assert await daemon._push_pending_games_with_confirmation() is False
 
-        assert [(game["game_id"], game["synced"]) for game in daemon._pending_games] == [("1", False), ("3", False)]
+        assert self._pending(daemon) == ["1", "3"]
         assert len(daemon._wal_path.read_text().splitlines()) == 3
-        daemon._emit_game_synced.assert_awaited_once_with(games_pushed=1, target_nodes=["node-a"], db_paths=["b.db"])
+        daemon._emit_game_synced.assert_awaited_once_with(
+            games_pushed=1, target_nodes=["node-a"], db_paths=[str(tmp_path / "b.db")]
+        )
 
         sent["a.db"] = True
         await daemon._final_sync()
 
-        assert daemon._pending_games == []
+        assert self._pending(daemon) == []
         assert daemon._wal_path.read_text() == ""
         assert daemon._sync_stats.games_synced == 3
 
@@ -697,14 +706,53 @@ class TestPendingGamesStayUntilSent:
         daemon._rsync_to_target = AsyncMock(side_effect=asyncio.CancelledError)
         with pytest.raises(asyncio.CancelledError):
             await daemon._push_pending_games()
-        assert [game["game_id"] for game in daemon._pending_games] == ["1", "2", "3"]
+        assert self._pending(daemon) == ["1", "2", "3"]
 
-        async def save_another(_db_path: str, _target: str) -> bool:
-            if len(daemon._pending_games) == 0:
-                daemon._pending_games.append({"game_id": "4", "db_path": "a.db", "synced": False})
+        async def save_another(db_path: str, _target: str) -> bool:
+            if db_path.endswith("a.db"):
+                daemon._pending_games.append({"game_id": "4", "db_path": db_path, "synced": False})
             return True
 
         daemon._rsync_to_target = save_another
         assert await daemon._push_pending_games_with_confirmation() is True
-        assert [game["game_id"] for game in daemon._pending_games] == ["4"]
+        assert self._pending(daemon) == ["4"]
         assert daemon._wal_path.read_text()
+
+    @pytest.mark.asyncio
+    async def test_final_push_waits_for_one_that_fails_and_tries_again(self, tmp_path: Path) -> None:
+        daemon = self._daemon(tmp_path, {})
+        started, stop = asyncio.Event(), asyncio.Event()
+
+        async def fail_in_first_push(_db_path: str, _target: str) -> bool:
+            started.set()
+            await stop.wait()
+            return running.done()
+
+        daemon._rsync_to_target = fail_in_first_push
+        running = asyncio.create_task(daemon._push_pending_games_with_confirmation())
+        await started.wait()
+        final = asyncio.create_task(daemon._final_sync())
+        await asyncio.sleep(0)
+        assert not final.done()
+
+        stop.set()
+        assert await running is False
+        await final
+        assert self._pending(daemon) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("gone", [True, False])
+    async def test_older_database_that_cannot_be_sent_does_not_fail_a_new_game(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, gone: bool
+    ) -> None:
+        daemon = self._daemon(tmp_path, {"a.db": False, "b.db": True})
+        if gone:
+            (tmp_path / "a.db").unlink()
+
+        with caplog.at_level(logging.ERROR):
+            assert await daemon.on_game_complete({"game_id": "4"}, tmp_path / "b.db") is True
+
+        daemon._emit_sync_failed.assert_not_called()
+        assert self._pending(daemon) == ([] if gone else ["1", "3"])
+        assert ("Can't send games ['1', '3']" in caplog.text) is gone
+        assert bool(daemon._wal_path.read_text()) is not gone
