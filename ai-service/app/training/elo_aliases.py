@@ -209,17 +209,16 @@ def sync_participant_model_identity(
         existing = find_participant_by_hash(
             conn, content_sha256, exclude_participant_id=participant_id
         )
-        if existing and existing != participant_id:
-            if resolve_participant_alias(conn, existing) != participant_id:
-                conn.execute(
-                    "INSERT INTO participant_aliases "
-                    "(primary_participant_id, alias_participant_id, content_sha256) "
-                    "VALUES (?, ?, ?) "
-                    "ON CONFLICT(primary_participant_id, alias_participant_id) DO UPDATE SET "
-                    "content_sha256 = excluded.content_sha256, created_at = strftime('%s', 'now')",
-                    (existing, participant_id, content_sha256),
-                )
-                linked_primary = existing
+        if existing and resolve_participant_alias(conn, existing) != participant_id:
+            conn.execute(
+                "INSERT INTO participant_aliases "
+                "(primary_participant_id, alias_participant_id, content_sha256) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(primary_participant_id, alias_participant_id) DO UPDATE SET "
+                "content_sha256 = excluded.content_sha256, created_at = strftime('%s', 'now')",
+                (existing, participant_id, content_sha256),
+            )
+            linked_primary = existing
 
     if _has_tables(conn, {"model_identities"}):
         existing_row = conn.execute(

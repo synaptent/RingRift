@@ -564,7 +564,8 @@ def test_copy2_replaced_file_without_registration_credits_new_model_and_local_ra
     import shutil
 
     recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
-    recv_dir.mkdir(); work_dir.mkdir()
+    recv_dir.mkdir()
+    work_dir.mkdir()
     recv = _svc(recv_dir / "recv.db")
     work = _svc(work_dir / "work.db")
 
@@ -603,7 +604,8 @@ def test_changed_symlink_without_registration_credits_new_model(tmp_path: Path) 
     import os
 
     recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
-    recv_dir.mkdir(); work_dir.mkdir()
+    recv_dir.mkdir()
+    work_dir.mkdir()
     recv = _svc(recv_dir / "recv.db")
     work = _svc(work_dir / "work.db")
 
@@ -611,8 +613,10 @@ def test_changed_symlink_without_registration_credits_new_model(tmp_path: Path) 
     _promote(recv, recv_dir, "v14")
 
     # Create both target files BEFORE registering best symlink -> v13 so v14's stat().st_ctime is older.
-    f13 = work_dir / "v13.pth"; f13.write_bytes(b"v13" * 1000)
-    f14 = work_dir / "v14.pth"; f14.write_bytes(b"v14" * 1000)
+    f13 = work_dir / "v13.pth"
+    f13.write_bytes(b"v13" * 1000)
+    f14 = work_dir / "v14.pth"
+    f14.write_bytes(b"v14" * 1000)
     best_link = work_dir / f"{BEST}.pth"
     os.symlink(f13, best_link)
     work.register_model("v13", "square8", 2, model_path=str(f13))
@@ -636,7 +640,8 @@ def test_changed_symlink_without_registration_credits_new_model(tmp_path: Path) 
 def test_deleted_model_file_leaves_hash_out_and_merges_unrated(tmp_path: Path) -> None:
     """If the worker's file is gone when recording, the match is saved without a hash and merged unrated."""
     recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
-    recv_dir.mkdir(); work_dir.mkdir()
+    recv_dir.mkdir()
+    work_dir.mkdir()
     recv = _svc(recv_dir / "recv.db")
     work = _svc(work_dir / "work.db")
 
@@ -662,7 +667,8 @@ def test_unreadable_changed_file_never_reuses_old_hash(tmp_path: Path, monkeypat
     from app.training import elo_aliases
 
     recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
-    recv_dir.mkdir(); work_dir.mkdir()
+    recv_dir.mkdir()
+    work_dir.mkdir()
     recv = _svc(recv_dir / "recv.db")
     work = _svc(work_dir / "work.db")
 
@@ -729,13 +735,16 @@ def test_relative_model_path_and_elo_database_share_refresh_helper(
 ) -> None:
     """Relative model_path in models/ and EloDatabase.record_match_and_update both refresh on-disk files."""
     import shutil
+
     from app.tournament.unified_elo_db import EloDatabase
 
     monkeypatch.chdir(tmp_path)
     models_dir = tmp_path / "models"
     models_dir.mkdir()
-    v13_file = models_dir / "v13.pth"; v13_file.write_bytes(b"v13" * 1000)
-    v14_file = models_dir / "v14.pth"; v14_file.write_bytes(b"v14" * 1000)
+    v13_file = models_dir / "v13.pth"
+    v13_file.write_bytes(b"v13" * 1000)
+    v14_file = models_dir / "v14.pth"
+    v14_file.write_bytes(b"v14" * 1000)
     best_file = models_dir / f"{BEST}.pth"
     shutil.copy2(v13_file, best_file)
 
@@ -757,3 +766,27 @@ def test_relative_model_path_and_elo_database_share_refresh_helper(
     match = elo_db_sync.get_new_matches(work_db_path, 0)[-1]
     meta = json.loads(match["metadata"])
     assert meta["content_sha256"][BEST] == recv._compute_model_hash("v14.pth")
+
+
+def test_failed_identity_write_does_not_lose_the_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write that fails halfway is rolled back, and the match is saved without a hash."""
+    from app.tournament.unified_elo_db import EloDatabase
+
+    model = tmp_path / "model.pth"
+    model.write_bytes(b"old")
+    path = tmp_path / "elo.db"
+    service = EloService(db_path=path, enforce_single_writer=False, use_raft=False)
+    service.register_model("best", "square8", 2, model_path=str(model))
+    model.write_bytes(b"new")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("app.training.elo_aliases.find_participant_by_hash", fail)
+    service.record_match("best", "rival", "best", "square8", 2)
+    EloDatabase(path).record_match_and_update(["best", "rival"], [0, 1], "square8", 2, "t")
+
+    with sqlite3.connect(path) as conn:
+        saved = [json.loads(row[0] or "{}") for row in conn.execute("SELECT metadata FROM match_history")]
+    assert len(saved) == 2
+    assert not any("content_sha256" in metadata for metadata in saved)

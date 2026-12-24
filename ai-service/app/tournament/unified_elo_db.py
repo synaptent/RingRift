@@ -987,8 +987,12 @@ class EloDatabase:
 
         conn = self._get_connection()
         def _commit_identity(fn):
-            fn(conn)
-            conn.commit()
+            try:
+                fn(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()  # An open transaction would block saving the match
+                raise
         verified_hashes = refresh_match_content_hashes(conn, _commit_identity, participant_ids)
 
         # Check if this is the simple schema (elo_leaderboard.db) without participant_ids column
@@ -1096,8 +1100,12 @@ class EloDatabase:
 
         conn = self._get_connection()
         def _commit_identity(fn):
-            fn(conn)
-            conn.commit()
+            try:
+                fn(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()  # An open transaction would block saving the match
+                raise
         verified_hashes = refresh_match_content_hashes(conn, _commit_identity, participant_ids)
         now = time.time()
         in_transaction = False
