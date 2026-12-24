@@ -9,7 +9,7 @@ import { httpLogger } from '../utils/logger';
 
 const router = Router();
 const repo = new GameRecordRepository();
-router.use(authenticate, authorize(['admin']), (_req, res, next) => {
+router.use(authenticate, authorize(['ADMIN']), (_req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Training-Eligible', 'false');
   next();
