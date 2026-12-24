@@ -255,6 +255,92 @@ describe('waiting room departure', () => {
     return { rerender, finish, fail };
   }
 
+  describe('while departure is unconfirmed', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const tick = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    it('offers the lobby without retrying or claiming a result at the 15 second mark', async () => {
+      const pending = await begin();
+      tick(14_999);
+      expect(screen.queryByRole('alert')).toBeNull();
+      tick(1);
+      const notice = screen.getByRole('alert');
+      expect(notice).toHaveTextContent(/may already have left/i);
+      expect(notice).toHaveTextContent(/lobby/i);
+      expect(screen.getByRole('link', { name: 'Back to lobby' })).toHaveAttribute('href', '/lobby');
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+      const leaving = screen.getByRole('button', { name: 'Leaving…' });
+      expect(leaving).toBeDisabled();
+      fireEvent.click(leaving);
+      tick(30_000);
+      expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+
+      await act(async () => pending.finish());
+      expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('stops sharing a cancelled room even as the roster refreshes', async () => {
+      leave.mockReturnValueOnce(new Promise<void>(() => {}));
+      const room = render(view([host]));
+      expect(await screen.findByText(/join\/invite-a/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /copy the invite/i })).toBeNull();
+      room.rerender(view([host, guest]));
+      await act(async () => {});
+      tick(15_000);
+      expect(screen.getByRole('alert')).toHaveTextContent(/may already have left/i);
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /copy the invite/i })).toBeNull();
+      expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+    });
+
+    it.each([500, 16_000])('restores a valid invite after rejection at %i ms', async (ms) => {
+      const pending = await begin();
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      tick(ms);
+      await act(async () => pending.fail());
+      tick(20_000);
+      expect(screen.getByRole('alert')).toHaveTextContent('Earlier departure failed');
+      expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+      expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+      expect(leave).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels the notice after a prompt confirmation', async () => {
+      const pending = await begin();
+      await act(async () => pending.finish());
+      tick(15_000);
+      expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it.each(['unmount', 'room', 'viewer'])('retires the timer on %s change', async (change) => {
+      const pending = await begin(false);
+      expect(jest.getTimerCount()).toBe(1);
+      const room = change === 'unmount' ? null : change === 'room' ? 'other' : 'room';
+      pending.rerender(session(room, change === 'viewer' ? 'B' : 'A', false));
+      await act(async () => {});
+      // Flush React's queued microtask without running the notice timer.
+      jest.runAllTicks();
+      expect(jest.getTimerCount()).toBe(0);
+      tick(15_000);
+      await act(async () => pending.finish());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByTestId('location')).toHaveTextContent('POP /game/room');
+    });
+  });
+
   it.each(['finish', 'fail'] as const)(
     'ignores a late %s after leaving the screen',
     async (result) => {
