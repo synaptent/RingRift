@@ -811,18 +811,23 @@ def test_resume_checks_legacy_inputs_beyond_sentinel_window(
 
 
 @pytest.mark.parametrize("check_quality", [True, False])
-def test_resume_preserves_first_digest_of_legacy_input(monkeypatch, tmp_path, check_quality):
+@pytest.mark.parametrize("critical", [True, False])
+def test_resume_preserves_first_digest_of_legacy_input(monkeypatch, tmp_path, check_quality, critical):
     work = tmp_path / "work"
     work.mkdir()
     path = work / "iter_018.npz"
     _quality_npz(path, 18)
     _legacy_observation(work, path, 18)
     monkeypatch.setattr(sys.modules[__name__], "_write_iteration_npz", _quality_npz)
+    monkeypatch.setattr(loop, "check_model_quality", lambda tracker: SimpleNamespace(
+        passed=not critical, critical=critical, warnings=[], summary="fixture", details={},
+    ))
     first = _run_loop_once(
         monkeypatch, tmp_path, extra_args=[], existing_metrics=[_quality_metric(18)],
-        check_quality=check_quality,
+        check_quality=check_quality, skip_quality_gate=False,
     )
     assert len(first["train_calls"]) == 1
+    assert first["metrics"][-1]["quality_gate"]["critical"] is critical
     # Same statistical fingerprint, different bytes. The input receipt
     # recorded at 19 must prevent a second adoption at 20.
     with np.load(path, allow_pickle=False) as archive:

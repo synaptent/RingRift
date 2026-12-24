@@ -1387,14 +1387,15 @@ def main() -> None:
         it_val = m["iteration"]
         last_metrics_iter = it_val
         name = f"iter_{it_val:03d}.npz"
+        # A post-training rejection excludes only this iteration. The
+        # receipt still pins the earlier files that training actually read.
+        completed.add(it_val)
+        receipt = (m.get("training") or {}).get("training_data")
+        if receipt is not None:
+            _restore_input_receipts(receipt, name, expected, completed)
         if (m.get("quality_gate") or {}).get("critical"):
-            completed.discard(it_val)
+            completed.remove(it_val)
             expected.pop(name, None)
-        else:
-            completed.add(it_val)
-            receipt = (m.get("training") or {}).get("training_data")
-            if receipt is not None:
-                _restore_input_receipts(receipt, name, expected, completed)
         relaxed_until = (m.get("plateau") or {}).get("relax_until_iteration")
         if type(relaxed_until) is int:
             plateau_relax_until_iter = max(plateau_relax_until_iter, relaxed_until)
