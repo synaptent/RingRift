@@ -5,9 +5,9 @@ December 27, 2025: Simple launcher for coordinator-only nodes.
 
 This script starts the CoordinatorDiskManager daemon which:
 - Monitors disk usage and triggers cleanup at 50% (vs 60% for regular nodes)
-- Syncs data to remote storage (OWC on mac-studio) before cleanup
-- Removes synced training/game files after 24 hours
-- Keeps canonical databases locally for quick access
+- Copies training files and models to remote storage (OWC on mac-studio) before cleanup
+- Neither copies games nor deletes them, except imports whose games are all in the
+  canonical databases
 
 Usage:
     # Run in foreground (for testing)

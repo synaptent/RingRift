@@ -556,10 +556,12 @@ def split_by_game_id(
     rng = random.Random(seed)
     rng.shuffle(game_ids)
 
-    # Split games
+    # Split games. With few games the share rounds down to none, so keep at least one
+    # for validation: without validation games no model would ever be saved.
     num_val_games = int(len(game_ids) * val_split)
+    if val_split > 0 and len(game_ids) >= 2:
+        num_val_games = max(1, num_val_games)
     val_game_ids = set(game_ids[:num_val_games])
-    set(game_ids[num_val_games:])
 
     # Collect indices
     train_indices = []
@@ -1049,10 +1051,15 @@ def train_nnue_policy(
             val_policy_losses.append(policy_loss)
             val_accuracies.append(accuracy)
 
-        avg_val_loss = np.mean(val_losses)
-        avg_val_value = np.mean(val_value_losses)
-        avg_val_policy = np.mean(val_policy_losses)
-        avg_val_accuracy = np.mean(val_accuracies)
+        if val_losses:
+            avg_val_loss = np.mean(val_losses)
+            avg_val_value = np.mean(val_value_losses)
+            avg_val_policy = np.mean(val_policy_losses)
+            avg_val_accuracy = np.mean(val_accuracies)
+        else:
+            # No validation games (--val-split 0, or a single game): go by the training loss
+            avg_val_loss, avg_val_value, avg_val_policy = avg_train_loss, avg_train_value, avg_train_policy
+            avg_val_accuracy = 0.0
 
         trainer.update_scheduler(avg_val_loss)
 
@@ -1091,7 +1098,10 @@ def train_nnue_policy(
                 "architecture_version": model.ARCHITECTURE_VERSION,
                 "has_policy_head": True,
             }
-            torch.save(checkpoint, save_path)
+            # Through a temporary file, so that a crash can't leave half a model
+            tmp_path = f"{save_path}.tmp"
+            torch.save(checkpoint, tmp_path)
+            os.replace(tmp_path, save_path)
             logger.info(f"Saved best model to {save_path}")
         else:
             epochs_without_improvement += 1
@@ -1288,6 +1298,10 @@ def main(argv: list[str] | None = None) -> int:
             return obj
         json.dump(report, f, indent=2, default=convert)
     logger.info(f"Saved training report to {report_path}")
+
+    if "error" in report:
+        logger.error(f"NNUE policy training failed: {report['error']}")
+        return 1
 
     # Clear NNUE cache so new model is loaded
     clear_nnue_cache()

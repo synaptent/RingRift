@@ -505,7 +505,7 @@ export class GameRecordRepository {
 
   // ────────────────────────────────────────────────────────────────────────────
   // Human vs AI Game Export (January 2026)
-  // Used by training cluster to import valuable human game data
+  // For review by administrators only. Human games stay out of training.
   // ────────────────────────────────────────────────────────────────────────────
 
   /** Only spectator-visible review games with a declared mixed roster.
@@ -513,7 +513,7 @@ export class GameRecordRepository {
    * The lobby fills human seats first and AI seats last. */
   private buildHumanVsAiWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     return {
-      status: 'completed',
+      status: { in: ['completed', 'finished'] },
       allowSpectators: true,
       player1Id: { not: null },
       recordMetadata: { path: ['source'], equals: 'human_vs_ai' },

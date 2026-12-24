@@ -371,6 +371,8 @@ def reanalyze_replay_dataset(
         if max_games is not None and games_processed >= max_games:
             break
 
+    if db.unreadable_games:
+        print(f"Left out {len(db.unreadable_games)} games whose moves can't be read.")
     if not features_list:
         print(f"No samples generated from {db_path}.")
         return

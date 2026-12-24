@@ -114,8 +114,12 @@ function getAIServiceUrl(): string | null {
   if (typeof window !== 'undefined') {
     const hostname = window.location.hostname;
     const protocol = window.location.protocol;
-    const isProduction =
-      protocol === 'https:' || (!hostname.includes('localhost') && hostname !== '127.0.0.1');
+    const isLocalhost =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1' ||
+      hostname === '[::1]';
+    const isProduction = protocol === 'https:' || !isLocalhost;
     if (isProduction) {
       // Use same origin - nginx proxies /api/replay/ to the AI service
       return window.location.origin;
@@ -257,6 +261,15 @@ export class ReplayService {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
     }
+    if (
+      !Number.isSafeInteger(start) ||
+      start < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      (end !== undefined && (!Number.isSafeInteger(end) || end < start))
+    ) {
+      throw new Error('Invalid replay move range.');
+    }
     const params = new URLSearchParams({
       start: String(start),
       limit: String(limit),
@@ -278,6 +291,9 @@ export class ReplayService {
   async getChoices(gameId: string, moveNumber: number): Promise<ReplayChoicesResponse> {
     if (!this.baseUrl) {
       throw new Error('ReplayService is not configured');
+    }
+    if (!Number.isSafeInteger(moveNumber) || moveNumber < 0) {
+      throw new Error('Invalid replay position for the requested move.');
     }
     const params = new URLSearchParams({ move_number: String(moveNumber) });
     return readReplay(

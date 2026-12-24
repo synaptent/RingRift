@@ -5,7 +5,8 @@ Monitors disk usage and triggers cleanup before reaching critical thresholds.
 
 Features:
 - Proactive cleanup at 70% (aligned with DISK_SYNC_TARGET_PERCENT)
-- Removes old logs, empty databases, old checkpoints
+- Removes old logs and old checkpoints
+- Deletes a game database only if it is an owc_import whose games are all in the canonical ones
 - Config-aware: prioritizes keeping data for active training configs
 - Event-driven: emits DISK_CLEANUP_TRIGGERED, DISK_SPACE_LOW events
 
@@ -40,12 +41,15 @@ from pathlib import Path
 from typing import Any
 
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
+from app.coordination.canonical_schema import find_game_not_in_canonical, import_version
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.event_utils import parse_config_key
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.sync_policy import DEFAULT_INTERNAL_WRITE_MIN_FREE_GB
 
 logger = logging.getLogger(__name__)
+
+_OWC_PATH = Path("/Volumes/RingRift-Data")
 
 
 # =============================================================================
@@ -81,6 +85,21 @@ PROTECTED_DIRECTORIES = [
     "model_registry",       # Model metadata
     "registry_backups",     # Registry backups
 ]
+
+
+def _may_hold_games(file: Path) -> bool:
+    """Whether a log can be the only record of a game, by its name and folder (soak.jsonl.log)."""
+    return any(part in file.name.lower() for part in (".jsonl", ".db", ".sqlite", ".bak")) or any(
+        "quarantine" in folder.lower() for folder in file.parts[:-1]
+    )
+
+
+def _size(file: Path) -> int:
+    """Its size in bytes; 0 if there is no such file."""
+    try:
+        return file.stat().st_size
+    except FileNotFoundError:
+        return 0
 
 
 def _is_protected_file(file_path: Path) -> bool:
@@ -260,38 +279,24 @@ class DiskSpaceConfig:
     log_retention_days: int = 7
     max_user_log_mb: int = 1024
     checkpoint_retention_days: int = 14
-    empty_db_max_age_days: int = 1
 
     # Keep at least N newest files per category
     min_checkpoints_per_config: int = 3
     min_logs_to_keep: int = 10
-
-    # Sync-aware cleanup settings (December 2025)
-    # Require N verified copies before deleting a file
-    min_copies_before_delete: int = 2
-    # Enable sync-aware cleanup (requires ClusterManifest)
-    enable_sync_aware_cleanup: bool = True
 
     # Cleanup priorities (lower = delete first)
     cleanup_priorities: list[str] = field(
         default_factory=lambda: [
             "logs",  # 1. Old logs first
             "cache",  # 2. Pip/torch cache
-            "empty_dbs",  # 3. Empty databases
-            "owc_imports",  # 4. Old owc_imports staging files (Mar 2026)
-            "s3_backed_data",  # 5. Files verified in S3 (non-coordinator only)
-            "synced_games",  # 6. Games with verified N+ copies (NEW - Dec 2025)
-            "old_checkpoints",  # 7. Old checkpoints (keep N newest)
-            "quarantine",  # 8. Quarantined databases
+            "owc_imports",  # 3. Old owc_imports staging files (Mar 2026)
+            "s3_backed_data",  # 4. Files verified in S3 (non-coordinator only)
+            "old_checkpoints",  # 5. Old checkpoints (keep N newest)
         ]
     )
 
-    # owc_imports retention (days) - files older than this are safe to remove
-    # since they should have been consolidated by DataConsolidationDaemon.
-    # March 2026: Reduced from 7 to 3 days. Consolidation normally completes
-    # within hours; files stuck for 3+ days are likely unconsolidatable
-    # (schema mismatch, ID format differences, etc.) and should be cleaned up
-    # to prevent disk from filling. Source data remains on OWC drive and S3.
+    # owc_imports retention (days) - files older than this are removed if all their
+    # games are in the canonical databases. The others stay, and are named in a warning.
     owc_imports_retention_days: int = 3
     gauntlet_temp_retention_days: int = 1
 
@@ -406,10 +411,12 @@ class DiskSpaceManagerDaemon(HandlerBase):
     Emits events for coordination with other daemons.
     """
 
+    _DAEMON_NAME = "DiskSpaceManagerDaemon"
+
     def __init__(self, config: DiskSpaceConfig | None = None):
         self._daemon_config = config or DiskSpaceConfig.from_env()
         super().__init__(
-            name="DiskSpaceManagerDaemon",
+            name=self._DAEMON_NAME,
             config=self._daemon_config,
             cycle_interval=float(self._daemon_config.check_interval_seconds),
         )
@@ -419,47 +426,16 @@ class DiskSpaceManagerDaemon(HandlerBase):
         self._bytes_cleaned: int = 0
         self._cleanups_performed: int = 0
         self._current_status: DiskStatus | None = None
-        self._manifest: "ClusterManifest | None" = None
-        self._manifest_initialized: bool = False
-        self._sync_cleanup_stats: dict[str, int] = {
-            "files_checked": 0,
-            "files_deleted": 0,
-            "files_skipped_no_sync": 0,
-            "files_skipped_protected": 0,
-        }
+        # owc_imports that stay: when each was looked at, its version then, and why it stays
+        self._imports_kept: dict[Path, tuple[float, tuple[int, ...], str]] = {}
+        self._last_kept_files_warning: float = 0.0
+        self._last_owc_check: float = 0.0
+        self._last_owc_measurement: float = 0.0
 
     @property
     def config(self) -> DiskSpaceConfig:
         """Return daemon configuration."""
         return self._daemon_config
-
-    def _get_manifest(self) -> "ClusterManifest | None":
-        """Lazy-load ClusterManifest for sync-aware cleanup."""
-        if self._manifest_initialized:
-            return self._manifest
-
-        try:
-            from app.distributed.cluster_manifest import ClusterManifest
-
-            self._manifest = ClusterManifest.get_instance()
-            self._manifest_initialized = True
-            logger.info(f"[{self.name}] ClusterManifest initialized for sync-aware cleanup")
-        except ImportError:
-            logger.warning(
-                f"[{self.name}] ClusterManifest not available - "
-                "sync-aware cleanup disabled"
-            )
-            self._manifest = None
-            self._manifest_initialized = True
-        except Exception as e:
-            logger.warning(
-                f"[{self.name}] Failed to initialize ClusterManifest: {e} - "
-                "sync-aware cleanup disabled"
-            )
-            self._manifest = None
-            self._manifest_initialized = True
-
-        return self._manifest
 
     def _find_ai_service_root(self) -> Path:
         """Find ai-service root directory."""
@@ -502,7 +478,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
         # Mar 18, 2026: Monitor OWC drive if mounted. OWC filling to 100%
         # caused a 7-day pipeline stall (queue_populator crash loop).
-        self._check_owc_disk_space()
+        await asyncio.to_thread(self._check_owc_disk_space)
 
         # Emit events if thresholds exceeded
         if self.config.emit_events:
@@ -514,11 +490,10 @@ class DiskSpaceManagerDaemon(HandlerBase):
         # never reached (e.g., 926GB disk at 43% usage = 400GB used, but 70%
         # threshold = 648GB — cleanup would never trigger).
         if self.config.enable_cleanup:
-            retention_freed = self._cleanup_old_owc_imports()
+            retention_freed = await asyncio.to_thread(self._cleanup_old_owc_imports)
             retention_freed += self._cleanup_old_logs()
             retention_freed += self._truncate_oversized_user_logs()
             retention_freed += self._cleanup_stale_gauntlet_temp_files()
-            retention_freed += self._cleanup_empty_databases()
             # Mar 2026: Enforce candidate model TTL to prevent unbounded accumulation.
             # Without this, candidate_*.pth files accumulate indefinitely (514 files,
             # 26GB observed on nebius-h100-1's 96GB disk).
@@ -530,11 +505,8 @@ class DiskSpaceManagerDaemon(HandlerBase):
                     f"{retention_freed / (1024**3):.1f}GB"
                 )
 
-        # Mar 2026: Rotate gauntlet/tournament DBs that exceed size threshold.
-        # These are evaluation data (not training data) and grow unboundedly.
-        # gauntlet_square19_4p.db reached 86GB on local-mac.
-        if self.config.enable_cleanup:
-            self._rotate_large_evaluation_dbs()
+        if self._current_status.needs_cleanup:
+            await asyncio.to_thread(self._warn_about_kept_files)
 
         # Full cleanup if disk usage exceeds threshold
         if self._current_status.needs_cleanup and self.config.enable_cleanup:
@@ -586,21 +558,13 @@ class DiskSpaceManagerDaemon(HandlerBase):
                 bytes_freed += await asyncio.to_thread(self._cleanup_old_logs)
             elif priority == "cache":
                 bytes_freed += await asyncio.to_thread(self._cleanup_cache)
-            elif priority == "empty_dbs":
-                bytes_freed += await asyncio.to_thread(self._cleanup_empty_databases)
             elif priority == "owc_imports":
                 bytes_freed += await asyncio.to_thread(self._cleanup_old_owc_imports)
             elif priority == "s3_backed_data":
                 # Phase 6 Step 10: Clean up files verified in S3 (non-coordinator only)
                 bytes_freed += await asyncio.to_thread(self._cleanup_s3_backed_files)
-            elif priority == "synced_games":
-                # NEW: Sync-aware cleanup (December 2025)
-                if self.config.enable_sync_aware_cleanup:
-                    bytes_freed += await asyncio.to_thread(self._cleanup_synced_databases)
             elif priority == "old_checkpoints":
                 bytes_freed += await asyncio.to_thread(self._cleanup_old_checkpoints)
-            elif priority == "quarantine":
-                bytes_freed += await asyncio.to_thread(self._cleanup_quarantine)
 
             # Refresh status
             status = DiskStatus.from_path(str(self._root_path), self.config)
@@ -689,6 +653,8 @@ class DiskSpaceManagerDaemon(HandlerBase):
                         wal_size = wal_file.stat().st_size
                         if wal_size < 1024 * 1024:  # < 1MB
                             continue  # Small WAL, skip
+                        if not _size(db_file):
+                            continue  # SQLite would delete the WAL file, which can hold games
                     except OSError:
                         continue
 
@@ -716,14 +682,15 @@ class DiskSpaceManagerDaemon(HandlerBase):
             logger.debug(f"WAL checkpoint cycle error: {e}")
 
     def _cleanup_old_logs(self) -> int:
-        """Remove old log files."""
+        """Remove old log files, except those that may hold games."""
         bytes_freed = 0
         logs_path = self._root_path / self.config.logs_dir
         if not logs_path.exists():
             return 0
 
         cutoff = time.time() - (self.config.log_retention_days * 86400)
-        log_files = sorted(logs_path.glob("**/*.log"), key=lambda f: f.stat().st_mtime)
+        log_files = [f for f in logs_path.glob("**/*.log") if not _may_hold_games(f)]
+        log_files.sort(key=lambda f: f.stat().st_mtime)
 
         # Keep at least min_logs_to_keep newest files
         files_to_check = log_files[:-self.config.min_logs_to_keep] if len(log_files) > self.config.min_logs_to_keep else []
@@ -755,7 +722,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
         max_bytes = max(1, self.config.max_user_log_mb) * 1024 * 1024
         for log_file in logs_path.glob("*.log"):
             try:
-                if log_file.is_symlink() or not log_file.is_file():
+                if log_file.is_symlink() or not log_file.is_file() or _may_hold_games(log_file):
                     continue
                 size = log_file.stat().st_size
                 if size <= max_bytes:
@@ -831,21 +798,46 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
         return bytes_freed
 
+    def _why_import_stays(self, db_file: Path) -> str | None:
+        """Return why an owc_import can't be deleted, or None if all its games are safe.
+
+        This reads the whole import, so one that stays is looked at again only after a day,
+        or once it has changed. If a crash left it with a WAL file, the check writes that
+        into it, which makes it a new file.
+        """
+        version = import_version(db_file)
+        checked_at, checked_version, reason = self._imports_kept.get(db_file, (0.0, (), ""))
+        if checked_version == version and time.time() - checked_at < 86400:
+            return reason
+
+        games_path = self._root_path / self.config.games_dir
+        try:
+            game = find_game_not_in_canonical(
+                db_file, lambda board_type, num_players: games_path / f"canonical_{board_type}_{num_players}p.db"
+            )
+            if game is None:
+                if import_version(db_file) == version:
+                    self._imports_kept.pop(db_file, None)
+                    return None
+                reason = "it was changed while it was checked"
+            else:
+                reason = f"game {game} isn't in full in its canonical database"
+        except Exception as e:  # Whatever went wrong, the import isn't known to be safe
+            reason = f"it can't be checked: {e}"
+        self._imports_kept[db_file] = (time.time(), version, reason)
+        return reason
+
     def _cleanup_old_owc_imports(self) -> int:
-        """Remove old owc_imports staging files.
+        """Remove old owc_imports staging files whose games are all in the canonical databases.
 
-        March 2026: owc_imports files are staging copies from OWC external drive
-        or cluster nodes. After DataConsolidationDaemon merges them into canonical
-        databases, the source files should be cleaned up. This catches any files
-        that weren't cleaned up by consolidation (e.g., files with no matching
-        config, or files that failed consolidation).
+        DataConsolidationDaemon merges these copies and then deletes them. This catches
+        those it left behind: files older than owc_imports_retention_days (default 3),
+        and the oldest ones if together they take more than 50GB.
 
-        Safety: Deletes files older than owc_imports_retention_days (default 3).
-        Zero-byte files and WAL/SHM stubs are always deleted.
-
-        March 2026: Also enforces a maximum staging directory size (50GB default).
-        If the staging dir exceeds this, oldest files are removed first regardless
-        of retention age. This prevents unbounded growth when consolidation lags.
+        An import that has a game its canonical database doesn't have is never deleted,
+        however full the disk is. It is named in a warning instead. So is a WAL file whose
+        database is empty or missing, as all its games may be in there. SQLite would delete
+        it on opening an empty database.
         """
         bytes_freed = 0
         owc_path = self._root_path / self.config.games_dir / "owc_imports"
@@ -855,85 +847,57 @@ class DiskSpaceManagerDaemon(HandlerBase):
         cutoff = time.time() - (self.config.owc_imports_retention_days * 86400)
         max_staging_bytes = 50 * (1024**3)  # 50GB max staging size
 
-        # Collect all .db files with stats for size-based cleanup
-        db_files_with_stats: list[tuple[Path, os.stat_result]] = []
+        imports: list[tuple[Path, os.stat_result]] = []
+        kept: list[str] = []
 
         for db_file in owc_path.glob("*.db"):
             try:
                 stat = db_file.stat()
-
-                # Always delete zero-byte files
-                if stat.st_size == 0:
-                    db_file.unlink()
-                    # Also clean WAL/SHM
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
-                    logger.debug(f"Removed zero-byte owc_import: {db_file.name}")
-                    continue
-
-                # Delete files older than retention period
-                if stat.st_mtime < cutoff:
-                    size = stat.st_size
-                    db_file.unlink()
-                    bytes_freed += size
-                    # Clean WAL/SHM
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
-                    logger.info(
-                        f"[{self.name}] Removed old owc_import: {db_file.name} "
-                        f"({size / (1024**3):.1f}GB, "
-                        f"{(time.time() - stat.st_mtime) / 86400:.0f} days old)"
-                    )
-                    continue
-
-                # Track remaining files for size-based cleanup
-                db_files_with_stats.append((db_file, stat))
-
-            except (OSError, PermissionError) as e:
+                if stat.st_size:  # An empty one frees nothing, and may be a copy that has just started
+                    imports.append((db_file, stat))
+            except OSError as e:
                 logger.debug(f"Failed to clean owc_import {db_file.name}: {e}")
 
-        # March 2026: Enforce max staging directory size.
-        # If remaining files exceed the cap, remove oldest first.
-        total_remaining = sum(s.st_size for _, s in db_files_with_stats)
-        if total_remaining > max_staging_bytes:
-            # Sort by mtime ascending (oldest first)
-            db_files_with_stats.sort(key=lambda x: x[1].st_mtime)
-            for db_file, stat in db_files_with_stats:
-                if total_remaining <= max_staging_bytes:
-                    break
-                try:
-                    size = stat.st_size
-                    db_file.unlink()
-                    bytes_freed += size
-                    total_remaining -= size
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
-                    logger.info(
-                        f"[{self.name}] Removed owc_import (staging cap): "
-                        f"{db_file.name} ({size / (1024**3):.1f}GB)"
-                    )
-                except (OSError, PermissionError) as e:
-                    logger.debug(f"Failed to remove {db_file.name}: {e}")
+        imports.sort(key=lambda item: item[1].st_mtime)  # Oldest first
+        self._imports_kept = {f: kept for f, kept in self._imports_kept.items() if f.exists()}
+        kept_before = {f: checked_at for f, (checked_at, _, _) in self._imports_kept.items()}
+        for wal in owc_path.glob("*.db-wal"):
+            if (size := _size(wal)) and not _size(wal.with_name(wal.name.removesuffix("-wal"))):
+                reason = "its database is empty or missing"
+                kept.append(f"{wal.name} ({size / (1024**3):.1f}GB: {reason})")
+                if time.time() - self._imports_kept.get(wal, (0.0, (), ""))[0] >= 86400:  # Name it once a day
+                    self._imports_kept[wal] = (time.time(), (), reason)
+        total_remaining = sum(stat.st_size for _, stat in imports)
+        for db_file, stat in imports:
+            is_old = stat.st_mtime < cutoff
+            if not is_old and total_remaining <= max_staging_bytes:
+                break
+            try:
+                reason = self._why_import_stays(db_file)
+                if reason is not None:
+                    kept.append(f"{db_file.name} ({stat.st_size / (1024**3):.1f}GB: {reason})")
+                    continue
+                bytes_freed += self._delete_import(db_file)
+                total_remaining -= stat.st_size
+                logger.info(
+                    f"[{self.name}] Removed {'old owc_import' if is_old else 'owc_import (staging cap)'}: "
+                    f"{db_file.name} ({stat.st_size / (1024**3):.1f}GB, "
+                    f"{(time.time() - stat.st_mtime) / 86400:.0f} days old)"
+                )
+            except OSError as e:
+                logger.debug(f"Failed to clean owc_import {db_file.name}: {e}")
 
-        # Also clean orphaned WAL/SHM files (where .db no longer exists)
-        for sidecar in list(owc_path.glob("*.db-wal")) + list(owc_path.glob("*.db-shm")):
-            db_name = sidecar.name.rsplit("-", 1)[0]  # Remove -wal or -shm suffix
-            if not (owc_path / db_name).exists():
-                try:
-                    bytes_freed += sidecar.stat().st_size
-                    sidecar.unlink()
-                    logger.debug(f"Removed orphaned sidecar: {sidecar.name}")
-                except (OSError, PermissionError):
-                    pass
+        # Every cycle while the disk is filling up, else only after looking at one again
+        filling_up = self._current_status is not None and self._current_status.needs_cleanup
+        checked = {f: checked_at for f, (checked_at, _, _) in self._imports_kept.items()} != kept_before
+        if kept and (filling_up or checked):
+            disk = f"The disk is {self._current_status.usage_percent:.0f}% full. " if filling_up else ""
+            if total_remaining > max_staging_bytes:
+                disk += f"The folder has {total_remaining / (1024**3):.0f}GB, over its limit of 50GB. "
+            logger.warning(
+                f"[{self.name}] {disk}Not deleting {len(kept)} owc_imports, as they may hold the only "
+                f"copy of a game: {'; '.join(kept)}"
+            )
 
         if bytes_freed > 0:
             logger.info(
@@ -942,63 +906,15 @@ class DiskSpaceManagerDaemon(HandlerBase):
             )
         return bytes_freed
 
-    def _cleanup_empty_databases(self) -> int:
-        """Remove empty or near-empty database files.
-
-        SAFETY: Never deletes:
-        - canonical_*.db files (production game data)
-        - Databases in cluster_* directories (synced from cluster nodes)
-        - .bak backup files
-        """
-        bytes_freed = 0
-        games_path = self._root_path / self.config.games_dir
-        if not games_path.exists():
-            return 0
-
-        cutoff = time.time() - (self.config.empty_db_max_age_days * 86400)
-
-        for db_file in games_path.glob("**/*.db"):
-            # CRITICAL: Check centralized protection first
-            if _is_protected_file(db_file):
-                continue
-
-            # NEVER delete canonical databases - they are protected
-            if db_file.name.startswith("canonical_"):
-                logger.debug(f"Skipping protected canonical database: {db_file.name}")
-                continue
-
-            # Skip databases in cluster_* directories (source data from cluster nodes)
-            if any(parent.name.startswith("cluster_") for parent in db_file.parents):
-                logger.debug(f"Skipping cluster source database: {db_file}")
-                continue
-
-            # Skip backup files
-            if ".bak" in db_file.name:
-                logger.debug(f"Skipping backup file: {db_file.name}")
-                continue
-
-            try:
-                stat = db_file.stat()
-                # Remove if small (<100KB) and old
-                if stat.st_size < 100 * 1024 and stat.st_mtime < cutoff:
-                    # Verify it's actually empty
-                    result = subprocess.run(
-                        ["sqlite3", str(db_file), "SELECT COUNT(*) FROM games;"],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
-                    if result.returncode == 0:
-                        count = int(result.stdout.strip() or "0")
-                        if count == 0:
-                            size = stat.st_size
-                            db_file.unlink()
-                            bytes_freed += size
-                            logger.debug(f"Removed empty database: {db_file.name}")
-            except (OSError, subprocess.TimeoutExpired, ValueError) as e:
-                logger.debug(f"Failed to check/remove database {db_file}: {e}")
-
-        return bytes_freed
+    @staticmethod
+    def _delete_import(db_file: Path) -> int:
+        """Delete a database with its WAL/SHM files, and return their size."""
+        size = 0
+        for file in (db_file, *(db_file.with_name(db_file.name + ext) for ext in ("-wal", "-shm"))):
+            if file.exists():
+                size += file.stat().st_size
+                file.unlink()
+        return size
 
     def _cleanup_old_checkpoints(self) -> int:
         """Remove old model checkpoints, keeping N newest per config."""
@@ -1037,27 +953,6 @@ class DiskSpaceManagerDaemon(HandlerBase):
                     logger.debug(f"Removed old checkpoint: {old_file.name}")
                 except (OSError, PermissionError) as e:
                     logger.debug(f"Failed to remove checkpoint {old_file}: {e}")
-
-        return bytes_freed
-
-    def _cleanup_quarantine(self) -> int:
-        """Remove quarantined databases."""
-        bytes_freed = 0
-        quarantine_path = self._root_path / "data" / "quarantine"
-        if not quarantine_path.exists():
-            return 0
-
-        for file in quarantine_path.iterdir():
-            try:
-                size = file.stat().st_size
-                if file.is_file():
-                    file.unlink()
-                elif file.is_dir():
-                    shutil.rmtree(file)
-                bytes_freed += size
-                logger.debug(f"Removed quarantined: {file.name}")
-            except (OSError, PermissionError) as e:
-                logger.debug(f"Failed to remove quarantined {file}: {e}")
 
         return bytes_freed
 
@@ -1181,20 +1076,21 @@ class DiskSpaceManagerDaemon(HandlerBase):
         queue_populator to enter a crash loop with 742+ consecutive disk I/O
         errors. The pipeline was stalled for 7 days because nothing monitored
         OWC free space. This method adds that monitoring.
+
+        Measuring the files that only a person may delete can take long on this drive,
+        so they are named at most once an hour.
         """
-        owc_path = Path("/Volumes/RingRift-Data")
-        if not owc_path.exists():
+        if not _OWC_PATH.exists():
             return
 
         _OWC_CHECK_INTERVAL = 300.0  # Check every 5 minutes
         now = time.time()
-        last_check = getattr(self, "_last_owc_check", 0.0)
-        if (now - last_check) < _OWC_CHECK_INTERVAL:
+        if (now - self._last_owc_check) < _OWC_CHECK_INTERVAL:
             return
         self._last_owc_check = now
 
         try:
-            stat = os.statvfs(str(owc_path))
+            stat = os.statvfs(str(_OWC_PATH))
             free_bytes = stat.f_bavail * stat.f_frsize
             total_bytes = stat.f_blocks * stat.f_frsize
             free_gb = free_bytes / (1024**3)
@@ -1202,17 +1098,20 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
             OWC_WARNING_GB = 500  # Warn below 500GB
             OWC_CRITICAL_GB = 100  # Critical below 100GB
+            kept = ""
+            if free_gb < OWC_WARNING_GB and now - self._last_owc_measurement >= 3600:
+                self._last_owc_measurement = now
+                kept = self._files_only_a_person_may_delete(_OWC_PATH / "ai-service-live" / "data")
 
             if free_gb < OWC_CRITICAL_GB:
                 logger.error(
                     f"[{self.name}] OWC CRITICAL: {free_gb:.1f}GB free "
-                    f"({usage_pct:.1f}% used). Pipeline will stall if OWC fills! "
-                    f"Run: python scripts/owc_lifecycle_manager.py --target-free-gb 500"
+                    f"({usage_pct:.1f}% used). Pipeline will stall if OWC fills!{kept}"
                 )
             elif free_gb < OWC_WARNING_GB:
                 logger.warning(
                     f"[{self.name}] OWC WARNING: {free_gb:.1f}GB free "
-                    f"({usage_pct:.1f}% used). Consider cleanup."
+                    f"({usage_pct:.1f}% used).{kept}"
                 )
             else:
                 logger.info(
@@ -1221,115 +1120,57 @@ class DiskSpaceManagerDaemon(HandlerBase):
         except OSError:
             pass  # OWC may be unmounted
 
-    def _rotate_large_evaluation_dbs(self) -> None:
-        """Rotate gauntlet/tournament databases that exceed a size threshold.
+    @staticmethod
+    def _files_only_a_person_may_delete(data_path: Path) -> str:
+        """Name the files below data_path that take much space and may hold the only copy of a game.
 
-        Mar 2026: Gauntlet game databases grow unboundedly (86GB observed for
-        gauntlet_square19_4p.db). These contain evaluation game replays that
-        are NOT used for training. Rotation renames them with a date suffix
-        and lets the gauntlet system create a fresh DB on next write.
+        These are quarantined files, .bak databases, and evaluation databases (gauntlet,
+        calibration, tournament) from 10GB on. This daemon used to empty the quarantine,
+        rename the evaluation databases to .bak, and delete a .bak after 7 days. It can't
+        tell whether their games are stored elsewhere, and renaming a database that is
+        being written to can lose games, so it does none of this any more.
 
-        Rotated DBs are archived with suffix like .2026-03-06.bak and can
-        be manually deleted or uploaded to S3 for cold storage.
+        Returns:
+            Text to put after a warning about disk space; empty if there are none.
         """
-        ROTATION_THRESHOLD_GB = 10.0  # Rotate DBs larger than this
-        _ROTATION_CHECK_INTERVAL = 3600.0  # Only check once per hour
+        games_path = data_path / "games"
+        large = 10 * 1024**3
+        files = [(file, 0) for file in (*data_path.glob("quarantine/*"), *games_path.glob("*.bak"))]
+        for pattern in ("gauntlet_*.db", "baseline_calibration_*.db", "tournament_*.db"):
+            files += [(file, large) for file in games_path.glob(pattern)]
 
-        # Rate-limit rotation checks (heavy stat() calls on many DBs)
-        now = time.time()
-        last_check = getattr(self, "_last_rotation_check", 0.0)
-        if (now - last_check) < _ROTATION_CHECK_INTERVAL:
-            return
-        self._last_rotation_check = now
-
-        games_path = self._root_path / "data" / "games"
-        if not games_path.exists():
-            return
-
-        from datetime import datetime
-        date_suffix = datetime.now().strftime("%Y-%m-%d")
-
-        # Mar 18, 2026: Also rotate tournament_*.db (was missing, 76GB observed)
-        for pattern in ["gauntlet_*.db", "baseline_calibration_*.db", "tournament_*.db"]:
-            for db_file in games_path.glob(pattern):
-                if db_file.is_symlink():
-                    continue
-                # Skip already-rotated files
-                if ".bak" in db_file.name:
-                    continue
-                try:
-                    size_gb = db_file.stat().st_size / (1024**3)
-                    if size_gb < ROTATION_THRESHOLD_GB:
-                        continue
-
-                    # Rotate: rename with date suffix
-                    archive_name = f"{db_file.stem}.{date_suffix}.bak"
-                    archive_path = db_file.parent / archive_name
-                    # If archive already exists for today, skip
-                    if archive_path.exists():
-                        continue
-
-                    # Also rotate WAL and SHM files if they exist
-                    wal_file = db_file.with_suffix(".db-wal")
-                    shm_file = db_file.with_suffix(".db-shm")
-
-                    db_file.rename(archive_path)
-                    if wal_file.exists():
-                        wal_file.rename(archive_path.with_suffix(f".bak-wal"))
-                    if shm_file.exists():
-                        shm_file.rename(archive_path.with_suffix(f".bak-shm"))
-
-                    logger.info(
-                        f"[{self.name}] Rotated evaluation DB: {db_file.name} "
-                        f"({size_gb:.1f}GB) -> {archive_name}"
-                    )
-                except OSError as e:
-                    logger.warning(
-                        f"[{self.name}] Failed to rotate {db_file.name}: {e}"
-                    )
-
-        # Mar 18, 2026: Delete old .bak files to prevent unbounded disk growth.
-        # Without this, rotated evaluation DBs accumulate forever — OWC filled
-        # to 100% (34MB free on 7.3TB) causing a 7-day pipeline stall.
-        BAK_RETENTION_DAYS = 7
-        bak_cutoff = time.time() - (BAK_RETENTION_DAYS * 86400)
-        for bak_file in games_path.glob("*.bak"):
+        sizes: dict[Path, int] = {}
+        for file, min_size in files:
+            if file.is_symlink():
+                continue
             try:
-                if bak_file.stat().st_mtime < bak_cutoff:
-                    size_gb = bak_file.stat().st_size / (1024**3)
-                    bak_file.unlink()
-                    logger.info(
-                        f"[{self.name}] Deleted old rotated DB: {bak_file.name} "
-                        f"({size_gb:.1f}GB, >{BAK_RETENTION_DAYS}d old)"
-                    )
-                    # Also clean associated WAL/SHM
-                    for suffix in [".bak-wal", ".bak-shm"]:
-                        companion = bak_file.with_suffix(suffix)
-                        if companion.exists():
-                            companion.unlink()
+                parts = file.rglob("*") if file.is_dir() else [file]
+                size = sum(part.stat().st_size for part in parts if part.is_file())
             except OSError as e:
-                logger.warning(
-                    f"[{self.name}] Failed to delete old .bak {bak_file.name}: {e}"
-                )
+                logger.debug(f"Failed to get the size of {file}: {e}")
+                continue
+            if size >= min_size:
+                sizes[file] = size
+        if not sizes:
+            return ""
 
-        # Also clean .bak files on OWC if mounted
-        owc_games = Path("/Volumes/RingRift-Data/ai-service-live/data/games")
-        if owc_games.exists():
-            for bak_file in owc_games.glob("*.bak"):
-                try:
-                    if bak_file.stat().st_mtime < bak_cutoff:
-                        size_gb = bak_file.stat().st_size / (1024**3)
-                        bak_file.unlink()
-                        logger.info(
-                            f"[{self.name}] Deleted old OWC rotated DB: "
-                            f"{bak_file.name} ({size_gb:.1f}GB)"
-                        )
-                        for suffix in [".bak-wal", ".bak-shm"]:
-                            companion = bak_file.with_suffix(suffix)
-                            if companion.exists():
-                                companion.unlink()
-                except OSError as e:
-                    pass  # OWC may be unmounted or read-only
+        largest = sorted(sizes, key=lambda file: sizes[file], reverse=True)
+        names = [f"{file.relative_to(data_path)} ({sizes[file] / 1024**3:.1f}GB)" for file in largest[:20]]
+        if len(largest) > 20:
+            names.append(f"and {len(largest) - 20} smaller ones")
+        return (
+            f" {len(sizes)} files in {data_path} take {sum(sizes.values()) / 1024**3:.1f}GB. This "
+            f"daemon never deletes them, as they may hold the only copy of a game: {', '.join(names)}"
+        )
+
+    def _warn_about_kept_files(self) -> None:
+        """While the disk is filling up, name the files that only a person may delete, once an hour."""
+        now = time.time()
+        if now - self._last_kept_files_warning < 3600:
+            return
+        self._last_kept_files_warning = now
+        if kept := self._files_only_a_person_may_delete(self._root_path / "data"):
+            logger.warning(f"[{self.name}] The disk is {self._current_status.usage_percent:.0f}% full.{kept}")
 
     def _cleanup_s3_backed_files(self) -> int:
         """Remove local files that are verified to exist in S3 (oldest first).
@@ -1469,90 +1310,6 @@ class DiskSpaceManagerDaemon(HandlerBase):
             logger.debug(f"[{self.name}] S3 verification error for {file_name}: {e}")
             return False
 
-    def _cleanup_synced_databases(self) -> int:
-        """Delete databases that have been verified synced to N+ locations.
-
-        SAFE VERSION (December 2025): Only deletes if ClusterManifest confirms
-        the file exists on at least min_copies_before_delete other nodes.
-
-        This replaces the disabled _cleanup_synced_games method that previously
-        deleted databases without verifying sync actually succeeded.
-
-        Returns:
-            Number of bytes freed.
-        """
-        manifest = self._get_manifest()
-        if manifest is None:
-            logger.debug(
-                f"[{self.name}] Skipping sync-aware cleanup - "
-                "ClusterManifest not available"
-            )
-            return 0
-
-        bytes_freed = 0
-        min_copies = self.config.min_copies_before_delete
-        games_path = self._root_path / self.config.games_dir
-
-        if not games_path.exists():
-            return 0
-
-        logger.info(
-            f"[{self.name}] Starting sync-aware cleanup "
-            f"(require {min_copies}+ verified copies before delete)"
-        )
-
-        for db_file in games_path.glob("**/*.db"):
-            self._sync_cleanup_stats["files_checked"] += 1
-
-            # CRITICAL: Check centralized protection first
-            if _is_protected_file(db_file):
-                self._sync_cleanup_stats["files_skipped_protected"] += 1
-                continue
-
-            # Get relative path for manifest lookup
-            try:
-                relative_path = db_file.relative_to(self._root_path)
-            except ValueError:
-                relative_path = db_file
-
-            # Check if file is safe to delete (has N+ verified copies)
-            try:
-                if manifest.is_safe_to_delete(str(relative_path), min_copies=min_copies):
-                    # Verify file size before deletion
-                    try:
-                        size = db_file.stat().st_size
-                        db_file.unlink()
-                        bytes_freed += size
-                        self._sync_cleanup_stats["files_deleted"] += 1
-                        logger.info(
-                            f"[{self.name}] Safe delete: {db_file.name} "
-                            f"(verified {min_copies}+ copies, freed {size / 1024 / 1024:.1f}MB)"
-                        )
-                    except (OSError, PermissionError) as e:
-                        logger.warning(f"Failed to delete synced database {db_file}: {e}")
-                else:
-                    # Not enough verified copies - skip
-                    self._sync_cleanup_stats["files_skipped_no_sync"] += 1
-                    replication_count = manifest.get_verified_replication_count(str(relative_path))
-                    logger.debug(
-                        f"[{self.name}] Skipping {db_file.name}: "
-                        f"only {replication_count} verified copies (need {min_copies})"
-                    )
-            except Exception as e:
-                logger.debug(f"Error checking sync status for {db_file}: {e}")
-                self._sync_cleanup_stats["files_skipped_no_sync"] += 1
-
-        # Log cleanup summary
-        stats = self._sync_cleanup_stats
-        logger.info(
-            f"[{self.name}] Sync-aware cleanup complete: "
-            f"checked={stats['files_checked']}, deleted={stats['files_deleted']}, "
-            f"skipped_no_sync={stats['files_skipped_no_sync']}, "
-            f"skipped_protected={stats['files_skipped_protected']}"
-        )
-
-        return bytes_freed
-
     def get_disk_status(self) -> DiskStatus | None:
         """Get current disk status."""
         if self._current_status is None:
@@ -1572,9 +1329,6 @@ class DiskSpaceManagerDaemon(HandlerBase):
             "uptime_seconds": self.uptime_seconds,
             "cycles_completed": self._stats.cycles_completed,
             "errors_count": self._stats.errors_count,
-            "sync_cleanup_stats": self._sync_cleanup_stats,
-            "sync_aware_cleanup_enabled": self.config.enable_sync_aware_cleanup,
-            "min_copies_before_delete": self.config.min_copies_before_delete,
             "sync_backoff_active": (
                 status.free_gb < self.config.sync_backoff_free_gb if status else None
             ),
@@ -1662,8 +1416,8 @@ class CoordinatorDiskConfig(DiskSpaceConfig):
     """More aggressive disk management for coordinator-only nodes.
 
     Coordinator nodes don't run training/selfplay, so they can:
-    - Sync data to remote storage before cleanup
-    - Be more aggressive about removing local copies
+    - Copy training files and models to remote storage before cleanup
+    - Remove logs and checkpoints sooner
     - Have lower thresholds for triggering cleanup
     """
 
@@ -1675,7 +1429,6 @@ class CoordinatorDiskConfig(DiskSpaceConfig):
     # Shorter retention for coordinators
     log_retention_days: int = 3
     checkpoint_retention_days: int = 7
-    empty_db_max_age_days: int = 0  # Clean immediately
 
     # Remote sync configuration
     remote_sync_enabled: bool = True
@@ -1688,11 +1441,8 @@ class CoordinatorDiskConfig(DiskSpaceConfig):
         default_factory=lambda: [
             "logs",  # 1. Old logs first
             "cache",  # 2. Pip/torch cache
-            "empty_dbs",  # 3. Empty databases
-            "synced_training",  # 4. Training data that's been synced
-            "synced_games",  # 5. Game databases that are synced
-            "old_checkpoints",  # 6. Old checkpoints
-            "quarantine",  # 7. Quarantined databases
+            "synced_training",  # 3. Training data that's been synced
+            "old_checkpoints",  # 4. Old checkpoints
         ]
     )
 
@@ -1714,34 +1464,15 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
     December 27, 2025: Created for permanent coordinator disk management.
 
     Features beyond base DiskSpaceManager:
-    - Syncs valuable data to remote storage (OWC) before cleanup
-    - Removes local copies of synced data
+    - Copies training files, models and the model registry to remote storage (OWC)
+      before cleanup, but no games
     - More aggressive cleanup thresholds
     """
 
+    _DAEMON_NAME = "CoordinatorDiskManager"
+
     def __init__(self, config: CoordinatorDiskConfig | None = None):
-        self._daemon_config = config or CoordinatorDiskConfig.for_coordinator()
-        # Directly call HandlerBase.__init__ to set correct name
-        HandlerBase.__init__(
-            self,
-            name="CoordinatorDiskManager",
-            config=self._daemon_config,
-            cycle_interval=float(self._daemon_config.check_interval_seconds),
-        )
-        # Initialize base class state (without calling parent __init__ again)
-        self._root_path = self._find_ai_service_root()
-        self._last_cleanup_time = 0.0
-        self._bytes_cleaned = 0
-        self._cleanups_performed = 0
-        self._current_status = None
-        self._manifest = None
-        self._manifest_initialized = False
-        self._sync_cleanup_stats = {
-            "files_checked": 0,
-            "files_deleted": 0,
-            "files_skipped_no_sync": 0,
-            "files_skipped_protected": 0,
-        }
+        super().__init__(config or CoordinatorDiskConfig.for_coordinator())
         self._sync_stats: dict[str, int] = {
             "files_synced": 0,
             "bytes_synced": 0,
@@ -1774,13 +1505,15 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
 
             if priority == "synced_training":
                 self._cleanup_synced_training()
-            elif priority == "synced_games":
-                self._cleanup_synced_games()
 
             status = DiskStatus.from_path(str(self._root_path), config)
 
     async def _sync_to_remote(self) -> None:
-        """Sync valuable data to remote storage.
+        """Copy training files, models and the model registry to remote storage.
+
+        Games are left out: rsync replaces a file of the same name, even if the one on
+        the drive has more games. That holds for data/games and for the databases and
+        JSONL files that some tools put into data/training.
 
         December 2025: Uses asyncio.create_subprocess_exec to avoid blocking the event loop.
         """
@@ -1791,8 +1524,9 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
         remote_host = config.remote_host
         remote_base = config.remote_base_path
 
+        logger.info(f"[{self.name}] Not copying games to {remote_host}: that could replace a file with more games")
+        no_games = [f"--exclude=*{ending}*" for ending in (".db", ".sqlite", ".jsonl")]
         sync_dirs = [
-            ("data/games", f"{remote_base}/cluster_games/coordinator_backup"),
             ("data/training", f"{remote_base}/training_data/coordinator_backup"),
             ("models", f"{remote_base}/trained_models/coordinator_backup"),
             ("data/model_registry", f"{remote_base}/model_registry"),
@@ -1804,12 +1538,13 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
                 continue
 
             try:
-                # Use rsync with progress for monitoring (non-blocking)
+                # Use rsync with progress for monitoring (non-blocking). Without --partial, as that
+                # puts what an interrupted copy got so far in the place of the file on the drive
                 proc = await asyncio.create_subprocess_exec(
                     "rsync",
                     "-avz",
                     "--progress",
-                    "--partial",
+                    *(no_games if local_dir == "data/training" else ()),
                     f"{local_path}/",
                     f"{remote_host}:{remote_path}/",
                     stdout=asyncio.subprocess.PIPE,
@@ -1846,60 +1581,6 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
         # CRITICAL: NPZ files are in COORDINATOR_PROTECTED_PATTERNS - never auto-delete on coordinator
         logger.debug("_cleanup_synced_training: Disabled for safety - NPZ files are protected on coordinator")
         return 0
-
-    def _cleanup_synced_games(self) -> int:
-        """Remove game databases that have been synced.
-
-        DISABLED: Database deletion is now disabled for safety.
-        Only empty databases (<100KB with 0 games) are cleaned via _cleanup_empty_databases().
-
-        SAFETY: This method previously deleted any DB older than 24 hours that wasn't
-        canonical_*.db. This was dangerous because:
-        1. It didn't verify sync actually succeeded
-        2. It deleted valuable selfplay databases
-        3. No confirmation or manifest tracking
-
-        December 27, 2025: Disabled after data loss incident.
-        """
-        # CRITICAL: Disabled to prevent accidental data loss
-        logger.debug("_cleanup_synced_games: Disabled for safety - manual deletion only")
-        return 0
-
-    def _cleanup_synced_games_DISABLED(self) -> int:
-        """DEPRECATED: Original implementation kept for reference.
-
-        DO NOT ENABLE - this deleted databases without verifying sync succeeded.
-        """
-        bytes_freed = 0
-        games_path = self._root_path / "data" / "games"
-        if not games_path.exists():
-            return 0
-
-        cutoff = time.time() - 86400  # 24 hours
-
-        for db_file in games_path.glob("*.db"):
-            # CRITICAL: Check centralized protection first
-            if _is_protected_file(db_file):
-                continue
-
-            # Never delete canonical databases
-            if db_file.name.startswith("canonical_"):
-                continue
-
-            # Never delete backup files
-            if ".bak" in db_file.name:
-                continue
-
-            try:
-                if db_file.stat().st_mtime < cutoff:
-                    size = db_file.stat().st_size
-                    db_file.unlink()
-                    bytes_freed += size
-                    logger.debug(f"Removed synced game database: {db_file.name}")
-            except (OSError, PermissionError) as e:
-                logger.debug(f"Failed to remove {db_file}: {e}")
-
-        return bytes_freed
 
     def health_check(self) -> HealthCheckResult:
         """Return health check result with coordinator-specific sync stats.

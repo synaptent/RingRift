@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { User } from '../../shared/types/user';
 import { authApi } from '../services/api';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
+import { tokenAccount } from '../utils/tokenAccount';
 
 interface AuthContextType {
   user: User | null;
@@ -106,6 +107,34 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
   }, []);
 
+  // All tabs share one stored sign-in. When another tab ends or replaces it,
+  // this one must not go on showing the old account.
+  const shownUserId = user?.id;
+  useEffect(() => {
+    if (!shownUserId) return;
+
+    const handleStorage = (event: StorageEvent) => {
+      // clear() reports a null key.
+      if (event.key !== 'token' && event.key !== null) return;
+      const token = localStorage.getItem('token');
+      if (token && tokenAccount(token) === shownUserId) return;
+      const version = ++sessionVersionRef.current;
+      setUser(null);
+      if (!token) return;
+      authApi
+        .getProfile()
+        .then((userData) => {
+          if (sessionVersionRef.current === version) setUser(userData);
+        })
+        .catch(() => {
+          // Refused credentials are handled above. Otherwise a reload tries again.
+        });
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [shownUserId]);
+
   const login = async (email: string, password: string, rememberMe?: boolean) => {
     sessionVersionRef.current += 1;
     const actionVersion = ++authActionVersionRef.current;
@@ -156,6 +185,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     clearStoredToken();
     setUser(null);
     setIsLoading(false);
+    void authApi.logout();
   };
 
   const updateUser = (userData: Partial<User>) => {

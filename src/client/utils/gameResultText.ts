@@ -1,15 +1,15 @@
 import type { GameResult, GameState } from '../../shared/types/game';
-import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 export interface GameResultTextInput {
-  result: Pick<GameResult, 'reason' | 'winner' | 'finalScore'>;
+  result: Pick<GameResult, 'reason' | 'winner' | 'finalScore' | 'finalRanking'>;
   /** Every seat, with the name shown on this screen ("You" for the one person here). */
   players: readonly { playerNumber: number; username: string }[];
   /** The seat of the one person at this screen. Absent for watchers and shared screens. */
   you?: number | undefined;
   gameState?:
     | (Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'> &
-        Partial<Pick<GameState, 'rulesOptions'>>)
+        Partial<Pick<GameState, 'rulesOptions' | 'moveHistory'>>)
     | undefined;
   lpsRoundsRequired?: number | undefined;
 }
@@ -148,19 +148,31 @@ export function describeGameResult({
   }
 
   // No stacks were left and nobody could place a ring: the scores decide.
+  // R185 keeps all territory in the threshold check above. Only players who
+  // stayed can win the R173 tiebreak. Older local results omit the ranking.
+  const left =
+    result.finalRanking?.left ??
+    (gameState?.moveHistory
+      ? departedSeats({ ...gameState, moveHistory: gameState.moveHistory })
+      : []);
   const nextBest = Math.max(
     0,
     ...players
-      .filter((player) => player.playerNumber !== winner)
+      .filter((player) => player.playerNumber !== winner && !left.includes(player.playerNumber))
       .map((player) => finalScore.territorySpaces[player.playerNumber] ?? 0)
   );
   if (land > nextBest) {
     return say(
-      `Nobody could play on, so the most territory wins. ${who} claimed ${spaces(land)}.`,
+      left.length
+        ? `Nobody could play on. ${who} claimed ${spaces(land)}, the most among players who stayed.`
+        : `Nobody could play on, so the most territory wins. ${who} claimed ${spaces(land)}.`,
       'territory'
     );
   }
+  const tied = left.length
+    ? 'Nobody could play on. The lead in territory was tied among players who stayed.'
+    : 'Nobody could play on and territory was level.';
   return say(
-    'Nobody could play on and territory was level. Rings out come next, then markers, then the tied player who last completed a turn action.'
+    `${tied} Rings out come next, then markers, then the tied player who last completed a turn action.`
   );
 }

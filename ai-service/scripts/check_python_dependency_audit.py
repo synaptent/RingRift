@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_REQUIREMENTS = ROOT / "ai-service" / "requirements.txt"
+DEFAULT_REQUIREMENTS = ROOT / "ai-service" / "requirements-dev.txt"
 DEFAULT_EXCEPTIONS = ROOT / "docs" / "security" / "python_audit_exceptions.json"
 LEDGER_SCHEMA_VERSION = 1
 MAX_EXCEPTION_DAYS = 45

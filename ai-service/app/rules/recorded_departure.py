@@ -79,6 +79,8 @@ def apply_recorded_departure(state: GameState, move: Move) -> GameState:
                 stack.controlling_player = rings[-1]
                 stack.stack_height = len(rings)
                 stack.cap_height = calculate_cap_height(rings)
+        updated.board.formed_lines = []
+        updated.board.territories = {}
         remaining = _remaining(updated)
     # Play-on ends only when one player has not left. Someone without rings who
     # stayed still counts, and the last player with rings needs R172's rounds.
@@ -100,7 +102,8 @@ def apply_recorded_departure(state: GameState, move: Move) -> GameState:
         from app.game_engine import GameEngine
 
         GameEngine._check_victory(updated)
-        _restart_last_player_rounds(updated)
+        if updated.game_status == GameStatus.ACTIVE:
+            _restart_last_player_rounds(updated)
     return updated
 
 

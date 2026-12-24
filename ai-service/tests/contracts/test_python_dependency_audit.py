@@ -261,36 +261,38 @@ def test_pip_audit_command_requests_strict_json(monkeypatch: pytest.MonkeyPatch)
 
 def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     requirements = (ROOT / "ai-service" / "requirements.txt").read_text(encoding="utf-8")
+    dev_requirements = (ROOT / "ai-service" / "requirements-dev.txt").read_text(encoding="utf-8")
     main_dockerfile = (ROOT / "ai-service" / "Dockerfile").read_text(encoding="utf-8")
     inference_dockerfile = (ROOT / "ai-service" / "docker" / "Dockerfile.inference").read_text(encoding="utf-8")
     worker_dockerfile = (ROOT / "ai-service" / "docker" / "Dockerfile.cmaes-worker").read_text(encoding="utf-8")
     ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
     for pin in (
-        "fastapi==0.139.2",
-        "starlette==1.3.1",
-        "aiohttp==3.14.4",
-        "black==26.10.1",
-        "filelock>=4.3.0",
-        "opentelemetry-api==1.45.2",
-        "opentelemetry-sdk==1.45.2",
+        "fastapi==0.168.1",
+        "starlette==1.10.0",
+        "aiohttp==3.14.5",
+        "filelock>=4.6.1",
+        "opentelemetry-api==1.46.1",
+        "opentelemetry-sdk==1.46.1",
         "opentelemetry-exporter-jaeger-thrift==1.21.0",
         "torch==2.13.0",
         "torchvision==0.28.0",
-        "msgpack==1.2.3",
+        "msgpack==1.2.4",
     ):
         assert pin in requirements
+    assert "-r requirements.txt" in dev_requirements.splitlines()
+    assert "black==26.12.0" in dev_requirements
     assert not any(line.startswith("p2pd") for line in requirements.splitlines())
     assert "torch==2.13.0" in main_dockerfile
     assert "torch-scatter" not in main_dockerfile
     assert "torch-sparse" not in main_dockerfile
-    for pin in ("fastapi==0.139.2", "starlette==1.3.1", "torch==2.13.0"):
+    for pin in ("fastapi==0.168.1", "starlette==1.10.0", "torch==2.13.0"):
         assert pin in inference_dockerfile
     worker_requirement_filter = next(
         line for line in worker_dockerfile.splitlines() if "grep -E" in line
     )
     assert "fastapi" not in worker_requirement_filter
     assert 'fastapi==0.122.0' in worker_dockerfile
-    assert "starlette==1.3.1" not in worker_dockerfile
+    assert "starlette==1.10.0" not in worker_dockerfile
     assert "python scripts/check_python_dependency_audit.py" in ci_workflow
     assert "pip-audit -r requirements.txt" not in ci_workflow

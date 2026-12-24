@@ -23,6 +23,14 @@ from scripts.p2p.managers.training_coordinator import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _allow_nnue_training(monkeypatch):
+    """The cluster block has its own tests; these cover the logic behind it."""
+    monkeypatch.setattr(
+        "scripts.p2p.managers.training_coordinator.NNUE_CLUSTER_TRAINING_BLOCKED", False
+    )
+
+
 # Mock classes for testing
 @dataclass
 class MockTrainingThresholds:
@@ -728,6 +736,59 @@ class TestPostTrainingGauntlet:
 
             result = await coord._run_post_training_gauntlet(job)
             assert result is True  # No model = passed (nothing to evaluate)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "broken, passes",
+        [("median", True), ("new", None), ("new cannot move", None), ("game", None), ("most games", None), ("one seat", None)],
+    )
+    async def test_a_gauntlet_without_games_archives_nothing(self, broken, passes, tmp_path):
+        """A broken network used to play with random weights, and the games were rated."""
+        paths = {name: tmp_path / f"{name}.pth" for name in ("median", "new")}
+        for path in paths.values():
+            path.write_text("model")
+
+        def load(path, **_):
+            if path == str(paths.get(broken)):
+                raise RuntimeError("damaged")
+            player = MagicMock()
+            if broken == "new cannot move" and path == str(paths["new"]):
+                player.select_move.side_effect = RuntimeError("wrong input")
+            return player
+
+        # Seat 1 plays first. All its games are lost and too few of seat 2 finish: not enough to call the model weak
+        lost = [MagicMock(winner=2)] * {"most games": 15, "one seat": 16 + 7}.get(broken, 0)
+        games = lost + [RuntimeError("network failed")] * (32 - len(lost))
+
+        coord = TrainingCoordinator(
+            ringrift_path=tmp_path,
+            get_cluster_data_manifest=lambda: MockClusterDataManifest(),
+            get_training_jobs=lambda: {},
+            get_training_lock=lambda: threading.Lock(),
+            get_peers=lambda: {},
+            get_peers_lock=lambda: threading.Lock(),
+            get_self_info=lambda: MockNodeInfo("self"),
+            training_thresholds=MockTrainingThresholds(),
+        )
+        job = MockTrainingJob(
+            job_id="test", job_type="cnn", board_type="hex8", num_players=2, output_model_path=str(paths["new"])
+        )
+        with (
+            patch.object(coord, "_get_median_model", return_value="median"),
+            patch.object(coord, "_get_model_path_from_participant", return_value=str(paths["median"])),
+            patch("app.training.elo_service.get_elo_service"),
+            patch("app.ai.universal_ai.UniversalAI.from_checkpoint", side_effect=load),
+            patch("app.training.game_gauntlet.play_single_game", side_effect=games * 2) as play,
+            patch.object(coord, "_fetch_model_from_training_node", return_value=True),
+            patch.object(coord, "_schedule_model_comparison_tournament") as tournament,
+        ):
+            assert await coord._run_post_training_gauntlet(job) is passes
+            assert play.called is (broken in ("game", "most games", "one seat"))
+            coord.improvement_cycle_manager = MagicMock()
+            await coord.handle_training_job_completion(job)
+        assert paths["new"].exists()
+        assert tournament.called is bool(passes)
+        assert coord.improvement_cycle_manager.handle_training_complete.called is bool(passes)
 
 
 class TestModelPromotion:

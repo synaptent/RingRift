@@ -255,6 +255,30 @@ describe('useSandboxPersistence', () => {
       return { ...hook, finish };
     }
 
+    it('saves at once, but says so only when the last move has been shown', async () => {
+      mockStoreGameLocally.mockResolvedValue({ success: true });
+      const engine = createMockEngine();
+      const { result, rerender } = renderHook(
+        (ending: boolean) =>
+          useSandboxPersistence({
+            engine,
+            playerTypes: ['human', 'ai'],
+            numPlayers: 2,
+            serverPersistenceEnabled: false,
+            ending,
+          }),
+        { initialProps: false }
+      );
+      (engine.getVictoryResult as jest.Mock).mockReturnValue({ winner: 1, reason: 'territory' });
+      await act(async () => rerender(true));
+      expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
+      expect(result.current.gameSaveStatus).toBe('saved-local');
+      expect(toast.success).not.toHaveBeenCalled();
+      await act(async () => rerender(false));
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+    });
+
     it('never reads the account queue after saving a guest game', async () => {
       mockStoreGameLocally.mockResolvedValue({ success: true });
       mockGetPendingCount.mockResolvedValue(4);

@@ -34,6 +34,7 @@ from aiohttp import web
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_TOURNAMENT
 from scripts.p2p.handlers.handlers_base import get_event_bridge
+from scripts.p2p.selfplay_pauses import UNPAUSED_SELFPLAY
 
 # January 2026: Import capacity thresholds for OOM prevention
 try:
@@ -558,6 +559,16 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         node_flags = self.__class__._yaml_node_flags.get(node_id, {})
         return node_flags.get(flag) is False
 
+    @staticmethod
+    def _paused_selfplay(request: web.Request) -> set[str]:
+        """Self-play the claiming node has paused. See scripts/p2p/selfplay_pauses.py."""
+        return {key for key in request.query.get("paused_selfplay", "").split(",") if key}
+
+    @staticmethod
+    def _with_selfplay(capabilities: list[str] | None) -> list[str] | None:
+        """Read "self-play that is not paused" as self-play; the claim leaves out what is paused."""
+        return capabilities and ["selfplay" if c == UNPAUSED_SELFPLAY else c for c in capabilities]
+
     def _is_unknown_node(self, node_id: str) -> bool:
         """Check if a node_id is not in distributed_hosts.yaml.
 
@@ -1073,7 +1084,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 # Previously checked the most demanding type and rejected all work
                 # if that failed - e.g. a node with 1.2GB VRAM was rejected for
                 # "training" (8GB) even when lightweight gauntlet work (1GB) was pending.
-                filtered_caps = capabilities
+                capabilities = filtered_caps = self._with_selfplay(capabilities)
                 if capabilities:
                     allowed = []
                     last_reason = ""
@@ -1088,7 +1099,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                     filtered_caps = allowed
 
                 # Feb 2026: Use async wrapper to avoid blocking event loop
-                item = await wq.claim_work_async(node_id, filtered_caps)
+                item = await wq.claim_work_async(node_id, filtered_caps, self._paused_selfplay(request))
                 if item is None:
                     return self.json_response({"status": "no_work_available"})
 
@@ -1135,6 +1146,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         Query params:
             node_id: The node claiming work (required)
             capabilities: Comma-separated work types (optional)
+            paused_selfplay: Comma-separated board:players:mode the node has paused (optional)
             max_items: Maximum items to claim, 1-10 (optional, default: 5)
 
         Response:
@@ -1176,6 +1188,8 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             if version_reject is not None:
                 return version_reject
 
+            capabilities = self._with_selfplay(capabilities)
+
             # Session 17.32: Check node capacity before claiming work
             check_work_type = "selfplay"  # Default
             if capabilities:
@@ -1194,7 +1208,9 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 max_items = 5
 
             # Feb 2026: Use async wrapper to avoid blocking event loop
-            items = await wq.claim_work_batch_async(node_id, max_items, capabilities)
+            items = await wq.claim_work_batch_async(
+                node_id, max_items, capabilities, self._paused_selfplay(request)
+            )
             if not items:
                 return self.json_response({"status": "no_work_available", "count": 0})
 

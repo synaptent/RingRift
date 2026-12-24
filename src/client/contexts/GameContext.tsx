@@ -79,6 +79,8 @@ function cancelFallbackWait(pending: LiveFallback | null) {
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
+  /** Active snapshots since the last successful join. Aborted immediately on loss. */
+  boardSession: AbortSignal | null;
   /**
    * Optional list of valid moves for the current player, as provided by the
    * backend GameEngine in the latest game_state payload. Currently this is
@@ -145,7 +147,7 @@ interface GameContextType {
   // Opponent connection state (Wave 2.2)
   /**
    * List of players who have disconnected from the game but may still reconnect.
-   * Cleared on loss of the room connection, game end, or player_reconnected.
+   * Cleared on room connection loss, game end, or the player returning to the room.
    */
   disconnectedOpponents: DisconnectedPlayer[];
   /**
@@ -266,6 +268,15 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Submissions belong to the rendered board. The socket is reused across
   // rooms and can receive another snapshot before React renders it.
   const activeBoard = useRef<GameState | null>(null);
+  // The socket connects before join_game returns. Keep the previous board
+  // visible, but retire its actions even if React batches the whole reconnect.
+  const liveSession = useRef<AbortController | null>(null);
+  const [boardSession, setBoardSession] = useState<AbortSignal | null>(null);
+  const retireSession = useCallback(() => {
+    liveSession.current?.abort();
+    liveSession.current = null;
+    setBoardSession(null);
+  }, []);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
   const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -331,6 +342,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // manual actions until the server sends the next authoritative snapshot.
   const retireLiveBoard = useCallback(() => {
     activeBoard.current = null;
+    retireSession();
     setValidMoves(null);
     // Presence is event-only. A return can be missed while offline, so
     // discard old notices before the new connection delivers fresh ones.
@@ -339,7 +351,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     // The server reissues any surviving choice after its fresh snapshot.
     updateChoice(null);
     setDecisionPhaseTimeoutWarning(null);
-  }, [updateChoice]);
+  }, [retireSession, updateChoice]);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
     null
   );
@@ -347,14 +359,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // and remember superseded offers until leaving this game.
   const activeRematch = useRef<string | null>(null);
   const retiredRematches = useRef(new Set<string>());
-  const matchesRematch = useCallback((id: string) => {
-    // A reconnected client may see the response without seeing the offer.
-    return (
-      isNonBlankId(id) &&
-      !retiredRematches.current.has(id) &&
-      (activeRematch.current === null || activeRematch.current === id)
-    );
-  }, []);
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
     'accepted' | 'declined' | 'expired' | null
@@ -389,6 +393,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
         activeBoard.current = board.gameStatus === 'active' ? board : null;
+        if (!activeBoard.current) {
+          retireSession();
+        } else if (!liveSession.current) {
+          liveSession.current = new AbortController();
+          setBoardSession(liveSession.current.signal);
+        }
         if (
           board.gameStatus === 'completed' ||
           board.gameStatus === 'finished' ||
@@ -515,6 +525,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           });
         }
       },
+      // A board has to arrive first: until then the page is still joining.
+      onHeartbeat: () => setLastHeartbeatAt((prior) => (prior === null ? prior : Date.now())),
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;
@@ -601,26 +613,47 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
-        if (!isCurrentGame(payload?.gameId) || !matchesRematch(payload.requestId)) return;
-        if (payload.status === 'accepted') {
+        if (!isCurrentGame(payload?.gameId)) return;
+        const { requestId, status } = payload;
+        if (!isNonBlankId(requestId) || retiredRematches.current.has(requestId)) return;
+
+        let nextGame: string | undefined;
+        if (status === 'accepted') {
           // The host navigates immediately. Leave this offer open for a corrected event.
           const destination = GameIdParamSchema.safeParse({ gameId: payload.newGameId });
           if (!destination.success || destination.data.gameId === payload.gameId) return;
-          setRematchGameId(destination.data.gameId);
-          setRematchLastStatus('accepted');
-          toast.success('Rematch accepted!');
-        } else if (payload.status === 'declined') {
-          setRematchLastStatus('declined');
-          toast('The rematch was declined');
-        } else if (payload.status === 'expired') {
-          setRematchLastStatus('expired');
-          toast('The rematch request ran out of time');
-        } else {
+          nextGame = destination.data.gameId;
+        } else if (status !== 'declined' && status !== 'expired') {
           return;
         }
-        retiredRematches.current.add(payload.requestId);
+
+        // An answer can beat the offer lookup on rejoin. Retire that ID even if
+        // a different offer is on screen, without changing the visible decision.
+        retiredRematches.current.add(requestId);
+        if (activeRematch.current !== null && activeRematch.current !== requestId) return;
+        if (nextGame !== undefined) {
+          setRematchGameId(nextGame);
+          setRematchLastStatus('accepted');
+          toast.success('Rematch accepted!');
+        } else if (status === 'declined') {
+          setRematchLastStatus('declined');
+          toast('The rematch was declined');
+        } else {
+          setRematchLastStatus('expired');
+          toast('The rematch request ran out of time');
+        }
         activeRematch.current = null;
         setPendingRematchRequest(null);
+      },
+      onPlayerJoined: (payload) => {
+        // After grace expires the server announces an ordinary join. Clear
+        // a matching absence silently, including when other seats are away.
+        if (!isCurrentGame(payload?.data?.gameId)) return;
+        const id = payload.data.player?.id;
+        if (!isNonBlankId(id)) return;
+        setDisconnectedOpponents((prev) =>
+          prev.some((p) => p.id === id) ? prev.filter((p) => p.id !== id) : prev
+        );
       },
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
         const { data } = payload || ({} as PositionEvaluationPayload);
@@ -669,7 +702,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, updateFallback, matchesRematch, retireLiveBoard]);
+  }, [updateChoice, updateFallback, retireLiveBoard, retireSession]);
 
   const disconnect = useCallback(() => {
     retireLiveBoard();
@@ -738,6 +771,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       cancelFallbackWait(liveFallback.current);
       liveFallback.current = null;
       activeBoard.current = null;
+      liveSession.current?.abort();
+      liveSession.current = null;
       requestedGame.current = null;
       if (connectionRef.current) {
         connectionRef.current.disconnect();
@@ -898,6 +933,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value: GameContextType = {
+    boardSession,
     gameId,
     gameState,
     isConnecting,

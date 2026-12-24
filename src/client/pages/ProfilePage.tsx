@@ -40,6 +40,7 @@ interface BoardStats {
   played: number;
   won: number;
   drawn: number;
+  unknown: number;
 }
 
 function resultForPlayer(game: GameSummary, userId: string) {
@@ -57,12 +58,22 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   // Keep loaded data, edit drafts and pending saves within one account.
-  return user ? <AccountProfile key={user.id} userId={user.id} /> : <ProfileSkeleton />;
+  return user ? (
+    <AccountProfile key={user.id} userId={user.id} onUserUpdated={updateUser} />
+  ) : (
+    <ProfileSkeleton />
+  );
 }
 
-function AccountProfile({ userId }: { userId: string }) {
+function AccountProfile({
+  userId,
+  onUserUpdated,
+}: {
+  userId: string;
+  onUserUpdated?: (userData: Partial<User>) => void;
+}) {
   const [profile, setProfile] = useState<User | null>(null);
 
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
@@ -142,16 +153,20 @@ function AccountProfile({ userId }: { userId: string }) {
         setGamePage(page);
 
         // Compute per-board stats
-        const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
+        const statsMap = new Map<
+          string,
+          Pick<BoardStats, 'played' | 'won' | 'drawn' | 'unknown'>
+        >();
         for (const g of completedGames) {
           const result = resultForPlayer(g, userData.id);
           // Nobody won or lost an abandoned game.
           if (result === 'Abandoned') continue;
           const bt = g.boardType;
-          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
+          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0, unknown: 0 };
           entry.played++;
           if (result === 'Victory') entry.won++;
           if (result === 'Draw') entry.drawn++;
+          if (result === 'Unavailable') entry.unknown++;
           statsMap.set(bt, entry);
         }
         const computed: BoardStats[] = [];
@@ -194,6 +209,8 @@ function AccountProfile({ userId }: { userId: string }) {
         return;
       }
       setProfile(updatedUser);
+      setEditForm({ username: updatedUser.username });
+      onUserUpdated?.(updatedUser);
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {
@@ -277,6 +294,7 @@ function AccountProfile({ userId }: { userId: string }) {
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-ink focus:outline-none focus:border-emerald-500"
                   minLength={3}
                   maxLength={20}
+                  readOnly={isSaving}
                 />
               </div>
               {error && <InlineAlert variant="error">{error}</InlineAlert>}
@@ -287,6 +305,7 @@ function AccountProfile({ userId }: { userId: string }) {
                 <Button
                   type="button"
                   variant="secondary"
+                  disabled={isSaving}
                   onClick={() => {
                     setIsEditing(false);
                     setEditForm({ username: profile.username });
@@ -371,7 +390,8 @@ function AccountProfile({ userId }: { userId: string }) {
             )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {boardStats.map((bs) => {
-                const wr = bs.played > 0 ? Math.round((bs.won / bs.played) * 100) : 0;
+                const losses = bs.played - bs.won - bs.drawn - bs.unknown;
+                const counts = `${bs.won}W / ${bs.drawn ? bs.drawn + 'D / ' : ''}${losses}L`;
                 return (
                   <div
                     key={bs.boardType}
@@ -383,11 +403,18 @@ function AccountProfile({ userId }: { userId: string }) {
                       <span className="text-xs text-slate-500">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-sm font-semibold text-emerald-400">{wr}%</span>
-                      <span className="text-xs text-slate-500">
-                        win ({bs.won}W / {bs.drawn > 0 && `${bs.drawn}D / `}
-                        {bs.played - bs.won - bs.drawn}L)
-                      </span>
+                      {bs.unknown > 0 ? (
+                        <span className="text-xs text-slate-500">
+                          {counts} / {bs.unknown} unknown
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-sm font-semibold text-emerald-400">
+                            {Math.round((bs.won / bs.played) * 100)}%
+                          </span>
+                          <span className="text-xs text-slate-500">win ({counts})</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

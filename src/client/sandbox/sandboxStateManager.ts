@@ -21,6 +21,8 @@ import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation'
 import type { LpsTrackingState } from '../../shared/engine';
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { serializeGameState } from '../../shared/engine/contracts/serialization';
+import { evaluateVictory } from '../../shared/engine';
+import { positionToString } from '../../shared/types/game';
 
 /**
  * Per-turn state flags that track the current turn's progression.
@@ -301,4 +303,40 @@ export function getNextPlayerNumber(state: GameState, current: number): number {
   const idx = players.findIndex((p) => p.playerNumber === current);
   const nextIdx = (idx + 1) % players.length;
   return players[nextIdx].playerNumber;
+}
+
+/**
+ * A finished game as a live one, so that it can be played on. A clock can end a game for two
+ * in the middle of a turn, and then the same player goes on with that turn.
+ * This goes by the save alone. The replay of its moves is more exact, when there is one.
+ */
+export function reopenFinishedGame(state: GameState): GameState {
+  const live: GameState = { ...state, gameStatus: 'active', winner: undefined };
+  const last = state.moveHistory[state.moveHistory.length - 1];
+  if (
+    state.currentPhase === 'game_over' &&
+    last?.to &&
+    last.player === state.currentPlayer &&
+    !evaluateVictory(state).isGameOver
+  ) {
+    switch (last.type) {
+      case 'place_ring':
+        return {
+          ...live,
+          currentPhase: 'movement',
+          mustMoveFromStackKey: positionToString(last.to),
+        };
+      case 'move_stack':
+        return { ...live, currentPhase: 'capture' };
+      case 'overtaking_capture':
+      case 'continue_capture_segment':
+        if (state.chainCapturePosition) return { ...live, currentPhase: 'chain_capture' };
+    }
+  }
+  return {
+    ...live,
+    currentPhase: 'ring_placement',
+    mustMoveFromStackKey: undefined,
+    chainCapturePosition: undefined,
+  };
 }

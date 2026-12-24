@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { getDatabaseClient } from '../database/connection';
@@ -14,6 +14,7 @@ import { createError, asyncHandler } from '../middleware/errorHandler';
 import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
 import { logger, httpLogger, redactEmail } from '../utils/logger';
+import { p2002Target } from '../utils/prismaErrors';
 import {
   audit,
   auditLoginSuccess,
@@ -536,13 +537,10 @@ router.post(
         'code' in err &&
         (err as { code: string }).code === 'P2002'
       ) {
-        const metaTarget = (err as { meta?: { target?: unknown } }).meta?.target;
-        const targets = Array.isArray(metaTarget)
-          ? metaTarget.map(String)
-          : typeof metaTarget === 'string'
-            ? [metaTarget]
-            : [];
-        if (targets.includes('username') && !targets.includes('email')) {
+        const targets = p2002Target((err as { meta?: unknown }).meta);
+        const isUsername = targets.some((t) => t.toLowerCase().includes('username'));
+        const isEmail = targets.some((t) => t.toLowerCase().includes('email'));
+        if (isUsername && !isEmail) {
           throw createError('Username already taken', 409, 'USERNAME_EXISTS');
         }
         throw createError('Email or username already registered', 409, 'EMAIL_EXISTS');
@@ -1170,12 +1168,16 @@ router.post(
  *   post:
  *     summary: Logout current session
  *     description: |
- *       Revokes the current refresh token and clears the refresh token cookie.
+ *       Revokes the current session's refresh tokens and clears the refresh token cookie.
+ *       The refresh token cookie is enough to identify the session, so an expired
+ *       access token does not prevent signing out. Without the cookie, a valid
+ *       access token is required.
  *       The access token will remain valid until it expires, but the refresh
  *       token cannot be used to obtain new tokens.
  *     tags: [Authentication]
  *     security:
  *       - bearerAuth: []
+ *       - {}
  *     requestBody:
  *       required: false
  *       content:
@@ -1208,35 +1210,47 @@ router.post(
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  */
+// The refresh cookie proves which session to end, so a browser whose access
+// token has expired can still sign out. Without the cookie a caller must
+// authenticate. Browsers do not send it with requests from other sites.
 router.post(
   '/logout',
-  authenticate,
+  (req: AuthenticatedRequest, res: Response, next: NextFunction) =>
+    readCookie(req, 'refreshToken') ? next() : authenticate(req, res, next),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const prisma = getDatabaseClient();
 
-    // Best-effort: revoke the refresh token if present (must be a non-empty string)
+    const cookieToken = readCookie(req, 'refreshToken');
     const bodyRefreshToken =
       typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim().length > 0
         ? req.body.refreshToken
         : undefined;
-    const refreshToken = readCookie(req, 'refreshToken') || bodyRefreshToken;
+    const refreshToken = cookieToken || bodyRefreshToken;
+    let userId = req.user?.id;
 
-    if (prisma && refreshToken && req.user?.id) {
+    // Best-effort: revoke the session if a refresh token is present
+    if (prisma && refreshToken) {
       try {
-        const hashedToken = hashRefreshToken(refreshToken);
-
-        // Mark the token as revoked (not deleted) for reuse detection
-        await prisma.refreshToken.updateMany({
-          where: {
-            token: hashedToken,
-            userId: req.user.id,
-          },
-          data: { revokedAt: new Date() },
+        const stored = await prisma.refreshToken.findFirst({
+          where: { token: hashRefreshToken(refreshToken), ...(userId && { userId }) },
         });
+        if (stored) {
+          userId = stored.userId;
+          // Mark as revoked (not deleted) for reuse detection. Another tab may
+          // have rotated this token a moment ago, so end its whole family.
+          await prisma.refreshToken.updateMany({
+            where: {
+              userId,
+              revokedAt: null,
+              ...(stored.familyId ? { familyId: stored.familyId } : { token: stored.token }),
+            },
+            data: { revokedAt: new Date() },
+          });
+        }
       } catch (err) {
         // Log but don't fail the logout
         httpLogger.warn(req, 'Failed to revoke refresh token on logout', {
-          userId: req.user?.id,
+          userId,
           error: err instanceof Error ? err.message : String(err),
         });
       }
@@ -1246,8 +1260,8 @@ router.post(
     res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     // Audit log the logout
-    if (req.user?.id) {
-      auditLogout(req.user.id, req);
+    if (userId) {
+      auditLogout(userId, req);
     }
 
     res.json({

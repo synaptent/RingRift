@@ -160,6 +160,31 @@ class ModelCorruptionError(Exception):
     pass
 
 
+class LinkedModelCorruptionError(ModelCorruptionError):
+    """Raised when a link's target fails the checksum stored next to the target."""
+
+
+# Resolved paths already reported as having no checksum file.
+_WARNED_NO_CHECKSUM: set[str] = set()
+
+
+def _checksum_files(path: Path) -> list[tuple[Path, type[ModelCorruptionError]]]:
+    """Checksum files that apply to a model, with the error each one raises.
+
+    A name such as ringrift_best_hex8_2p.pth is usually a link, and only the
+    file it points to has a checksum.
+    """
+    found: list[tuple[Path, type[ModelCorruptionError]]] = []
+    own = Path(f"{path}.sha256")
+    if own.exists():
+        found.append((own, ModelCorruptionError))
+    if path.is_symlink():
+        target = Path(f"{path.resolve()}.sha256")
+        if target.exists():
+            found.append((target, LinkedModelCorruptionError))
+    return found
+
+
 class InvalidCheckpointFormatError(Exception):
     """Raised when checkpoint file has invalid magic bytes."""
 
@@ -263,7 +288,8 @@ def safe_load_checkpoint(
     """Safely load a PyTorch checkpoint with optional integrity verification.
 
     This function attempts to load checkpoints in the safest way possible:
-    1. Optionally verifies SHA256 checksum against sidecar .sha256 file
+    1. Optionally verifies SHA256 checksum against sidecar .sha256 file(s): the
+       one next to the path and, for a link, the one next to its target
     2. First tries with weights_only=True (prevents arbitrary code execution)
     3. If that fails and allow_unsafe=True, falls back to weights_only=False
     4. Optionally validates embedded metadata against expected config (Mar 2026)
@@ -326,10 +352,15 @@ def safe_load_checkpoint(
     # update the embedded checksum. Sidecar files are only written by the
     # promotion controller after a model is verified.
     if verify_checksum:
-        sidecar_path = Path(f"{path}.sha256")
-        if sidecar_path.exists():
-            valid, computed = verify_model_checksum(
-                path, checksum_file=sidecar_path, strict=strict_checksum,
+        checksum_files = _checksum_files(path)
+        if not checksum_files:
+            resolved = str(path.resolve())
+            if resolved not in _WARNED_NO_CHECKSUM:
+                _WARNED_NO_CHECKSUM.add(resolved)
+                logger.warning("[ModelIntegrity] No checksum file for %s; loading it unchecked", path)
+        for checksum_file, error in checksum_files:
+            valid, _ = verify_model_checksum(
+                path, checksum_file=checksum_file, strict=strict_checksum,
             )
             if not valid:
                 try:
@@ -345,8 +376,8 @@ def safe_load_checkpoint(
                     )
                 except (ImportError, RuntimeError, AttributeError, OSError):
                     pass
-                raise ModelCorruptionError(
-                    f"Model checksum verification failed for {path}. "
+                raise error(
+                    f"Model checksum verification failed for {path} (checked against {checksum_file}). "
                     "The model file may be corrupted or tampered with."
                 )
 

@@ -108,7 +108,7 @@ class HybridAI(BaseAI):
         state_dict = ckpt["model_state_dict"]
         uses_fallback_gnn = any(k.startswith("gnn.fallback") for k in state_dict.keys())
 
-        self.model = HybridPolicyNet(
+        model = HybridPolicyNet(
             in_channels=in_channels,
             global_features=ckpt.get("global_features", 20),
             hidden_channels=ckpt.get("hidden_channels", 128),
@@ -124,16 +124,22 @@ class HybridAI(BaseAI):
         # If checkpoint uses fallback but we have PyG, force fallback mode
         if uses_fallback_gnn and HAS_HYBRID_PYG:
             logger.info("Checkpoint uses fallback GNN, disabling PyG layers for compatibility")
-            self.model.gnn.enabled = False
-            self.model.gnn.fallback = torch.nn.Sequential(
+            model.gnn.enabled = False
+            model.gnn.fallback = torch.nn.Sequential(
                 torch.nn.Linear(128, 128),
                 torch.nn.ReLU(),
                 torch.nn.Linear(128, 128),
             )
 
-        self.model.load_state_dict(state_dict, strict=False)
-        self.model.to(self.device)
-        self.model.eval()
+        missing = model.load_state_dict(state_dict, strict=False).missing_keys
+        if missing:
+            raise RuntimeError(
+                f"Hybrid model {model_path} lacks {len(missing)} weights, which would be "
+                f"random: {', '.join(missing)}"
+            )
+        model.to(self.device)
+        model.eval()
+        self.model = model
 
         logger.info(
             f"Loaded Hybrid model: val_acc={ckpt.get('val_acc', 0):.4f}, "
@@ -212,7 +218,7 @@ class HybridAI(BaseAI):
         Returns:
             Selected move or None if no legal moves
         """
-        legal_moves = GameEngine.get_valid_moves(state, self.player_number)
+        legal_moves = self.get_valid_moves(state)
 
         if not legal_moves:
             req = GameEngine.get_phase_requirement(state, self.player_number)
@@ -224,7 +230,7 @@ class HybridAI(BaseAI):
             return legal_moves[0]
 
         if self.model is None:
-            return self.rng.choice(legal_moves)
+            raise RuntimeError("HybridAI has no network; give it model_path")
 
         # Encode state
         features, global_features = self._encode_state(state)
@@ -293,7 +299,7 @@ class HybridAI(BaseAI):
     def get_value(self, state: "GameState") -> float:
         """Get value estimate for current state."""
         if self.model is None:
-            return 0.0
+            raise RuntimeError("HybridAI has no network; give it model_path")
 
         features, global_features = self._encode_state(state)
         features_t = torch.tensor(features, dtype=torch.float32).unsqueeze(0).to(self.device)
@@ -342,11 +348,7 @@ def create_hybrid_ai(
         config = AIConfig(difficulty=6)
 
     if model_path is None:
-        default_path = Path("models/hybrid_hex8_2p/hybrid_policy_best.pt")
-        if default_path.exists():
-            model_path = default_path
-        else:
-            logger.warning("No Hybrid model found, using untrained network")
+        model_path = Path("models/hybrid_hex8_2p/hybrid_policy_best.pt")
 
     return HybridAI(
         player_number=player_number,

@@ -16,9 +16,11 @@ import type {
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
+import { ClaimFill, LeavingRings, fillDelay } from './board/BoardEffects';
 import { createBoardLayout, isHexBoardType } from './board/geometry';
 import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
 import { useStackDrag, type StackDrag } from './board/useStackDrag';
+import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -66,6 +68,14 @@ export interface MoveAnimationData {
   capHeight?: number;
   /** Unique ID for this animation (used for React keys and deduplication) */
   id: string;
+  /** The rings that travel, from the top. Read from the board when left out. */
+  rings?: readonly number[];
+  /** A marker moves instead of a stack. */
+  asMarker?: boolean;
+  /** Time for each leg of the path, in milliseconds. */
+  hopMs?: number;
+  /** Already shown: only its trace is drawn. */
+  settled?: boolean;
 }
 
 export interface BoardViewProps {
@@ -83,6 +93,10 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Allow an online host to group native clicks by the browser's click count. */
+  dispatchCellClick?:
+    | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
+    | undefined;
   isSpectator?: boolean;
   /**
    * Optional double-click handler, primarily used by the local sandbox
@@ -147,10 +161,18 @@ export interface BoardViewProps {
    * positions for chain captures.
    */
   pendingAnimation?: MoveAnimationData | undefined;
+  /** Past positions and recorded games share the board, but not the live move trace. */
+  traceMode?: 'live' | 'replay' | 'history';
+  /** A fork or a reloaded scenario can reuse the same game ID. */
+  liveSession?: object | undefined;
   /**
    * Callback when an animation completes. Used to clear the animation state.
    */
   onAnimationComplete?: () => void;
+  /** Spaces being claimed right now, still drawn unclaimed in `board`. */
+  claim?: BoardClaim | undefined;
+  /** Rings leaving for a player's total, already gone from `board`. */
+  leaving?: BoardDeparture | undefined;
   /**
    * Optional callback to show keyboard shortcuts help overlay.
    * Triggered when user presses "?" key while focused on the board.
@@ -191,20 +213,9 @@ export interface BoardViewProps {
   stackDrag?: StackDrag | undefined;
 }
 
-const generateFileLabels = (size: number, skipI = false): string[] => {
-  const labels: string[] = [];
-  let code = 'a'.charCodeAt(0);
-  while (labels.length < size) {
-    const char = String.fromCharCode(code);
-    if (skipI && char === 'i') {
-      code += 1;
-      continue;
-    }
-    labels.push(char);
-    code += 1;
-  }
-  return labels;
-};
+// Keep the same uninterrupted files as formatPosition, including i on square19.
+const generateFileLabels = (size: number): string[] =>
+  Array.from({ length: size }, (_, x) => String.fromCharCode('a'.charCodeAt(0) + x));
 
 /**
  * Generate rank labels for square boards.
@@ -248,6 +259,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
@@ -257,7 +269,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
   showLineOverlays = false,
   showTerritoryRegionOverlays = false,
   pendingAnimation,
+  traceMode = 'live',
+  liveSession,
   onAnimationComplete,
+  claim,
+  leaving,
   onShowKeyboardHelp,
   onClearSelection,
   chainCapturePath,
@@ -289,9 +305,41 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const touchStateRef = useRef<{
     lastTapKey: string | null;
     lastTapTime: number;
+    clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
-  }>({ lastTapKey: null, lastTapTime: 0, longPressTimer: null, activeKey: null });
+    longPressKey: string | null;
+  }>({
+    lastTapKey: null,
+    lastTapTime: 0,
+    clickAfterTap: false,
+    longPressTimer: null,
+    activeKey: null,
+    longPressKey: null,
+  });
+
+  // The native menu and our timer can arrive in either order for the same touch.
+  const fireLongPress = (pos: Position, key: string) => {
+    const ts = touchStateRef.current;
+    if (ts.activeKey !== key || ts.longPressKey === key) return;
+    if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
+    ts.longPressTimer = null;
+    ts.lastTapKey = null;
+    ts.longPressKey = key;
+    (onCellLongPress ?? onCellContextMenu)?.(pos);
+  };
+
+  // After release only suppress events identified as touch, never a new mouse or key action.
+  const followsLongPress = (e: React.MouseEvent, key: string) => {
+    const event = e.nativeEvent as MouseEvent & {
+      pointerType?: string;
+      sourceCapabilities?: { firesTouchEvents?: boolean };
+    };
+    return (
+      touchStateRef.current.longPressKey === key &&
+      (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
+    );
+  };
 
   const clearPendingLongPress = useCallback(() => {
     const ts = touchStateRef.current;
@@ -302,13 +350,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.activeKey = null;
   }, []);
 
-  useEffect(() => clearPendingLongPress, [clearPendingLongPress]);
-
-  useEffect(() => {
-    if (isSpectator) {
+  // Replay removes the live handlers without unmounting the board. Retire both
+  // halves of a gesture on that boundary, but not on ordinary handler re-renders.
+  const canLongPress = !!(onCellLongPress || onCellContextMenu);
+  const canDoubleTap = !!onCellDoubleClick;
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    return () => {
       clearPendingLongPress();
-    }
-  }, [isSpectator, clearPendingLongPress]);
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+    };
+  }, [isSpectator, canLongPress, canDoubleTap, clearPendingLongPress]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -455,11 +508,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     () =>
       showCoordinateLabels && !layout.hex
         ? {
-            files: generateFileLabels(boardSize, effectiveBoardType === 'square19'),
+            files: generateFileLabels(boardSize),
             ranks: generateRankLabels(boardSize, squareRankFromBottom),
           }
         : undefined,
-    [showCoordinateLabels, layout, boardSize, effectiveBoardType, squareRankFromBottom]
+    [showCoordinateLabels, layout, boardSize, squareRankFromBottom]
   );
   const notationOptions = useMemo<MoveNotationOptions>(
     () => ({
@@ -554,6 +607,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         case 'Enter':
         case ' ':
           e.preventDefault();
+          // A second press can commit a move. Holding the key only selects once.
+          if (e.repeat) return;
           if (focusedPosition && onCellClick && !isSpectator) {
             onCellClick(focusedPosition);
             // Announce selection
@@ -653,6 +708,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // Equal snapshots (for example, a clock update) must not cancel a
   // placement animation or enqueue another render. Keep one timer per board.
+  const slideEnd = useRef<string | undefined>(undefined);
+  slideEnd.current =
+    pendingAnimation?.settled && pendingAnimation.from
+      ? positionToString(pendingAnimation.to)
+      : undefined;
   const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(
     () => () => {
@@ -665,6 +725,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const prevBoard = prevBoardRef.current;
     prevBoardRef.current = board;
     if (!prevBoard) return;
+    // A stack that slid into place has been seen to arrive.
+    const slidTo = slideEnd.current;
     if (
       board.type === prevBoard.type &&
       board.stacks.size === prevBoard.stacks.size &&
@@ -684,6 +746,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
     // Detect new stacks (pieces placed or moved to new positions)
     board.stacks.forEach((currentStack, posKey) => {
+      if (posKey === slidTo) return;
       const prevStack = prevBoard.stacks.get(posKey);
 
       if (!prevStack) {
@@ -758,6 +821,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     positionsEqual(dropped.to, pendingAnimation.to);
   const travelling =
     pendingAnimation !== undefined &&
+    !pendingAnimation.settled &&
     !carriedByHand &&
     travelPath.length > 1 &&
     !effectiveReducedMotion &&
@@ -775,12 +839,54 @@ export const BoardView: React.FC<BoardViewProps> = ({
     if (pendingAnimationId !== undefined && !travelling) finishAnimation();
   }, [pendingAnimationId, travelling, finishAnimation]);
 
-  // The host drops the animation once it has played, but the trace stays until
-  // the next move so that nobody has to have been watching.
-  const [lastMovePath, setLastMovePath] = useState<readonly Position[]>([]);
+  // The host clears the animation on arrival. Keep each trace with its game,
+  // including the live trace while someone looks back through the moves.
+  const [liveTrace, setLiveTrace] = useState<{
+    owner: object | undefined;
+    path: readonly Position[];
+  }>();
+  const livePath = liveTrace && liveTrace.owner === liveSession ? liveTrace.path : [];
   useEffect(() => {
-    if (travelPath.length > 0) setLastMovePath(travelPath);
-  }, [travelPath]);
+    if (traceMode === 'live' && travelPath.length > 0) {
+      setLiveTrace({ owner: liveSession, path: travelPath });
+    } else {
+      setLiveTrace((trace) => (trace?.owner === liveSession ? trace : undefined));
+    }
+  }, [traceMode, travelPath, liveSession]);
+
+  const [reviewTrace, setReviewTrace] = useState<{
+    id: string;
+    path: readonly Position[];
+    frame?: BoardState;
+  }>();
+  useEffect(() => {
+    if (traceMode !== 'replay') {
+      setReviewTrace(undefined);
+      return;
+    }
+    if (pendingAnimationId !== undefined) {
+      setReviewTrace({ id: pendingAnimationId, path: travelPath });
+      return;
+    }
+    // Keep the completed path on the frame shown when the host clears it.
+    // A pass carries its own settled path. Rewinding to the initial frame
+    // carries none, even if the destination is already occupied there.
+    setReviewTrace((trace) => {
+      if (!trace || trace.id !== arrivedAnimationId) return undefined;
+      if (!trace.frame) return { ...trace, frame: board };
+      return trace.frame === board ? trace : undefined;
+    });
+  }, [traceMode, travelPath, pendingAnimationId, arrivedAnimationId, board]);
+  // Keep the arrow visible on the arrival render itself, before the effect
+  // associates it with this frame. An interrupted slide never arrived.
+  const arrivedPath =
+    reviewTrace &&
+    reviewTrace.id === arrivedAnimationId &&
+    (!reviewTrace.frame || reviewTrace.frame === board)
+      ? reviewTrace.path
+      : [];
+  const reviewPath = pendingAnimation ? travelPath : arrivedPath;
+  const lastMovePath = traceMode === 'live' ? livePath : traceMode === 'replay' ? reviewPath : [];
   const lastMoveEnd = lastMovePath[lastMovePath.length - 1];
   const showLastMove =
     lastMoveEnd !== undefined &&
@@ -808,12 +914,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
-      ts.longPressTimer = setTimeout(() => {
-        ts.longPressTimer = null;
-        if (ts.activeKey !== key) return;
-        ts.activeKey = null;
-        (onCellLongPress ?? onCellContextMenu)?.(pos);
-      }, LONG_PRESS_DELAY_MS);
+      ts.longPressKey = null;
+      ts.longPressTimer = setTimeout(() => fireLongPress(pos, key), LONG_PRESS_DELAY_MS);
     },
     onTouchEnd: (e: React.TouchEvent) => {
       if (isSpectator) return;
@@ -825,15 +927,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
       }
       if (!wasActive) return;
       ts.activeKey = null;
+      if (ts.longPressKey === key) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
         e.preventDefault();
         ts.lastTapKey = null;
         ts.lastTapTime = 0;
-        onCellDoubleClick?.(pos);
+        // Only continue the same gesture when the first tap also fired a click.
+        dispatchCellClick(pos, ts.clickAfterTap ? 2 : 0, onCellDoubleClick);
       } else {
         ts.lastTapKey = key;
         ts.lastTapTime = now;
+        ts.clickAfterTap = false;
       }
     },
     onTouchMove: clearPendingLongPress,
@@ -848,6 +953,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // Choices about which cap to pay or which area to claim take the whole board:
   // ordinary targets step back until they are settled.
   const boardIsAsking = isRingEliminationDecisionContext || isTerritoryRegionDecisionContext;
+
+  const claimDelays =
+    claim && new Map(claim.cells.map((cell, i) => [positionToString(cell), fillDelay(claim, i)]));
 
   const renderSpace = ({ position: pos, key, x, y }: (typeof layout.spaces)[number]) => {
     const cellVM = cellByKey?.get(key);
@@ -976,11 +1084,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-region-overlay={territoryOverlay ? 'true' : undefined}
         data-region-overlay-player={territoryOverlay?.player}
         data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
-        onClick={() => !isSpectator && onCellClick?.(pos)}
-        onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
+        onClick={(e) => {
+          if (isSpectator) return;
+          const ts = touchStateRef.current;
+          if ((onCellLongPress || onCellContextMenu) && followsLongPress(e, key)) return;
+          ts.clickAfterTap = ts.lastTapKey === key;
+          dispatchCellClick(pos, e.detail, onCellClick);
+        }}
+        onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!isSpectator) onCellContextMenu?.(pos);
+          if (isSpectator || followsLongPress(e, key)) return;
+          if (touchStateRef.current.activeKey === key) fireLongPress(pos, key);
+          else onCellContextMenu?.(pos);
         }}
         onFocus={() => setFocusedPosition(pos)}
         {...touchHandlers(pos, key)}
@@ -1023,7 +1139,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
               </text>
             )}
             {marker !== undefined && (
-              <g data-piece="marker" data-player={marker}>
+              <g
+                data-piece="marker"
+                data-player={marker}
+                {...(claimDelays?.has(key) && {
+                  className: 'claimed-marker',
+                  style: { animationDelay: `${claimDelays.get(key)}ms` },
+                })}
+              >
                 <MarkerArt player={marker} mode={colorVisionMode} />
               </g>
             )}
@@ -1074,7 +1197,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   const ratio = layout.view.width / layout.view.height;
   const carriedRings = pendingAnimation
-    ? (board.stacks.get(positionToString(pendingAnimation.to))?.rings ??
+    ? (pendingAnimation.rings ??
+      board.stacks.get(positionToString(pendingAnimation.to))?.rings ??
       Array<number>(Math.max(1, pendingAnimation.stackHeight ?? 1)).fill(
         pendingAnimation.playerNumber
       ))
@@ -1120,6 +1244,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
             showLines={showMovementGrid}
             edgeLabels={edgeLabels}
           />
+          {claim && (
+            <ClaimFill key={claim.id} layout={layout} claim={claim} mode={colorVisionMode} />
+          )}
           {showLastMove && <LastMoveTrace layout={layout} path={lastMovePath} />}
           {chainCapturePath && <ChainPath layout={layout} path={chainCapturePath} />}
           {layout.spaces.map(renderSpace)}
@@ -1129,6 +1256,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
               layout={layout}
               path={travelPath}
               rings={carriedRings}
+              marker={pendingAnimation.asMarker ? pendingAnimation.playerNumber : undefined}
+              hopMs={pendingAnimation.hopMs}
               mode={colorVisionMode}
               onArrive={finishAnimation}
             />
@@ -1150,6 +1279,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
             </div>
           )}
         </div>
+      )}
+      {leaving && (
+        <LeavingRings
+          key={leaving.id}
+          board={boardContainerRef}
+          departure={leaving}
+          mode={colorVisionMode}
+        />
       )}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement}

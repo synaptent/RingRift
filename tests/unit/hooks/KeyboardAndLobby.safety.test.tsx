@@ -83,6 +83,189 @@ describe('useKeyboardNavigation safety invariants', () => {
     rerender({ boardType: 'square8', size: 8 });
     expect(result.current.moveFocus).toBe(firstMoveFocus);
   });
+
+  it('ignores OS key-repeat for toggle/resign shortcuts while allowing repeat for Ctrl+Z undo/redo', () => {
+    const onShowHelp = jest.fn();
+    const onResign = jest.fn();
+    const onToggleMute = jest.fn();
+    const onToggleFullscreen = jest.fn();
+    const onUndo = jest.fn();
+    const onRedo = jest.fn();
+
+    renderHook(() =>
+      useGlobalGameShortcuts({
+        onShowHelp,
+        onResign,
+        onToggleMute,
+        onToggleFullscreen,
+        onUndo,
+        onRedo,
+      })
+    );
+
+    for (const key of ['?', 'r', 'm', 'f']) {
+      const initial = new KeyboardEvent('keydown', { key, repeat: false, cancelable: true });
+      const repeated = new KeyboardEvent('keydown', { key, repeat: true, cancelable: true });
+      window.dispatchEvent(initial);
+      window.dispatchEvent(repeated);
+      expect(initial.defaultPrevented).toBe(true);
+      expect(repeated.defaultPrevented).toBe(true);
+    }
+
+    expect(onShowHelp).toHaveBeenCalledTimes(1);
+    expect(onResign).toHaveBeenCalledTimes(1);
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    // Negative control: holding Ctrl+Z / Ctrl+Shift+Z still repeats undo/redo
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, repeat: false, cancelable: true })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, repeat: true, cancelable: true })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        ctrlKey: true,
+        shiftKey: true,
+        repeat: false,
+        cancelable: true,
+      })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        ctrlKey: true,
+        shiftKey: true,
+        repeat: true,
+        cancelable: true,
+      })
+    );
+
+    expect(onUndo).toHaveBeenCalledTimes(2);
+    expect(onRedo).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not call preventDefault for shortcuts without a registered handler', () => {
+    const onShowHelp = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onShowHelp }));
+
+    const unhandledEvents = [
+      new KeyboardEvent('keydown', { key: 'r', cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'm', cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'f', cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true, cancelable: true }),
+    ];
+
+    for (const event of unhandledEvents) {
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    // Negative control: registered shortcut still calls preventDefault and invokes handler
+    const helpEvent = new KeyboardEvent('keydown', { key: '?', cancelable: true });
+    window.dispatchEvent(helpEvent);
+    expect(helpEvent.defaultPrevented).toBe(true);
+    expect(onShowHelp).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores Ctrl+Alt+Z / Cmd+Alt+Z, IME composition, and contenteditable descendants', () => {
+    const onResign = jest.fn();
+    const onToggleMute = jest.fn();
+    const onUndo = jest.fn();
+    const onRedo = jest.fn();
+
+    renderHook(() =>
+      useGlobalGameShortcuts({
+        onResign,
+        onToggleMute,
+        onUndo,
+        onRedo,
+      })
+    );
+
+    const altUndoEvents = [
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, altKey: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'z', metaKey: true, altKey: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: true,
+        cancelable: true,
+      }),
+    ];
+    for (const event of altUndoEvents) {
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    const composingEvent = new KeyboardEvent('keydown', {
+      key: 'r',
+      isComposing: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(composingEvent);
+    expect(composingEvent.defaultPrevented).toBe(false);
+
+    const editableHost = document.createElement('div');
+    editableHost.setAttribute('contenteditable', 'true');
+    const nestedSpan = document.createElement('span');
+    editableHost.appendChild(nestedSpan);
+    document.body.appendChild(editableHost);
+    try {
+      const editableEvent = new KeyboardEvent('keydown', {
+        key: 'm',
+        bubbles: true,
+        cancelable: true,
+      });
+      nestedSpan.dispatchEvent(editableEvent);
+      expect(editableEvent.defaultPrevented).toBe(false);
+    } finally {
+      document.body.removeChild(editableHost);
+    }
+
+    expect(onResign).not.toHaveBeenCalled();
+    expect(onToggleMute).not.toHaveBeenCalled();
+    expect(onUndo).not.toHaveBeenCalled();
+    expect(onRedo).not.toHaveBeenCalled();
+  });
+
+  it('keeps a single window keydown listener across re-renders with inline shortcut objects and invokes the latest callback', () => {
+    const addSpy = jest.spyOn(window, 'addEventListener');
+    const removeSpy = jest.spyOn(window, 'removeEventListener');
+    const firstMute = jest.fn();
+    const latestMute = jest.fn();
+
+    try {
+      const { rerender, unmount } = renderHook(
+        ({ onToggleMute }: { onToggleMute: () => void }) =>
+          useGlobalGameShortcuts({ onToggleMute }),
+        { initialProps: { onToggleMute: firstMute } }
+      );
+
+      rerender({ onToggleMute: latestMute });
+      rerender({ onToggleMute: latestMute });
+
+      const keydownAdds = addSpy.mock.calls.filter(([type]) => type === 'keydown').length;
+      const keydownRemoves = removeSpy.mock.calls.filter(([type]) => type === 'keydown').length;
+      expect(keydownAdds).toBe(1);
+      expect(keydownRemoves).toBe(0);
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', cancelable: true }));
+      expect(firstMute).not.toHaveBeenCalled();
+      expect(latestMute).toHaveBeenCalledTimes(1);
+
+      unmount();
+      const finalRemoves = removeSpy.mock.calls.filter(([type]) => type === 'keydown').length;
+      expect(finalRemoves).toBe(1);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });
 
 describe('useLobbyGames safety invariants', () => {

@@ -59,6 +59,11 @@ COPY --from=dependencies /usr/local/bin /usr/local/bin
 
 # Copy application code
 COPY app/ ./app/
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks.
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
+COPY scripts/__init__.py ./scripts/
+COPY scripts/lib/ ./scripts/lib/
+COPY scripts/run_cmaes_optimization.py ./scripts/
 COPY scripts/cmaes_cloud_worker.py ./scripts/
 
 # Copy state pools (if baked into image - optional)

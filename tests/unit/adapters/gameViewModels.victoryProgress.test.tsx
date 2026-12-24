@@ -6,6 +6,11 @@
  * and territoryVictoryMinimum for territory (RR-CANON-R062-v2).
  */
 import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
+import { getTerritoryCount } from '../../../src/shared/engine/aggregates/VictoryAggregate';
+import {
+  deserializeGameState,
+  serializeGameState,
+} from '../../../src/shared/engine/contracts/serialization';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
 import type { GameState, Player } from '../../../src/shared/types/game';
 
@@ -67,6 +72,29 @@ function progressOf(state: GameState) {
 }
 
 describe('toHUDViewModel victoryProgress', () => {
+  it('shows the territory on the restored board even when every seat counter is stale', () => {
+    const stored = serializeGameState(withProgress(makeState(3)));
+    stored.players.forEach((player, index) => {
+      player.territorySpaces = [0, 20, 22][index];
+    });
+    const state = deserializeGameState(stored);
+    const hud = toHUDViewModel(state, hudOptions);
+    const scores = state.players.map((seat) => getTerritoryCount(state, seat.playerNumber));
+    expect(scores).toEqual([9, 1, 0]);
+    expect(hud.victoryProgress?.territory.leader).toMatchObject({ playerNumber: 1, spaces: 9 });
+    expect(hud.players.map((seat) => seat.territorySpaces)).toEqual(scores);
+    expect(state.players.map((seat) => seat.territorySpaces)).toEqual([0, 20, 22]);
+  });
+
+  it('clears the previous totals when a new snapshot has no claimed spaces', () => {
+    const state = withProgress(makeState(4));
+    expect(toHUDViewModel(state, hudOptions).players[0].territorySpaces).toBe(9);
+    state.board.collapsedSpaces.clear();
+    const hud = toHUDViewModel(state, hudOptions);
+    expect(hud.victoryProgress?.territory.leader).toBeUndefined();
+    expect(hud.players.map((seat) => seat.territorySpaces)).toEqual([0, 0, 0, 0]);
+  });
+
   it('uses the 2-player square8 targets (18 rings, 33 territory)', () => {
     const vp = progressOf(withProgress(makeState(2)));
 

@@ -27,12 +27,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.core.async_context import safe_create_task
+from scripts.lib.simulator_games import (
+    SIMULATOR_ROUTE,
+    RefusedFiles,
+    SimulatorFileError,
+    refuse_simulator_file,
+)
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+BACKGROUND_CONVERTER_LOG = Path("/tmp/chunked_converter.log")
 
 
 # ============================================================================
@@ -141,6 +149,7 @@ class DataPipelineStats:
     last_conversion_time: float = 0.0
     last_consolidation_time: float = 0.0
     conversion_errors: int = 0
+    files_refused: int = 0  # GPU simulator files, which only the importer can translate
     consolidation_errors: int = 0
 
 
@@ -294,6 +303,7 @@ class DataPipelineManager:
         - Chunked reading to handle large files without memory issues
         - Limited files per cycle to avoid blocking the event loop
         - Spawns external converter for large backlogs
+        - Refuses GPU simulator files, reports each once and leaves them unmarked
 
         Returns:
             Number of games converted.
@@ -332,6 +342,9 @@ class DataPipelineManager:
         if not jsonl_files:
             return 0
 
+        refused = RefusedFiles(data_dir / ".jsonl_refused")
+        self._stats.files_refused = len(refused.paths())
+
         # Filter to unconverted files and sort by size (smallest first for quick wins)
         unconverted_files = []
         for jsonl_file in jsonl_files:
@@ -340,7 +353,7 @@ class DataPipelineManager:
                 if file_size < 100:
                     continue
                 file_key = str(jsonl_file.relative_to(data_dir))
-                if file_key not in converted_files:
+                if file_key not in converted_files and not refused.unchanged(jsonl_file):
                     unconverted_files.append((jsonl_file, file_size, file_key))
             except (AttributeError, OSError):
                 continue
@@ -364,22 +377,30 @@ class DataPipelineManager:
             )
             if converter_script.exists():
                 try:
-                    subprocess.Popen(
-                        [
-                            "python3",
-                            str(converter_script),
-                            "--input-dir",
-                            str(selfplay_dir),
-                            "--output-dir",
-                            str(games_dir),
-                            "--workers",
-                            "2",
-                            "--chunk-size",
-                            "500",
-                        ],
-                        stdout=open("/tmp/chunked_converter.log", "a"),
-                        stderr=subprocess.STDOUT,
-                        cwd=str(Path(self._get_ai_service_path())),
+                    with open(BACKGROUND_CONVERTER_LOG, "a") as log:
+                        log_start = log.tell()
+                        converter = subprocess.Popen(
+                            [
+                                "python3",
+                                str(converter_script),
+                                "--input-dir",
+                                str(selfplay_dir),
+                                "--output-dir",
+                                str(games_dir),
+                                "--workers",
+                                "2",
+                                "--chunk-size",
+                                "500",
+                                "--refused-record",
+                                str(refused.record),
+                            ],
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(Path(self._get_ai_service_path())),
+                        )
+                    safe_create_task(
+                        self._report_background_converter(converter, log_start, refused),
+                        name="jsonl-background-converter",
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.error(f"Failed to spawn background converter: {e}")
@@ -426,9 +447,12 @@ class DataPipelineManager:
                 files,
                 games_dir,
                 config.chunk_size,
+                refused,
             )
             total_converted += games_added
             newly_converted.extend(converted)
+
+        self._stats.files_refused = len(refused.paths())
 
         # Update converted files marker
         if newly_converted:
@@ -448,12 +472,52 @@ class DataPipelineManager:
 
         return total_converted
 
+    async def _report_background_converter(
+        self, converter: subprocess.Popen, log_start: int, refused: RefusedFiles
+    ) -> None:
+        """Wait for the background converter, and report a failure or refused files as an error."""
+        while (code := converter.poll()) is None:
+            await asyncio.sleep(1)
+        if code == 0:
+            return
+
+        with open(BACKGROUND_CONVERTER_LOG, encoding="utf-8", errors="replace") as log:
+            log.seek(log_start)
+            refusals = [line.strip() for line in log if "REFUSED" in line]
+        self._stats.files_refused = len(refused.paths())
+        # The converter names the importer last, once every other file is done.
+        if not any(SIMULATOR_ROUTE in line for line in refusals):
+            self._stats.conversion_errors += 1
+        logger.error(
+            "\n".join(
+                [
+                    f"Background converter failed (exit code {code}), see {BACKGROUND_CONVERTER_LOG}",
+                    *refusals,
+                ]
+            )
+        )
+
+    def _can_convert(self, jsonl_file: Path, refused: RefusedFiles) -> bool:
+        """False for a GPU simulator file, which is reported the first time, or an unreadable one."""
+        try:
+            refuse_simulator_file(jsonl_file)
+            return True
+        except SimulatorFileError as e:
+            if refused.add(jsonl_file):
+                logger.error(
+                    f"REFUSED {jsonl_file}: {e}. Nothing was converted from this file. {SIMULATOR_ROUTE}"
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"converting {jsonl_file.name}: {e}")
+        return False
+
     def _convert_board_type_to_db(
         self,
         board_key: str,
         files: list[tuple[Path, str]],
         games_dir: Path,
         chunk_size: int,
+        refused: RefusedFiles,
     ) -> tuple[int, list[str]]:
         """Convert one board type's JSONL files to SQLite DB.
 
@@ -462,6 +526,10 @@ class DataPipelineManager:
         Returns:
             (games_added, newly_converted_file_keys)
         """
+        files = [entry for entry in files if self._can_convert(entry[0], refused)]
+        if not files:
+            return 0, []
+
         db_path = games_dir / f"jsonl_converted_{board_key}.db"
         games_added = 0
         converted = []
@@ -1007,6 +1075,7 @@ class DataPipelineManager:
                 "db_consolidations": self._stats.db_consolidations,
                 "games_consolidated": self._stats.games_consolidated,
                 "conversion_errors": self._stats.conversion_errors,
+                "files_refused": self._stats.files_refused,
                 "consolidation_errors": self._stats.consolidation_errors,
             },
             "last_conversion_time": self._stats.last_conversion_time,

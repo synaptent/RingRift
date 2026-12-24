@@ -336,16 +336,6 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
@@ -608,7 +598,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
     });
 
     expect(mockSandboxValue.setBackendSandboxError).toHaveBeenCalledWith(
-      'Backend sandbox game could not be created; falling back to local-only board only.'
+      'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.'
     );
 
     expect(mockMaybeRunSandboxAiIfNeeded).toHaveBeenCalled();

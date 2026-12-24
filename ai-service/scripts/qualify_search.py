@@ -43,6 +43,9 @@ with redirect_stdout(sys.stderr):
     from app.models import AIConfig, AIType, BoardType, MoveType
 
 ROOT = Path(__file__).resolve().parents[2]
+# "level7" is what the other arms are compared with: the engine and network that
+# the level table gives level 7 today, but without its turn guard. The others are
+# private experiments and keep their own engine whatever the table says.
 ARMS = {
     "level7": (7, "legacy"),
     "neural-mcts": (8, "legacy"),
@@ -56,11 +59,18 @@ ARMS = {
 def resolve(board, name, path, expected):
     level, mode = ARMS[name]
     require(board in ("square8", "hex8"), "unsupported board")
-    require(name != "neural-mcts" or board == "square8", "hex8 level 7 is already neural MCTS")
     tier = get_ladder_tier_config(level, BoardType(board), 2)
-    engine = AIType.MCTS if mode == "legacy" else AIType.GUMBEL_MCTS
-    neural = level != 7 or board == "hex8"
-    require(tier.ai_type == engine and tier.use_neural_net == neural, "unexpected ladder override")
+    live = get_ladder_tier_config(7, BoardType(board), 2)
+    if name == "level7":
+        engine, neural = live.ai_type, live.use_neural_net
+        # Only MCTS reports the work that validate_work asks of this arm.
+        require(engine == AIType.MCTS, f"{board} level 7 plays {engine.value}, which this script cannot measure")
+    else:
+        engine, neural = AIType.MCTS if mode == "legacy" else AIType.GUMBEL_MCTS, True
+        require(
+            name != "neural-mcts" or (live.ai_type, live.use_neural_net) != (AIType.MCTS, True),
+            f"{board} level 7 is already neural MCTS",
+        )
     sha = None
     if neural:
         require(path and expected, "explicit experimental file and SHA-256 required")
@@ -68,7 +78,9 @@ def resolve(board, name, path, expected):
         path = path.resolve(strict=True)
         # Use the service resolver with an explicit private alias. Never search
         # other directories if the requested experimental bytes are absent.
-        actual = serving_path(path.parent, replace(tier, model_id=path.name))
+        # Look up as this arm's engine, not the live one: minimax loads other files.
+        arm = replace(tier, ai_type=engine, use_neural_net=True, model_id=path.name)
+        actual = serving_path(path.parent, arm)
         require(actual and actual.resolve() == path, "unresolved checkpoint")
         sha = checkpoint_digest(actual)
         require(sha and sha == expected and sha not in QUARANTINED, "wrong or quarantined checkpoint")

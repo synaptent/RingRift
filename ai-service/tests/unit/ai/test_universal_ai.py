@@ -20,7 +20,7 @@ from app.training.model_versioning import save_model_checkpoint
 
 
 class _FakeNNUEPolicyModel(nn.Module):
-    """Minimal NNUE-with-policy model returning (value, from_logits, to_logits)."""
+    """Minimal NNUE-with-policy model, called as the real one is."""
 
     def __init__(self, board_cells: int, preferred_to_idx: int, value_scalar: float = 0.42):
         super().__init__()
@@ -29,10 +29,12 @@ class _FakeNNUEPolicyModel(nn.Module):
         self.value_scalar = value_scalar
         self.calls = 0
 
-    def forward(self, features: torch.Tensor):
+    def forward(self, features: torch.Tensor, return_policy: bool = False):
         self.calls += 1
         batch = features.shape[0]
         value = torch.full((batch, 1), self.value_scalar, dtype=torch.float32)
+        if not return_policy:
+            return value
         from_logits = torch.zeros((batch, self.board_cells), dtype=torch.float32)
         to_logits = torch.full((batch, self.board_cells), -5.0, dtype=torch.float32)
         to_logits[:, self.preferred_to_idx] = 10.0

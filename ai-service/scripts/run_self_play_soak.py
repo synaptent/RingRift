@@ -3117,7 +3117,7 @@ def run_gpu_self_play_soak(
         max_moves=max_moves,
         weights=weights,
         engine_mode="heuristic-only",
-        seed=seed or 42,
+        seed=seed,
         shadow_validation=False,  # Disable for speed, parity is proven
         output_db=record_db,  # Write directly to database if provided
         canonical_export=True,  # Enable canonical format for parity-verified data

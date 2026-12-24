@@ -52,6 +52,43 @@ describe('puzzle loading', () => {
     jest.useRealTimers();
   });
 
+  it.each([null, { score: { rings: 6 } }])(
+    'keeps adjacent challenges playable when another solution is damaged (%j)',
+    async (solution) => {
+      const [first, second, third] = bank.puzzles;
+      const puzzles = [first, { ...second, solution }, third];
+      request.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ...bank, count: 3, puzzles }),
+      });
+      show();
+      await advance(0);
+      expect(screen.getByRole('button', { name: 'Hint' })).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: /Next puzzle/ }));
+      expect(screen.getByText(/invalid position or solution/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Hint' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /Next puzzle/ }));
+      expect(screen.getByRole('button', { name: 'Hint' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: /puzzle 3 of 3/i })).toBeVisible();
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('keeps invalid targets out of difficulty filters without renumbering the bank', async () => {
+    const [first, second, third] = bank.puzzles;
+    const puzzles = [first, { ...second, solution: { ...second.solution, score: '6' } }, third];
+    request.mockResolvedValueOnce({ ok: true, json: async () => ({ ...bank, count: 3, puzzles }) });
+    show();
+    await advance(0);
+    fireEvent.click(screen.getByText(/^Browse all/));
+    expect(screen.getByRole('button', { name: 'Puzzle 2, target unavailable' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '6+ rings' }));
+    expect(screen.queryByRole('button', { name: /^Puzzle 2,/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'All (3)' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Puzzle 3,/ }));
+    expect(screen.getByRole('heading', { name: /puzzle 3 of 3/i })).toBeVisible();
+  });
+
   it.each(['fetch', 'body'])(
     'offers Retry after a stalled %s and ignores its late result',
     async (stage) => {

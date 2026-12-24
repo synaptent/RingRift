@@ -1482,6 +1482,9 @@ def play_single_game(
                         num_players=num_players,
                     )
 
+    # Players whose network input includes the earlier positions of the game.
+    observers = [ai for ai in player_ais.values() if hasattr(ai, "observe_position")]
+
     move_count = 0
     max_moves = effective_move_cap(max_moves, state)
     recorder_closed = False
@@ -1494,6 +1497,9 @@ def play_single_game(
             if ai is None:
                 logger.error(f"No AI assigned for player {current_player}")
                 break
+
+            for observer in observers:
+                observer.observe_position(state)
 
             move = ai.select_move(state)
 

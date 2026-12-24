@@ -746,8 +746,10 @@ test.describe('Multiplayer Game E2E', () => {
 
         await test.step('Player 1 makes the winning move', async () => {
           await setup!.player1.gamePage.makeMove(3, 3, 4, 3);
-          // Allow game_over + rating updates to propagate
-          await setup!.player1.page.waitForTimeout(3_000);
+          // The board shows the winning move before the result opens
+          for (const { page } of [setup!.player1, setup!.player2]) {
+            await expect(page.getByTestId('victory-modal')).toBeVisible({ timeout: 15_000 });
+          }
         });
 
         await test.step('Verify outcomes for both players', async () => {

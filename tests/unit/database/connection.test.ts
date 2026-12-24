@@ -110,6 +110,8 @@ describe('database/connection', () => {
           { emit: 'event', level: 'warn' },
         ],
         errorFormat: 'pretty',
+        // The default cache keeps the text of every saved game.
+        queryPlanCacheMaxSize: 0,
       });
       expect(mockPrismaInstance.$connect).toHaveBeenCalledTimes(1);
       expect(mockLogger.info).toHaveBeenCalledWith('Database connected successfully');

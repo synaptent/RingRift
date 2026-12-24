@@ -886,8 +886,9 @@ class LocalSelfplayGenerator:
 
             # Load policy model if provided, or auto-detect NNUE model
             if nn_model_path:
-                if runner.load_policy_model(nn_model_path):
-                    logger.info(f"[GPUSelfplay] Loaded policy model: {nn_model_path}")
+                if not runner.load_policy_model(nn_model_path):
+                    raise RuntimeError(f"Policy model is missing or cannot be loaded: {nn_model_path}")
+                logger.info(f"[GPUSelfplay] Loaded policy model: {nn_model_path}")
             else:
                 # Auto-detect NNUE model for this config
                 nnue_candidates = [

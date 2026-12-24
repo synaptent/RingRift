@@ -10,6 +10,7 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
   playablePuzzle,
+  puzzleRingTarget,
   readPuzzleBank,
   sameCell,
   takeSegment,
@@ -59,6 +60,7 @@ export default function ChainPuzzlePage() {
   const [filter, setFilter] = useState<PuzzleFilter>('all');
   const [copyStatus, setCopyStatus] = useState<string>('');
   const copyTimerRef = useRef<number | null>(null);
+  const copyAttemptRef = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -88,6 +90,7 @@ export default function ChainPuzzlePage() {
 
   useEffect(() => {
     return () => {
+      copyAttemptRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -103,6 +106,7 @@ export default function ChainPuzzlePage() {
   useEffect(() => {
     if (previous.current === id) return;
     previous.current = id;
+    copyAttemptRef.current += 1;
     setCopyStatus('');
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -145,16 +149,17 @@ export default function ChainPuzzlePage() {
 
   const filteredEntries = useMemo(() => {
     return bank
-      .map((p, idx) => ({ puzzle: p, idx }))
-      .filter(({ puzzle: p }) => {
+      .map((p, idx) => ({ puzzle: p, idx, target: puzzleRingTarget(p) }))
+      .filter(({ puzzle: p, target }) => {
         if (filter === 'all') return true;
         if (filter === 'unsolved') return !solvedIds.has(p.id);
-        return getPuzzleDifficulty(p.solution.score) === filter;
+        return target !== null && getPuzzleDifficulty(target) === filter;
       });
   }, [bank, filter, solvedIds]);
 
   const copyShareLink = useCallback(async () => {
     if (!puzzle) return;
+    const attempt = ++copyAttemptRef.current;
     const shareUrl = buildPuzzleShareUrl(
       window.location.origin,
       window.location.pathname,
@@ -169,6 +174,7 @@ export default function ChainPuzzlePage() {
     } catch {
       copied = false;
     }
+    if (attempt !== copyAttemptRef.current) return;
     setCopyStatus(copied ? 'Link copied' : shareUrl);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -324,15 +330,16 @@ export default function ChainPuzzlePage() {
                 <p className="text-sm text-slate-400">No puzzles match this filter.</p>
               ) : (
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-10">
-                  {filteredEntries.map(({ puzzle: p, idx }) => {
+                  {filteredEntries.map(({ puzzle: p, idx, target }) => {
                     const isCurrent = idx === index;
                     const isSolved = solvedIds.has(p.id);
+                    const label = target === null ? 'target unavailable' : target + ' rings';
                     return (
                       <button
                         key={p.id}
                         type="button"
                         aria-current={isCurrent ? 'true' : undefined}
-                        aria-label={`Puzzle ${idx + 1}, ${p.solution.score} rings${isSolved ? ', solved' : ''}`}
+                        aria-label={`Puzzle ${idx + 1}, ${label}${isSolved ? ', solved' : ''}`}
                         onClick={() => open(idx)}
                         className={
                           'flex min-h-11 flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300 ' +
@@ -347,7 +354,9 @@ export default function ChainPuzzlePage() {
                           #{idx + 1}
                           {isSolved ? ' ✓' : ''}
                         </span>
-                        <span className="text-[11px] text-slate-400">{p.solution.score}r</span>
+                        <span className="text-[11px] text-slate-400">
+                          {target === null ? '—' : target + 'r'}
+                        </span>
                       </button>
                     );
                   })}

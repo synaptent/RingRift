@@ -270,6 +270,12 @@ def parallel(publication, monkeypatch):
 
     import numpy as np
 
+    from app.training.equal_games import Tally
+    from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
+
+    # The games here are plain objects, each another one
+    monkeypatch.setattr("app.training.equal_games.game_key", lambda *_: object())
+    monkeypatch.setattr("app.training.replay_filter.with_right_board_size", lambda state: state)
     source = (ROOT / "scripts/export_replay_dataset_parallel.py").read_text()
     (function,) = [node for node in ast.parse(source).body if getattr(node, "name", "") == "export_parallel"]
     arrays = {"features": np.ones((2, 3, 4, 4), dtype=np.float32), "values": np.array([1, -1])}
@@ -290,6 +296,10 @@ def parallel(publication, monkeypatch):
         "logger": Mock(),
         "load_games_from_db": load,
         "get_export_cache": lambda: cache,
+        "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
+        "Tally": Tally,
+        "filter_marks": filter_marks,
+        "left_out_report": left_out_report,
     }
     code = compile(
         ast.Module(body=[function], type_ignores=[]), "parallel_save", "exec", __future__.annotations.compiler_flag
@@ -855,6 +865,8 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
     fail = False
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             self.key = Path(path).stem
             opened.append(self.key)
@@ -905,7 +917,7 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
         assert run() == 2
     if case == "missing":
         b.unlink()
-    fail = case != "clean"
+    fail = case in ("warm", "cold")
     if case in ("warm", "missing", "cold"):
         before = snapshot()
         if case == "missing":
@@ -923,7 +935,7 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
     opened.clear()
     expected = ["a"] if case == "cap" else ["a", "b"]
     assert run(force=case == "warm") == len(expected)
-    assert opened == expected
+    assert opened == ["a", "b"]  # Also with a cap: b could hold a better copy
     with parallel.np.load(target, allow_pickle=False) as data:
         assert data["game_ids"].tolist() == expected
     opened.clear()
@@ -1071,7 +1083,10 @@ def _serial_request(cache, export, source):
     module = ast.parse("def request(args, board_type='square8', include_sources=None, exclude_sources=None): pass")
     module.body[0].body = body[start:end]
     assert "safe_emit_event_async" not in ast.unparse(module)
+    from app.training.replay_filter import REPLAY_FILTER_VERSION
+
     scope = {
+        "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
         "db_paths": [str(source)],
         "get_export_cache": lambda: cache,
         "export_replay_dataset_multi": export,
@@ -1417,6 +1432,8 @@ def test_read_error_after_first_row_never_certifies_partial_sources(
     emitted = []
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             self.path = path
 
@@ -1632,6 +1649,8 @@ def test_search_policy_cannot_become_one_hot(dispatch, parallel, tmp_path):
     from app.training.export_source_policy import RequiresSerialPolicy
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             pass
 

@@ -434,12 +434,12 @@ describe('auth middleware', () => {
         id: mockUser.id,
         email: mockUser.email,
         username: mockUser.username,
-        role: 'user',
+        role: 'USER',
       };
       const res = createMockResponse();
       const next = createMockNext();
 
-      const adminOnly = authorize(['admin']);
+      const adminOnly = authorize(['ADMIN']);
       adminOnly(req, res as Response, next);
 
       expect(next).toHaveBeenCalledWith(
@@ -607,11 +607,11 @@ describe('auth middleware', () => {
   describe('Role-Based Access (authorize)', () => {
     it('should allow access for admin role when admin is required', () => {
       const req = createMockRequest() as AuthenticatedRequest;
-      req.user = { ...mockUser, role: 'admin' };
+      req.user = { ...mockUser, role: 'ADMIN' };
       const res = createMockResponse();
       const next = createMockNext();
 
-      const adminOnly = authorize(['admin']);
+      const adminOnly = authorize(['ADMIN']);
       adminOnly(req, res as Response, next);
 
       expect(next).toHaveBeenCalledWith();
@@ -619,11 +619,11 @@ describe('auth middleware', () => {
 
     it('should reject non-admin when admin role is required', () => {
       const req = createMockRequest() as AuthenticatedRequest;
-      req.user = { ...mockUser, role: 'user' };
+      req.user = { ...mockUser, role: 'USER' };
       const res = createMockResponse();
       const next = createMockNext();
 
-      const adminOnly = authorize(['admin']);
+      const adminOnly = authorize(['ADMIN']);
       adminOnly(req, res as Response, next);
 
       expect(next).toHaveBeenCalledWith(
@@ -636,11 +636,11 @@ describe('auth middleware', () => {
 
     it('should allow access when user has one of multiple allowed roles', () => {
       const req = createMockRequest() as AuthenticatedRequest;
-      req.user = { ...mockUser, role: 'moderator' };
+      req.user = { ...mockUser, role: 'MODERATOR' };
       const res = createMockResponse();
       const next = createMockNext();
 
-      const multiRoleAccess = authorize(['admin', 'moderator']);
+      const multiRoleAccess = authorize(['ADMIN', 'MODERATOR']);
       multiRoleAccess(req, res as Response, next);
 
       expect(next).toHaveBeenCalledWith();
@@ -652,7 +652,7 @@ describe('auth middleware', () => {
       const res = createMockResponse();
       const next = createMockNext();
 
-      const adminOnly = authorize(['admin']);
+      const adminOnly = authorize(['ADMIN']);
       adminOnly(req, res as Response, next);
 
       expect(next).toHaveBeenCalledWith(
@@ -669,10 +669,10 @@ describe('auth middleware', () => {
       const res = createMockResponse();
       const next = createMockNext();
 
-      const adminOnly = authorize(['admin']); // lowercase
+      const adminOnly = authorize(['ADMIN']);
       adminOnly(req, res as Response, next);
 
-      // Should fail because 'Admin' !== 'admin'
+      // Should fail because 'Admin' !== 'ADMIN'
       expect(next).toHaveBeenCalledWith(
         expect.objectContaining({
           statusCode: 403,

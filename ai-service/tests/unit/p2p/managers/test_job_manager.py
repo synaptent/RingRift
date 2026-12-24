@@ -619,8 +619,13 @@ class TestSelfplayJobLifecycle:
             assert mock_proc.pid == 12345
 
     @pytest.mark.asyncio
-    async def test_policy_profile_coerces_mixed_mode_to_gumbel(self, job_manager):
-        """Policy-bearing workers must not execute mixed-opponent selfplay."""
+    @pytest.mark.parametrize("has_gpu", [True, False])
+    async def test_policy_profile_coerces_mixed_mode_to_gumbel(self, job_manager, has_gpu):
+        """Policy-bearing workers must not execute mixed-opponent selfplay.
+
+        Workers get this profile because they have a GPU. If it is missing, the
+        manager picks a CPU engine by weighted chance; here it picks MaxN.
+        """
         mock_proc = MagicMock()
         mock_proc.pid = 12345
         mock_proc.returncode = 0
@@ -635,6 +640,13 @@ class TestSelfplayJobLifecycle:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec, \
              patch("os.path.exists", return_value=True), \
              patch("pathlib.Path.mkdir"), \
+             patch("torch.cuda.is_available", return_value=has_gpu), \
+             patch("torch.backends.mps.is_available", return_value=False), \
+             patch.object(job_manager, "_check_yaml_gpu_config", return_value=False), \
+             patch(
+                 "scripts.p2p.managers.selfplay_scheduler.SelfplayScheduler._select_board_engine",
+                 return_value=("maxn", None),
+             ) as pick_cpu_engine, \
              patch("app.config.node_roles.get_node_workload_policy", return_value=policy):
             mock_exec.return_value = mock_proc
 
@@ -650,6 +662,7 @@ class TestSelfplayJobLifecycle:
             assert "generate_gumbel_selfplay.py" in joined
             assert " selfplay.py " not in f" {joined} "
             assert "--engine mixed" not in joined
+            assert pick_cpu_engine.called is not has_gpu
 
     @pytest.mark.asyncio
     async def test_job_timeout_handling(self, job_manager):

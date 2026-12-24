@@ -303,3 +303,9 @@ def test_ai_move_threads_the_ladder_turn_guard(monkeypatch, difficulty, setting,
     if setting is not None:
         monkeypatch.setenv("RINGRIFT_TURN_GUARD", setting)
     assert _config_for_square8_2p(monkeypatch, difficulty).turn_guard == expected
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("difficulty", range(1, 11))
+def test_no_live_level_uses_race_scoring(monkeypatch, difficulty) -> None:
+    assert _config_for_square8_2p(monkeypatch, difficulty).race_scoring is False

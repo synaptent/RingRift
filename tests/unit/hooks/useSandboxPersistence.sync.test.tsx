@@ -294,4 +294,41 @@ describe('sandbox queue after a local save', () => {
     await act(async () => upload.resolve({ success: true, totalMoves: 1 }));
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['first', 1],
+    ['next', 0],
+  ])(
+    'shows a message that waited for the last move only to its owner (%s)',
+    async (shown, times) => {
+      const opening = createTestGameState({ id: 'waiting-message' });
+      let finished = false;
+      const engine = {
+        getGameState: () => opening,
+        getVictoryResult: () => (finished ? { winner: 1, reason: 'timeout' } : null),
+      } as unknown as ClientSandboxEngine;
+      mockUpload.mockResolvedValueOnce({ success: true, totalMoves: 1 });
+      jest.mocked(getPendingCount).mockReset().mockResolvedValue(0);
+
+      const view = renderHook(
+        (props: { accountId: string; ending: boolean }) =>
+          useSandboxPersistence({
+            engine,
+            numPlayers: 2,
+            playerTypes: ['human', 'human'],
+            ...props,
+          }),
+        { initialProps: { accountId: 'first', ending: false } }
+      );
+      await act(async () => {});
+      finished = true;
+      await act(async () => view.rerender({ accountId: 'first', ending: true }));
+      expect(view.result.current.gameSaveStatus).toBe('saved');
+      expect(toast.success).not.toHaveBeenCalled();
+
+      await act(async () => view.rerender({ accountId: shown, ending: true }));
+      await act(async () => view.rerender({ accountId: shown, ending: false }));
+      expect(toast.success).toHaveBeenCalledTimes(times);
+    }
+  );
 });

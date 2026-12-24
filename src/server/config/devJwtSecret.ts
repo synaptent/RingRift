@@ -29,7 +29,7 @@ function readOrCreateLocalSecret(kind: JwtSecretKind, dir: string): string {
   const file = path.join(dir, `dev-jwt-${kind}-secret`);
   try {
     const existing = fs.readFileSync(file, 'utf8').trim();
-    if (existing.length >= 32) return existing;
+    if (existing.length >= 32 && !isPlaceholderSecret(existing)) return existing;
   } catch {
     // Not created yet.
   }
@@ -37,6 +37,8 @@ function readOrCreateLocalSecret(kind: JwtSecretKind, dir: string): string {
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, `${secret}\n`, { mode: 0o600 });
+    // The mode above applies only to a new file
+    fs.chmodSync(file, 0o600);
   } catch {
     // Unwritable home: a per-process secret still keeps the key private
     // (sessions then end when the server restarts).

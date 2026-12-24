@@ -4,7 +4,7 @@ import { useLook } from '../../contexts/ThemeContext';
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import type { BoardLayout, BoardSpaceLayout } from './geometry';
 import { viewBoxOf } from './BoardSurface';
-import { StackArt } from './pieces';
+import { MarkerArt, StackArt } from './pieces';
 
 const OVERLAY = 'pointer-events-none absolute inset-0 h-full w-full overflow-visible';
 
@@ -122,21 +122,27 @@ export function ChainPath({ layout, path }: { layout: BoardLayout; path: readonl
   );
 }
 
-const HOP_MS = 420;
+export const HOP_MS = 420;
 /** How long after its due time a stack is put in place without the slide. */
 const LATE_MS = 200;
 
-/** The stack that just moved, carried along its path before it settles. */
+/** The stack that just moved, carried along its path before it settles. A marker can move too. */
 export function MovingStack({
   layout,
   path,
   rings,
+  marker,
+  hopMs = HOP_MS,
   mode,
   onArrive,
 }: {
   layout: BoardLayout;
   path: readonly Position[];
   rings: readonly number[];
+  /** The player whose marker moves, when it is not a stack. */
+  marker?: number | undefined;
+  /** Time for each leg of the path. */
+  hopMs?: number | undefined;
   mode: ColorVisionMode;
   onArrive: () => void;
 }) {
@@ -145,6 +151,7 @@ export function MovingStack({
   arrive.current = onArrive;
   // The path belongs to one move. The parent mounts a new carrier for the next one.
   const places = useRef(placesOf(layout, path)).current;
+  const hop = useRef(hopMs).current;
 
   useEffect(() => {
     if (places.length < 2) {
@@ -155,12 +162,13 @@ export function MovingStack({
     let began: number | undefined;
     const step = (now: number) => {
       began ??= now;
-      const travelled = Math.min((now - began) / HOP_MS, places.length - 1);
-      const hop = Math.min(Math.floor(travelled), places.length - 2);
-      const t = travelled - hop;
-      const eased = 1 - (1 - t) ** 3;
-      const from = places[hop];
-      const to = places[hop + 1];
+      const travelled = Math.min((now - began) / hop, places.length - 1);
+      const leg = Math.min(Math.floor(travelled), places.length - 2);
+      const t = travelled - leg;
+      // Slow at both ends, so the eye can find the stack before it is on its way.
+      const eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
+      const from = places[leg];
+      const to = places[leg + 1];
       const lift = Math.sin(Math.PI * eased) * 22;
       carried.current?.setAttribute(
         'transform',
@@ -172,12 +180,12 @@ export function MovingStack({
     frame = requestAnimationFrame(step);
     // A browser may stop drawing frames for a page it thinks nobody is looking at.
     // Until the stack arrives the board shows it where it no longer is, so it always does.
-    const late = setTimeout(() => arrive.current(), (places.length - 1) * HOP_MS + LATE_MS);
+    const late = setTimeout(() => arrive.current(), (places.length - 1) * hop + LATE_MS);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(late);
     };
-  }, [places]);
+  }, [places, hop]);
 
   if (places.length < 2) return null;
   return (
@@ -188,7 +196,11 @@ export function MovingStack({
       data-testid="moving-stack"
     >
       <g ref={carried} transform={`translate(${places[0].x} ${places[0].y})`}>
-        <StackArt rings={rings} mode={mode} />
+        {marker === undefined ? (
+          <StackArt rings={rings} mode={mode} />
+        ) : (
+          <MarkerArt player={marker} mode={mode} />
+        )}
       </g>
     </svg>
   );

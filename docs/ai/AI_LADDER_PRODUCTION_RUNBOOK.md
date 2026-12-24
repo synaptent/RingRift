@@ -14,7 +14,7 @@
 # From project root
 cd ai-service
 source venv/bin/activate  # or your Python env
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 ### Compute Requirements

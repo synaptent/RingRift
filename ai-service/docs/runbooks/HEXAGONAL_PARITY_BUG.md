@@ -47,15 +47,17 @@ The divergence occurs in the phase state machine transition after territory proc
 ## Reproduction Steps
 
 ```bash
-# 1. Generate hex selfplay with parity validation
+# 1. Generate hex selfplay
 python scripts/generate_gumbel_selfplay.py \
   --board hexagonal \
   --num-players 2 \
-  --games 10 \
-  --validate-parity
+  --num-games 10 \
+  --db data/games/hex_parity.db
 
-# 2. Check for parity failures
-ls -la parity_failures/canonical_hexagonal_*.json
+# 2. Compare the games with the TypeScript engine
+python scripts/check_ts_python_replay_parity.py \
+  --db data/games/hex_parity.db \
+  --fail-on-divergence
 
 # 3. Analyze specific failure
 python scripts/analyze_parity_failures.py \
@@ -140,12 +142,14 @@ Based on root cause, fix will likely be in one of:
 # Run hex parity validation
 pytest tests/parity/test_fsm_parity.py -k hex -v
 
-# Generate fresh hex games
+# Generate fresh hex games and compare them with the TypeScript engine
 python scripts/generate_gumbel_selfplay.py \
   --board hexagonal \
-  --games 100 \
-  --validate-parity \
-  --fail-fast
+  --num-games 100 \
+  --db data/games/hex_parity.db
+python scripts/check_ts_python_replay_parity.py \
+  --db data/games/hex_parity.db \
+  --fail-on-divergence
 ```
 
 ## Related Files
@@ -341,12 +345,14 @@ Commit `7f43c368` corrects the attribute name from `.positions` to `.spaces`.
 # Run hex parity tests
 pytest tests/parity/test_fsm_parity.py -k hex -v
 
-# Generate hex games with parity validation
+# Generate hex games and compare them with the TypeScript engine
 python scripts/generate_gumbel_selfplay.py \
   --board hexagonal \
-  --games 100 \
-  --validate-parity \
-  --fail-fast
+  --num-games 100 \
+  --db data/games/hex_parity.db
+python scripts/check_ts_python_replay_parity.py \
+  --db data/games/hex_parity.db \
+  --fail-on-divergence
 ```
 
 ---

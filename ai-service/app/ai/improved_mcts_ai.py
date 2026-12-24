@@ -21,9 +21,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.ai.base import BaseAI
+from app.ai.mcts_tree import _move_key
+from app.ai.turn_budget import out_of_time
 from app.mcts import GameState as MCTSGameState
 from app.mcts import ImprovedMCTS, MCTSConfig, NeuralNetworkInterface
 from app.models import AIConfig, GameState, GameStatus, Move
@@ -65,6 +68,7 @@ class RingRiftGameStateAdapter(MCTSGameState):
         self._index_to_move = index_to_move
         self._legal_moves: list[Move] | None = None
         self._cached_hash: str | None = None
+        self._actions: list[int] | None = None
 
     @property
     def game_state(self) -> GameState:
@@ -84,9 +88,18 @@ class RingRiftGameStateAdapter(MCTSGameState):
         """The legal Move object of *this* position for a position-local action index."""
         return self._ensure_moves()[action]
 
-    def get_legal_moves(self) -> list[int]:
-        """Legal actions: indices into this position's own legal-move list."""
+    def limit_to(self, moves: list[Move]) -> None:
+        """Search only ``moves`` from this position; their indices stay the same."""
+        keys = {_move_key(m) for m in moves}
+        self._actions = [i for i, m in enumerate(self._ensure_moves()) if _move_key(m) in keys]
+
+    def all_actions(self) -> list[int]:
+        """Every legal action, also those ``limit_to`` leaves out."""
         return list(range(len(self._ensure_moves())))
+
+    def get_legal_moves(self) -> list[int]:
+        """Actions to search: indices into this position's own legal-move list."""
+        return self.all_actions() if self._actions is None else list(self._actions)
 
     def apply_move(self, move: int) -> RingRiftGameStateAdapter:
         """Apply move and return new state."""
@@ -230,20 +243,18 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
             raise TypeError("Expected RingRiftGameStateAdapter")
 
         game_state = state.game_state
-        legal_moves = state.get_legal_moves()
+        # The result is kept for the position, so it covers every legal move.
+        legal_moves = state.all_actions()
 
         if not legal_moves:
             return [], 0.0
 
-        # Try neural network evaluation
+        # A network that fails here stops the search: it would otherwise go on
+        # with the heuristic under the network's name.
         if self._model is not None:
-            try:
-                policy, value = self._nn_evaluate(game_state, legal_moves, state)
-                return policy, value
-            except Exception as e:
-                logger.debug(f"NN evaluation failed, using fallback: {e}")
+            return self._nn_evaluate(game_state, legal_moves, state)
 
-        # Fallback to heuristic
+        # Without a network by choice (use_neural_net off)
         return self._heuristic_evaluate(game_state, legal_moves, state)
 
     @staticmethod
@@ -536,7 +547,7 @@ class ImprovedMCTSAI(BaseAI):
             fpu_reduction=0.25,
         )
 
-    def _get_or_create_mcts(self) -> ImprovedMCTS:
+    def _get_or_create_mcts(self, game_state: GameState) -> ImprovedMCTS:
         """Get or create the MCTS instance with proper network adapter."""
         if self._mcts is not None:
             return self._mcts
@@ -547,10 +558,10 @@ class ImprovedMCTSAI(BaseAI):
 
             self._fallback_evaluator = HeuristicAI(self.player_number, self.config)
 
-        # Try to load neural network if enabled
+        # Load the neural network if enabled
         nn_model = None
         if self.config.use_neural_net:
-            nn_model = self._load_neural_network()
+            nn_model = self._load_neural_network(game_state)
 
         # Create network adapter with encoder info (January 2026 fix)
         self._nn_adapter = RingRiftNNAdapter(
@@ -566,54 +577,41 @@ class ImprovedMCTSAI(BaseAI):
         self._mcts = ImprovedMCTS(self._nn_adapter, self._mcts_config)
         return self._mcts
 
-    def _load_neural_network(self) -> RingRiftNNUEWithPolicy | None:
-        """Attempt to load the neural network model."""
-        try:
-            import os
+    def _load_neural_network(self, game_state: GameState) -> RingRiftNNUEWithPolicy:
+        """Load the policy network of this board and player count.
 
-            from app.ai.nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
-            from app.models import BoardType
-            from app.utils.torch_utils import safe_load_checkpoint
+        Raises an error when it is missing or cannot be loaded.
+        """
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+        from app.utils.torch_utils import safe_load_checkpoint
 
-            # Default to square8 2P for now
-            board_type = BoardType.SQUARE8
-            num_players = 2
+        board_type = game_state.board_type
+        num_players = len(game_state.players)
+        model_path = (
+            Path(__file__).resolve().parents[2]
+            / "models"
+            / "nnue"
+            / f"nnue_policy_{board_type.value}_{num_players}p.pt"
+        )
+        if not model_path.exists():
+            raise FileNotFoundError(f"ImprovedMCTSAI: policy network not found at {model_path}")
 
-            model_path = os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "models",
-                "nnue",
-                f"nnue_policy_{board_type.value}_{num_players}p.pt",
-            )
-            model_path = os.path.normpath(model_path)
+        checkpoint = safe_load_checkpoint(str(model_path), map_location="cpu")
+        state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(checkpoint, board_type)
+        model = RingRiftNNUEWithPolicy(
+            board_type=board_type,
+            hidden_dim=hidden_dim,
+            num_hidden_layers=num_hidden_layers,
+        )
+        model.load_state_dict(state_dict)
+        model.eval()
 
-            if os.path.exists(model_path):
-                checkpoint = safe_load_checkpoint(model_path, map_location="cpu")
-                state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                    checkpoint,
-                    board_type,
-                )
+        # Store model path and board type for encoder selection (January 2026 fix)
+        self._nn_model_path = str(model_path)
+        self._nn_board_type = board_type
 
-                model = RingRiftNNUEWithPolicy(
-                    board_type=board_type,
-                    hidden_dim=hidden_dim,
-                    num_hidden_layers=num_hidden_layers,
-                )
-                model.load_state_dict(state_dict)
-                model.eval()
-
-                # Store model path and board type for encoder selection (January 2026 fix)
-                self._nn_model_path = model_path
-                self._nn_board_type = board_type
-
-                logger.info("Loaded NNUE policy model for ImprovedMCTSAI")
-                return model
-
-        except Exception as e:
-            logger.warning(f"Failed to load neural network: {e}")
-
-        return None
+        logger.info("Loaded NNUE policy model for ImprovedMCTSAI")
+        return model
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select the best move using MCTS search.
@@ -624,6 +622,7 @@ class ImprovedMCTSAI(BaseAI):
         Returns:
             The selected move, or None if no valid moves
         """
+        stop = out_of_time(self.config.think_time)
         valid_moves = self.get_valid_moves(game_state)
         if not valid_moves:
             return None
@@ -644,7 +643,7 @@ class ImprovedMCTSAI(BaseAI):
             return self.get_random_element(valid_moves)
 
         # Run MCTS search
-        mcts = self._get_or_create_mcts()
+        mcts = self._get_or_create_mcts(game_state)
 
         # Create state adapter
         state_adapter = RingRiftGameStateAdapter(
@@ -655,13 +654,14 @@ class ImprovedMCTSAI(BaseAI):
             self._index_to_move,
         )
 
-        # Ensure legal moves are populated
-        state_adapter.get_legal_moves()
+        if self.root_choice is not None:  # turn_guard: only these moves
+            state_adapter.limit_to(valid_moves)
+            mcts.root = None  # a kept tree may hold the others
 
         # Run search
-        best_action = mcts.search(state_adapter, add_noise=True)
+        best_action = mcts.search(state_adapter, add_noise=True, should_stop=stop)
 
-        if best_action is not None and 0 <= best_action < len(state_adapter.get_legal_moves()):
+        if best_action is not None and best_action in state_adapter.get_legal_moves():
             self.move_count += 1
             return state_adapter.legal_move(best_action)
 

@@ -307,25 +307,21 @@ PYTHONPATH=. python scripts/check_ts_python_replay_parity.py \
   - `mismatch_context` (`"initial_state"`, `"post_move"`, `"global"`).
   - Aggregate `mismatch_counts_by_dimension` across all games.
 
-**Replay DB health/cleanup**
+**Replay DB health**
 
 ```bash
 cd ai-service
 
-# Dry run with JSON health summary
+# JSON health summary; never deletes a DB
 PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py \
-  --summary-json db_health.before_cleanup.json
-
-# Delete useless DBs and write post-cleanup summary
-PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py \
-  --delete --summary-json db_health.after_cleanup.json
+  --summary-json db_health.json
 ```
 
 - Classifies each DB and game set:
   - Counts per structural class (`good`, `mid_snapshot`, `invalid`, `internal_inconsistent`).
   - Per-DB distributions:
     - `board_type`, `num_players`, `source`, `termination_reason`.
-  - Flags DBs with no games or only structurally bad games as “useless” (optional deletion).
+  - Flags DBs with no games or only structurally bad games as “useless”.
 
 **Python parity & differential replay tests**
 

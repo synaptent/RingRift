@@ -187,6 +187,28 @@ describe('describeLastTurn', () => {
     );
   });
 
+  it('names the chooser in the new first seat while the second colour is still to play', () => {
+    const moves = [move(1, 'place_ring'), move(1, 'move_stack'), move(2, 'swap_sides')];
+    expect(describeLastTurn(moves, 2, nameOf)).toBe('You swapped colours.');
+    const passed = [...moves, move(2, 'no_placement_action')];
+    expect(describeLastTurn(passed, 2, nameOf)).toBe('You swapped colours.');
+    expect(describeLastTurn([...moves, move(2, 'place_ring')], 2, nameOf)).toBeNull();
+  });
+
+  it('reports the opening player’s reply after the swap, even though both actions use seat two', () => {
+    const moves = [
+      move(1, 'place_ring'),
+      move(1, 'move_stack'),
+      move(2, 'swap_sides'),
+      move(2, 'place_ring', { placementCount: 2 }),
+      move(2, 'move_stack'),
+      move(2, 'no_line_action'),
+      move(2, 'no_territory_action'),
+    ];
+    expect(describeLastTurn(moves, 1, nameOf)).toBe('Computer placed 2 rings and moved a stack.');
+    expect(describeLastTurn([...moves, move(1, 'place_ring')], 1, nameOf)).toBeNull();
+  });
+
   it('drops the last turn once the player has begun their own', () => {
     const moves = [move(2, 'skip_placement'), move(2, 'move_stack')];
     expect(describeLastTurn(moves, 1, nameOf)).toBe('Computer moved a stack.');

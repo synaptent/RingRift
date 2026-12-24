@@ -4,7 +4,7 @@ import { authApi } from '../../src/client/services/api';
 import { AUTH_UNAUTHORIZED_EVENT } from '../../src/client/utils/authEvents';
 
 jest.mock('../../src/client/services/api', () => ({
-  authApi: { getProfile: jest.fn(), login: jest.fn(), register: jest.fn() },
+  authApi: { getProfile: jest.fn(), login: jest.fn(), register: jest.fn(), logout: jest.fn() },
 }));
 
 function reply(id: string) {

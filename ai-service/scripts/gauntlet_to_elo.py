@@ -76,14 +76,15 @@ def estimate_elo_from_win_rate(win_rate: float, opponent_elo: float) -> float:
 
 
 def calibrate_elo_from_gauntlet(
-    vs_random: float,
-    vs_heuristic: float,
-    vs_mcts: float,
+    vs_random: float | None,
+    vs_heuristic: float | None,
+    vs_mcts: float | None,
 ) -> float:
     """Calibrate Elo rating from gauntlet results against multiple baselines.
 
     Uses weighted average of Elo estimates from each baseline,
     with higher weight for more reliable estimates (mid-range win rates).
+    None means no games against that baseline; 0.0 means every game was lost.
     """
     estimates = []
     weights = []
@@ -94,7 +95,7 @@ def calibrate_elo_from_gauntlet(
         (vs_heuristic, "heuristic", BASELINE_ELOS["heuristic"]),
         (vs_mcts, "mcts", BASELINE_ELOS["mcts"]),
     ]:
-        if win_rate > 0:  # Skip if no games played
+        if win_rate is not None:
             elo_est = estimate_elo_from_win_rate(win_rate, baseline_elo)
             estimates.append(elo_est)
 
@@ -121,6 +122,7 @@ def parse_config_from_path(model_path: str) -> tuple[str, int] | None:
     Handles patterns like:
     - models/sq8_2p_nn_baseline.pth -> (square8, 2)
     - models/square8_2p_iter20.pth -> (square8, 2)
+    - models/hex8_2p_iter5.pth -> (hex8, 2)
     - models/hexagonal_3p_model.pth -> (hexagonal, 3)
     """
     path = Path(model_path)
@@ -132,6 +134,8 @@ def parse_config_from_path(model_path: str) -> tuple[str, int] | None:
         board_type = "square8"
     elif "sq19" in name or "square19" in name:
         board_type = "square19"
+    elif "hex8" in name:
+        board_type = "hex8"
     elif "hex" in name:
         board_type = "hexagonal"
 
@@ -204,10 +208,23 @@ def process_gauntlet_results(
             skipped += 1
             continue
 
-        # Get win rates
-        vs_random = result.get("vs_random", 0.0)
-        vs_heuristic = result.get("vs_heuristic", 0.0)
-        vs_mcts = result.get("vs_mcts", 0.0)
+        # Without games there is nothing to rate
+        games_played = result.get("games_played", 0)
+        if not games_played:
+            logger.warning(f"No games played for {model_path}, skipping")
+            skipped += 1
+            continue
+
+        # Get win rates. baseline_gauntlet.py never plays MCTS and writes 0.0 for it,
+        # so only there does 0.0 mean "not played" rather than "lost every game".
+        vs_random = result.get("vs_random")
+        vs_heuristic = result.get("vs_heuristic")
+        vs_mcts = result.get("vs_mcts") or None
+        played = [rate for rate in (vs_random, vs_heuristic, vs_mcts) if rate is not None]
+        if not played:
+            logger.warning(f"No win rates for {model_path}, skipping")
+            skipped += 1
+            continue
 
         # Calibrate Elo
         calibrated_elo = calibrate_elo_from_gauntlet(vs_random, vs_heuristic, vs_mcts)
@@ -241,11 +258,10 @@ def process_gauntlet_results(
 
                 # Update rating
                 current.rating = calibrated_elo
-                current.games_played = result.get("games_played", 0)
-                # Approximate wins/losses from win rates
-                games_per_baseline = current.games_played // 3 if current.games_played else 10
-                current.wins = int((vs_random + vs_heuristic + vs_mcts) / 3 * games_per_baseline * 3)
-                current.losses = current.games_played - current.wins
+                current.games_played = games_played
+                # The gauntlet plays the same number of games against each baseline
+                current.wins = round(sum(played) / len(played) * games_played)
+                current.losses = games_played - current.wins
 
                 db.update_rating(current)
                 processed += 1

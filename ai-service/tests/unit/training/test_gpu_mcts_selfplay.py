@@ -285,16 +285,12 @@ class TestGPUMCTSSelfplayRunner:
         """Test move-to-key conversion with positions."""
         runner = GPUMCTSSelfplayRunner(hex8_2p_config)
 
-        # Create mock move with positions
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = Position(x=2, y=3)
-        move.to = Position(x=4, y=5)
-
-        # No placement_count attribute
-        del move.placement_count
+        move = Move(
+            id="m", type=MoveType.PLACE_RING, player=1,
+            from_pos=Position(x=2, y=3), to=Position(x=4, y=5),
+        )
 
         key = runner._move_to_key(move)
         assert key == "place_ring_2,3_4,5"
@@ -305,11 +301,7 @@ class TestGPUMCTSSelfplayRunner:
 
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = None
-        move.to = Position(x=4, y=5)
-        del move.placement_count
+        move = Move(id="m", type=MoveType.PLACE_RING, player=1, to=Position(x=4, y=5))
 
         key = runner._move_to_key(move)
         assert key == "place_ring_none_4,5"
@@ -320,11 +312,9 @@ class TestGPUMCTSSelfplayRunner:
 
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = None
-        move.to = Position(x=1, y=2)
-        move.placement_count = 3
+        move = Move(
+            id="m", type=MoveType.PLACE_RING, player=1, to=Position(x=1, y=2), placement_count=3
+        )
 
         key = runner._move_to_key(move)
         assert key == "place_ring_none_1,2_3"

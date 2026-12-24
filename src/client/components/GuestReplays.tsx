@@ -8,6 +8,7 @@ import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 
 const PAGE = 8;
+const LIST_TIMEOUT_MS = 30_000;
 
 function SaveSummary({ game }: { game: GuestGameSummary }) {
   // IndexedDB summaries can predate the current metadata format. The full
@@ -44,14 +45,15 @@ export function GuestReplays() {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   const [games, setGames] = useState<GuestGameSummary[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const close = useCallback(() => {
     setOpen(false);
     setPage(0);
     setGames(null);
-    setFailed(false);
+    setError('');
   }, []);
   const back = useCallback(() => setSelected(null), []);
   const load = useCallback(() => {
@@ -65,19 +67,28 @@ export function GuestReplays() {
     if (!open) return;
     let active = true;
     setGames(null);
-    setFailed(false);
-    void listGuestGames(page * PAGE, PAGE + 1).then(
-      (rows) => {
-        if (active) setGames(rows);
-      },
-      () => {
-        if (active) setFailed(true);
-      }
-    );
+    setError('');
+    // Opening the database has its own deadline, but reading a page can
+    // stall after open. Ignore a late result even if the same page is retried.
+    const timer = window.setTimeout(() => {
+      active = false;
+      setError('Finding saved games took too long.');
+    }, LIST_TIMEOUT_MS);
+    void listGuestGames(page * PAGE, PAGE + 1)
+      .then(
+        (rows) => {
+          if (active) setGames(rows);
+        },
+        () => {
+          if (active) setError('This browser could not open the saved games.');
+        }
+      )
+      .finally(() => window.clearTimeout(timer));
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [open, page]);
+  }, [open, page, attempt]);
 
   return (
     <>
@@ -116,8 +127,13 @@ export function GuestReplays() {
               These games are kept in this browser only. Anyone who uses it can open them, and
               clearing its site data deletes them.
             </p>
-            {failed ? (
-              <p role="alert">This browser could not open the saved games.</p>
+            {error ? (
+              <div>
+                <p role="alert">{error}</p>
+                <Button type="button" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                  Try again
+                </Button>
+              </div>
             ) : !games ? (
               <p role="status">Finding saved games…</p>
             ) : games.length === 0 ? (

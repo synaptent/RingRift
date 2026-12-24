@@ -22,6 +22,8 @@ Integrates with:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -31,21 +33,22 @@ import sqlite3
 import tempfile
 import threading
 import time
-from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.config.coordination_defaults import build_ssh_options_list
 from app.coordination.database_sync_manager import (
     DatabaseSyncManager,
     DatabaseSyncState,
     SyncNodeInfo,
+    _get_ssh_user_for_host,
 )
 from app.coordination.sync_base import CircuitBreakerConfig
-from app.training import elo_match_layout
-from app.training.elo_match_layout import insert_new_matches, match_columns
+from app.training.elo_merge import merge_matches, read_matches, sort_by_time
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.env_config import get_str
 from app.utils.file_utils import write_atomic
 
 logger = logging.getLogger(__name__)
@@ -57,15 +60,8 @@ SYNC_STATE_PATH = Path(__file__).parent.parent.parent / "data" / "elo_sync_state
 # Previously defaulted to False, causing Vast.ai nodes to miss Elo sync
 ENABLE_VAST_ELO_SYNC = os.getenv("RINGRIFT_ENABLE_VAST_ELO_SYNC", "true").lower() in ("1", "true", "yes")
 
-# Runs on another node after the source of elo_match_layout, with the matches on standard input
-REMOTE_INSERT = """
-import sys
-
-db = sqlite3.connect('/root/ringrift/ai-service/data/unified_elo.db')
-inserted = insert_new_matches(db.cursor(), json.load(sys.stdin))
-db.commit()
-print(f'Inserted {len(inserted)} matches')
-"""
+# Seconds for another node to add matches or take in a database
+ELO_MERGE_TIMEOUT = 120.0
 
 
 @dataclass
@@ -152,7 +148,7 @@ class EloSyncManager(DatabaseSyncManager):
 
     Elo-specific features:
     - Merge-based conflict resolution preserving all matches
-    - Rating recalculation after merge
+    - Every new match is rated once, as it is merged (see app/training/elo_merge.py)
     - Push new matches to cluster
     - Vast.ai instance auto-discovery
 
@@ -338,8 +334,7 @@ class EloSyncManager(DatabaseSyncManager):
         Merge remote database into local, preserving all unique matches.
         Uses game_id for deduplication if available, otherwise match signature.
 
-        After merging match_history, recalculates all elo_ratings from scratch
-        to ensure win/loss conservation invariant is maintained.
+        Each new match is rated as it is added. Other ratings stay as they are.
 
         Jan 2, 2026: Wrapped blocking SQLite operations with asyncio.to_thread()
         to avoid blocking the event loop.
@@ -366,116 +361,27 @@ class EloSyncManager(DatabaseSyncManager):
             remote_db_path.unlink(missing_ok=True)
             return False
 
-    @staticmethod
-    def _match_history_columns(conn: sqlite3.Connection) -> set[str]:
-        """Return the column names of the match_history table."""
-        cursor = conn.execute("PRAGMA table_info(match_history)")
-        return {row[1] for row in cursor.fetchall()}
-
-    def _detect_schema_variant(
-        self,
-        conn: sqlite3.Connection,
-        columns: set[str] | None = None,
-        warn_on_unknown: bool = True,
-    ) -> dict[str, str]:
-        """Detect schema variant and return column mapping to canonical names.
-
-        Jan 5, 2026: Added to handle 3 different schema variants across cluster:
-        - Local coordinator: participant_a, participant_b
-        - Some remotes: model_a, model_b
-        - Others: model_a_id, model_b_id
-
-        Returns:
-            Dict mapping canonical names to actual column names in this database.
-            Keys: 'model_a', 'model_b' (canonical)
-            Values: actual column name in this database
-
-        Args:
-            columns: The table's column names, if the caller already has them.
-            warn_on_unknown: Log a warning when no known participant columns exist.
-        """
-        if columns is None:
-            columns = self._match_history_columns(conn)
-
-        # Map to canonical internal keys (model_a, model_b)
-        if "participant_a" in columns:
-            return {"model_a": "participant_a", "model_b": "participant_b"}
-        elif "model_a_id" in columns:
-            return {"model_a": "model_a_id", "model_b": "model_b_id"}
-        elif "model_a" in columns:
-            return {"model_a": "model_a", "model_b": "model_b"}
-        else:
-            # Fallback to participant_a/participant_b (most common)
-            if warn_on_unknown:
-                logger.warning(f"Unknown schema variant, columns: {columns}. Using participant_a/b fallback.")
-            return {"model_a": "participant_a", "model_b": "participant_b"}
-
     def _merge_databases_sync(self, remote_db_path: Path) -> int:
-        """Synchronous helper for database merge operations.
+        """Add and rate the matches of a downloaded database, then delete the file.
 
-        Jan 2, 2026: Extracted from async _merge_databases to avoid blocking
-        the event loop with SQLite operations.
-
-        Jan 5, 2026: Added schema detection for cross-cluster compatibility.
-
-        Jan 12, 2026: C6 fix - Added transaction with savepoint for rollback
-        on partial merge failure. Prevents database corruption from partial merges.
+        Blocks, so it runs in a thread. If anything fails, the local database stays as it was.
 
         Returns:
             Number of new matches inserted.
         """
-        # Open both databases
-        local_conn = sqlite3.connect(self.db_path)
+        rejected: list[Any] = []
         remote_conn = sqlite3.connect(remote_db_path)
-
         try:
-            # C6 fix: Start transaction with savepoint for rollback on failure
-            local_conn.execute("BEGIN IMMEDIATE")
-            local_conn.execute("SAVEPOINT merge_start")
-
-            # Columns are matched by name, and the remote row number is never copied
-            match_columns(remote_conn)
-            remote_conn.row_factory = sqlite3.Row
-            remote_matches = map(dict, remote_conn.execute("SELECT * FROM match_history"))
-            rejected: list[dict[str, Any]] = []
-            inserted = len(insert_new_matches(local_conn.cursor(), remote_matches, rejected))
-            if rejected:
-                logger.warning(
-                    f"[EloSync] Left out {len(rejected)} match(es) with no result, players or time"
-                )
-
-            # C6 fix: Release savepoint and commit on success
-            local_conn.execute("RELEASE merge_start")
-            local_conn.commit()
+            matches = sort_by_time(read_matches(remote_conn))
+        finally:
             remote_conn.close()
-
-            # Cleanup temp file
-            remote_db_path.unlink(missing_ok=True)
-
-            # Recalculate ratings if we inserted new matches
-            # NOTE: This runs AFTER commit, so savepoint is gone — errors here
-            # should not attempt rollback to merge_start
-            if inserted > 0:
-                try:
-                    self._recalculate_ratings_from_history_sync(local_conn)
-                except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as e:
-                    logger.warning(f"[EloSync] Rating recalculation failed (matches already merged): {e}")
-
-            local_conn.close()
-            return inserted
-
-        except Exception as e:
-            # C6 fix: Rollback to savepoint on failure to prevent partial merges
-            try:
-                local_conn.execute("ROLLBACK TO merge_start")
-                local_conn.execute("ROLLBACK")
-                logger.warning(f"[EloSync] Merge rolled back due to error: {e}")
-            except sqlite3.Error as rollback_error:
-                logger.error(f"[EloSync] Rollback failed: {rollback_error}")
-            finally:
-                local_conn.close()
-                remote_conn.close()
-            raise
+        inserted, _ = merge_matches(self.db_path, matches, rejected)
+        if rejected:
+            logger.warning(
+                f"[EloSync] Left out {len(rejected)} match(es) with no result, players or time"
+            )
+        remote_db_path.unlink(missing_ok=True)
+        return inserted
 
     # =========================================================================
     # Elo-specific methods
@@ -587,8 +493,8 @@ class EloSyncManager(DatabaseSyncManager):
         sync_with_cluster() only pulls and merges, which doesn't help
         when cluster nodes have stale/empty data.
 
-        This method pushes the coordinator's database to all nodes,
-        enabling them to make promotion decisions with up-to-date Elo ratings.
+        Each node gets a copy next to its own database and takes over the ratings
+        itself, so it keeps the matches that it has recorded in the meantime.
 
         Returns:
             Dict mapping node name to push success status
@@ -626,313 +532,90 @@ class EloSyncManager(DatabaseSyncManager):
         return results
 
     async def _push_to_node(self, node_name: str, node_info: SyncNodeInfo) -> bool:
-        """Push database to a single node with transport failover."""
+        """Send the database to a node, which takes it in, with transport failover."""
         remote_path = node_info.remote_db_path or self._get_remote_db_path()
-
-        # Try Tailscale first (most reliable within mesh)
-        if node_info.tailscale_ip:
+        routes = [
+            ("Tailscale", node_info.tailscale_ip, 22, remote_path),
+            ("SSH", node_info.ssh_host, node_info.ssh_port, remote_path),
+        ]
+        if node_info.vast_ssh_port:
+            routes.append((
+                "Vast SSH", node_info.vast_ssh_host, node_info.vast_ssh_port,
+                f"/workspace/ringrift/{remote_path.removeprefix('~/ringrift/')}",
+            ))
+        with tempfile.TemporaryDirectory(prefix="elo_push_") as folder:
+            copy = Path(folder) / f"{Path(remote_path).name}.incoming"
             try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.tailscale_ip,
-                    remote_path=remote_path,
-                    ssh_port=22,
-                    verify=True,
-                )
-                if success:
+                digest = await asyncio.to_thread(self._copy_database, copy)
+            except (OSError, sqlite3.Error) as e:
+                logger.error(f"[EloSync] Cannot copy {self.db_path} to push it: {e}")
+                return False
+            for transport, host, port, path in routes:
+                if not host:
+                    continue
+                incoming = f"{path}.incoming"
+                try:
+                    if not await self._rsync_push_with_retry(
+                        host=host, remote_path=incoming, ssh_port=port, verify=False, source=copy
+                    ):
+                        continue
+                    # The node checks the file, and deletes it afterwards
+                    await self._run_elo_merge(
+                        host, port, path, ["take-in", incoming, "--sha256", digest]
+                    )
                     return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] Tailscale push to {node_name} failed: {e}")
-
-        # Try direct SSH
-        if node_info.ssh_host:
-            try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.ssh_host,
-                    remote_path=remote_path,
-                    ssh_port=node_info.ssh_port,
-                    verify=True,
-                )
-                if success:
-                    return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] SSH push to {node_name} failed: {e}")
-
-        # Try Vast.ai SSH
-        if node_info.vast_ssh_host and node_info.vast_ssh_port:
-            vast_path = f"/workspace/ringrift/{remote_path}"
-            try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.vast_ssh_host,
-                    remote_path=vast_path,
-                    ssh_port=node_info.vast_ssh_port,
-                    verify=True,
-                )
-                if success:
-                    return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] Vast SSH push to {node_name} failed: {e}")
-
+                except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
+                    logger.warning(f"[EloSync] {transport} push to {node_name} failed: {e}")
         return False
 
-    def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> bool:
+    def _copy_database(self, target: Path) -> str:
+        """Make a consistent copy in one file while others may write, and return its SHA256."""
+        with (
+            contextlib.closing(sqlite3.connect(self.db_path)) as source,
+            contextlib.closing(sqlite3.connect(target)) as copy,
+        ):
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")
+        with open(target, "rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+
+    async def _run_elo_merge(
+        self, host: str, port: int, db_path: str, arguments: list[str], stdin: bytes | None = None
+    ) -> None:
+        """Run app.training.elo_merge on another node, for the database at db_path there.
+
+        Raises:
+            RuntimeError: If it fails, also because the node's code is too old to have it.
+                The node's database is unchanged then.
         """
-        Recalculate all ELO ratings from match history (sync version).
+        def quote(path: str) -> str:  # The remote shell has to expand ~
+            return f'"$HOME"/{shlex.quote(path[2:])}' if path.startswith("~/") else shlex.quote(path)
 
-        Jan 2, 2026: Renamed from async _recalculate_ratings_from_history to
-        sync _recalculate_ratings_from_history_sync for use within asyncio.to_thread().
-
-        Jan 27, 2026: Added support for participant_ids JSON column. Newer matches
-        store participants in JSON array instead of participant_a/participant_b columns.
-
-        This ensures win/loss conservation after merging databases.
-        Replays all matches chronologically to rebuild accurate ratings.
-
-        Older layouts: ``winner``, ``winner_id`` and ``participant_ids`` and a
-        participant column pair are each optional on their own (an absent one is
-        read as NULL). The layout must still carry ``board_type`` and
-        ``num_players`` (they key ``elo_ratings``, where both are NOT NULL),
-        ``timestamp`` (replay order), some way to name the participants and some
-        way to name the winner; otherwise one warning names what is missing and
-        ``elo_ratings`` is left untouched.
-
-        Returns:
-            True if ratings were rebuilt. False if the layout cannot support it
-            or every row had to be skipped; ``elo_ratings`` is then unchanged.
-        """
-        # ELO calculation constants
-        INITIAL_RATING = 1500.0
-        K_FACTOR = 32.0
-
-        # Use shared pinning logic (covers random AND heuristic baselines)
-        from app.config.thresholds import get_pinned_baseline_rating
-
-        def expected_score(rating_a: float, rating_b: float) -> float:
-            exponent = (rating_b - rating_a) / 400.0
-            if exponent >= 300.0:
-                return 0.0
-            if exponent <= -300.0:
-                return 1.0
-            return 1.0 / (1.0 + 10.0 ** exponent)
-
-        cur = conn.cursor()
-
-        logger.info("Recalculating ratings from match history...")
-
-        # Jan 5, 2026: Detect schema variant for this database
-        columns = self._match_history_columns(conn)
-        schema = self._detect_schema_variant(conn, columns, warn_on_unknown=False)
-        model_a_col = schema["model_a"]
-        model_b_col = schema["model_b"]
-        has_pair = model_a_col in columns and model_b_col in columns
-
-        missing = [name for name in ("timestamp", "board_type", "num_players") if name not in columns]
-        if not has_pair and "participant_ids" not in columns:
-            missing.append("participant_ids (or a participant column pair)")
-        if "winner" not in columns and "winner_id" not in columns:
-            missing.append("winner (or winner_id)")
-        if missing:
-            logger.warning(
-                "[EloSync] Cannot recalculate ratings: match_history lacks required "
-                f"column(s): {', '.join(missing)}; ratings left unchanged"
-            )
-            return False
-
-        # Jan 27, 2026: Also select participant_ids JSON and winner_id columns for newer matches
-        # Newer matches store participants in JSON array and winner in winner_id, old columns may be NULL
-        # Column names below come only from fixed literals (the variant map and
-        # the tuple), never from input; an absent optional column is read as NULL.
-        def select_expr(name: str) -> str:
-            return name if name in columns else f"NULL AS {name}"
-
-        pair_a = model_a_col if has_pair else "NULL AS participant_a"
-        pair_b = model_b_col if has_pair else "NULL AS participant_b"
-        cur.execute(f"""
-            SELECT {pair_a}, {pair_b}, {select_expr("winner")}, board_type, num_players,
-                   timestamp, {select_expr("participant_ids")}, {select_expr("winner_id")},
-                   {select_expr("rankings")}
-            FROM match_history
-            ORDER BY timestamp
-        """)
-        matches = cur.fetchall()
-
-        # Initialize ratings storage
-        ratings = defaultdict(lambda: {
-            "rating": INITIAL_RATING,
-            "peak_rating": INITIAL_RATING,
-            "games_played": 0,
-            "wins": 0,
-            "losses": 0,
-            "draws": 0,
-        })
-
-        # Replay all matches
-        # Jan 27, 2026: Handle both old format (participant_a/b + winner columns) and
-        # new format (participant_ids JSON + winner_id + rankings)
-        skipped_matches = 0
-        for p_a, p_b, winner, board_type, num_players, _ts, participant_ids_json, winner_id, rankings_json in matches:
-            # Only the pairwise JSON service schema defines a NULL winner_id
-            # as a draw. A NULL legacy winner may instead mean an unfinished game.
-            if (p_a is None or p_b is None) and participant_ids_json:
-                try:
-                    pair = json.loads(participant_ids_json)
-                except (ValueError, TypeError):
-                    pair = None
-                if isinstance(pair, list) and len(pair) == 2:
-                    p_a, p_b = pair
-                    if not has_pair and "winner" not in columns and winner_id is None:
-                        winner = "draw"
-
-            if winner is None:
-                winner = winner_id
-
-            # Unified Elo DB records 2-player draws with NULL winner/winner_id and
-            # equal rankings (e.g. "[0, 0]" or "[1, 1]"). Recognize explicit tied
-            # rankings as a draw while still skipping unfinished NULL-winner rows.
-            if winner is None and rankings_json:
-                try:
-                    parsed_rankings = json.loads(rankings_json)
-                except (ValueError, TypeError):
-                    parsed_rankings = None
-                if (
-                    isinstance(parsed_rankings, list)
-                    and len(parsed_rankings) == 2
-                    and not isinstance(parsed_rankings[0], bool)
-                    and not isinstance(parsed_rankings[1], bool)
-                    and isinstance(parsed_rankings[0], (int, float))
-                    and isinstance(parsed_rankings[1], (int, float))
-                    and parsed_rankings[0] == parsed_rankings[1]
-                ):
-                    winner = "draw"
-
-            # Validate before indexing the defaultdict. Otherwise a bad result
-            # manufactures two 1500-rated players with no games.
-            if (
-                not all(isinstance(v, str) and v.strip() for v in (p_a, p_b, board_type))
-                or isinstance(num_players, bool)
-                or not isinstance(num_players, int)
-                or num_players < 2
-                or p_a == p_b
-                or winner not in (p_a, p_b, "draw")
-            ):
-                skipped_matches += 1
-                continue
-
-            key_a = (board_type, num_players, p_a)
-            key_b = (board_type, num_players, p_b)
-
-            pinned_a = get_pinned_baseline_rating(p_a)
-            pinned_b = get_pinned_baseline_rating(p_b)
-
-            r_a = ratings[key_a]
-            r_b = ratings[key_b]
-
-            # Apply pinned baseline ratings BEFORE computing expected_score so
-            # opponents get the right Elo delta on the very first game and pinned
-            # baselines never have a bogus 1500.0 peak_rating.
-            if pinned_a is not None:
-                r_a["rating"] = pinned_a
-                if r_a["games_played"] == 0:
-                    r_a["peak_rating"] = pinned_a
-            if pinned_b is not None:
-                r_b["rating"] = pinned_b
-                if r_b["games_played"] == 0:
-                    r_b["peak_rating"] = pinned_b
-
-            # Calculate expected scores
-            exp_a = expected_score(r_a["rating"], r_b["rating"])
-            exp_b = 1.0 - exp_a
-
-            # Determine actual scores
-            if winner == p_a:
-                score_a, score_b = 1.0, 0.0
-                r_a["wins"] += 1
-                r_b["losses"] += 1
-            elif winner == p_b:
-                score_a, score_b = 0.0, 1.0
-                r_a["losses"] += 1
-                r_b["wins"] += 1
-            elif winner == "draw":
-                score_a, score_b = 0.5, 0.5
-                r_a["draws"] += 1
-                r_b["draws"] += 1
-            else:
-                continue
-
-            # Update ratings (unless pinned)
-            if pinned_a is None:
-                r_a["rating"] += K_FACTOR * (score_a - exp_a)
-            else:
-                r_a["rating"] = pinned_a
-
-            if pinned_b is None:
-                r_b["rating"] += K_FACTOR * (score_b - exp_b)
-            else:
-                r_b["rating"] = pinned_b
-
-            r_a["games_played"] += 1
-            r_b["games_played"] += 1
-
-            for entry in (r_a, r_b):
-                entry["peak_rating"] = max(entry["peak_rating"], entry["rating"])
-
-        if not ratings:
-            logger.warning(
-                f"[EloSync] Ratings NOT recalculated: all {skipped_matches} matches "
-                "skipped - missing participants or winner; ratings left unchanged"
-            )
-            return False
-
-        # Only rebuild configurations represented by non-candidate results.
-        # Candidate scores belong to a single gauntlet, not cumulative Elo.
-        eligible = {key: data for key, data in ratings.items() if not key[2].startswith("candidate_")}
-        skipped_candidates = len(ratings) - len(eligible)
-        if not eligible:
-            logger.warning("[EloSync] No eligible ratings; ratings left unchanged")
-            return False
-
-        destination = {row[1] for row in cur.execute("PRAGMA table_info(elo_ratings)")}
-        keys = ["board_type", "num_players", "participant_id"]
-        fields = ["rating", "games_played", "wins", "losses", "draws", "last_update"]
-        if not destination.issuperset(keys + fields):
-            logger.warning("[EloSync] Unsupported elo_ratings layout; ratings left unchanged")
-            return False
-        fields += [f for f in ("peak_rating", "rating_deviation") if f in destination]
-        names = ", ".join(keys + fields)
-        marks = ", ".join("?" for _ in keys + fields)
-        updates = ", ".join(f"{f}=excluded.{f}" for f in fields)
-        now = time.time()
-        configurations = {key[:2] for key in eligible}
-        cur.execute("SAVEPOINT elo_rebuild")
-        try:
-            # Upsert keeps harness metadata on surviving participants. Prune
-            # stale entries only after all replacement rows have been written.
-            for key, data in eligible.items():
-                values = dict(data, last_update=now, rating_deviation=350.0)
-                cur.execute(
-                    f"INSERT INTO elo_ratings ({names}) VALUES ({marks}) "
-                    f"ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET {updates}",
-                    (*key, *(values[f] for f in fields)),
-                )
-            existing = cur.execute("SELECT board_type, num_players, participant_id FROM elo_ratings")
-            stale = [
-                tuple(row) for row in existing
-                if tuple(row)[:2] in configurations and tuple(row) not in eligible
-            ]
-            cur.executemany(
-                "DELETE FROM elo_ratings WHERE board_type=? AND num_players=? AND participant_id=?",
-                stale,
-            )
-            cur.execute("RELEASE elo_rebuild")
-        except Exception:
-            cur.execute("ROLLBACK TO elo_rebuild")
-            cur.execute("RELEASE elo_rebuild")
-            raise
-        logger.info(
-            f"Recalculated {len(ratings) - skipped_candidates} ratings from {len(matches)} matches"
-            + (f" ({skipped_candidates} candidate entries excluded)" if skipped_candidates else "")
-            + (f" ({skipped_matches} skipped - missing participants)" if skipped_matches else "")
+        ssh = build_ssh_options_list(
+            key_path=get_str("RINGRIFT_SSH_KEY", "") or "~/.ssh/id_cluster", port=port
         )
-        return True
+        words = [quote(word) if "/" in word else shlex.quote(word) for word in arguments]
+        command = (
+            f"cd {quote(str(Path(db_path).parent.parent))} && "
+            "{ [ -x venv/bin/python ] && PY=venv/bin/python || PY=python3; } && "
+            f"PYTHONPATH=. $PY -m app.training.elo_merge {' '.join(words)} --db {quote(db_path)}"
+        )
+        process = await asyncio.create_subprocess_exec(
+            *ssh, f"{_get_ssh_user_for_host(host)}@{host}", command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout=ELO_MERGE_TIMEOUT)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            message = stderr.decode(errors="replace").strip()[-300:]
+            raise RuntimeError(f"elo_merge on {host} failed (exit code {process.returncode}): {message}")
+        logger.info(f"[EloSync] {host}: {stdout.decode(errors='replace').strip()}")
 
     async def push_new_matches(self, matches: list[dict]) -> int:
         """
@@ -964,66 +647,20 @@ class EloSyncManager(DatabaseSyncManager):
         return inserted
 
     def _insert_matches_locally(self, matches: list[dict]) -> int:
-        """Insert the matches that the local database does not have yet."""
+        """Add and rate the matches that the local database does not have yet."""
         if not self.db_path.exists():
             return 0
-
-        conn = sqlite3.connect(self.db_path)
-        try:
-            cursor = conn.cursor()
-
-            now = time.time()
-            inserted = insert_new_matches(cursor, [{"timestamp": now, **match} for match in matches])
-
-            conn.commit()
-            return len(inserted)
-        finally:
-            conn.close()
+        now = time.time()
+        return merge_matches(self.db_path, [{"timestamp": now, **match} for match in matches])[0]
 
     async def _push_matches_to_node(self, node: SyncNodeInfo, matches: list[dict]) -> None:
-        """Push matches to a specific node."""
-        host = node.tailscale_ip or node.ssh_host
-        if not host:
-            return
-
-        # Create temporary JSON file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(matches, f)
-            temp_file = f.name
-
-        try:
-            layout_source = Path(elo_match_layout.__file__).read_text(encoding="utf-8")
-            result = await asyncio.create_subprocess_exec(
-                "ssh", "-o", "ConnectTimeout=10", host,
-                f"python3 -c {shlex.quote(layout_source + REMOTE_INSERT)}",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+        """Let a node add and rate matches."""
+        host, port = (node.tailscale_ip, 22) if node.tailscale_ip else (node.ssh_host, node.ssh_port)
+        if host:
+            await self._run_elo_merge(
+                host, port, node.remote_db_path or self._get_remote_db_path(),
+                ["add"], json.dumps(matches).encode(),
             )
-
-            with open(temp_file, "rb") as f:
-                payload_bytes = f.read()
-
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    result.communicate(input=payload_bytes),
-                    timeout=30,
-                )
-            except asyncio.TimeoutError:
-                result.kill()
-                await result.wait()
-                raise
-
-            if result.returncode not in (0, None):
-                err_msg = stderr.decode(errors="replace").strip() if stderr else ""
-                raise RuntimeError(
-                    f"Remote match push to {host} failed (exit code {result.returncode}): {err_msg}"
-                )
-
-            logger.info(f"Push result: {stdout.decode(errors='replace').strip()}")
-        finally:
-            if os.path.exists(temp_file):
-                os.unlink(temp_file)
 
     def get_status(self) -> dict[str, Any]:
         """Get current sync status."""

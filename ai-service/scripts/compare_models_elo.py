@@ -226,6 +226,9 @@ def play_single_game(
 
     while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
         current_ai = ai_1 if state.current_player == 1 else ai_2
+        for ai in (ai_1, ai_2):
+            if hasattr(ai, "observe_position"):
+                ai.observe_position(state)
         move = current_ai.select_move(state)
 
         if move is None:

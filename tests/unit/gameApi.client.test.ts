@@ -82,7 +82,7 @@ describe('Client Game API Service', () => {
         const game = { ...request, id, status: 'waiting' };
         mockedAxios.post.mockResolvedValueOnce({ data: { success: true, data: { game } } });
         await expect(gameApi.createGame(request)).resolves.toEqual(game);
-        expect(mockedAxios.post).toHaveBeenCalledWith('/games', request);
+        expect(mockedAxios.post).toHaveBeenCalledWith('/games', request, { timeout: 30_000 });
         expect(mockedAxios.post).toHaveBeenCalledTimes(1);
       }
     );

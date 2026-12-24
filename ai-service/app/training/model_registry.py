@@ -63,6 +63,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import sqlite3
 import threading
@@ -363,7 +364,8 @@ class RegistryDatabase:
         self.conn.commit()
 
     def update_stage(self, model_id: str, version: int, new_stage: ModelStage,
-                     reason: str = "", transitioned_by: str = "system") -> None:
+                     reason: str = "", transitioned_by: str = "system",
+                     commit: bool = True) -> None:
         """Update the stage of a model version."""
         now = datetime.now().isoformat()
 
@@ -391,7 +393,8 @@ class RegistryDatabase:
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (model_id, version, old_stage, new_stage.value, reason, transitioned_by, now))
 
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def update_metrics(self, model_id: str, version: int, metrics: ModelMetrics) -> None:
         """Update metrics for a model version."""
@@ -727,14 +730,19 @@ class ModelRegistry:
         return sha256.hexdigest()
 
     def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
-        """Copy model file to registry storage."""
+        """Copy model file to registry storage atomically."""
         dest_dir = self.model_storage_dir / model_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
         suffix = source_path.suffix or '.pt'
         dest_path = dest_dir / f"v{version}{suffix}"
-
-        shutil.copy2(source_path, dest_path)
+        temp_path = dest_dir / f".v{version}{suffix}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            shutil.copy2(source_path, temp_path)
+            os.replace(temp_path, dest_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
         return dest_path
 
     def register_model(
@@ -844,22 +852,30 @@ class ModelRegistry:
                 f"Cannot transition from {current_stage.value} to {to_stage.value}"
             )
 
-        # If promoting to production, demote current production model of the same type
-        if to_stage == ModelStage.PRODUCTION:
-            current_prod = self.db.get_latest_production(
-                model_type=ModelType(current['model_type'])
-            )
-            if current_prod and (current_prod['model_id'] != model_id or
-                                 current_prod['version'] != version):
-                self.db.update_stage(
-                    current_prod['model_id'],
-                    current_prod['version'],
-                    ModelStage.ARCHIVED,
-                    f"Replaced by {model_id}:v{version}",
-                    promoted_by
+        # If promoting to production, demote current production model and promote
+        # the new version in a single atomic SQLite commit so a failure can never
+        # leave zero production models.
+        try:
+            if to_stage == ModelStage.PRODUCTION:
+                current_prod = self.db.get_latest_production(
+                    model_type=ModelType(current['model_type'])
                 )
+                if current_prod and (current_prod['model_id'] != model_id or
+                                     current_prod['version'] != version):
+                    self.db.update_stage(
+                        current_prod['model_id'],
+                        current_prod['version'],
+                        ModelStage.ARCHIVED,
+                        f"Replaced by {model_id}:v{version}",
+                        promoted_by,
+                        commit=False,
+                    )
 
-        self.db.update_stage(model_id, version, to_stage, reason, promoted_by)
+            self.db.update_stage(model_id, version, to_stage, reason, promoted_by, commit=False)
+            self.db.conn.commit()
+        except Exception:
+            self.db.conn.rollback()
+            raise
         logger.info(f"Promoted {model_id}:v{version} to {to_stage.value}")
 
     def update_metrics(self, model_id: str, version: int, metrics: ModelMetrics) -> None:
@@ -990,14 +1006,30 @@ class ModelRegistry:
         dest_path = Path(dest_path)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Copy model file
-        shutil.copy2(model.file_path, dest_path)
+        # Copy model file atomically
+        model_tmp = dest_path.with_name(
+            f".{dest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            shutil.copy2(model.file_path, model_tmp)
+            os.replace(model_tmp, dest_path)
+        except Exception:
+            model_tmp.unlink(missing_ok=True)
+            raise
 
-        # Create metadata file
+        # Create metadata file atomically
         metadata = model.to_dict()
         metadata_path = dest_path.with_suffix('.json')
-        with open(metadata_path, 'w') as f:
-            json.dump(metadata, f, indent=2, default=str)
+        meta_tmp = metadata_path.with_name(
+            f".{metadata_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            with open(meta_tmp, 'w') as f:
+                json.dump(metadata, f, indent=2, default=str)
+            os.replace(meta_tmp, metadata_path)
+        except Exception:
+            meta_tmp.unlink(missing_ok=True)
+            raise
 
         logger.info(f"Exported {model_id}:v{version} to {dest_path}")
         return dest_path
@@ -1021,6 +1053,10 @@ class ModelRegistry:
         if metadata_path.exists():
             with open(metadata_path) as f:
                 metadata = json.load(f)
+            if not isinstance(metadata, dict):
+                raise ValueError(
+                    f"Invalid model metadata JSON in {metadata_path}: expected object, got {type(metadata).__name__}"
+                )
 
             name = metadata.get('name') or name
             description = metadata.get('description') or ''
@@ -1177,12 +1213,12 @@ class AutoPromoter:
 
         metrics = model.metrics
 
-        # Check minimum games
-        if metrics.games_played < self.min_games // 2:  # Half the requirement for staging
+        # Check minimum games (reject bool/invalid counts)
+        if isinstance(metrics.games_played, bool) or metrics.games_played < self.min_games // 2:  # Half the requirement for staging
             return False, f"Insufficient games ({metrics.games_played} < {self.min_games // 2})"
 
-        # Check for valid finite Elo metric
-        if metrics.elo is None or not math.isfinite(metrics.elo):
+        # Check for valid finite Elo metric (reject bool)
+        if metrics.elo is None or isinstance(metrics.elo, bool) or not isinstance(metrics.elo, (int, float)) or not math.isfinite(metrics.elo):
             return False, "No Elo rating available" if metrics.elo is None else f"Invalid non-finite Elo: {metrics.elo}"
 
         return True, "Model meets staging criteria"
@@ -1202,20 +1238,23 @@ class AutoPromoter:
 
         metrics = model.metrics
 
-        # Check minimum games
-        if metrics.games_played < self.min_games:
+        # Check minimum games (reject bool/invalid counts)
+        if isinstance(metrics.games_played, bool) or metrics.games_played < self.min_games:
             return False, f"Insufficient games ({metrics.games_played} < {self.min_games})"
 
-        # Reject non-finite Elo unconditionally
-        if metrics.elo is not None and not math.isfinite(metrics.elo):
+        # Require a valid finite non-bool Elo rating even when no production model exists yet
+        if metrics.elo is None:
+            return False, "No Elo rating available"
+        if isinstance(metrics.elo, bool) or not isinstance(metrics.elo, (int, float)) or not math.isfinite(metrics.elo):
             return False, f"Invalid non-finite Elo: {metrics.elo}"
 
         # Compare against current production
         current_prod = self.registry.get_production_model(model_type=model.model_type)
         if current_prod:
             if (
-                metrics.elo is None
-                or current_prod.metrics.elo is None
+                current_prod.metrics.elo is None
+                or isinstance(current_prod.metrics.elo, bool)
+                or not isinstance(current_prod.metrics.elo, (int, float))
                 or not math.isfinite(current_prod.metrics.elo)
             ):
                 return False, "Cannot compare Elo ratings"
@@ -1276,6 +1315,8 @@ def get_model_registry(registry_dir: Path | None = None) -> ModelRegistry:
 def reset_model_registry() -> None:
     """Reset the model registry singleton (for testing)."""
     global _model_registry
+    if _model_registry is not None:
+        _model_registry.close()
     _model_registry = None
 
 
