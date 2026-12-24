@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.utils.game_files import _GAME_FILE_PARTS
 from scripts import dynamic_space_manager
 from tests.fixtures.only_inside import only_inside
 
@@ -54,9 +55,16 @@ async def test_cleanup_node_data_never_deletes_game_databases(
 
     cmds = [cmd for _, cmd in recorded_cmds]
     # Still cleans logs, old checkpoints, and caches, then refreshes disk status.
-    assert any("logs" in cmd and "-mtime +7 -delete" in cmd for cmd in cmds)
     assert any("models/*/" in cmd and "*.pth" in cmd for cmd in cmds)
     assert any("~/.cache/pip" in cmd for cmd in cmds)
+
+    # Old logs go, but not those whose name says that they may hold games.
+    log_cmd = next(cmd for cmd in cmds if cmd.startswith("find "))
+    cmds.remove(log_cmd)
+    assert "/logs -name '*.log' -mtime +7 " in log_cmd
+    for part in _GAME_FILE_PARTS:
+        assert f"! -iname '*{part}*'" in log_cmd
+    assert "! -ipath '*quarantine*'" in log_cmd
 
     # Never probes sqlite3 or removes any database / WAL / SHM files.
     for cmd in cmds:

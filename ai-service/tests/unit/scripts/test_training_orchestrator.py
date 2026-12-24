@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.utils.game_files import _GAME_FILE_PARTS
 from scripts import training_orchestrator
 from tests.fixtures.only_inside import only_inside
 
@@ -21,6 +22,7 @@ async def test_cleanup_node_never_deletes_wal_shm_or_game_databases(
 ) -> None:
     """cleanup_node must not send remote commands that delete data/games/*.db-wal or *.db-shm."""
     orchestrator = training_orchestrator.TrainingOrchestrator()
+    orchestrator.nodes = [{"name": "test-node", "ssh_target": "ubuntu@192.0.2.11"}]
     recorded_cmds: list[tuple[str, str, str | None]] = []
 
     async def fake_run_ssh(
@@ -34,8 +36,8 @@ async def test_cleanup_node_never_deletes_wal_shm_or_game_databases(
     monkeypatch.setattr(orchestrator, "_run_ssh", fake_run_ssh)
 
     node = training_orchestrator.NodeStatus(
-        name="nebius-h100-3",
-        ssh_target="ubuntu@89.169.110.128",
+        name="test-node",
+        ssh_target="ubuntu@192.0.2.11",
         free_gb=25.0,
         total_gb=500.0,
         usage_percent=95.0,
@@ -53,8 +55,15 @@ async def test_cleanup_node_never_deletes_wal_shm_or_game_databases(
     assert recorded_cmds, "Expected SSH commands to be recorded"
 
     cmds = [cmd for _, cmd, _ in recorded_cmds]
-    assert any("logs" in cmd and "-mtime +3 -delete" in cmd for cmd in cmds)
     assert any("~/.cache/pip" in cmd for cmd in cmds)
+
+    # Old logs go, but not those whose name says that they may hold games.
+    log_cmd = next(cmd for cmd in cmds if cmd.startswith("find "))
+    cmds.remove(log_cmd)
+    assert "/logs -name '*.log' -mtime +3 " in log_cmd
+    for part in _GAME_FILE_PARTS:
+        assert f"! -iname '*{part}*'" in log_cmd
+    assert "! -ipath '*quarantine*'" in log_cmd
 
     for cmd in cmds:
         assert "data/games" not in cmd

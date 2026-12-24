@@ -358,10 +358,12 @@ class TrainingOrchestrator:
 
         logger.info(f"Cleaning {node.name}: {node.free_gb:.1f}GB free, target {target_free_gb:.1f}GB")
 
-        # 1. Delete old logs
+        # 1. Delete old logs, except those that app/utils/game_files.py would keep
         code, _ = await self._run_ssh(
             node_config["ssh_target"],
-            "find ~/ringrift/ai-service/logs -name '*.log' -mtime +3 -delete 2>/dev/null",
+            "find ~/ringrift/ai-service/logs -name '*.log' -mtime +3 "
+            "! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' "
+            "-delete 2>/dev/null",
             node_config.get("ssh_key"),
         )
 

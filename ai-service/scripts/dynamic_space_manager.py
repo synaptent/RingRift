@@ -166,10 +166,12 @@ async def cleanup_node_data(node: TrainingNode, status: DiskStatus) -> int:
 
     logger.info(f"Cleaning up {node.name} (usage: {status.usage_percent:.1f}%)")
 
-    # 1. Delete old logs
+    # 1. Delete old logs, except those that app/utils/game_files.py would keep
     run_ssh(
         node.ssh_target,
-        f"find {node.data_path}/logs -name '*.log' -mtime +7 -delete 2>/dev/null; echo 'Done'"
+        f"find {node.data_path}/logs -name '*.log' -mtime +7 "
+        "! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' "
+        "-delete 2>/dev/null; echo 'Done'",
     )
 
     # 2. Clean old training checkpoints (keep latest 3 per config)
