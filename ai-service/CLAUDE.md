@@ -429,6 +429,10 @@ orchestrator = get_health_orchestrator()
 | 8790 | `/status`  | Detailed daemon status JSON                |
 | 8770 | `/status`  | P2P cluster status (leader, alive peers)   |
 
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
+
 ## Environment Variables
 
 ### Core

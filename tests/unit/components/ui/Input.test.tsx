@@ -27,19 +27,19 @@ describe('Input', () => {
     it('applies medium size classes by default', () => {
       render(<Input aria-label="test input" />);
       const input = screen.getByRole('textbox');
-      expect(input).toHaveClass('text-sm', 'py-2');
+      expect(input).toHaveClass('text-base', 'py-2');
     });
 
     it('applies small size classes', () => {
       render(<Input size="sm" aria-label="test input" />);
       const input = screen.getByRole('textbox');
-      expect(input).toHaveClass('text-xs', 'py-1.5');
+      expect(input).toHaveClass('text-sm', 'py-1.5');
     });
 
     it('applies large size classes', () => {
       render(<Input size="lg" aria-label="test input" />);
       const input = screen.getByRole('textbox');
-      expect(input).toHaveClass('text-base', 'py-2.5');
+      expect(input).toHaveClass('text-lg', 'py-2.5');
     });
   });
 
@@ -74,7 +74,7 @@ describe('Input', () => {
     it('has rounded corners', () => {
       render(<Input aria-label="test input" />);
       const input = screen.getByRole('textbox');
-      expect(input).toHaveClass('rounded-md');
+      expect(input).toHaveClass('rounded-lg');
     });
 
     it('has dark background', () => {
@@ -100,7 +100,7 @@ describe('Input', () => {
     it('merges custom className with default classes', () => {
       render(<Input className="custom-class" aria-label="test input" />);
       const input = screen.getByRole('textbox');
-      expect(input).toHaveClass('custom-class', 'w-full', 'rounded-md');
+      expect(input).toHaveClass('custom-class', 'w-full', 'rounded-lg');
     });
   });
 

@@ -4,26 +4,64 @@ This note documents the security model for the peer-to-peer orchestrator
 (`scripts/p2p_orchestrator.py`) so cluster deployments stay consistent and we
 don’t accidentally run unauthenticated control planes on public hosts.
 
-## When to require auth
+## Always required
 
-If **any** orchestrator node is reachable outside a trusted LAN/VPC (public IP,
-shared reverse proxy, wide VPN), run with `--require-auth`.
+The orchestrator can run jobs, accept files and update code. It does not start
+without a token, and there is no option to turn that off. Every node must have
+the same token.
+
+## Where it listens
+
+By default the orchestrator listens on `127.0.0.1` and on the node's Tailscale
+addresses. It does not start if there is no Tailscale address; pass
+`--host 127.0.0.1` to run for one machine only.
+
+Any other address, `0.0.0.0` included, is refused unless
+`RINGRIFT_P2P_ALLOW_PUBLIC_BIND=1` is set. Only do that behind a firewall.
 
 ## Auth model
 
 - A single shared bearer token is used across the cluster.
 - Nodes attach it to peer requests via:
   - `Authorization: Bearer <token>`
-- Nodes validate that header on non-read endpoints.
+- `scripts/p2p/access_policy.py` decides which requests need it:
+
+| Request                                                              | Token                                 |
+| -------------------------------------------------------------------- | ------------------------------------- |
+| Anything but GET/HEAD                                                | Required                              |
+| Listed read-only status pages (`/status`, `/metrics`, `/dashboard`…) | Not needed on a direct connection     |
+| Any other GET (`/files/*`, `/work/claim*`…)                          | Required, also from this machine      |
+| `/health`                                                            | Not needed                            |
+| Through a reverse proxy or tunnel                                    | Required for everything but `/health` |
+
+- Raft messages (port 4321) are encrypted with the same token.
+
+## Other services that use the token
+
+These listen on loopback and the node's Tailscale addresses only, with no
+override. Without Tailscale they listen on loopback until it comes up.
+
+| Service                      | Port | Open without the token | Needs the token                 |
+| ---------------------------- | ---- | ---------------------- | ------------------------------- |
+| Daemon manager health server | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
+| Unified data sync API        | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
+| Gossip data sync             | 8771 | Nothing                | Every connection                |
+
+If no token is configured, the two HTTP services answer health checks only and
+gossip sync does not start. A gossip connection proves that both sides hold the
+token without sending it (`app/distributed/gossip_channel.py`). Nodes from before
+this change cannot gossip with newer ones, so update them together.
 
 ## Token sources (priority order)
 
 1. CLI: `--auth-token`
 2. Env: `RINGRIFT_CLUSTER_AUTH_TOKEN`
 3. Env file: `RINGRIFT_CLUSTER_AUTH_TOKEN_FILE` (preferred)
+4. If no file is named: `/etc/ringrift/cluster_auth_token`, where
+   `deploy/setup_node_resilience.sh` puts it
 
-When `--require-auth` is set, startup fails unless a token is resolved from one
-of the sources above.
+Startup fails unless a token is resolved from one of the sources above. In
+Python, get the header from `app.config.cluster_auth.cluster_auth_headers()`.
 
 ## Recommended: token file
 
@@ -33,14 +71,14 @@ Example:
 
 ```bash
 sudo install -d -m 700 /etc/ringrift
-sudo sh -c 'openssl rand -hex 32 > /etc/ringrift/p2p_orchestrator.token'
-sudo chmod 600 /etc/ringrift/p2p_orchestrator.token
+sudo sh -c 'openssl rand -hex 32 > /etc/ringrift/cluster_auth_token'
+sudo chmod 600 /etc/ringrift/cluster_auth_token
 ```
 
 Then set:
 
 ```bash
-export RINGRIFT_CLUSTER_AUTH_TOKEN_FILE=/etc/ringrift/p2p_orchestrator.token
+export RINGRIFT_CLUSTER_AUTH_TOKEN_FILE=/etc/ringrift/cluster_auth_token
 ```
 
 ## Reverse proxy requirements
@@ -55,8 +93,8 @@ proxy_set_header Authorization $http_authorization;
 ## Dashboard
 
 - The orchestrator serves a dashboard at `GET /dashboard`.
-- The dashboard is read-only by default; when a token is configured, POST actions require it.
-- The dashboard UI includes an “Auth token (Bearer)” field; paste the shared token to enable POST actions.
+- The page itself opens without the token, but some panels and all actions need it.
+- The dashboard UI includes an “Auth token (Bearer)” field; paste the shared token there.
 - If the public dashboard endpoint is backed by a follower, it proxies leader-only APIs to the current leader (so you don’t need DNS to track leader changes).
 - Node build/version strings are surfaced in `/api/cluster/status` (default: `git branch@sha`, override via `RINGRIFT_BUILD_VERSION`).
 
@@ -72,7 +110,7 @@ The P2P orchestrator accepts job requests over HTTP (see [P2P_ADMIN_API.md](P2P_
 
 ```bash
 # Submit a selfplay job to the current leader
-export RINGRIFT_CLUSTER_AUTH_TOKEN="$(cat /etc/ringrift/p2p_orchestrator.token)"
+export RINGRIFT_CLUSTER_AUTH_TOKEN="$(cat /etc/ringrift/cluster_auth_token)"
 
 curl -X POST http://leader-host:8770/start_job \
   -H "Authorization: Bearer ${RINGRIFT_CLUSTER_AUTH_TOKEN}" \
@@ -97,7 +135,7 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 | Argument           | Description                      | Default      |
 | ------------------ | -------------------------------- | ------------ |
 | `--node-id`        | Unique node identifier           | hostname     |
-| `--host`           | Host address to bind to          | 0.0.0.0      |
+| `--host`           | Address to listen on (see above) | auto         |
 | `--port`           | HTTP API port                    | 8770         |
 | `--advertise-host` | Host address advertised to peers | auto-detect  |
 | `--advertise-port` | Port advertised to peers         | same as port |
@@ -106,10 +144,10 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 
 ### Authentication Arguments
 
-| Argument         | Description              | Default |
-| ---------------- | ------------------------ | ------- |
-| `--require-auth` | Require token validation | False   |
-| `--auth-token`   | Bearer token value       | -       |
+| Argument         | Description          | Default |
+| ---------------- | -------------------- | ------- |
+| `--require-auth` | No effect; always on | -       |
+| `--auth-token`   | Bearer token value   | -       |
 
 ### Network Resilience Arguments
 
@@ -130,6 +168,7 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 | ---------------------------------- | --------------------- |
 | `RINGRIFT_CLUSTER_AUTH_TOKEN`      | Bearer token value    |
 | `RINGRIFT_CLUSTER_AUTH_TOKEN_FILE` | Path to token file    |
+| `RINGRIFT_P2P_ALLOW_PUBLIC_BIND`   | Allow other addresses |
 | `RINGRIFT_BUILD_VERSION`           | Build version string  |
 | `NAT_SYMMETRIC_DETECTION_ENABLED`  | Enable NAT detection  |
 | `DYNAMIC_VOTER_ENABLED`            | Enable dynamic quorum |

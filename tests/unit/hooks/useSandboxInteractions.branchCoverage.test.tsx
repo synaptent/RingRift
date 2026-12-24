@@ -66,6 +66,8 @@ jest.mock('../../../src/client/hooks/useInvalidMoveFeedback', () => ({
   useInvalidMoveFeedback: () => ({
     shakingCellKey: null,
     triggerInvalidMove: jest.fn(),
+    invalidMoveMessage: null,
+    clearInvalidMoveMessage: jest.fn(),
     analyzeInvalidMove: jest.fn(() => 'invalid_move'),
   }),
 }));

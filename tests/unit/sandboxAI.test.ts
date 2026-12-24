@@ -455,7 +455,7 @@ describe('sandboxAI', () => {
         await jest.advanceTimersByTimeAsync(500);
       });
       expect(result.current.state.status).toBe('degraded');
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       expect(getSandboxAiDiagnostics()[1]).toBe(prior);
     });
 
@@ -485,7 +485,7 @@ describe('sandboxAI', () => {
             lastFailureAt: null,
             lastSuccessAt: null,
           });
-          expect(result.current.state.message).toMatch(/Player 1: .*local AI/i);
+          expect(result.current.state.message).toMatch(/Player 1: .*simpler computer player/);
         } finally {
           confirm.mockRestore();
         }

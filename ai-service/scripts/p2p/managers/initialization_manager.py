@@ -75,8 +75,8 @@ class InitializationConfig:
     prefer_public_ip: bool = False
 
     # Auth
-    auth_token_env: str = "RINGRIFT_P2P_AUTH_TOKEN"
-    auth_token_file_env: str = "RINGRIFT_P2P_AUTH_TOKEN_FILE"
+    auth_token_env: str = "RINGRIFT_CLUSTER_AUTH_TOKEN"
+    auth_token_file_env: str = "RINGRIFT_CLUSTER_AUTH_TOKEN_FILE"
 
 
 @dataclass
@@ -441,8 +441,8 @@ class InitializationManager:
 
         Priority:
         1. Explicit argument
-        2. Environment variable (RINGRIFT_P2P_AUTH_TOKEN)
-        3. Token file (RINGRIFT_P2P_AUTH_TOKEN_FILE)
+        2. Environment variable (RINGRIFT_CLUSTER_AUTH_TOKEN)
+        3. Token file (RINGRIFT_CLUSTER_AUTH_TOKEN_FILE)
 
         Args:
             auth_token_arg: Explicit token argument

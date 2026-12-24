@@ -219,10 +219,9 @@ export async function waitForPlayerReconnectedUI(
 ): Promise<boolean> {
   const { timeout = 15_000 } = options;
   try {
-    // Look for reconnection indicators or connection restoration
-    await expect(
-      page.locator('text=/reconnected|back online|Connection: Connected/i').first()
-    ).toBeVisible({ timeout });
+    await expect(page.getByTestId('game-hud')).toHaveAttribute('data-connection', 'connected', {
+      timeout,
+    });
     return true;
   } catch {
     return false;
@@ -238,9 +237,9 @@ export async function waitForTimeoutWarningUI(
 ): Promise<boolean> {
   const { timeout = 35_000 } = options;
   try {
-    await expect(
-      page.locator('text=/timeout|time.*running.*out|seconds.*remaining|auto-resolved/i').first()
-    ).toBeVisible({ timeout });
+    await expect(page.getByText(/^Time is nearly up|^Time ran out/).first()).toBeVisible({
+      timeout,
+    });
     return true;
   } catch {
     return false;
@@ -573,14 +572,10 @@ export async function getGameOutcome(
   const modal = page.locator('[data-testid="victory-modal"], .victory-modal').first();
   if (!(await modal.isVisible().catch(() => false))) return null;
 
-  const title = modal.getByRole('heading', { level: 1 });
-  const titleText = (await title.textContent()) ?? '';
-  if (/draw|tie/i.test(titleText)) return 'draw';
-
-  const titleClasses = (await title.getAttribute('class')) ?? '';
-  if (titleClasses.includes('text-green-400')) return 'victory';
-  if (titleClasses.includes('text-red-400')) return 'defeat';
-  return null;
+  const title = await modal.getByRole('heading', { level: 1 }).textContent();
+  if (title === 'You won') return 'victory';
+  if (title === 'You lost') return 'defeat';
+  return title === 'A draw' ? 'draw' : null;
 }
 
 // ============================================================================

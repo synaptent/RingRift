@@ -2,7 +2,6 @@
  * Safety & correctness regression tests for:
  * - src/client/components/AccessibilitySettingsPanel.tsx
  * - src/client/components/Layout.tsx
- * - src/client/components/SandboxTouchControlsPanel.tsx
  *
  * @jest-environment jsdom
  */
@@ -12,7 +11,6 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { AccessibilitySettingsPanel } from '../../../src/client/components/AccessibilitySettingsPanel';
 import Layout from '../../../src/client/components/Layout';
-import { SandboxTouchControlsPanel } from '../../../src/client/components/SandboxTouchControlsPanel';
 
 const mockSetPreference = jest.fn();
 const mockResetPreferences = jest.fn();
@@ -54,7 +52,7 @@ describe('AccessibilitySettingsPanel safety regressions', () => {
       'button'
     );
 
-    const select = screen.getByLabelText(/color vision mode/i);
+    const select = screen.getByLabelText(/color vision/i);
     fireEvent.change(select, { target: { value: 'invalid_mode' } });
     expect(mockSetPreference).not.toHaveBeenCalled();
   });
@@ -76,31 +74,5 @@ describe('Layout safety regressions', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(menuToggle).toHaveAttribute('aria-expanded', 'false');
-  });
-});
-
-describe('SandboxTouchControlsPanel safety regressions', () => {
-  it('handles nullish validTargets/captureTargets without throwing TypeError', () => {
-    expect(() =>
-      render(
-        <SandboxTouchControlsPanel
-          validTargets={undefined as never}
-          isCaptureDirectionPending={false}
-          captureTargets={undefined as never}
-          canUndoSegment={false}
-          onClearSelection={jest.fn()}
-          onUndoSegment={jest.fn()}
-          onApplyMove={jest.fn()}
-          showMovementGrid={false}
-          onToggleMovementGrid={jest.fn()}
-          showValidTargets={true}
-          onToggleValidTargets={jest.fn()}
-          phaseLabel="Movement"
-        />
-      )
-    ).not.toThrow();
-
-    expect(screen.getByTestId('sandbox-touch-controls')).toBeInTheDocument();
-    expect(screen.getByText('Targets: 0')).toBeInTheDocument();
   });
 });

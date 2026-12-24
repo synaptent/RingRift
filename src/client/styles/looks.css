@@ -1,0 +1,341 @@
+/* ==========================================================================
+   RingRift looks
+
+   A look is a set of values for the variables below. Components name the role
+   (ground, ink, accent, wood, player 1) and never a colour, so another look only
+   has to supply its own values (alternate-looks.css) and its own drawing of the
+   pieces (components/board/flatPieces.tsx). "Tabletop" is the standard look: a wooden board
+   on a dark plum table.
+   ========================================================================== */
+
+@font-face {
+  font-family: 'Gabarito';
+  src: url('../assets/fonts/gabarito-latin-wght-normal.woff2') format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  src: url('../assets/fonts/figtree-latin-wght-normal.woff2') format('woff2');
+  font-weight: 300 900;
+  font-display: swap;
+}
+
+@theme static {
+  --font-sans: 'Figtree', system-ui, sans-serif;
+  --font-display: 'Gabarito', 'Figtree', system-ui, sans-serif;
+
+  /* The table and what is written on it */
+  --color-ground: #33202f;
+  --color-deep: #241520;
+  --color-raised: #452d40;
+  --color-line: #63455a;
+  --color-ink: #fbeee2;
+  --color-soft: #d9bfc4;
+
+  /* The one colour that asks to be pressed */
+  --color-accent: #f0603a;
+  --color-accent-hover: #f7754f;
+  --color-accent-edge: #a8371a;
+  --color-on-accent: #2a0f08;
+
+  /* The empty part of a score bar, and the rim that sets a seat's colour off */
+  --color-track: var(--color-ground);
+  --color-rim: transparent;
+
+  /* The wooden board */
+  --color-wood: #dca568;
+  --color-wood-light: #e9b87c;
+  --color-wood-deep: #cf9150;
+  --color-wood-edge: #8a5426;
+  --color-cell: #bf8243;
+  --color-cell-edge: #a86c31;
+  --color-cell-shade: #9a5f28;
+  --color-on-wood: #33180c;
+  --color-mark: #fff6e0;
+
+  /* Players: face, side, shine, and the hole in the ring */
+  --color-p1: #f0603a;
+  --color-p1-side: #b83c1c;
+  --color-p1-shine: #ff9473;
+  --color-p1-hole: #8a2a12;
+  --color-on-p1: #2a0f08;
+  --color-p2: #2fa7a0;
+  --color-p2-side: #1b6f6b;
+  --color-p2-shine: #74d3cb;
+  --color-p2-hole: #125250;
+  --color-on-p2: #0c2b29;
+  --color-p3: #f5cd45;
+  --color-p3-side: #b88a12;
+  --color-p3-shine: #ffe89a;
+  --color-p3-hole: #7d5b05;
+  --color-on-p3: #33180c;
+  --color-p4: #5a4fb0;
+  --color-p4-side: #3a3180;
+  --color-p4-shine: #9d94e6;
+  --color-p4-hole: #251e5c;
+  --color-on-p4: #ffffff;
+
+  /* The app's existing colour names, retuned to the plum table. */
+  --color-slate-50: #fff8f0;
+  --color-slate-100: #fbeee2;
+  --color-slate-200: #ecd9d6;
+  --color-slate-300: #d9bfc4;
+  --color-slate-400: #c4a6b4;
+  --color-slate-500: #bb9fb0;
+  --color-slate-600: #7c5a70;
+  --color-slate-700: #5b3e53;
+  --color-slate-800: #452d40;
+  --color-slate-900: #2a1926;
+  --color-slate-950: #33202f;
+
+  --color-emerald-50: #fff1eb;
+  --color-emerald-100: #ffe0d4;
+  --color-emerald-200: #ffc4ae;
+  --color-emerald-300: #ffa283;
+  --color-emerald-400: #fb7d56;
+  --color-emerald-500: #f0603a;
+  --color-emerald-600: #c4441f;
+  --color-emerald-700: #a8371a;
+  --color-emerald-800: #7a2a15;
+  --color-emerald-900: #5a2113;
+  --color-emerald-950: #3b150c;
+
+  --color-sky-50: #effbf9;
+  --color-sky-100: #dcf5f2;
+  --color-sky-200: #bdebe6;
+  --color-sky-300: #8fdcd5;
+  --color-sky-400: #5cc4bc;
+  --color-sky-500: #2fa7a0;
+  --color-sky-600: #1f827c;
+  --color-sky-700: #1b6f6b;
+  --color-sky-800: #165652;
+  --color-sky-900: #134340;
+  --color-sky-950: #0c2b29;
+
+  /* Errors lean to crimson so they are not mistaken for the coral accent. */
+  --color-red-50: #fff0f3;
+  --color-red-100: #ffe0e6;
+  --color-red-200: #ffc7d1;
+  --color-red-300: #ffa1b2;
+  --color-red-400: #ff7d95;
+  --color-red-500: #e8436a;
+  --color-red-600: #c92a55;
+  --color-red-700: #a31e45;
+  --color-red-800: #7f1938;
+  --color-red-900: #5e1530;
+}
+
+/* The same table by daylight. */
+html.light {
+  --color-ground: #f1e4e9;
+  --color-deep: #e6d3db;
+  --color-raised: #fbf5f7;
+  --color-line: #cbb0bd;
+  --color-ink: #33202f;
+  --color-soft: #5f4456;
+  --color-accent-hover: #e2522c;
+
+  --color-slate-50: #1b0f18;
+  --color-slate-100: #33202f;
+  --color-slate-200: #452d40;
+  --color-slate-300: #55394c;
+  --color-slate-400: #5f4456;
+  --color-slate-500: #684d5f;
+  --color-slate-600: #b395a5;
+  --color-slate-700: #cbb0bd;
+  --color-slate-800: #e6d3db;
+  --color-slate-900: #fbf5f7;
+  --color-slate-950: #f1e4e9;
+
+  /* Pale text colours become dark ones, and dark tints become pale. */
+  --color-emerald-50: #3b150c;
+  --color-emerald-100: #5a2113;
+  --color-emerald-200: #7a2a15;
+  --color-emerald-300: #8f3015;
+  --color-emerald-400: #96300f;
+  --color-emerald-800: #ffc4ae;
+  --color-emerald-900: #ffe0d4;
+  --color-emerald-950: #fff1eb;
+
+  --color-sky-50: #0c2b29;
+  --color-sky-100: #134340;
+  --color-sky-200: #165652;
+  --color-sky-300: #185f5b;
+  --color-sky-400: #17625e;
+  --color-sky-800: #bdebe6;
+  --color-sky-900: #dcf5f2;
+  --color-sky-950: #effbf9;
+
+  --color-red-50: #4a0f25;
+  --color-red-100: #5e1530;
+  --color-red-200: #7f1938;
+  --color-red-300: #8f1b3e;
+  --color-red-400: #a31e45;
+  --color-red-800: #ffc7d1;
+  --color-red-900: #ffe0e6;
+  --color-red-950: #fff0f3;
+
+  --color-amber-50: #451a03;
+  --color-amber-100: #5c2a08;
+  --color-amber-200: #6b330a;
+  --color-amber-300: #78350f;
+  --color-amber-400: #8a4208;
+  --color-amber-800: #fde68a;
+  --color-amber-900: #fef3c7;
+  --color-amber-950: #fffbeb;
+
+  --color-green-50: #052e16;
+  --color-green-100: #14532d;
+  --color-green-200: #14532d;
+  --color-green-300: #166534;
+  --color-green-400: #125c30;
+  --color-green-800: #bbf7d0;
+  --color-green-900: #dcfce7;
+  --color-green-950: #f0fdf4;
+
+  --color-blue-100: #1e3a8a;
+  --color-blue-200: #1e3a8a;
+  --color-blue-300: #1e40af;
+  --color-blue-400: #1d4ed8;
+  --color-blue-800: #bfdbfe;
+  --color-blue-900: #dbeafe;
+  --color-blue-950: #eff6ff;
+
+  --color-yellow-200: #5a3d04;
+  --color-yellow-300: #664606;
+  --color-yellow-400: #6f4c07;
+  --color-yellow-900: #fdf0c2;
+  --color-orange-200: #6b2c0a;
+  --color-orange-300: #7c330b;
+  --color-orange-400: #87380c;
+  --color-orange-900: #ffe4cf;
+  --color-rose-200: #7f1938;
+  --color-rose-300: #8f1b3e;
+  --color-rose-400: #a31e45;
+  --color-rose-900: #ffe0e6;
+  --color-rose-950: #fff0f3;
+  --color-purple-200: #4c1d95;
+  --color-purple-300: #5b21b6;
+  --color-purple-400: #6420b8;
+  --color-purple-900: #ece2ff;
+  --color-purple-950: #f5efff;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-ground);
+    color: var(--color-ink);
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  button {
+    font-family: var(--font-display);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-mark);
+    outline-offset: 3px;
+  }
+
+  html.light :focus-visible {
+    outline-color: var(--color-ink);
+  }
+}
+
+@layer components {
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--color-accent);
+  }
+
+  .volume-slider {
+    width: 100%;
+    height: 2.75rem;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .volume-slider:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .volume-slider::-webkit-slider-runnable-track {
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--color-line);
+  }
+
+  .volume-slider::-moz-range-track {
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--color-line);
+  }
+
+  .volume-slider::-webkit-slider-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: -0.5625rem;
+    appearance: none;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
+  .volume-slider::-moz-range-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
+  /* A radio button drawn as a card. The whole card is the target. */
+  .choice {
+    position: relative;
+    cursor: pointer;
+    border-radius: var(--radius-2xl);
+    border: 3px solid transparent;
+    background: var(--color-raised);
+  }
+
+  .choice:hover {
+    border-color: var(--color-line);
+  }
+
+  .choice:has(:checked) {
+    border-color: var(--color-accent);
+  }
+
+  .choice:has(:focus-visible) {
+    outline: 3px solid var(--color-mark);
+    outline-offset: 3px;
+  }
+
+  html.light .choice:has(:focus-visible) {
+    outline-color: var(--color-ink);
+  }
+
+  .choice:has(:disabled) {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+}

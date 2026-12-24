@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
+
+from app.p2p.tailscale_address import get_local_tailscale_ipv4, get_local_tailscale_ipv6
 
 from .constants import DEFAULT_PORT, TAILSCALE_CGNAT_NETWORK, TAILSCALE_IPV6_NETWORK
 
@@ -125,6 +128,18 @@ class NetworkUtils:
         return "http", host, port
 
     @staticmethod
+    def is_tailscale_address(host: str) -> bool:
+        """True only for a literal Tailscale IP address, never for a name."""
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if getattr(ip, "scope_id", None):
+            return False
+        network = TAILSCALE_CGNAT_NETWORK if ip.version == 4 else TAILSCALE_IPV6_NETWORK
+        return ip in network
+
+    @staticmethod
     def is_tailscale_host(host: str) -> bool:
         """Check if host is a Tailscale mesh endpoint.
 
@@ -141,7 +156,8 @@ class NetworkUtils:
         if not h:
             return False
         if h.endswith(".ts.net"):
-            return True
+            # Hostname characters only, so the name cannot carry a path or port.
+            return re.fullmatch(r"[A-Za-z0-9.-]+", h) is not None
 
         # Handle IPv6 with brackets (e.g., [fd7a:115c:a1e0::1]:8770)
         if h.startswith("["):
@@ -356,93 +372,13 @@ class NetworkUtils:
 
     @staticmethod
     def get_local_tailscale_ipv6() -> str:
-        """Get local Tailscale IPv6 address if available.
-
-        Jan 2, 2026: Added for IPv6 support. Tailscale assigns each node an IPv6
-        address in the fd7a:115c:a1e0::/48 range in addition to the IPv4 100.x.x.x.
-
-        Returns:
-            Tailscale IPv6 address (e.g., "fd7a:115c:a1e0:ab12:4843:cd96:6260:1234")
-            or empty string if not available.
-        """
-        import socket
-        try:
-            # Get all network interfaces
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
-                addr = info[4][0]
-                # Check if this is a Tailscale IPv6 address
-                try:
-                    ip = ipaddress.ip_address(addr.split("%")[0])  # Strip zone ID
-                    if isinstance(ip, ipaddress.IPv6Address) and ip in TAILSCALE_IPV6_NETWORK:
-                        return str(ip)
-                except ValueError:
-                    continue
-        except (socket.gaierror, OSError):
-            pass
-
-        # Fallback: try reading from tailscale status
-        try:
-            import subprocess
-            result = subprocess.run(
-                ["tailscale", "ip", "-6"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                ipv6 = result.stdout.strip().split()[0]
-                try:
-                    ip = ipaddress.ip_address(ipv6)
-                    if isinstance(ip, ipaddress.IPv6Address) and ip in TAILSCALE_IPV6_NETWORK:
-                        return str(ip)
-                except ValueError:
-                    pass
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            pass
-
-        return ""
+        """Get local Tailscale IPv6 address, or an empty string."""
+        return get_local_tailscale_ipv6()
 
     @staticmethod
     def get_local_tailscale_ipv4() -> str:
-        """Get local Tailscale IPv4 address if available.
-
-        Returns:
-            Tailscale IPv4 address (e.g., "100.64.1.100") or empty string.
-        """
-        import socket
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                addr = info[4][0]
-                try:
-                    ip = ipaddress.ip_address(addr)
-                    if isinstance(ip, ipaddress.IPv4Address) and ip in TAILSCALE_CGNAT_NETWORK:
-                        return str(ip)
-                except ValueError:
-                    continue
-        except (socket.gaierror, OSError):
-            pass
-
-        # Fallback: try reading from tailscale status
-        try:
-            import subprocess
-            result = subprocess.run(
-                ["tailscale", "ip", "-4"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                ipv4 = result.stdout.strip().split()[0]
-                try:
-                    ip = ipaddress.ip_address(ipv4)
-                    if isinstance(ip, ipaddress.IPv4Address) and ip in TAILSCALE_CGNAT_NETWORK:
-                        return str(ip)
-                except ValueError:
-                    pass
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            pass
-
-        return ""
+        """Get local Tailscale IPv4 address, or an empty string."""
+        return get_local_tailscale_ipv4()
 
     @staticmethod
     def get_local_tailscale_ips() -> tuple[str, str]:

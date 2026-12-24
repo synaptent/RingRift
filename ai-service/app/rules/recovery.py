@@ -405,11 +405,15 @@ def _would_complete_line_at(
     When ``exclude_pos`` is given, that coordinate is treated as empty without
     mutating ``board.markers`` (safe for hex 2D/3D keys and read-only enumeration).
 
+    When two crossing lines are completed, the longest is returned, as TS
+    getFormedLineInfo does. The first direction wins between equal lengths.
+
     RR-PARITY-FIX-2025-12-22: Uses _get_marker_with_fallback for hex key parity.
     """
     directions = BoardManager._get_line_directions(board.type)
     ex_x = exclude_pos.x if exclude_pos is not None else None
     ex_y = exclude_pos.y if exclude_pos is not None else None
+    best: list[Position] = []
 
     for direction in directions:
         positions = [to_pos]
@@ -459,10 +463,10 @@ def _would_complete_line_at(
             positions.insert(0, prev_pos)
             current = prev_pos
 
-        if len(positions) >= line_length:
-            return True, len(positions), positions
+        if len(positions) >= line_length and len(positions) > len(best):
+            best = positions
 
-    return False, 0, []
+    return bool(best), len(best), best
 
 
 # NOTE: _would_cause_territory_disconnection() was removed per RR-CANON-R112(b) update.

@@ -165,9 +165,8 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
   it('renders pending capture_direction choice and routes selection through respondToChoice', async () => {
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/chain capture.*keep jumping/i)).toBeInTheDocument();
-    expect(await screen.findByText(/choose capture direction/i)).toBeInTheDocument();
-    const option = screen.getByText(/Direction 1/);
+    expect(await screen.findByText('Keep jumping')).toBeInTheDocument();
+    const option = screen.getAllByRole('option')[0];
     fireEvent.click(option);
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
@@ -199,9 +198,8 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/overlength line.*choose your reward/i)).toBeInTheDocument();
-    expect(await screen.findAllByText(/Choose line reward/i)).toHaveLength(1);
-    fireEvent.click(screen.getByText(/Full Collapse/i));
+    expect(await screen.findByText('How much of the line do you want?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /whole line/ }));
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
     const [choiceArg, optionArg] = respondToChoice.mock.calls[0];
@@ -219,9 +217,8 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/territory captured/i)).toBeInTheDocument();
-    expect(await screen.findByText(/choose region order/i)).toBeInTheDocument();
-    const skipButton = screen.getByText(/Skip territory processing for this turn/i);
+    expect(await screen.findByText('Claim an area')).toBeInTheDocument();
+    const skipButton = screen.getByRole('option', { name: 'Leave it for now' });
     fireEvent.click(skipButton);
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
@@ -240,8 +237,8 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/Choose elimination target/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Stack at b7/i));
+    expect(await screen.findByText('Give up rings')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: /from b7/ }));
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
     const [choiceArg, optionArg] = respondToChoice.mock.calls[0];
@@ -259,8 +256,8 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/Choose which line to process first/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Line 2/i));
+    expect(await screen.findByText('Which line first?')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('option')[1]);
 
     expect(respondToChoice).toHaveBeenCalledTimes(1);
     const [choiceArg, optionArg] = respondToChoice.mock.calls[0];
@@ -279,7 +276,7 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     render(<DecisionUIHarness />);
 
-    expect(await screen.findByText(/Respond within/i)).toBeInTheDocument();
+    expect(await screen.findByText('Time left')).toBeInTheDocument();
     expect(screen.getByText('5s')).toBeInTheDocument();
   });
 
@@ -329,7 +326,7 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     const countdown = await screen.findByTestId('choice-countdown');
     expect(countdown).toHaveAttribute('data-server-capped', 'true');
-    expect(screen.getByText(/Server deadline – respond within/)).toBeInTheDocument();
+    expect(screen.getByText('Time left')).toBeInTheDocument();
   });
 
   it('surfaces countdown severity for short timers', async () => {
@@ -345,7 +342,7 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
 
     const countdown = await screen.findByTestId('choice-countdown');
     expect(countdown).toHaveAttribute('data-severity', 'critical');
-    expect(screen.getByText(/Respond within/i)).toBeInTheDocument();
+    expect(screen.getByText('Time left')).toBeInTheDocument();
   });
 
   it('renders a provided choice view model and respects its copy', async () => {
@@ -374,7 +371,7 @@ describe('DecisionUI harness → ChoiceDialog integration', () => {
     expect(await screen.findByText('Custom Capture Title')).toBeInTheDocument();
     expect(screen.getByText(/Custom capture description/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText(/Direction 1/));
+    fireEvent.click(screen.getAllByRole('option')[0]);
     expect(respondToChoice).toHaveBeenCalledTimes(1);
   });
 });

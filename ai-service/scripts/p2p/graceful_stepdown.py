@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -402,7 +403,7 @@ class GracefulStepDown:
                 timeout=aiohttp.ClientTimeout(total=self._config.state_transfer_timeout)
             ) as session:
                 url = f"http://{successor_addr}/leader-state-transfer"
-                async with session.post(url, json=state) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json=state) as resp:
                     if resp.status == 200:
                         logger.info(f"State transferred to successor {successor}")
                     else:

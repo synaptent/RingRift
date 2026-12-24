@@ -3,6 +3,11 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import VerifyEmailPage from '../../src/client/pages/VerifyEmailPage';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 const fetchMock = jest.fn();
 const realFetch = global.fetch;
 const renderPage = (entry: string) =>
@@ -53,5 +58,5 @@ it.each([
 it('offers no button without a token', () => {
   renderPage('/verify-email');
   expect(screen.getByText(/is not valid/)).toBeInTheDocument();
-  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Confirm my email' })).not.toBeInTheDocument();
 });

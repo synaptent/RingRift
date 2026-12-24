@@ -76,9 +76,9 @@ describe('HomePage recent games and welcome banner', () => {
         renderPage();
       });
       expect(screen.getByLabelText(BANNER)).toBeVisible();
-      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+      expect(screen.getByRole('link', { name: 'Play the computer' })).toHaveAttribute(
         'href',
-        '/sandbox?preset=learn-basics'
+        '/sandbox'
       );
     });
 
@@ -94,7 +94,7 @@ describe('HomePage recent games and welcome banner', () => {
         expect(write).toHaveBeenCalledWith(key, '1');
         expect(localStorage.getItem(key)).toBeNull();
         expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
-        expect(screen.getByRole('link', { name: /Play Now/ })).toBeVisible();
+        expect(screen.getByRole('link', { name: 'Play the computer' })).toBeVisible();
       }
     );
 
@@ -132,12 +132,12 @@ describe('HomePage recent games and welcome banner', () => {
       await act(async () => {
         renderPage();
       });
-      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+      expect(screen.getByRole('link', { name: 'Play the computer' })).toHaveAttribute(
         'href',
-        '/sandbox?preset=learn-basics'
+        '/sandbox'
       );
-      expect(screen.getByText('Practice Mode')).toBeInTheDocument();
-      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Play a friend' })).toBeInTheDocument();
+      expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
       expect(document.querySelector('a[href^="/game/"]')).toBeNull();
     });
@@ -152,17 +152,17 @@ describe('HomePage recent games and welcome banner', () => {
       await act(async () => {
         renderPage();
       });
-      expect(screen.getByText('L').closest('a')).toHaveAttribute('href', '/game/valid');
-      expect(screen.getByText('D').closest('a')).toHaveAttribute('href', '/game/draw');
+      expect(screen.getByText('Loss').closest('a')).toHaveAttribute('href', '/game/valid');
+      expect(screen.getByText('Draw').closest('a')).toHaveAttribute('href', '/game/draw');
       expect(screen.queryByText(/invalid date/i)).not.toBeInTheDocument();
     });
 
     it('lets players start a game while the optional history is still pending', () => {
       getUserGames.mockReturnValueOnce(new Promise(() => {}));
       renderPage();
-      expect(screen.getByRole('link', { name: /Play Now/ })).toHaveAttribute(
+      expect(screen.getByRole('link', { name: 'Play the computer' })).toHaveAttribute(
         'href',
-        '/sandbox?preset=learn-basics'
+        '/sandbox'
       );
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
     });
@@ -190,10 +190,10 @@ describe('HomePage recent games and welcome banner', () => {
       getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
       const request = pending();
       const view = renderPage();
-      await screen.findByText('Recent Games');
+      await screen.findByText('Recent games');
       mockAuth.user = second;
       view.rerender(page());
-      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
       expect(getUserGames).toHaveBeenLastCalledWith(second.id, { limit: 5, status: 'completed' });
       await act(async () => request.resolve(reply([])));
@@ -204,11 +204,11 @@ describe('HomePage recent games and welcome banner', () => {
       getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
       const request = pending();
       const view = renderPage();
-      await screen.findByText('Recent Games');
+      await screen.findByText('Recent games');
       mockAuth.user = second;
       view.rerender(page());
       await act(async () => request.reject(new Error('offline')));
-      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
       expect(view.container.querySelector('a[href="/game/old"]')).toBeNull();
     });
@@ -217,10 +217,10 @@ describe('HomePage recent games and welcome banner', () => {
       getUserGames.mockResolvedValueOnce(reply([makeGame('old')]));
       const request = pending();
       const view = renderPage();
-      await screen.findByText('Recent Games');
+      await screen.findByText('Recent games');
       mockAuth.user = null;
       view.rerender(page());
-      expect(screen.queryByText('Recent Games')).not.toBeInTheDocument();
+      expect(screen.queryByText('Recent games')).not.toBeInTheDocument();
       mockAuth.user = first;
       view.rerender(page());
       expect(view.container.querySelector('a[href="/game/old"]')).toBeNull();
@@ -234,7 +234,7 @@ describe('HomePage recent games and welcome banner', () => {
       const view = renderPage();
       mockAuth.user = second;
       view.rerender(page());
-      await screen.findByText('Recent Games');
+      await screen.findByText('Recent games');
       await act(async () => old.resolve(reply([])));
       mockAuth.user = { ...second, username: 'Updated' };
       view.rerender(page());
@@ -254,7 +254,7 @@ describe('HomePage recent games and welcome banner', () => {
     getUserGames.mockResolvedValue(reply([makeGame('g1')]));
     renderPage();
     await waitFor(() => expect(getUserGames).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByText(/Recent Games/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Recent games/i)).toBeInTheDocument());
     expect(screen.queryByLabelText(BANNER)).not.toBeInTheDocument();
   });
 
@@ -287,137 +287,5 @@ describe('HomePage recent games and welcome banner', () => {
     });
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
-  });
-});
-
-describe('home challenge link', () => {
-  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-  const command = Object.getOwnPropertyDescriptor(document, 'execCommand');
-  const write = jest.fn<Promise<void>, [string]>();
-  const legacy = jest.fn<boolean, [string]>();
-  const url = window.location.origin + '/sandbox?preset=sq8-1h-1ai';
-  const copied = () => screen.queryByText(/link copied/i);
-  async function copy() {
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /challenge a friend/i }));
-    });
-  }
-  function delay() {
-    let resolve!: () => void;
-    let reject!: (err: Error) => void;
-    write.mockReturnValueOnce(
-      new Promise<void>((yes, no) => {
-        resolve = yes;
-        reject = no;
-      })
-    );
-    return { resolve, reject };
-  }
-  beforeEach(() => {
-    mockAuth.user = null;
-    jest.useFakeTimers();
-    write.mockReset().mockResolvedValue(undefined);
-    legacy.mockReset().mockReturnValue(false);
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: write },
-    });
-    Object.defineProperty(document, 'execCommand', { configurable: true, value: legacy });
-  });
-  afterEach(() => {
-    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
-    else Reflect.deleteProperty(navigator, 'clipboard');
-    if (command) Object.defineProperty(document, 'execCommand', command);
-    else Reflect.deleteProperty(document, 'execCommand');
-    mockAuth.user = first;
-    jest.useRealTimers();
-  });
-
-  it('renews the confirmation for two seconds after every success', async () => {
-    renderPage();
-    await copy();
-    expect(write).toHaveBeenCalledWith(url);
-    act(() => {
-      jest.advanceTimersByTime(1500);
-    });
-    await copy();
-    act(() => {
-      jest.advanceTimersByTime(1999);
-    });
-    expect(copied()).toBeInTheDocument();
-    act(() => {
-      jest.advanceTimersByTime(1);
-    });
-    expect(copied()).toBeNull();
-    expect(legacy).not.toHaveBeenCalled();
-  });
-
-  it.each(['missing', 'denied'])(
-    'honors a successful fallback with %s clipboard access',
-    async (reason) => {
-      if (reason === 'missing') Reflect.deleteProperty(navigator, 'clipboard');
-      else write.mockRejectedValueOnce(new Error('denied'));
-      legacy.mockReturnValueOnce(true);
-      renderPage();
-      await copy();
-      expect(legacy).toHaveBeenCalledWith('copy');
-      expect(copied()).toBeInTheDocument();
-      expect(document.querySelector('textarea')).toBeNull();
-    }
-  );
-
-  it.each(['refused', 'threw'])(
-    'offers manual copy when fallback %s, then allows a retry',
-    async (reason) => {
-      write.mockRejectedValueOnce(new Error('denied'));
-      if (reason === 'threw')
-        legacy.mockImplementationOnce(() => {
-          throw new Error('blocked');
-        });
-      renderPage();
-      await copy();
-      expect(copied()).toBeNull();
-      expect(document.querySelector('textarea')).toBeNull();
-      const input = screen.getByRole('textbox', { name: /copy.*link/i });
-      expect(input).toHaveValue(url);
-      expect(input).toHaveAttribute('readonly');
-      fireEvent.focus(input);
-      expect(input).toHaveProperty('selectionEnd', url.length);
-      await copy();
-      expect(copied()).toBeInTheDocument();
-      expect(screen.queryByRole('textbox')).toBeNull();
-    }
-  );
-
-  it('does not attempt fallback for an older rejection', async () => {
-    const old = delay();
-    renderPage();
-    await copy();
-    await copy();
-    await act(async () => old.reject(new Error('late')));
-    expect(legacy).not.toHaveBeenCalled();
-    expect(copied()).toBeInTheDocument();
-  });
-  it('does not replace a newer manual link with a late success', async () => {
-    const old = delay();
-    renderPage();
-    await copy();
-    write.mockRejectedValueOnce(new Error('denied'));
-    await copy();
-    await act(async () => old.resolve());
-    expect(copied()).toBeNull();
-    expect(screen.getByRole('textbox')).toHaveValue(url);
-  });
-
-  it('clears the timer and ignores outstanding copies after leaving Home', async () => {
-    const view = renderPage();
-    await copy();
-    const old = delay();
-    await copy();
-    view.unmount();
-    await act(async () => old.reject(new Error('late')));
-    jest.runAllTicks();
-    expect(legacy).not.toHaveBeenCalled();
-    expect(jest.getTimerCount()).toBe(0);
   });
 });

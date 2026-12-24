@@ -112,14 +112,8 @@ test.describe('backend host @host-ux', () => {
 
       await expect(spectatorPage.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
 
-      // Spectator badge should be rendered in the HUD/header via the HUD
-      // "Spectator" chip, which is unique inside the HUD container and more
-      // stable than generic "Spectating" copy that appears in multiple
-      // locations.
-      const spectatorHudBadge = spectatorPage
-        .getByTestId('game-hud')
-        .getByText('Spectator Mode', { exact: true });
-      await expect(spectatorHudBadge).toBeVisible({ timeout: 15_000 });
+      await expect(spectatorPage.getByText('Watching', { exact: true })).toBeVisible();
+      await expect(spectatorPage.getByTestId('resign-button')).toHaveCount(0);
 
       // All board cells should be disabled / read-only for spectators.
       const spectatorBoard = spectatorPage.getByTestId('board-view');
@@ -135,15 +129,7 @@ test.describe('backend host @host-ux', () => {
       // eslint-disable-next-line no-console
       console.log(`Spectator board cells: total=${totalCells}, disabled=${disabledCount}`);
 
-      // Selection panel should communicate that moves are disabled while spectating.
-      await expect(spectatorPage.getByText(/Spectating.*moves are disabled/i)).toBeVisible({
-        timeout: 15_000,
-      });
-
-      // Spectator evaluation lives in the intentionally collapsed advanced
-      // diagnostics section; expand it before asserting the panel.
-      const advancedPanels = spectatorPage.getByTestId('backend-advanced-sidebar-panels');
-      await advancedPanels.locator('summary').click();
+      await spectatorGamePage.openMore();
       const evalPanel = spectatorPage.getByTestId('evaluation-panel');
       await expect(evalPanel).toBeVisible({ timeout: 15_000 });
     } finally {
@@ -174,14 +160,8 @@ test.describe('backend host @host-ux', () => {
       await spectatorGamePage.waitForReady(30_000);
 
       // Baseline spectator UX: banner, read-only board, evaluation panel.
-      await expect(spectatorPage.getByText(/Spectating.*moves are disabled/i)).toBeVisible({
-        timeout: 15_000,
-      });
-      await expect(spectatorPage.getByTestId('game-hud').getByText(/Spectator Mode/i)).toBeVisible({
-        timeout: 15_000,
-      });
-      const advancedPanels = spectatorPage.getByTestId('backend-advanced-sidebar-panels');
-      await advancedPanels.locator('summary').click();
+      await expect(spectatorPage.getByText('Watching', { exact: true })).toBeVisible();
+      await spectatorGamePage.openMore();
       const evalPanel = spectatorPage.getByTestId('evaluation-panel');
       await expect(evalPanel).toBeVisible({ timeout: 15_000 });
 
@@ -197,12 +177,7 @@ test.describe('backend host @host-ux', () => {
       // After reconnection, HUD and evaluation panel should still be present
       // and the board should have re-synchronised.
       await spectatorGamePage.waitForReady(30_000);
-      await expect(spectatorPage.getByText(/Spectating.*moves are disabled/i)).toBeVisible({
-        timeout: 15_000,
-      });
-      await expect(spectatorPage.getByTestId('game-hud').getByText(/Spectator Mode/i)).toBeVisible({
-        timeout: 15_000,
-      });
+      await expect(spectatorPage.getByText('Watching', { exact: true })).toBeVisible();
       await expect(evalPanel).toBeVisible({ timeout: 15_000 });
       await expect(spectatorGamePage.boardView).toBeVisible({ timeout: 30_000 });
     } finally {
@@ -222,9 +197,6 @@ test.describe('backend host @host-ux', () => {
 
     // Baseline: connected.
     await gamePage.assertConnected();
-    const initialLabel = await gamePage.connectionStatus.textContent();
-    // eslint-disable-next-line no-console
-    console.log(`Connection HUD before offline: ${initialLabel}`);
 
     // Simulate a temporary network outage for this browser context.
     await context.setOffline(true);
@@ -236,11 +208,8 @@ test.describe('backend host @host-ux', () => {
     // Restore network connectivity.
     await context.setOffline(false);
 
-    // Once connectivity returns, the HUD connection label should report Connected
+    // Once connectivity returns, the page should be connected
     // again without reloading the page.
     await gamePage.assertConnected();
-    const reconnectedLabel = await gamePage.connectionStatus.textContent();
-    // eslint-disable-next-line no-console
-    console.log(`Connection HUD after reconnection: ${reconnectedLabel}`);
   });
 });

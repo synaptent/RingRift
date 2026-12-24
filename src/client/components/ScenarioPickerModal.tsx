@@ -163,12 +163,12 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     >
       {/* Header */}
       <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-        <h2 id="scenario-picker-title" className="text-xl font-bold text-white">
+        <h2 id="scenario-picker-title" className="text-xl font-bold text-ink">
           Load Scenario
         </h2>
         <button
           onClick={onClose}
-          className="text-slate-400 hover:text-white transition-colors p-1"
+          className="text-slate-400 hover:text-ink transition-colors p-1"
           aria-label="Close"
         >
           <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -191,7 +191,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
             className={`px-4 py-2 text-sm font-medium transition-colors ${
               activeTab === tab
                 ? 'text-emerald-400 border-b-2 border-emerald-400'
-                : 'text-slate-400 hover:text-white'
+                : 'text-slate-400 hover:text-ink'
             }`}
           >
             {tab === 'curated'
@@ -213,13 +213,13 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
           placeholder="Search scenarios..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
         />
         <select
           aria-label="Filter by category"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value as ScenarioCategory | 'all')}
-          className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
         >
           <option value="all">All Categories</option>
           {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
@@ -233,7 +233,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
             <button
               type="button"
               onClick={handleImportClick}
-              className="px-3 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-sm text-white hover:bg-slate-600 transition-colors"
+              className="px-3 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-sm text-ink hover:bg-slate-600 transition-colors"
             >
               Import JSON
             </button>
@@ -391,7 +391,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
   return (
     <div className="p-3 rounded-xl border border-slate-700 bg-slate-800/50 flex justify-between items-start gap-3 hover:border-slate-600 transition-colors">
       <div className="flex-1 min-w-0">
-        <h3 className="font-medium text-white truncate">{scenario.name}</h3>
+        <h3 className="font-medium text-ink truncate">{scenario.name}</h3>
         {temporary && (
           <p className="text-xs text-amber-300">
             Not saved · available until you close this picker
@@ -471,7 +471,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
                 setFailedExport(scenario);
               }
             }}
-            className="px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-white transition-colors"
+            className="px-2 py-1 text-xs rounded border border-slate-600 text-slate-400 hover:bg-slate-700 hover:text-ink transition-colors"
             title="Export as JSON"
           >
             Export

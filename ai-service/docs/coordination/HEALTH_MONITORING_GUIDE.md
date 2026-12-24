@@ -285,12 +285,16 @@ Health is exposed via HTTP for external monitoring:
 | `GET /metrics` | 8790 | Prometheus-format metrics      |
 | `GET /status`  | 8770 | P2P cluster status             |
 
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](../infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
+
 ```bash
 # Check if daemon manager is healthy
 curl http://localhost:8790/health
 
 # Get detailed status
-curl http://localhost:8790/status | jq
+curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status | jq
 
 # P2P cluster status
 curl http://localhost:8770/status | python3 -c '

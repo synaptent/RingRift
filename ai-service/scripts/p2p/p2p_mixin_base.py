@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from scripts.p2p.db_helpers import p2p_db_connection
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -837,7 +838,7 @@ class P2PMixinBase:
                     timeout=aiohttp.ClientTimeout(total=timeout)
                 ) as session:
                     if method.upper() == "POST":
-                        async with session.post(url, json=json_data) as resp:
+                        async with session.post(url, headers=cluster_auth_headers(), json=json_data) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if breaker:
@@ -846,7 +847,7 @@ class P2PMixinBase:
                             else:
                                 error = f"HTTP {resp.status}"
                     else:
-                        async with session.get(url) as resp:
+                        async with session.get(url, headers=cluster_auth_headers()) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if breaker:
