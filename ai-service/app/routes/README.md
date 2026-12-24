@@ -97,7 +97,8 @@ answer is 503 with "... not running". The backpressure values are the last measu
 | `/api/training/{config_key}/momentum` | GET    | Training momentum for config |
 
 These routes read the FeedbackAccelerator that already runs in this service. Without one they answer
-503 "FeedbackAccelerator not running".
+503 "FeedbackAccelerator not running". The velocity covers all the Elo history that is kept:
+`lookback_hours` (above 0, at most 8760) is not used in the calculation, only repeated in the answer.
 
 ## Database Integration
 

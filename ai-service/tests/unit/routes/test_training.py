@@ -302,12 +302,31 @@ class TestGetEloVelocityEndpoint:
             assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_velocity_unexpected_error(self, test_client, mock_accelerator):
-        """Should return 500 on unexpected error."""
+        """Should return 500 on unexpected error, without the internal error text."""
         mock_accelerator.get_config_momentum.side_effect = RuntimeError("Database error")
 
         response = test_client.get("/training/hex8_2p/velocity")
         assert response.status_code == 500
-        assert "Database error" in response.json()["detail"]
+        assert response.json()["detail"] == "Failed to compute Elo velocity"
+
+    @pytest.mark.parametrize("value", ["0", "-5", "8760.5", "nan", "inf", "-inf"])
+    def test_get_velocity_rejects_lookback(self, test_client, value):
+        """Should refuse a lookback that is not above 0 and at most a year."""
+        response = test_client.get(f"/training/hex8_2p/velocity?lookback_hours={value}")
+        assert response.status_code == 422
+
+    def test_get_velocity_lookback_changes_only_the_echo(self, test_client):
+        """Should give the same values for every lookback: it is not used in the calculation."""
+        day = test_client.get("/training/hex8_2p/velocity?lookback_hours=24").json()
+        year = test_client.get("/training/hex8_2p/velocity?lookback_hours=8760").json()
+        assert (day.pop("lookback_hours"), year.pop("lookback_hours")) == (24.0, 8760.0)
+        assert day == year
+
+    def test_get_velocity_games_never_negative(self, test_client, mock_momentum):
+        """Should report no games when the recorded count went down."""
+        mock_momentum.elo_history = [MagicMock(games_played=120), MagicMock(games_played=0)]
+        response = test_client.get("/training/hex8_2p/velocity")
+        assert response.json()["games_in_period"] == 0
 
     def test_get_velocity_empty_elo_history(self, test_client, mock_accelerator, mock_momentum):
         """Should handle empty elo history."""
@@ -370,6 +389,7 @@ class TestGetMomentumEndpoint:
 
         response = test_client.get("/training/hex8_2p/momentum")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read momentum status"
 
 
 class TestGetTrainingStatusEndpoint:
@@ -414,6 +434,7 @@ class TestGetTrainingStatusEndpoint:
 
         response = test_client.get("/training/status")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read training status"
 
 
 class TestGetFeedbackStatusEndpoint:
@@ -461,6 +482,7 @@ class TestGetFeedbackStatusEndpoint:
 
         response = test_client.get("/training/feedback")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read feedback status"
 
     def test_get_feedback_partial_data(self, test_client, mock_accelerator):
         """Should handle partial recommendation data."""
