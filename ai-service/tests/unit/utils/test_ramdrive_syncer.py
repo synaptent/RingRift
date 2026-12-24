@@ -926,6 +926,11 @@ RECORD_CASES = {
         "INSERT INTO games VALUES ('g', '[1, 2]')",
         "UPDATE games SET moves_json = NULL",
     ),
+    "same game id, other moves in metadata_json": (
+        "CREATE TABLE games (game_id TEXT PRIMARY KEY, created_at TEXT, metadata_json TEXT)",
+        "INSERT INTO games VALUES ('games_1', '', '{\"moves\": [1]}')",
+        "UPDATE games SET metadata_json = '{\"moves\": [2]}'",
+    ),
     "column gone": (
         "CREATE TABLE games (game_id TEXT PRIMARY KEY, canonical_history TEXT)",
         "INSERT INTO games VALUES ('g', '[1, 2]')",
@@ -1036,7 +1041,8 @@ def test_games_from_game_replay_db_keep_one_copy(tmp_path: Path) -> None:
         conn.executescript(SCHEMA_SQL)
         conn.execute(insert, ("g1",))
         assert syncer.sync_now() is True
-        conn.execute("UPDATE games SET game_status = 'completed', winner = 1, total_moves = 9, parity_status = 'passed'")
+        conn.execute("UPDATE games SET game_status = 'completed', winner = 1, total_moves = 9, metadata_json = '{}'")
+        conn.execute("UPDATE games SET parity_status = 'passed'")
         conn.execute(insert, ("g2",))
         assert syncer.sync_now() is True
 

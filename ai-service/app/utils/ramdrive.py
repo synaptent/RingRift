@@ -269,9 +269,10 @@ _RECORD_WORDS = ("game", "move", "match", "result")
 # Findings, places and values worked out from the games: they may lose rows
 _OTHER_TABLES = {"orphaned_games", "game_locations", "synced_games", "game_fingerprints", "game_nnue_features"}
 # What GameReplayDB and the parity check write when a game has ended or been checked
+# Not metadata_json: the p2p converter keeps the moves only there
 _CHANGING_COLUMNS = {
     "completed_at", "game_status", "winner", "termination_reason", "total_moves", "total_turns", "duration_ms",
-    "source", "metadata_json", "quality_score", "quality_category", "engine_mode", "opponent_type",
+    "source", "quality_score", "quality_category", "engine_mode", "opponent_type",
     "opponent_model_id", "parity_status", "parity_checked_at", "parity_divergence_move",
 }  # fmt: skip
 
