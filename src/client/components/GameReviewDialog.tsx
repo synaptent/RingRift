@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import type { BoardDecisionHighlightsViewModel } from '../adapters/gameViewModels';
 import {
@@ -8,6 +8,8 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
+import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -103,6 +105,8 @@ export function GameReviewDialog({
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const [showExport, setShowExport] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState('');
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
@@ -146,8 +150,76 @@ export function GameReviewDialog({
   }, [load, attempt, offline]);
   const board = review?.boardAt(step);
   const last = review?.moves[step - 1];
+  const decisionHighlights = markStep(last);
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
+  const exportedNotation = useMemo(() => {
+    if (!showExport || !review || !board) return '';
+    const finalState = review.stateAt?.(review.moves.length) ?? null;
+    const initialState = review.stateAt?.(0) ?? null;
+    // Notation starts from the empty board. Lessons and set-up positions do not.
+    if (initialState && !isStandardOpening(initialState)) return '';
+    const maxPlayer = review.moves.reduce(
+      (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
+      2
+    );
+    const numPlayers = finalState?.players.length ?? Math.max(2, Math.min(4, maxPlayer));
+    // RGN names seed the opening seats. Replay will apply the recorded swap again.
+    // Keep the result and move numbers in the seats where they occurred.
+    const players =
+      finalState?.players.length === 2 && review.moves.some((move) => move.type === 'swap_sides')
+        ? applySwapSidesIdentitySwap(finalState.players)
+        : finalState?.players;
+    const playerNames: Record<number, string> | undefined = players?.length
+      ? Object.fromEntries(
+          players.filter((p) => p.username?.trim()).map((p) => [p.playerNumber, p.username.trim()])
+        )
+      : undefined;
+    const rulesOptions = finalState?.rulesOptions ?? initialState?.rulesOptions;
+    // An imported file can declare an ending that its moves do not show.
+    const { headers, declaredOutcome } = review.source ?? {};
+    const winner =
+      finalState?.winner ?? (typeof declaredOutcome === 'number' ? declaredOutcome : undefined);
+    return serializeGameNotation({
+      boardType: board.type,
+      numPlayers,
+      moves: review.moves,
+      ...(rulesOptions && { rulesOptions }),
+      ...(winner !== undefined && { winner }),
+      ...(declaredOutcome === 'draw' && { result: '1/2-1/2' }),
+      ...(headers?.event && { event: headers.event }),
+      ...(headers?.date && { date: headers.date }),
+      ...(headers?.abandoned
+        ? { gameStatus: 'abandoned' as const }
+        : finalState && { gameStatus: finalState.gameStatus }),
+      ...(playerNames && Object.keys(playerNames).length > 0 && { playerNames }),
+    });
+  }, [showExport, review, board]);
+
+  const handleCopyNotation = async () => {
+    if (!exportedNotation) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(exportedNotation);
+        setCopyFeedback('Copied');
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    setCopyFeedback('Select & copy below');
+  };
+
+  const handleDownloadNotation = () => {
+    if (!exportedNotation || !board) return;
+    const blob = new Blob([exportedNotation], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ringrift-${board.type}.rgn`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   return (
     <Dialog
       isOpen
@@ -160,9 +232,23 @@ export function GameReviewDialog({
         <h2 ref={header} id="review-title" tabIndex={-1} className="text-2xl focus:outline-none">
           Game review
         </h2>
-        <Button variant="secondary" size="sm" onClick={onBack}>
-          {backLabel}
-        </Button>
+        <div className="flex items-center gap-2">
+          {review && board && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setShowExport((v) => !v);
+                setCopyFeedback('');
+              }}
+            >
+              {showExport ? 'Hide notation' : 'Export notation'}
+            </Button>
+          )}
+          <Button variant="secondary" size="sm" onClick={onBack}>
+            {backLabel}
+          </Button>
+        </div>
       </div>
       <div className="grid gap-3 px-3 pb-4">
         {issue ? (
@@ -185,7 +271,7 @@ export function GameReviewDialog({
                 showMovementGrid={false}
                 showLineOverlays={false}
                 showTerritoryRegionOverlays={false}
-                decisionHighlights={markStep(last)}
+                {...(decisionHighlights && { decisionHighlights })}
               />
             </div>
             <p
@@ -205,6 +291,47 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            {showExport && !exportedNotation && (
+              <p role="status" className="rounded-xl bg-raised p-3">
+                This game started from a set-up position, so it cannot be written as notation.
+              </p>
+            )}
+            {showExport && exportedNotation && (
+              <section
+                aria-label="Export game notation"
+                data-testid="review-notation-export"
+                className="space-y-2 rounded-xl bg-raised p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">Game notation (RGN)</span>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
+                      {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={handleDownloadNotation}>
+                      Download .rgn
+                    </Button>
+                  </div>
+                </div>
+                {copyFeedback && copyFeedback !== 'Copied' && (
+                  <p
+                    role="status"
+                    data-testid="review-notation-copy-feedback"
+                    className="text-sm text-soft"
+                  >
+                    {copyFeedback}
+                  </p>
+                )}
+                <textarea
+                  readOnly
+                  aria-label="Exported RingRift Game Notation"
+                  data-testid="review-notation-text"
+                  rows={6}
+                  value={exportedNotation}
+                  className="w-full rounded-lg border border-line bg-ground p-2 font-mono text-xs text-ink"
+                />
+              </section>
+            )}
           </>
         )}
       </div>

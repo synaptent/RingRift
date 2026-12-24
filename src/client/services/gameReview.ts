@@ -6,6 +6,7 @@ import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import type { NotationSource } from '../../shared/engine/gameNotation';
 import {
   replaySandboxActions,
   reconstructStateAtMoveWithOptions,
@@ -17,6 +18,10 @@ export interface GameReview {
   moves: readonly Move[];
   /** Zero is the starting position. N is the position after N actions. */
   boardAt: (step: number) => BoardState | null;
+  /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
+  stateAt?: (step: number) => GameState | null;
+  /** The file this review was imported from, so exporting it keeps what the file said. */
+  source?: NotationSource;
 }
 
 export async function loadSandboxReview(
@@ -45,6 +50,7 @@ export async function loadSandboxReview(
 
   // Resolve once. Scrubbing must not ask a reset engine for an earlier game's boards.
   const boards: BoardState[] = [];
+  const states: GameState[] = [];
   for (let step = 0; step <= moves.length; step++) {
     const state = snapshot(step);
     if (
@@ -72,11 +78,13 @@ export async function loadSandboxReview(
       }
     }
     boards.push(state.board);
+    states.push(state);
   }
   if (!sameBoard(game.board, boards[moves.length])) throw new Error(incomplete);
   return {
     moves,
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
+    stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };
 }
 
@@ -147,7 +155,8 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
     history.gameId !== game.id ||
     !history.result ||
     !Array.isArray(history.moves) ||
-    !history.moves.length
+    !history.moves.length ||
+    !Array.isArray(details?.players)
   ) {
     throw new Error('No completed move record is available for this game.');
   }
@@ -172,9 +181,11 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
   }
 
   const boards: BoardState[] = [];
+  const states: GameState[] = [];
   const final = reconstructStateAtMoveWithOptions(record, record.totalMoves, {
     onBeforeMove: (state) => {
       boards.push(state.board);
+      states.push(state);
     },
   });
   if (final.gameStatus !== 'completed' && final.gameStatus !== 'abandoned') {
@@ -187,9 +198,11 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
     throw new Error('The recorded moves do not reproduce the final board.');
   }
   boards.push(final.board);
+  states.push(final);
   return {
     moves: movesForDisplay,
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
+    stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };
 }
 
@@ -261,6 +274,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     return parsed;
   });
   const boards: BoardState[] = [];
+  const states: GameState[] = [];
   const final = replaySandboxActions(
     {
       id: opening.id,
@@ -274,6 +288,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     opening,
     (state) => {
       boards.push(state.board);
+      states.push(state);
     }
   );
   if (
@@ -298,8 +313,10 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     throw new Error('The recorded moves do not reproduce the final game.');
   }
   boards.push(final.board);
+  states.push(final);
   return {
     moves: raw as Move[],
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
+    stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };
 }
