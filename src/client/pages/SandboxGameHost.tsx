@@ -2463,6 +2463,12 @@ export const SandboxGameHost: React.FC = () => {
   // Note: Evaluation state/effects now handled by useSandboxEvaluation hook
   // Note: Persistence state/sync now handled by useSandboxPersistence hook
 
+  const resultOpen = !!sandboxVictoryResult && !playback.ending && !isSandboxVictoryModalDismissed;
+  const dismissResult = useCallback(() => {
+    launch.cancel();
+    setIsSandboxVictoryModalDismissed(true);
+  }, [launch]);
+
   const launchProgress = launchStage && (
     <div className="mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border border-slate-600 bg-slate-900 p-3 text-sm shadow-xl">
       <span role="status">
@@ -2585,7 +2591,7 @@ export const SandboxGameHost: React.FC = () => {
         </Button>
       </GameTopBar>
       <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
-        {launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
+        {!resultOpen && launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
         {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
           queue={announcementQueue}
@@ -2634,7 +2640,7 @@ export const SandboxGameHost: React.FC = () => {
 
       {sandboxGameState && (
         <VictoryModal
-          isOpen={!!sandboxVictoryResult && !playback.ending && !isSandboxVictoryModalDismissed}
+          isOpen={resultOpen}
           key={sandboxGameState.id}
           viewModel={sandboxVictoryViewModel}
           onReview={
@@ -2650,9 +2656,8 @@ export const SandboxGameHost: React.FC = () => {
           gameDurationMs={sandboxGameDurationMs}
           aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
           sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
-          onClose={() => {
-            setIsSandboxVictoryModalDismissed(true);
-          }}
+          onClose={dismissResult}
+          onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
           onReturnToLobby={lifecycleActions.resetToSetup}
           onRematch={lifecycleActions.rematch}
           // Replay sharing
