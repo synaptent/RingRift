@@ -64,9 +64,13 @@ async def test_runner_gives_gossip_its_peers(hosts_file, tmp_path, monkeypatch):
 
 
 def _coordinator(tmp_path: Path) -> SyncCoordinator:
-    provider = MagicMock(has_shared_storage=False, selfplay_dir=tmp_path / "selfplay")
+    provider = MagicMock(
+        has_shared_storage=False, data_dir=tmp_path, selfplay_dir=tmp_path / "selfplay"
+    )
     (tmp_path / "games").mkdir()
-    return SyncCoordinator(provider=provider, config=MagicMock(enable_gossip=True, gossip_port=8999))
+    # It opens or creates its manifest here.
+    with patch("app.distributed.sync_coordinator.DEFAULT_DATA_DIR", tmp_path):
+        return SyncCoordinator(provider=provider, config=MagicMock(enable_gossip=True, gossip_port=8999))
 
 
 @pytest.mark.asyncio

@@ -307,6 +307,16 @@ needs, so none waits for another.
   and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
   every move does not.
+- `python-unit` runs the `ai-service` tests that no other job covers, split across
+  five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
+  so new ones are included automatically, and runs each in its own process with an
+  empty `/tmp`, a clean checkout and no outside network. A file that
+  fails runs once more by itself and must then pass, which gives a warning. Tests
+  that already fail are listed, with the reason, in
+  `ai-service/tests/known_failures.txt`; to take one off, fix it and delete its line. A change
+  that adds a line gets a warning naming the test. A file whose tests were not all
+  reached, or a part without files, fails the job. Tests marked `slow`,
+  `integration`, `gpu` or `mcts`, and `tests/benchmarks`, are not run.
 - `all-checks` waits for every other job in `ci.yml` and fails if any of them did
   not succeed. Add each new job to its `needs` list; a contract test checks this.
 - A newer push to a pull request cancels that pull request's older run. Runs on

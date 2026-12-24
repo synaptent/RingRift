@@ -1,5 +1,5 @@
 /** The sandbox page's Undo button, and its controls while only computers play. */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -12,6 +12,7 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import * as rng from '../../../src/shared/utils/rng';
 import * as storage from '../../../src/client/services/LocalGameStorage';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import type { GameState, Position } from '../../../src/shared/types/game';
@@ -181,6 +182,11 @@ describe('sandbox undo', () => {
 });
 
 describe('two computers', () => {
+  // The same game every time: a long chain of captures takes as long as several turns.
+  beforeEach(() => {
+    jest.spyOn(rng, 'generateGameSeed').mockReturnValue(1);
+    jest.useFakeTimers();
+  });
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
@@ -188,7 +194,6 @@ describe('two computers', () => {
 
   it('pauses, steps one move at a time and plays on', async () => {
     const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
-    jest.useFakeTimers();
     const pass = async (ms: number) => {
       for (let at = 0; at < ms; at += 100)
         await act(async () => {
@@ -223,8 +228,29 @@ describe('two computers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Fast' }));
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    // Each slide is still shown, in less than half the time.
     await pass(3000);
-    expect(turn.mock.calls.length).toBeGreaterThan(held + 4);
+    expect(turn.mock.calls.length).toBeGreaterThan(held + 1);
+  });
+
+  it('plays the same game in less than half the time at the fast speed', async () => {
+    const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
+    const watch = async (speed: 'Normal' | 'Fast') => {
+      turn.mockClear();
+      const game = await open('Two computers');
+      fireEvent.click(screen.getByRole('button', { name: speed }));
+      let ms = 0;
+      for (; turn.mock.calls.length < 9 && ms < 60000; ms += 50)
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(50);
+        });
+      const moves = game.moves();
+      cleanup();
+      return { ms, moves };
+    };
+    const normal = await watch('Normal');
+    const fast = await watch('Fast');
+    expect(fast.moves.length).toBeGreaterThan(8);
+    expect(fast.moves).toEqual(normal.moves);
+    expect(fast.ms).toBeLessThan(normal.ms / 2);
   });
 });

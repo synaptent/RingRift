@@ -25,7 +25,7 @@ def test_training_records_the_value_mode(
     for row in range(rows):
         indices[row] = np.asarray([row], dtype=np.int32)
         values[row] = np.asarray([1.0], dtype=np.float32)
-    data = tmp_path / "experimental_marker.npz"
+    data = tmp_path / "marker.npz"
     np.savez(
         data,
         features=np.zeros((rows, 40, 9, 9), dtype=np.float32),

@@ -28,6 +28,7 @@ class TestDataLoaderConfig:
     def test_default_creation(self):
         """DataLoaderConfig can be created with defaults."""
         from app.training.train_data import DataLoaderConfig
+        from app.utils.parallel_defaults import get_dataloader_workers
 
         config = DataLoaderConfig()
 
@@ -37,7 +38,7 @@ class TestDataLoaderConfig:
         assert config.batch_size == 512
         assert config.sampling_weights == "uniform"
         assert config.val_split == 0.2
-        assert config.num_workers == 0
+        assert config.num_workers == get_dataloader_workers()  # Differs by platform
         assert config.discover_synced_data is False
         assert config.filter_empty_policies is True
         assert config.enable_elo_weighting is False

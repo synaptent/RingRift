@@ -343,6 +343,7 @@ export class ClientSandboxEngine {
   private _initialStateSnapshot: GameState | null = null;
   // Move-list length for which playback states were last rebuilt by replay.
   private _snapshotsRebuiltForLength = -1;
+  private _unverifiedOpening = false;
 
   // Test-only checkpoint hook used by parity/diagnostic harnesses to capture
   // GameState snapshots at key points inside canonical move application and
@@ -1044,6 +1045,13 @@ export class ClientSandboxEngine {
     // differ in length, rebuild the states by replaying the moves (as a load
     // does), once per move-list length.
     const historyLength = this.gameState.moveHistory.length;
+    // Later moves cannot restore a missing opening. Retrying from an empty
+    // board here would expose an unrelated position to playback and Undo.
+    if (this._unverifiedOpening) {
+      return moveIndex >= historyLength
+        ? getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex)
+        : null;
+    }
     if (
       historyLength > 0 &&
       this._stateSnapshots.length !== historyLength &&
@@ -1240,7 +1248,32 @@ export class ClientSandboxEngine {
     // replaying all moves from the initial state.
     this._stateSnapshots = playback?.snapshots ?? [];
     this._initialStateSnapshot = playback?.initial ?? null;
-    if (!playback) this.rebuildSnapshotsFromMoveHistory(gameState);
+    this._unverifiedOpening = false;
+    if (!playback && gameState.moveHistory.length > 0) {
+      this.rebuildSnapshotsFromMoveHistory(gameState);
+      // A scenario may start with pieces already in play. Even if every move
+      // succeeds from an empty board, editing the last placement from that
+      // reconstruction could erase them. Keep the actual save authoritative.
+      const rebuilt = this._stateSnapshots[gameState.moveHistory.length - 1];
+      // A host timeout may end a game without a final board action.
+      const end =
+        rebuilt?.gameStatus === 'active' && gameState.gameStatus === 'completed'
+          ? {
+              ...rebuilt,
+              gameStatus: gameState.gameStatus,
+              ...(gameState.winner !== undefined ? { winner: gameState.winner } : {}),
+            }
+          : rebuilt;
+      if (
+        !end ||
+        end.totalRingsEliminated !== gameState.totalRingsEliminated ||
+        hashGameState(end) !== hashGameState(gameState)
+      ) {
+        this._unverifiedOpening = true;
+        this._initialStateSnapshot = null;
+        this._stateSnapshots = [];
+      }
+    }
 
     // 6. Clear victory result
     this.victoryResult = null;

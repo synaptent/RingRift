@@ -256,6 +256,8 @@ function stepsForMove(
       stacks.set(toKey, makeStack(to, [...lost, ...(b.stacks.get(toKey)?.rings ?? [])]));
       out.push(...lost.map((color) => ({ from: to, color })));
     }
+    // After a gap in the updates, a stack shown here may have gone on and left a marker.
+    for (const key of stacks.keys()) markers.delete(key);
     reached = { ...b, stacks, markers, collapsedSpaces };
 
     const underWay = { ...a, stacks: new Map(a.stacks), markers: new Map(a.markers) };
@@ -342,7 +344,7 @@ function stepsForMove(
       const staggerMs = Math.min(170, LEAVE_TOTAL_MS / out.length);
       add({
         kind: 'leave',
-        state: { ...shown, board: { ...shown.board, stacks: b.stacks } },
+        state: { ...shown, board: b },
         ms: staggerMs * (out.length - 1) + FLIGHT_MS,
         leaving: {
           id: `${after.id}:${index}:out`,

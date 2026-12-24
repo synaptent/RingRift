@@ -23,6 +23,7 @@ import argparse
 import sys
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 
 
@@ -44,7 +45,12 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
             violations += 1
             continue
 
-        moves = db.get_moves(game_id)
+        try:
+            moves = db.get_moves(game_id)
+        except UnreadableMovesError as e:
+            print(f"[CANONICAL-PHASE] {e}", file=sys.stderr)
+            violations += 1
+            continue
         for idx, move in enumerate(moves):
             try:
                 state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)

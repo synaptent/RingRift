@@ -56,6 +56,7 @@ import torch
 import torch.nn as nn
 
 from app.utils.torch_utils import (
+    LinkedModelCorruptionError,
     ModelCorruptionError,
     compute_model_checksum,
     safe_load_checkpoint,
@@ -113,7 +114,7 @@ class VersionMismatchError(ModelVersioningError):
         super().__init__(message, details=merged_details)
 
 
-class ChecksumMismatchError(ModelVersioningError):
+class ChecksumMismatchError(ModelVersioningError, ModelCorruptionError):
     """Raised when checkpoint checksum doesn't match stored value."""
 
     def __init__(
@@ -997,6 +998,8 @@ class ModelVersionManager:
                 warn_on_unsafe=False,
                 verify_checksum=verify_checksum,
             )
+        except LinkedModelCorruptionError:
+            raise
         except ModelCorruptionError as exc:
             if not verify_checksum:
                 raise
