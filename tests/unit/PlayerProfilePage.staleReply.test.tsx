@@ -317,6 +317,16 @@ describe('PlayerProfilePage stale replies', () => {
       expect(screen.getByText('Result unavailable')).toBeVisible();
     });
 
+    it('calls a game abandoned when nobody was given the win', async () => {
+      jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+        ...profile,
+        recentGames: [{ ...game, winnerId: null, resultReason: 'abandonment' }],
+      });
+      renderAt('A');
+      expect(await screen.findByText('Abandoned')).toBeVisible();
+      expect(screen.queryByText(/^[WLD]$|unavailable/)).toBeNull();
+    });
+
     it.each([
       ['another account', { winnerId: 'B' }, 'L'],
       ['a bot', { winnerId: null, winnerSeat: 1 }, 'L'],

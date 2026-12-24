@@ -88,9 +88,14 @@ export function isReplayPage(data: UserGamesResponse, limit: number, offset: num
   );
 }
 
+type RecordedResult = Pick<
+  GameSummary,
+  'winnerId' | 'winnerSeat' | 'outcomeAvailable' | 'outcome' | 'resultReason'
+>;
+
 // Hosted games store game_completed in the draw category, even when a
 // tiebreak selected a winner. Keep the detailed reason for display.
-export function recordedReason(game: GameSummary) {
+export function recordedReason(game: RecordedResult) {
   if (game.outcome === 'draw' && game.resultReason === 'game_completed') return game.resultReason;
   const reason = game.outcome || game.resultReason || null;
   // Older summaries can lack the tiebreak detail. The category alone
@@ -98,7 +103,7 @@ export function recordedReason(game: GameSummary) {
   return reason === 'draw' && (game.winnerId || game.winnerSeat != null) ? null : reason;
 }
 
-export function historyResult(game: GameSummary, userId: string) {
+export function historyResult(game: RecordedResult, userId: string) {
   if (game.winnerId === userId) return 'Win';
   if (game.winnerId || game.winnerSeat != null) return 'Loss';
   if (game.outcomeAvailable === false) return 'Unavailable';
