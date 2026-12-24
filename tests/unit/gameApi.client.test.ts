@@ -43,12 +43,7 @@ const mockLocalStorage = {
 Object.defineProperty(global, 'localStorage', { value: mockLocalStorage });
 
 // Import after mocks are set up
-import {
-  gameApi,
-  GameHistoryResponse,
-  GameDetailsResponse,
-  UserGamesResponse,
-} from '../../src/client/services/api';
+import { gameApi, GameHistoryResponse, UserGamesResponse } from '../../src/client/services/api';
 
 // Get the mocked axios instance
 const mockedAxios = axios.create() as jest.Mocked<typeof axios>;
@@ -263,7 +258,22 @@ describe('Client Game API Service', () => {
       await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
     });
 
-    it.each([{}, { success: true }, undefined])(
+    it.each(
+      [
+        { message: 'Room is still active' },
+        { error: 'Not accepted' },
+        '<html>Sign in</html>',
+        'false',
+        false,
+        null,
+        [],
+      ].map((body) => ({ body }))
+    )('rejects an unconfirmed departure even on HTTP 200 (case %#)', async ({ body }) => {
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: body });
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
+    });
+
+    it.each([{}, { success: true }, { success: true, data: { winnerId: null } }, undefined, ''])(
       'accepts a hosted or legacy acknowledgment (case %#)',
       async (data) => {
         mockedAxios.post.mockResolvedValueOnce({ data });

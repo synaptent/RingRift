@@ -529,11 +529,13 @@ export const gameApi = {
     const url = `/games/${encodeURIComponent(gameId)}/leave`;
     const response =
       expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
-    // Legacy departures have no response body. A reported failure still matters on HTTP 200.
-    const success = response.data?.success;
-    if (success !== undefined && success !== true) {
-      throw new Error('Could not confirm you left the game. Check the game before trying again.');
+    // Older hosts returned no body or {}. An error page can also arrive with HTTP 200.
+    const body = response.data;
+    if (body === undefined || body === '') return;
+    if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
+      if (body.success === true || Object.keys(body).length === 0) return;
     }
+    throw new Error('Could not confirm you left the game. Check the game before trying again.');
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
