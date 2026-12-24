@@ -561,7 +561,8 @@ def test_switch_that_stops_halfway(remote_home, tmp_path, closed_database, confi
         "    left -= 1\n"
         "    real_unlink(path)\n"
         "os.unlink = stop_unlink\n"
-        "os.replace = lambda src, dst: os._exit(1)\n"
+        "real_replace = os.replace\n"
+        "os.replace = lambda src, dst: os._exit(1) if dst.endswith('/x.db') else real_replace(src, dst)\n"
         "code = sys.argv[2]\n"
         "sys.argv = ['-c', *sys.argv[3:]]\n"
         "exec(compile(code, '<install>', 'exec'), {'__name__': '__main__'})\n"
@@ -2244,6 +2245,80 @@ def test_old_database_stays_if_the_switch_fails(pushed):
         remote_database._replace_locked(str(staged), str(target), digest)
     assert target.read_bytes() == before
     assert file_md5(staged) == digest
+
+
+def _stop_the_switch(pushed, deleted: int) -> Path:
+    """Stop as if killed after deleting this many files of an old database with side files."""
+    target, staged, digest = pushed
+    for suffix in SIDE_FILES:
+        Path(f"{target}{suffix}").touch()
+    left = [deleted]
+    real_unlink = os.unlink
+
+    def unlink(path):
+        if not left[0]:
+            raise KeyboardInterrupt
+        left[0] -= 1
+        real_unlink(path)
+
+    with (
+        patch.object(remote_database, "check_database_replacement", return_value=None),
+        patch.object(os, "unlink", new=unlink),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        remote_database._replace_locked(str(staged), str(target), digest)
+    checked = target.with_name(".x.db-checked")
+    assert file_md5(checked) == digest
+    return checked
+
+
+@needs_rsync
+@pytest.mark.parametrize("deleted", [1, 2, 3])
+def test_copy_of_a_switch_that_stopped_halfway_is_put_back(remote_home, tmp_path, pushed, caplog, deleted):
+    target, _, digest = pushed
+    checked = _stop_the_switch(pushed, deleted)
+    assert not target.exists()
+    subprocess.run(["sh", "-c", remote_database.prepare_command(str(target), "f" * 32).replace("+60", "-60")], check=True)
+    assert file_md5(checked) == digest  # Not even if it is old
+
+    # The next sender knows nothing of game b
+    source = _make_games_db(tmp_path / "other.db", {"a": 10, "c": 10})
+    with pytest.raises(DatabaseReplacementRefusedError, match="1 target games missing"):
+        asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert f"{checked} is {target} now" in caplog.text
+    assert file_md5(target) == digest
+    assert files_in(remote_home) == [target]
+
+
+@needs_rsync
+def test_copy_of_a_switch_that_stopped_halfway_is_named_if_there_is_a_new_database(remote_home, tmp_path, pushed):
+    target, *_ = pushed
+    checked = _stop_the_switch(pushed, 3)
+    _make_games_db(target, {"c": 10})
+    source = _make_games_db(tmp_path / "c.db", {"c": 10, "d": 10})
+    with pytest.raises(DatabaseReplacementRefusedError, match=f"cannot check: {checked} is left"):
+        asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert rows_in(target) == [("c",)]
+    assert rows_in(checked) == [("a",), ("b",)]
+
+    everything = _make_games_db(tmp_path / "all.db", {"a": 10, "b": 10, "c": 10})
+    assert asyncio.run(push_database(everything, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
+    assert rows_in(target) == [("a",), ("b",), ("c",)]
+    assert not checked.exists()
+
+
+def test_older_clean_up_does_not_take_the_copy_that_is_being_checked(pushed):
+    """Senders with older code still delete copies whose mtime is more than an hour ago."""
+    target, staged, digest = pushed
+
+    def check(copy, database):
+        command = remote_database.prepare_command(str(target), "f" * 32).replace("-cmin", "-mmin")
+        subprocess.run(["sh", "-c", command], check=True)
+        return check_database_replacement(copy, database)
+
+    with patch.object(remote_database, "check_database_replacement", new=check):
+        assert remote_database._replace_locked(str(staged), str(target), digest) is None
+    assert file_md5(target) == digest
 
 
 def test_lock_file_of_another_user_can_be_used(pushed):

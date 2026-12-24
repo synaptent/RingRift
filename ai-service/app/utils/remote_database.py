@@ -7,8 +7,9 @@ rows, and its integrity check can still say "ok".
 So a push copies the database under another name first (staged_path), then runs
 install_command on the node. Without old side files, the new database replaces the old one
 in one step. Otherwise that deletes the old database before its side files and moves the
-new one in last. If it stops halfway, there is no database at that path until the next push,
-but never a new one next to old side files.
+new one in last. If it stops halfway, there is no database at that path, but never a new one
+next to old side files. The complete copy is at ``.x.db-checked`` then. Nothing cleans that up,
+and the next push puts it back before it does anything else.
 
 A program that has the old database open during the switch is not covered: SQLite deletes
 ``x.db-wal`` by name when it closes.
@@ -20,19 +21,24 @@ import asyncio
 import fcntl
 import hashlib
 import inspect
+import logging
 import os
 import pathlib
 import re
 import shlex
 import sqlite3
+import sys
 import time
 from contextlib import closing, suppress
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
 REPLACEMENT_REFUSED_PREFIX = "DATABASE_REPLACEMENT_REFUSED:"
 CANNOT_CHECK_PREFIX = f"{REPLACEMENT_REFUSED_PREFIX} cannot check:"
 INCOMPLETE_COPY = "Staged database missing or incomplete"
+PUT_BACK_PREFIX = "DATABASE_PUT_BACK:"
 LOCK_WAIT_SECONDS = 60.0
 
 # Reads standard input. macOS nodes may only have md5.
@@ -163,9 +169,9 @@ def _replace_locked(staged: str, target: str, digest: str = "") -> str | None:
     """Check the copy and put it in place while holding a lock. Returns one line if it didn't.
 
     The lock covers the target only. Another push can still delete the copy as an old one, or
-    write to it again. So it first gets a name that only the holder of the lock
-    uses, and then its digest is checked. If this is killed, the next push takes that name over,
-    or the clean-up in prepare_command() finds it after an hour.
+    write to it again. So it first gets a name that only the holder of the lock uses, and then
+    its digest is checked. If this is killed, the next push takes that name over, or the clean-up
+    in prepare_command() finds it after an hour.
     """
     target = os.path.expanduser(target)
     try:
@@ -186,6 +192,13 @@ def _replace_locked(staged: str, target: str, digest: str = "") -> str | None:
             except OSError as exc:
                 return f"{CANNOT_CHECK_PREFIX} {exc}"
         folder, name = os.path.split(target)
+        checked = os.path.join(folder, f".{name}-checked")
+        if os.path.exists(checked) and not os.path.exists(target):
+            for suffix in SIDE_FILES:
+                with suppress(FileNotFoundError):
+                    os.unlink(f"{target}{suffix}")
+            os.replace(checked, target)
+            print(f"{PUT_BACK_PREFIX} {checked} is {target} now, as an earlier switch stopped halfway", file=sys.stderr)
         # In the folder of the target, so that the last step can't fail for being on another disk
         own = os.path.join(folder, f".{name}.{digest[:12] or 'x' * 12}.push.own")
         try:
@@ -194,18 +207,31 @@ def _replace_locked(staged: str, target: str, digest: str = "") -> str | None:
             return INCOMPLETE_COPY
         except OSError as exc:
             return f"{CANNOT_CHECK_PREFIX} {exc}"
+        with suppress(OSError):
+            os.utime(own)  # Senders with older code go by the time that rsync took from the source
         complete = False
         try:
             complete = not digest or _md5_of(own) == digest
-            refusal = check_database_replacement(own, target) if complete else INCOMPLETE_COPY
-            if refusal is None:
-                if any(os.path.exists(f"{target}{suffix}") for suffix in SIDE_FILES):
-                    # The order matters, see the top of this file
-                    for suffix in ("", *SIDE_FILES):
-                        with suppress(FileNotFoundError):
-                            os.unlink(f"{target}{suffix}")
+            if not complete:
+                return INCOMPLETE_COPY
+            refusal = check_database_replacement(own, target)
+            if refusal is not None:
+                return refusal
+            # A program may have made a new database since an earlier switch stopped halfway
+            if os.path.exists(checked) and check_database_replacement(own, checked) is not None:
+                return f"{CANNOT_CHECK_PREFIX} {checked} is left from a switch that stopped halfway and has other games"
+            if any(os.path.exists(f"{target}{suffix}") for suffix in SIDE_FILES):
+                # The order matters, see the top of this file
+                os.replace(own, checked)
+                for suffix in ("", *SIDE_FILES):
+                    with suppress(FileNotFoundError):
+                        os.unlink(f"{target}{suffix}")
+                os.replace(checked, target)
+            else:
                 os.replace(own, target)
-            return refusal
+                with suppress(FileNotFoundError):
+                    os.unlink(checked)
+            return None
         finally:
             if os.path.exists(own):  # Not used, so the next try needs it under its old name
                 if complete or not os.path.exists(staged):
@@ -221,6 +247,7 @@ _REMOTE_CHECK_SCRIPT = (
     "from contextlib import suppress\n"
     f"SIDE_FILES = {SIDE_FILES!r}\n"
     f"INCOMPLETE_COPY = {INCOMPLETE_COPY!r}\n"
+    f"PUT_BACK_PREFIX = {PUT_BACK_PREFIX!r}\n"
     # In two parts, as a shell can print this whole command, for example if it was killed.
     # That must not look like a refusal
     f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX[:9]!r} {REPLACEMENT_REFUSED_PREFIX[9:]!r}\n"
@@ -432,6 +459,8 @@ async def push_database(
         returncode, _, stderr = await run(cmd)
         if returncode == 0:
             returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
+            if PUT_BACK_PREFIX.encode() in stderr:
+                logger.warning(f"{node}: {stderr.decode('utf-8', errors='replace').strip()}")
             if returncode:
                 # If a game was saved meanwhile, this copy is of no use, and the next push would
                 # leave another beside it, as its digest differs. A complete one can be used again
