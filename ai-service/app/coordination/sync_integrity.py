@@ -62,7 +62,6 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -71,11 +70,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Literal
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX platforms
-    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -1668,223 +1662,6 @@ async def _emit_sync_checksum_failed(
 
 
 # =============================================================================
-# Quarantine Functions (Phase 7 - December 29, 2025)
-# =============================================================================
-
-
-_QUARANTINE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
-
-
-def _has_open_file_handles(paths: list[Path]) -> tuple[bool, str]:
-    """Check whether any open file descriptor in this process references ``paths``.
-
-    Uses integer ``os.fstat(fd)`` rather than reading ``/proc`` or ``/dev/fd``
-    so it stays self-contained across macOS and Linux without scanning outside
-    directories. Cross-process writers are checked via ``.writing`` lock files
-    and non-blocking exclusive ``flock`` + POSIX ``lockf`` locks.
-    """
-    target_inodes: set[tuple[int, int]] = set()
-    for path in paths:
-        try:
-            st = path.stat()
-        except OSError as e:
-            return True, f"cannot stat {path}: {e}"
-        target_inodes.add((st.st_dev, st.st_ino))
-
-    max_fd = 4096
-    try:
-        import resource
-
-        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-        if soft_limit > 0:
-            max_fd = min(soft_limit, 4096)
-    except (ImportError, OSError, ValueError):
-        pass
-
-    for fd in range(3, max_fd):
-        try:
-            fd_st = os.fstat(fd)
-        except OSError:
-            continue
-        if (fd_st.st_dev, fd_st.st_ino) in target_inodes:
-            return True, f"open in current process (fd {fd})"
-    return False, ""
-
-
-def _acquire_quarantine_locks(paths: list[Path]) -> tuple[list[int] | None, str]:
-    """Acquire non-blocking exclusive POSIX lockf (plus flock on Linux) on every file.
-
-    On BSD/macOS ``flock`` and ``lockf`` share the same kernel lock table so a
-    single ``lockf(LOCK_EX | LOCK_NB)`` detects both SQLite POSIX locks and
-    ``flock`` holders without self-conflicting. On Linux they are separate, so
-    both are acquired.
-
-    Returns ``(fds, "")`` on success or ``(None, reason)`` if any file is locked,
-    replaced, or cannot be exclusively locked.
-    """
-    if fcntl is None:
-        return None, "fcntl locking unavailable on this platform"
-
-    fds: list[int] = []
-    try:
-        for path in paths:
-            fd = os.open(str(path), os.O_RDWR)
-            fds.append(fd)
-            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if sys.platform.startswith("linux"):
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fst = os.fstat(fd)
-            pst = path.stat()
-            if (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino):
-                raise OSError(f"{path} was replaced while locking")
-        return fds, ""
-    except OSError as e:
-        for fd in fds:
-            with suppress(OSError):
-                os.close(fd)
-        return None, str(e)
-
-
-def quarantine_corrupted_db(db_path: Path) -> Path | None:
-    """Move a corrupted database and its SQLite sidecars to quarantine all-or-nothing.
-
-    Refuses to move the database (leaving all files in place and returning None)
-    if another program has it open or could be writing to it (``.writing`` lock,
-    open file descriptor, or active flock/POSIX lock), or if sidecar files change
-    while locking. If any move step fails, every already-moved file is restored
-    to its original path.
-
-    Args:
-        db_path: Path to the corrupted database file
-
-    Returns:
-        Path to the quarantined file, or None if quarantine was skipped or failed
-    """
-    if not db_path.exists():
-        logger.warning(f"[SyncIntegrity] Cannot quarantine - file not found: {db_path}")
-        return None
-    if not db_path.is_file():
-        logger.warning(f"[SyncIntegrity] Cannot quarantine - path is not a file: {db_path}")
-        return None
-
-    write_lock_path = db_path.parent / f"{db_path.name}.writing"
-    if write_lock_path.exists():
-        logger.warning(
-            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-            f"active write lock {write_lock_path} present; leaving file in place"
-        )
-        return None
-
-    group_items: list[tuple[str, Path]] = [("", db_path)]
-    for suffix in _QUARANTINE_SIDECAR_SUFFIXES:
-        sidecar = db_path.parent / f"{db_path.name}{suffix}"
-        if sidecar.exists():
-            if not sidecar.is_file():
-                logger.warning(
-                    f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-                    f"sidecar is not a regular file: {sidecar}"
-                )
-                return None
-            group_items.append((suffix, sidecar))
-
-    group_paths = [path for _, path in group_items]
-    is_open, open_reason = _has_open_file_handles(group_paths)
-    if is_open:
-        logger.warning(
-            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-            f"cannot ensure no writer is active ({open_reason}); leaving file in place"
-        )
-        return None
-
-    locked_fds, lock_reason = _acquire_quarantine_locks(group_paths)
-    if locked_fds is None:
-        logger.warning(
-            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-            f"database or sidecar is open or locked ({lock_reason}); leaving file in place"
-        )
-        return None
-
-    try:
-        if write_lock_path.exists():
-            logger.warning(
-                f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-                f"write lock appeared while locking; leaving file in place"
-            )
-            return None
-
-        # Ensure no sidecar appeared or vanished while acquiring locks
-        current_sidecars = {
-            suffix
-            for suffix in _QUARANTINE_SIDECAR_SUFFIXES
-            if (db_path.parent / f"{db_path.name}{suffix}").exists()
-        }
-        locked_sidecars = {suffix for suffix, _ in group_items if suffix}
-        if current_sidecars != locked_sidecars:
-            logger.warning(
-                f"[SyncIntegrity] Skipping quarantine for {db_path}: "
-                f"sidecar files changed while locking; leaving file in place"
-            )
-            return None
-
-        quarantine_dir = db_path.parent / "quarantine"
-        quarantine_dir.mkdir(exist_ok=True)
-
-        # Add timestamp (plus collision suffix if needed) so neither the main DB
-        # nor any sidecar collides with earlier quarantined files.
-        timestamp = int(time.time())
-        base_name = f"{db_path.name}.{timestamp}"
-        counter = 1
-        while any(
-            (quarantine_dir / f"{base_name}{suffix}").exists()
-            for suffix in ("", *_QUARANTINE_SIDECAR_SUFFIXES)
-        ):
-            base_name = f"{db_path.name}.{timestamp}.{counter}"
-            counter += 1
-
-        dest = quarantine_dir / base_name
-        planned_moves = [
-            (src_path, quarantine_dir / f"{base_name}{suffix}")
-            for suffix, src_path in group_items
-        ]
-
-        moved: list[tuple[Path, Path]] = []
-        try:
-            for src_path, dst_path in planned_moves:
-                shutil.move(str(src_path), str(dst_path))
-                moved.append((src_path, dst_path))
-        except (OSError, PermissionError, shutil.Error) as e:
-            logger.error(
-                f"[SyncIntegrity] Failed to quarantine {db_path}: {e}; "
-                f"rolling back {len(moved)} moved file(s)"
-            )
-            for orig_src, moved_dst in reversed(moved):
-                if orig_src.exists():
-                    logger.critical(
-                        f"[SyncIntegrity] {orig_src} exists again, so its former file stays at {moved_dst}"
-                    )
-                    continue
-                try:
-                    shutil.move(str(moved_dst), str(orig_src))
-                except (OSError, PermissionError, shutil.Error) as rollback_err:
-                    logger.critical(
-                        f"[SyncIntegrity] Rollback failed moving "
-                        f"{moved_dst} -> {orig_src}: {rollback_err}"
-                    )
-            return None
-
-        logger.warning(f"[SyncIntegrity] Quarantined corrupted DB: {db_path} -> {dest}")
-        return dest
-
-    except (OSError, PermissionError, shutil.Error) as e:
-        logger.error(f"[SyncIntegrity] Failed to quarantine {db_path}: {e}")
-        return None
-    finally:
-        for fd in locked_fds:
-            with suppress(OSError):
-                os.close(fd)
-
-
-# =============================================================================
 # Module Exports
 # =============================================================================
 
@@ -1903,7 +1680,6 @@ __all__ = [
     "compute_file_checksum",
     "compute_remote_checksum",
     "prepare_database_for_transfer",
-    "quarantine_corrupted_db",
     "verified_database_copy",
     "verify_and_retry_sync",
     "verify_checksum",

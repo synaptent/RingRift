@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
+    check_kept,
     delete_pulled,
     keep_pulled,
     kept_databases,
@@ -151,11 +152,12 @@ class SyncPullMixin(SyncMixinBase):
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
 
-        is_valid, message = self._validate_database_completeness(kept)
-        if not is_valid:
-            return message
+        # First, as it doesn't open an empty database, which would delete its -wal file
         is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
-        return None if is_intact else "; ".join(errors)
+        if not is_intact:
+            return "; ".join(errors)
+        is_valid, message = self._validate_database_completeness(kept)
+        return None if is_valid else message
 
     async def _merge_kept_databases(self, source_node: str, node_dir: Path, games_dir: Path) -> int:
         """Try again to merge the copies of a node's databases that were kept earlier."""
@@ -264,6 +266,9 @@ class SyncPullMixin(SyncMixinBase):
                         f"[AutoSyncDaemon] Skipping unsafe remote database name from {source_node}: {remote_db!r}"
                     )
                     continue
+
+                # If this name can't be kept now, each round would only add a copy
+                await asyncio.to_thread(check_kept, node_dir / remote_db)
 
                 # Left by a pull that was interrupted. The next one would replace it
                 if (incoming_dir / remote_db).exists():

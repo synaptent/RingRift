@@ -102,7 +102,6 @@ from app.coordination.handler_base import (
 from app.coordination.sync_integrity import (
     IntegrityStatus,
     check_sqlite_integrity,
-    quarantine_corrupted_db,
 )
 from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 from app.coordination.disk_space_reservation import (
@@ -1794,17 +1793,8 @@ class AutoSyncDaemon(
                     logger.error(
                         f"[AutoSyncDaemon] Database {db_path.name} failed integrity check: {errors}"
                     )
-                    # Move to quarantine/ only when no writer holds the database open.
-                    quarantine_dest = quarantine_corrupted_db(db_path)
-                    if quarantine_dest:
-                        logger.warning(
-                            f"[AutoSyncDaemon] Quarantined corrupted database: {db_path.name} -> {quarantine_dest}"
-                        )
-                    else:
-                        logger.warning(
-                            f"[AutoSyncDaemon] Left damaged database in place "
-                            f"(open, locked, or move rolled back): {db_path}"
-                        )
+                    # It stays there: its games may still be readable, and without canonical,
+                    # the next pull would make a new one with the games of one node only
                     # Emit verification failed event
                     fire_and_forget(
                         self._emit_sync_verification_failed(

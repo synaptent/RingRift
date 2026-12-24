@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -329,22 +328,26 @@ def test_unsafe_node_name_is_refused(daemon, tmp_path, games, node):
     assert _all_files(tmp_path) == set()
 
 
-def test_first_pull_becomes_canonical_with_the_games_in_its_wal(tmp_path, games, make_db):
-    pulled = make_db(games / "pulled" / DB, {"first": 8})
-    with closing(sqlite3.connect(pulled)) as conn:
+def _put_change_only_in_wal(path: Path, source: str) -> None:
+    with closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA wal_autocheckpoint=0")
         with conn:
-            conn.execute("UPDATE games SET source = 'only in the wal'")
-        wal = pulled.with_name(pulled.name + "-wal")
-        saved = pulled.read_bytes(), wal.read_bytes()
-    pulled.write_bytes(saved[0])
+            conn.execute("UPDATE games SET source = ?", (source,))
+        wal = path.with_name(path.name + "-wal")
+        saved = path.read_bytes(), wal.read_bytes()
+    path.write_bytes(saved[0])
     wal.write_bytes(saved[1])
+
+
+def test_first_pull_makes_a_canonical_with_the_games_in_its_wal(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"first": 8})
+    _put_change_only_in_wal(pulled, "only in the wal")
 
     canonical = games / "canonical_hex8_2p.db"
     assert pulled_databases.merge_pulled(pulled, canonical) == (1, None)
 
-    assert _all_files(games) == {canonical.name}
+    assert _move_counts(canonical) == {"first": 8}
     with closing(sqlite3.connect(canonical)) as conn:
         assert conn.execute("SELECT source FROM games").fetchall() == [("only in the wal",)]
 
@@ -375,36 +378,6 @@ def test_wal_of_an_empty_canonical_is_not_deleted(games, make_db):
     assert wal.name in problem
     assert wal.read_bytes() == b"games that were never moved into the database"
     assert _move_counts(pulled) == {"first": 8}
-
-
-def test_canonical_made_meanwhile_is_not_replaced(games, make_db):
-    pulled = make_db(games / "pulled" / DB, {"first": 8})
-    canonical = games / "canonical_hex8_2p.db"
-    fold = pulled_databases._fold_wal_in
-
-    def another_program(path):
-        fold(path)
-        make_db(canonical, {"other": 7})
-
-    with patch.object(pulled_databases, "_fold_wal_in", another_program):
-        problem = pulled_databases.merge_pulled(pulled, canonical)[1]
-
-    assert problem is not None
-    assert _move_counts(canonical) == {"other": 7}
-    assert _move_counts(pulled) == {"first": 8}
-
-
-def test_interruption_between_link_and_unlink_leaves_one_name(daemon, tmp_path, games, make_db):
-    canonical = make_db(games / "canonical_hex8_2p.db", {"first": 8})
-    kept = games / "pulled" / "node-a" / DB
-    kept.parent.mkdir(parents=True)
-    os.link(canonical, kept)
-
-    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
-        asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
-
-    assert _all_files(games) == {canonical.name}
-    assert _move_counts(canonical) == {"first": 8}
 
 
 def test_failed_merge_leaves_canonical_with_its_trigger(games, make_db):
@@ -483,11 +456,93 @@ def test_database_open_elsewhere_keeps_its_side_files(games, make_db):
         assert len(before) == 3  # With -wal and -shm
 
         with pytest.raises(pulled_databases.PulledDatabaseError):
-            pulled_databases._fold_wal_in(pulled)
+            pulled_databases.fold_wal_in(pulled)
 
         assert sorted(pulled.parent.iterdir()) == before
-    pulled_databases._fold_wal_in(pulled)
-    assert list(pulled.parent.iterdir()) == [pulled]
+    pulled_databases.fold_wal_in(pulled)
+    assert pulled_databases._find_unsaved(pulled) is None
+    assert pulled.read_bytes()[18:20] == b"\x01\x01"  # No longer in WAL mode
+
+
+def test_kept_copy_takes_the_games_in_its_wal_along(games, make_db):
+    fresh = make_db(games / "pulled" / "node-a" / "incoming" / DB, {"new": 8})
+    _put_change_only_in_wal(fresh, "only in the wal")
+
+    kept = pulled_databases.keep_pulled(fresh, fresh.parent.parent)
+
+    assert not fresh.exists()
+    assert pulled_databases._find_unsaved(fresh) is None
+    with closing(sqlite3.connect(kept)) as conn:
+        assert conn.execute("SELECT source FROM games").fetchall() == [("only in the wal",)]
+
+
+def test_wal_of_another_database_is_neither_deleted_nor_brought_in(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"new": 8})
+    pulled_databases.fold_wal_in(pulled)  # No longer in WAL mode
+    wal = pulled.with_name(pulled.name + "-wal")
+    for content in (pulled.read_bytes(), b""):
+        pulled.write_bytes(content)
+        wal.write_bytes(b"games of another database")
+
+        with pytest.raises(pulled_databases.PulledDatabaseError):
+            pulled_databases.fold_wal_in(pulled)
+
+        assert (pulled.read_bytes(), wal.read_bytes()) == (content, b"games of another database")
+
+
+def test_missing_database_is_not_made_anew(games):
+    with pytest.raises(pulled_databases.PulledDatabaseError):
+        pulled_databases.fold_wal_in(games / DB)
+    assert not (games / DB).exists()
+
+
+@pytest.mark.parametrize("blocked_by", ["-journal", "-wal without its database"])
+def test_name_that_cannot_be_kept_is_not_pulled_again(daemon, tmp_path, games, make_db, blocked_by):
+    kept = games / "pulled" / "node-a" / DB
+    if blocked_by == "-journal":
+        make_db(kept, {"earlier": 8})
+        kept.with_name(kept.name + "-journal").write_bytes(b"journal")
+    else:
+        kept.parent.mkdir(parents=True)
+        kept.with_name(kept.name + "-wal").write_bytes(b"games")
+    before = {f: (games / f).read_bytes() for f in _all_files(games)}
+    download = MagicMock()
+
+    for _ in range(3):
+        _pull(daemon, tmp_path, download)
+
+    download.assert_not_called()
+    after = {f: (games / f).read_bytes() for f in _all_files(games) if "canonical" not in f}
+    assert after.keys() == before.keys()
+    assert all(after[f] == before[f] for f in before if not f.endswith(DB))
+
+
+def test_set_aside_moves_all_files_or_none(games, make_db):
+    kept = make_db(games / "pulled" / "node-a" / DB, {"earlier": 8})
+    _put_change_only_in_wal(kept, "only in the wal")
+    before = {p.name: p.read_bytes() for p in kept.parent.iterdir()}
+    rename = Path.rename
+
+    def fail_for_the_database(self, target):
+        if self == kept:
+            raise OSError("disk error")
+        return rename(self, target)
+
+    with patch.object(Path, "rename", fail_for_the_database), pytest.raises(OSError, match="disk error"):
+        pulled_databases.set_aside(kept, kept.parent)
+
+    assert {p.name: p.read_bytes() for p in kept.parent.iterdir() if p.is_file()} == before
+
+
+def test_empty_kept_copy_keeps_its_wal(daemon, tmp_path, games):
+    kept = games / "pulled" / "node-a" / DB
+    kept.parent.mkdir(parents=True)
+    kept.touch()
+    wal = kept.with_name(kept.name + "-wal")
+    wal.write_bytes(b"games")
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+    assert wal.read_bytes() == b"games"
 
 
 @pytest.fixture
@@ -502,6 +557,13 @@ def test_consolidation_skips_pulled_copies(games, ours_among_pulled):
 
     daemon = DataConsolidationDaemon(ConsolidationConfig(data_dir=games, canonical_dir=games))
     assert daemon._find_source_databases("hex8", 2) == [ours_among_pulled.resolve()]
+
+
+def test_orphan_check_does_not_write_to_pulled_copies(games, ours_among_pulled):
+    from app.coordination.integrity_check_daemon import IntegrityCheckConfig, IntegrityCheckDaemon
+
+    daemon = IntegrityCheckDaemon(IntegrityCheckConfig(data_dir=str(games)))
+    assert daemon._find_databases() == [ours_among_pulled]
 
 
 def test_maintenance_does_not_register_pulled_copies(tmp_path, ours_among_pulled):

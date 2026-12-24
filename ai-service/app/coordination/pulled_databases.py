@@ -6,7 +6,6 @@ in a newer copy from the same node. Everything here blocks, so call it in a thre
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import time
 from collections import Counter
@@ -46,6 +45,15 @@ def _sidecars(db_path: Path) -> list[Path]:
     return [path for path in paths if path.exists()]
 
 
+def _find_unsaved(db_path: Path) -> Path | None:
+    """Return a file next to a database that may hold games which the database doesn't have.
+
+    macOS's own SQLite leaves a -shm file and an empty -wal behind. They hold none.
+    """
+    paths = (path for path in _sidecars(db_path) if not path.name.endswith("-shm") and path.stat().st_size)
+    return next(paths, None)
+
+
 def delete_pulled(db_path: Path) -> None:
     """Delete a pulled copy, with the files SQLite made next to it."""
     db_path.unlink(missing_ok=True)
@@ -53,58 +61,38 @@ def delete_pulled(db_path: Path) -> None:
         sidecar.unlink(missing_ok=True)
 
 
-def _count_games(db_path: Path) -> tuple[int, int]:
-    """Return the number of all games and of the finished ones. Raises if the database is damaged."""
+def _count_finished_games(db_path: Path) -> int:
+    """Return the number of finished games. Raises if the database is damaged."""
     marks = ",".join("?" * len(FINISHED_STATUSES))
     with _open_read_only(db_path) as conn:
         refuse_damaged(conn, db_path)
-        query = f"SELECT COUNT(*), COUNT(CASE WHEN game_status IN ({marks}) THEN 1 END) FROM games"
-        return conn.execute(query, FINISHED_STATUSES).fetchone()
+        return conn.execute(f"SELECT COUNT(*) FROM games WHERE game_status IN ({marks})", FINISHED_STATUSES).fetchone()[0]
 
 
-def _fold_wal_in(db_path: Path) -> None:
+def fold_wal_in(db_path: Path) -> None:
     """Bring the games in a -wal file into the database, so that it can be moved alone.
 
-    SQLite only leaves WAL mode, and removes the -wal and -shm files itself, if no other
-    program has the database open in that mode.
+    SQLite only leaves WAL mode if no other program has the database open in that mode, and
+    then empties or removes the -wal itself. Nothing is deleted here.
     """
     if db_path.with_name(db_path.name + "-journal").exists():
         raise PulledDatabaseError(f"{db_path} has a rollback journal")
+    wal = db_path.with_name(db_path.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        with db_path.open("rb") as file:
+            if file.read(20)[18:] != b"\x02\x02":  # Not in WAL mode, or empty: SQLite would delete the -wal
+                raise PulledDatabaseError(f"{wal} doesn't belong to {db_path.name}")
     try:
-        with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+        # mode=rw, as a database that has just gone must not be made anew
+        uri = f"{db_path.resolve().as_uri()}?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
             mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
     except sqlite3.Error as e:
         raise PulledDatabaseError(f"the -wal of {db_path} can't be brought in: {e}") from e
     if mode != "delete":
         raise PulledDatabaseError(f"{db_path} is in use")
-    for sidecar in _sidecars(db_path):
-        if not sidecar.name.endswith("-shm") and sidecar.stat().st_size:
-            raise PulledDatabaseError(f"{sidecar} isn't empty")
-    # What is left is older than this database, which no longer uses such files
-    for sidecar in _sidecars(db_path):
-        sidecar.unlink(missing_ok=True)
-
-
-def _refuse_old_sidecars(canonical: Path) -> None:
-    """Refuse to fill a missing or empty canonical database whose games may be in its -wal file."""
-    if _sidecars(canonical):
-        raise PulledDatabaseError(f"{canonical} has no games, but {_sidecars(canonical)[0].name} may hold them")
-
-
-def _make_canonical(pulled: Path, canonical: Path) -> None:
-    """Make a pulled database the canonical one, where there is none yet."""
-    _refuse_old_sidecars(canonical)
-    _fold_wal_in(pulled)
-    try:
-        # Unlike a rename, this fails if another program has just made the canonical database
-        os.link(pulled, canonical)
-    except OSError as e:
-        raise PulledDatabaseError(f"{pulled} can't become {canonical}: {e}") from e
-    try:
-        pulled.unlink()
-    except OSError:
-        canonical.unlink()  # Only its second name. Under two names, SQLite would mix up its -wal files
-        raise
+    if unsaved := _find_unsaved(db_path):
+        raise PulledDatabaseError(f"{unsaved} is still there")
 
 
 def _copy_new_games(pulled: Path, canonical: Path) -> int:
@@ -149,26 +137,18 @@ def _copy_new_games(pulled: Path, canonical: Path) -> int:
 
 
 def merge_pulled(pulled: Path, canonical: Path) -> tuple[int, str | None]:
-    """Merge a pulled database into canonical, or make it canonical if there is none.
+    """Merge a pulled database into canonical, which is made if there is none.
 
     Returns the number of new games, and why the pulled copy must be kept. Only if that
     is None does canonical have every game of it, each read back and compared.
     """
     merged = 0
     try:
-        if canonical.exists() and pulled.samefile(canonical):
-            return 0, None  # Interrupted after it became canonical, before its old name was removed
-        games, finished = _count_games(pulled)
-        if not canonical.exists():
-            if games == finished:
-                _make_canonical(pulled, canonical)
-                return games, None
-            # As canonical, it would keep out the finished versions of its unfinished games
-            if not finished:
-                return 0, "it has no finished game yet"
-            _refuse_old_sidecars(canonical)
-        elif not canonical.stat().st_size:
-            _refuse_old_sidecars(canonical)
+        if not _count_finished_games(pulled):
+            return 0, "it has no finished game yet"
+        unsaved = _find_unsaved(canonical)
+        if unsaved and (not canonical.exists() or not canonical.stat().st_size):
+            raise PulledDatabaseError(f"{canonical} has no games, but {unsaved.name} may hold them")
         ensure_canonical_schema(canonical)
         merged = _copy_new_games(pulled, canonical)
         missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical)
@@ -180,14 +160,15 @@ def merge_pulled(pulled: Path, canonical: Path) -> tuple[int, str | None]:
 
 
 def _has_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, game_id: str) -> bool:
-    """Tell whether two copies have exactly the same rows of a game, readable or not."""
+    """Tell whether the newer copy has every row of a game unchanged, readable or not."""
     for table in ("games", *_GAME_TABLES, *_OTHER_GAME_TABLES):
         columns = sorted(_columns(old, table))
-        if columns != sorted(_columns(new, table)):
-            return False
         if columns:
             query = f"SELECT {','.join(columns)} FROM {table} WHERE game_id = ?"
-            if Counter(old.execute(query, (game_id,))) != Counter(new.execute(query, (game_id,))):
+            rows = Counter(old.execute(query, (game_id,)))
+            if rows and not set(columns) <= _columns(new, table):
+                return False
+            if rows and not rows <= Counter(new.execute(query, (game_id,))):
                 return False
     return True
 
@@ -233,9 +214,27 @@ def set_aside(db_path: Path, node_dir: Path) -> Path:
             break
         except FileExistsError:
             number += 1
-    for sidecar in _sidecars(db_path):
-        sidecar.rename(folder / sidecar.name)
-    return db_path.rename(folder / db_path.name)
+    moved = []
+    try:
+        for path in (*_sidecars(db_path), db_path):
+            path.rename(folder / path.name)
+            moved.append(path)
+    except OSError:
+        for path in moved:
+            (folder / path.name).rename(path)
+        raise
+    return folder / db_path.name
+
+
+def check_kept(kept: Path) -> None:
+    """Raise if the next pull couldn't take the place of a kept copy, or stand beside it.
+
+    Called before a download, as its file would otherwise be set aside at every round.
+    """
+    if kept.exists():
+        fold_wal_in(kept)
+    elif unsaved := _find_unsaved(kept):
+        raise PulledDatabaseError(f"{kept} is gone, but {unsaved.name} may hold its games")
 
 
 def keep_pulled(fresh: Path, node_dir: Path) -> Path:
@@ -246,11 +245,10 @@ def keep_pulled(fresh: Path, node_dir: Path) -> Path:
     node loses games, rather than one at every pull.
     """
     kept = node_dir / fresh.name
-    _fold_wal_in(fresh)
-    if kept.exists():
-        _fold_wal_in(kept)
-        if not _has_all_games_of(fresh, kept):
-            set_aside(kept, node_dir)
+    fold_wal_in(fresh)
+    check_kept(kept)
+    if kept.exists() and not _has_all_games_of(fresh, kept):
+        set_aside(kept, node_dir)
     return fresh.replace(kept)
 
 

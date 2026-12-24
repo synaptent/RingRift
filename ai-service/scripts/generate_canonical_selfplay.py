@@ -700,7 +700,7 @@ def _acquire_exclusive_archive_locks(paths: list[Path]) -> list[int]:
             if (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino):
                 raise RuntimeError(f"Database file changed while locking: {path}")
         return fds
-    except OSError as e:
+    except (OSError, RuntimeError) as e:
         for fd in fds:
             with suppress(OSError):
                 os.close(fd)
