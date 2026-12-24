@@ -1946,7 +1946,11 @@ async def _get_ai_move(
             effective_use_neural_net = False
         model_id = (nn_checkpoint or nnue_checkpoint) if effective_use_neural_net else None
         if use_neural_net and not model_id:
-            fallback_reason = fallback_reason or "requested_neural_net_unavailable"
+            # A win, a random or an only move needs no network. That is this
+            # level's own move unless its network is known to be missing.
+            missing = (ai_type == base_ai_type and not digest) or (ai_type != AIType.MINIMAX and neural_net is None)
+            if missing or not evidence.no_search:
+                fallback_reason = fallback_reason or "requested_neural_net_unavailable"
         elif ladder_config is None and request.difficulty > 1 and not request.ai_type:
             fallback_reason = "unconfigured_tier"
 
@@ -2026,7 +2030,7 @@ async def _get_ai_move(
                 "AI move: type=%s, difficulty=%d, time=%dms, eval=%s, "
                 "model_id=%s, model_version=%s, eval_mode=%s, "
                 "simulation_budget=%s, actual_simulations=%s, device=%s, "
-                "fallback_reason=%s, persona=%s"
+                "fallback_reason=%s, no_search=%s, persona=%s"
             ),
             ai_type.value,
             request.difficulty,
@@ -2039,6 +2043,7 @@ async def _get_ai_move(
             actual_simulations,
             device,
             fallback_reason,
+            evidence.no_search,
             request.persona_id if persona_applied else None,
         )
 

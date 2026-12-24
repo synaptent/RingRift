@@ -14,6 +14,8 @@ from typing import Any, Iterator
 @dataclass
 class SearchEvidence:
     failure: str | None = None
+    # Why the move needed no search ("win", "random"), None if one ran.
+    no_search: str | None = None
     nnue_forward_passes: int = 0
     cnn_forward_passes: int = 0
     cnn_positions: int = 0
@@ -36,6 +38,13 @@ def record_fallback(reason: str = "neural_inference_failed") -> None:
     evidence = _current.get()
     if evidence is not None and evidence.failure is None:
         evidence.failure = reason
+
+
+def record_no_search(why: str) -> None:
+    """The move was chosen before any search, so no network was asked."""
+    evidence = _current.get()
+    if evidence is not None:
+        evidence.no_search = why
 
 
 def record_nnue_forward() -> None:
