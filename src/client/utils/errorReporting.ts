@@ -250,6 +250,13 @@ export function extractErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** The request got no answer, so the server may still have acted on it. */
+export function isUnanswered(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, response } = error as { code?: unknown; response?: unknown };
+  return !response && (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || code === 'ERR_NETWORK');
+}
+
 export function setupGlobalErrorHandlers(): void {
   if (!ERROR_REPORTING_ENABLED) return;
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {

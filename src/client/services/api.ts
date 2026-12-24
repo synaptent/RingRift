@@ -10,6 +10,7 @@ import {
   RulesOptions,
   Move,
 } from '../../shared/types/game';
+import { isUnanswered } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 
@@ -396,7 +397,7 @@ export const authApi = {
   },
 
   async updateProfile(userData: UpdateProfileRequest): Promise<User> {
-    const response = await api.put('/users/profile', userData);
+    const response = await api.put('/users/profile', userData, { timeout: 30_000 });
     const { data } = response.data;
     return data.user as User;
   },
@@ -447,15 +448,7 @@ export const gameApi = {
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
-      if (
-        axios.isAxiosError(error) &&
-        !error.response &&
-        (error.code === 'ECONNABORTED' ||
-          error.code === 'ETIMEDOUT' ||
-          error.code === 'ERR_NETWORK')
-      ) {
-        throw new Error(unconfirmed);
-      }
+      if (isUnanswered(error)) throw new Error(unconfirmed);
       throw error;
     }
     return confirmedGame<Game>(response.data, unconfirmed);

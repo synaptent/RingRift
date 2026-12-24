@@ -16,7 +16,7 @@ import type { GameResult } from '../../shared/types/game';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
-import { extractErrorMessage } from '../utils/errorReporting';
+import { extractErrorMessage, isUnanswered } from '../utils/errorReporting';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 import {
@@ -196,16 +196,34 @@ function AccountProfile({
     if (savingRef.current) return;
     savingRef.current = true;
     setIsSaving(true);
+    let unconfirmed = false;
     try {
-      const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      const updatedUser = await authApi
+        .updateProfile({ username: editForm.username })
+        .catch((error: unknown) => {
+          if (!isUnanswered(error)) throw error;
+          // The server may have saved the name. Look instead of sending it again.
+          unconfirmed = true;
+          return readWithDeadline(new AbortController(), 'Profile request timed out.', (signal) =>
+            authApi.getProfile(signal)
+          ).catch(() => {
+            throw new Error(
+              'Could not confirm the change. Reload the page to see your saved username.'
+            );
+          });
+        });
       if (!isMountedRef.current) return;
       if (updatedUser.id !== userId) {
         setError('Failed to update profile');
         return;
       }
       setProfile(updatedUser);
-      setEditForm({ username: updatedUser.username });
       onUserUpdated?.(updatedUser);
+      if (unconfirmed && updatedUser.username !== editForm.username) {
+        setError(`Could not confirm the change. Your saved username is ${updatedUser.username}.`);
+        return;
+      }
+      setEditForm({ username: updatedUser.username });
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {

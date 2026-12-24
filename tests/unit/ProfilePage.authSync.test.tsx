@@ -127,4 +127,60 @@ describe('ProfilePage username update', () => {
     expect(screen.getByLabelText('Username')).toHaveValue('oldname');
     expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
+
+  describe('when a save gets no answer', () => {
+    const lost = { code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' };
+
+    async function saveWithoutAnswer() {
+      (authApi.updateProfile as jest.Mock).mockRejectedValueOnce(lost);
+      render(
+        <MemoryRouter>
+          <ProfilePage />
+        </MemoryRouter>
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit Profile' }));
+      fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newname' } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+      });
+      expect(authApi.updateProfile).toHaveBeenCalledTimes(1);
+      expect(authApi.getProfile).toHaveBeenCalledTimes(2);
+    }
+
+    it('shows the new name if the server has saved it', async () => {
+      const saved = { ...mockInitialUser, username: 'newname' };
+      (authApi.getProfile as jest.Mock)
+        .mockResolvedValueOnce(mockInitialUser)
+        .mockResolvedValueOnce(saved);
+      await saveWithoutAnswer();
+
+      expect(screen.getByRole('heading', { name: 'newname' })).toBeInTheDocument();
+      expect(mockUpdateUser).toHaveBeenCalledWith(saved);
+    });
+
+    it('says which name is saved if it is not the new one', async () => {
+      await saveWithoutAnswer();
+
+      expect(
+        screen.getByText('Could not confirm the change. Your saved username is oldname.')
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Username')).toHaveValue('newname');
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    });
+
+    it('asks for a reload if the profile cannot be read either', async () => {
+      (authApi.getProfile as jest.Mock)
+        .mockResolvedValueOnce(mockInitialUser)
+        .mockRejectedValueOnce(new Error('Network Error'));
+      await saveWithoutAnswer();
+
+      expect(
+        screen.getByText(
+          'Could not confirm the change. Reload the page to see your saved username.'
+        )
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    });
+  });
 });
