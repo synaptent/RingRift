@@ -1262,6 +1262,11 @@ export class GameSession {
     if (!result.gameResult) this.queueAITurn();
   }
 
+  /** Whether this player has left, but only once the turn in progress is complete. */
+  isLeaving(playerNumber: number): boolean {
+    return this.gameEngine.getPendingLeavers().includes(playerNumber);
+  }
+
   /** The human who answers questions about the computer players: the first who has not left. */
   private chooseAIHost(state: GameState): void {
     if (!playsOnAfterDeparture(state)) return;
@@ -1297,10 +1302,11 @@ export class GameSession {
 
   /**
    * Handle game-level abandonment after a player's reconnect window has
-   * expired. When awardWinToOpponent is true, a remaining opponent is
-   * credited as the winner via GameEngine.abandonPlayer, or with three or
-   * four players the others play on; otherwise the game is marked as
-   * abandoned without a specific winner.
+   * expired while an opponent is connected. When awardWinToOpponent is true,
+   * a remaining opponent is credited as the winner via
+   * GameEngine.abandonPlayer, or with three or four players the others play
+   * on. It is false only for unrated games of three or four from before the
+   * others could play on, which end without a winner.
    */
   public async handleAbandonmentForDisconnectedPlayer(
     playerNumber: number,

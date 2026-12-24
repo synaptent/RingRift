@@ -1,6 +1,5 @@
 import { config } from '../../src/server/config';
 import { serializeBoardState } from '../../src/shared/engine/contracts/serialization';
-import { markConnected } from '../../src/shared/stateMachines/connection';
 import { WebSocketInteractionHandler } from '../../src/server/game/WebSocketInteractionHandler';
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { getMetricsService } from '../../src/server/services/MetricsService';
@@ -80,6 +79,15 @@ jest.mock('socket.io', () => {
   };
 });
 
+/** Put a player's browser in the game's room: only a real connection counts as present. */
+function putInRoom(server: WebSocketServer, gameId: string, userId: string) {
+  const { sockets } = (server as any).io;
+  const id = 'browser-' + userId;
+  sockets.sockets.set(id, { id, userId, connected: true, emit: jest.fn() });
+  const { rooms } = sockets.adapter;
+  rooms.set(gameId, new Set([...(rooms.get(gameId) ?? []), id]));
+}
+
 describe('WebSocketServer PlayerConnectionState diagnostics', () => {
   const gameId = 'connection-test-game';
   const userId = 'user-1';
@@ -124,6 +132,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       getGameState: jest.fn(() => gameState),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
       maybePerformAITurn: jest.fn(),
     };
@@ -1299,31 +1308,31 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     });
 
     it.each([
-      ['connected', true],
-      ['disconnected_expired', false],
-    ])('lets the others play on in a casual game too (rival %s)', async (kind, playOn) => {
+      ['connected', [[2, true]]],
+      ['missing', []],
+    ])('lets the others play on in a casual game too (rival %s)', async (rival, removed) => {
       const state = setUp('human');
       state.isRated = false;
       state.rulesOptions = { departureProtocol: 'play-on-v1' };
       disconnect('second');
-      wsServer['playerConnectionStates'].set(gameId + ':third', { kind } as never);
+      if (rival === 'connected') putInRoom(wsServer, gameId, 'third');
       await expire('second', 2);
-      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual([[2, playOn]]);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual(removed);
     });
 
     it.each([
-      ['connected', true],
-      ['disconnected_expired', false],
-    ])('awards the win only for a rival still in the game (rival %s)', async (kind, awardWin) => {
+      ['connected', [[2, true]]],
+      ['missing', []],
+      ['leaving', []],
+    ])('removes a player only for a rival still in the game (rival %s)', async (rival, removed) => {
       setUp('human');
       disconnect('second');
       // The beaten player is connected either way and must not affect the result.
-      wsServer['playerConnectionStates'].set(gameId + ':' + userId, { kind: 'connected' } as never);
-      wsServer['playerConnectionStates'].set(gameId + ':third', { kind } as never);
+      putInRoom(wsServer, gameId, userId);
+      if (rival !== 'missing') putInRoom(wsServer, gameId, 'third');
+      mockSession.isLeaving.mockImplementation((n: number) => rival === 'leaving' && n === 3);
       await expire('second', 2);
-      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual([
-        [2, awardWin],
-      ]);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual(removed);
     });
   });
 
@@ -1506,10 +1515,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         state.isRated = isRated;
         state.players.push({ id: 'u2', playerNumber: 2, type: 'human' });
         mockSession.terminate = jest.fn();
-        wsServer['playerConnectionStates'].set(
-          gameId + ':u2',
-          markConnected(gameId, 'u2', 2, undefined)
-        );
+        putInRoom(wsServer, gameId, 'u2');
         await wsServer['handleJoinGame'](socket, gameId);
         const timeout = config.server.wsReconnectionTimeoutMs;
         const elapsed = transport === 'live' ? 0 : Math.floor(timeout / 2);
@@ -1529,7 +1535,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         const abandon = mockSession.handleAbandonmentForDisconnectedPlayer;
         expect(abandon).not.toHaveBeenCalled();
         await tc.advanceTime(1);
-        expect(abandon).toHaveBeenCalledWith(playerNumber, isRated);
+        expect(abandon).toHaveBeenCalledWith(playerNumber, true);
         await tc.advanceTime(timeout);
         expect(abandon).toHaveBeenCalledTimes(1);
         expect(wsServer['pendingReconnections'].size).toBe(0);
@@ -1600,19 +1606,8 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(beforeDisconnect).toBeDefined();
       expect(beforeDisconnect!.kind).toBe('connected');
 
-      // Seed connection state for the opponent so that when the window
-      // expires, anyOpponentStillAlive resolves to true and a rated win
-      // can be awarded.
-      const opponentId = 'user-2';
-      const now = Date.now();
-      (wsServer as any).playerConnectionStates.set(`${gameId}:${opponentId}`, {
-        kind: 'connected',
-        gameId,
-        userId: opponentId,
-        playerNumber: 2,
-        connectedAt: now,
-        lastSeenAt: now,
-      });
+      // The opponent is connected, so the win can be awarded.
+      putInRoom(wsServer, gameId, 'user-2');
 
       // Simulate disconnect; this schedules a reconnection timeout.
       (wsServer as any).handleDisconnect(socket);
@@ -1632,8 +1627,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       const interactionHandler = mockSession.getInteractionHandler();
       expect(interactionHandler.cancelAllChoicesForPlayer).toHaveBeenCalledWith(playerNumber);
 
-      // Because the game is rated and another human remains "alive" in
-      // playerConnectionStates, abandonment should be applied with
+      // Because an opponent is connected, abandonment should be applied with
       // awardWinToOpponent=true.
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(
         playerNumber,
@@ -1736,62 +1730,58 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
 
-  it('invokes abandonment handler with awardWinToOpponent=true when rated and an opponent remains connected', () => {
-    const ratedGameId = 'rated-abandonment-game';
-    const userId1 = 'user-1';
-    const userId2 = 'user-2';
+  it.each([true, false])(
+    'awards the win to an opponent who is connected (rated: %s)',
+    (isRated) => {
+      const ratedGameId = 'rated-abandonment-game';
+      const userId1 = 'user-1';
+      const userId2 = 'user-2';
 
-    const ratedState: any = {
-      id: ratedGameId,
-      players: [
-        {
-          id: userId1,
-          username: 'P1',
-          type: 'human',
-          playerNumber: 1,
+      const ratedState: any = {
+        id: ratedGameId,
+        players: [
+          {
+            id: userId1,
+            username: 'P1',
+            type: 'human',
+            playerNumber: 1,
+          },
+          {
+            id: userId2,
+            username: 'P2',
+            type: 'human',
+            playerNumber: 2,
+          },
+        ],
+        spectators: [],
+        currentPhase: 'ring_placement',
+        currentPlayer: 1,
+        gameStatus: 'active',
+        isRated: true,
+        board: {
+          stacks: new Map(),
+          markers: new Map(),
+          collapsedSpaces: new Map(),
+          territories: new Map(),
         },
-        {
-          id: userId2,
-          username: 'P2',
-          type: 'human',
-          playerNumber: 2,
-        },
-      ],
-      spectators: [],
-      currentPhase: 'ring_placement',
-      currentPlayer: 1,
-      gameStatus: 'active',
-      isRated: true,
-      board: {
-        stacks: new Map(),
-        markers: new Map(),
-        collapsedSpaces: new Map(),
-        territories: new Map(),
-      },
-    };
+      };
 
-    mockSession.getGameState.mockReturnValue(ratedState);
+      ratedState.isRated = isRated;
+      mockSession.getGameState.mockReturnValue(ratedState);
 
-    const httpServerStub: any = {};
-    wsServer = new WebSocketServer(httpServerStub as any);
+      const httpServerStub: any = {};
+      wsServer = new WebSocketServer(httpServerStub as any);
 
-    // Manually seed connection state to indicate that user-2 is still
-    // connected at the time user-1's reconnect window expires.
-    (wsServer as any).playerConnectionStates.set(`${ratedGameId}:${userId2}`, {
-      kind: 'connected',
-      gameId: ratedGameId,
-      userId: userId2,
-      playerNumber: 2,
-      connectedAt: Date.now(),
-      lastSeenAt: Date.now(),
-    });
+      // user-2 is still connected when user-1's reconnect window expires.
+      putInRoom(wsServer, ratedGameId, userId2);
 
-    (wsServer as any).handleReconnectionTimeout(ratedGameId, userId1, 1);
+      (wsServer as any).handleReconnectionTimeout(ratedGameId, userId1, 1);
 
-    expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, true);
-  });
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, true);
+    }
+  );
 
-  it('invokes abandonment handler with awardWinToOpponent=false when all human players have expired reconnect windows in a rated game', () => {
+  it('keeps a rated game open when all human players have expired reconnect windows', () => {
     const ratedGameId = 'rated-all-expired-game';
     const userId1 = 'user-1';
     const userId2 = 'user-2';
@@ -1834,8 +1824,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
 
     // Seed connection state to indicate that *both* humans have already had
     // their reconnect windows expire when user-1's timeout handler runs. In
-    // this case the server must treat the game as an abandonment draw (no
-    // winner), so awardWinToOpponent=false is propagated to the session.
+    // this case nobody is removed and the clock decides.
     (wsServer as any).playerConnectionStates.set(`${ratedGameId}:${userId1}`, {
       kind: 'disconnected_expired',
       gameId: ratedGameId,
@@ -1855,6 +1844,6 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
 
     (wsServer as any).handleReconnectionTimeout(ratedGameId, userId1, 1);
 
-    expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, false);
+    expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
 });

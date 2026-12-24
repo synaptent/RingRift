@@ -220,6 +220,7 @@ describe('GameSession Reconnect Flow Tests', () => {
       getGameState: jest.fn(() => createBasePlacementPhaseState()),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
       maybePerformAITurn: jest.fn(),
     };
@@ -609,6 +610,7 @@ describe('WebSocketServer Reconnection Lifecycle', () => {
       getGameState: jest.fn(() => gameState),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
       maybePerformAITurn: jest.fn(),
     };
@@ -691,6 +693,15 @@ describe('WebSocketServer Reconnection Lifecycle', () => {
   });
 });
 
+/** Put a player's browser in the game's room: only a real connection counts as present. */
+function putInRoom(server: WebSocketServer, gameId: string, userId: string) {
+  const { sockets } = (server as any).io;
+  const id = 'browser-' + userId;
+  sockets.sockets.set(id, { id, userId, connected: true, emit: jest.fn() });
+  const { rooms } = sockets.adapter;
+  rooms.set(gameId, new Set([...(rooms.get(gameId) ?? []), id]));
+}
+
 describe('WebSocketServer reconnection timeout abandonment semantics', () => {
   const gameId = 'ws-reconnect-abandonment-test';
   const disconnectingUserId = 'user-disconnect';
@@ -756,6 +767,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
       getGameState: jest.fn(() => baseState),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
     };
 
@@ -775,8 +787,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
     wsServer = new WebSocketServer(httpServerStub as any);
   });
 
-  it('awards abandonment win to remaining opponent in rated games when opponent still alive', () => {
-    // Mark opponent as still "alive" (connected or within their own window)
+  it('awards abandonment win to an opponent who is connected', () => {
     const states = (wsServer as any).playerConnectionStates as Map<string, any>;
     states.set(`${gameId}:${disconnectingUserId}`, {
       kind: 'disconnected_pending_reconnect',
@@ -784,19 +795,14 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
       userId: disconnectingUserId,
       playerNumber: 1,
     });
-    states.set(`${gameId}:${opponentUserId}`, {
-      kind: 'connected',
-      gameId,
-      userId: opponentUserId,
-      playerNumber: 2,
-    });
+    putInRoom(wsServer, gameId, opponentUserId);
 
     (wsServer as any).handleReconnectionTimeout(gameId, disconnectingUserId, 1);
 
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, true);
   });
 
-  it('does not award abandonment win when all humans have expired windows', () => {
+  it('keeps the game open when all humans have expired windows', () => {
     const ratedState = mockSession.getGameState() as GameState;
     ratedState.isRated = true;
 
@@ -816,7 +822,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
 
     (wsServer as any).handleReconnectionTimeout(gameId, disconnectingUserId, 1);
 
-    expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, false);
+    expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
 
   it('does not trigger abandonment when game already ended by timeout before reconnection window expires', () => {

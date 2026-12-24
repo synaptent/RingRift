@@ -572,6 +572,10 @@ Players with identical values across all four share the same rank
 A player leaves by resigning, by running out of time, or by being removed, for
 example after staying disconnected.
 
+In an online game a missing player is removed only while an opponent is
+connected. If everyone is missing, the game stays open and the clock keeps
+running, so the player to move can still lose on time.
+
 - **Two players:** the other player wins at once.
 - **Three or four players:** the others play on.
   1. If it is the leaver's turn, they leave at once. If it is someone else's

@@ -375,6 +375,7 @@ async function startServer() {
       recoverRatings();
       ratingTimer = setInterval(recoverRatings, 60000);
       ratingTimer.unref();
+      wsServer.scheduleUnfinishedGames();
     } else {
       logger.warn('Data retention scheduler not started: database not connected');
     }

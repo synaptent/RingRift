@@ -1691,6 +1691,8 @@ For all other players except the winner, compute a **ranking score** using the f
 
 A player leaves by resigning, by running out of time, or by being removed (for example after staying disconnected). Leaving is final. A permanently eliminated player has nothing left to give up, so closing the game then is not a departure.
 
+**Staying disconnected:** a player who has lost the connection and not returned in time is removed only while an opponent who is still in the game is connected. While none is, nobody is removed: the game stays open, the clock keeps running, and the player to move can run out of time. When someone returns, the players still missing get the full time to return again. This holds for rated and unrated games.
+
 **Two players:** the game ends at once and the other player wins.
 
 **Three or four players:** the others play on.

@@ -1029,6 +1029,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 - **[RR-CANON-R185] Leaving a game.**
   - A player **leaves** by resigning, by running out of time, or by being removed (for example after staying disconnected). Leaving is final. A player who is already permanently eliminated has no part left to give up, so closing the game then is not a departure.
+  - **Staying disconnected.** A player who has lost the connection and not returned in time is removed only while an opponent who is still in the game is connected. While none is, nobody is removed: the game stays open, the clock keeps running, and the player to move can run out of time. When someone returns, the players still missing get the full time to return again. This holds for rated and unrated games. (Decision of 24 December 2026.)
   - **Two players.** The game ends at once and the other player wins.
   - **Three or four players: the others play on.** (Decision of 23 December 2026.)
     1. **When it takes effect.** On the leaver's own turn, at once, even in the middle of the turn. What was already completed in that turn stands, and nothing further is processed for it. On another player's turn, as soon as that turn is complete, or at once if that player has not acted yet. If that turn ends the game, nobody has to leave it any more.
