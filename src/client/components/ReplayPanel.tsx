@@ -38,6 +38,8 @@ export interface ReplayPanelProps {
   onStateChange: (state: GameState | null) => void;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
+  /** The sandbox can also end replay after a successful fork or scenario load. */
+  hostInReplayMode?: boolean;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -229,6 +231,7 @@ function AccountReplayPanel({
   userId,
   onStateChange,
   onReplayModeChange,
+  hostInReplayMode,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
@@ -407,6 +410,15 @@ function AccountReplayPanel({
     onReplayModeChange(false);
     onAnimationChange?.(null);
   }, [retireRead, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+
+  // The sidebar can stay mounted when the host takes the board back. Only
+  // react to an actual exit, not the initial render while a replay opens.
+  const previousHostMode = useRef(hostInReplayMode);
+  useEffect(() => {
+    const hostExited = previousHostMode.current && hostInReplayMode === false;
+    previousHostMode.current = hostInReplayMode;
+    if (hostExited && inReplayMode) exitReplay();
+  }, [hostInReplayMode, inReplayMode, exitReplay]);
 
   /**
    * Recompute GameState for a given move index using canonical replay helper.
@@ -709,9 +721,12 @@ function AccountReplayPanel({
   // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
     if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
+      // Keep the chosen position available if the opponent check is declined.
+      clearPlaybackTimer();
+      setIsPlaying(false);
       onForkFromPosition(currentState);
     }
-  }, [currentState, onForkFromPosition]);
+  }, [currentState, clearPlaybackTimer, onForkFromPosition]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Derived collections for GameList & MoveInfo
