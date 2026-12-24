@@ -53,7 +53,9 @@ describe('public stats', () => {
   it('shares one refresh after expiry and caches its result for 30 seconds', async () => {
     const { read } = harness();
     expect((await read()).gamesPlayed).toBe(45);
-    expect(mockCount).toHaveBeenCalledWith({ where: { status: 'completed' } });
+    expect(mockCount).toHaveBeenCalledWith({
+      where: { status: { in: ['completed', 'finished'] } },
+    });
     await jest.advanceTimersByTimeAsync(30_000);
     const finish = delayedCount();
     const pending = Array.from({ length: 5 }, () => read());
