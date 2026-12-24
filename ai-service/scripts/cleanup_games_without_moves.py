@@ -7,7 +7,8 @@ snapshots and games whose starting position holds moves or pieces. Refuse unknow
 layouts and damaged files. Changes are atomic per database.
 
 Before a game is removed, its whole record is saved beside the database, in
-<database>.removed-<time>.json, and read back.
+<database>.removed-<time>.json, and read back. A stopped or failed run can leave
+such a file too, so the file alone does not prove that its games were removed.
 
 Usage:
     # Dry run - show what would be deleted
@@ -97,18 +98,14 @@ def _connect(db_path: Path, *, dry_run: bool) -> sqlite3.Connection:
     uri = db_path.resolve().as_uri()
     if not dry_run:
         return sqlite3.connect(f"{uri}?mode=rw", uri=True)
-    conn = sqlite3.connect(f"{uri}?mode=ro", uri=True)
-    try:
-        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-    except sqlite3.OperationalError:
-        # A closed database in WAL mode, the default for replays, has no -shm file
-        # and a read-only connection may not create one. Read the file by itself,
-        # but only when no other file can hold newer games.
-        conn.close()
-        if any(Path(f"{db_path.resolve()}{suffix}").exists() for suffix in ("-wal", "-journal")):
-            raise
-        conn = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
-    return conn
+    # For a closed database in WAL mode, the default for replays, a read-only connection
+    # fails or leaves new -wal and -shm files behind, depending on the SQLite build. Read
+    # the file by itself, but only when no other file can hold newer games.
+    with open(db_path, "rb") as f:
+        wal_mode = f.read(20)[18:] == b"\x02\x02"
+    if wal_mode and not any(Path(f"{db_path.resolve()}{suffix}").exists() for suffix in ("-wal", "-journal")):
+        return sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
+    return sqlite3.connect(f"{uri}?mode=ro", uri=True)
 
 
 def _layout(conn: sqlite3.Connection) -> set[str]:
@@ -167,6 +164,10 @@ def _candidates(conn: sqlite3.Connection, tables: set[str]) -> Iterator[OrphanGa
     for column in sorted(columns - {"total_moves"}):
         if "moves" in column or "history" in column:
             query += f' AND g."{column}" IS NULL'
+    if "metadata_json" in columns:
+        # Imported games can hold their only moves here, for migrate_jsonl_moves.py to recover.
+        for text in ('"moves', "history"):
+            query += f" AND ifnull(CAST(g.metadata_json AS TEXT), '') NOT LIKE '%{text}%'"
     # SQLite uses the left column's collation. In mixed schemas either
     # direction can identify play that the other comparison misses.
     for table in _PLAY:

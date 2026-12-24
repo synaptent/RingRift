@@ -77,6 +77,10 @@ def add_column(path: Path, name: str, text: str) -> None:
     execute(path, f"UPDATE games SET {name}=?", text)
 
 
+def set_metadata(path: Path, metadata: dict) -> None:
+    execute(path, "UPDATE games SET metadata_json=?", json.dumps(metadata))
+
+
 def add_features(path: Path) -> None:
     execute(path, "INSERT INTO game_nnue_features VALUES ('g0',2,1,x'00',1.0,'square8',1)")
 
@@ -102,6 +106,8 @@ RECOVERABLE = {
     "only training features": lambda d: _with(replay(d), add_features),
     "moves in the games table, cut short": lambda d: _with(replay(d), lambda p: add_column(p, "moves", '[{"type":')),
     "moves in another column": lambda d: _with(replay(d), lambda p: add_column(p, "moves_json", "[1]")),
+    "moves in the metadata": lambda d: _with(replay(d), lambda p: set_metadata(p, {"moves": [MOVE]})),
+    "history in the metadata": lambda d: _with(replay(d), lambda p: set_metadata(p, {"game": {"moveHistory": [MOVE]}})),
     "history column": lambda d: _with(replay(d), lambda p: add_column(p, "move_history", "[1]")),
 }
 
@@ -204,3 +210,29 @@ def test_an_empty_closed_database_in_wal_mode_can_be_removed(tmp_path, monkeypat
         Path(f"{path}{suffix}").unlink(missing_ok=True)
     run_whole_file(monkeypatch, path)
     assert not os.listdir(tmp_path)
+
+
+@pytest.mark.parametrize("metadata", [None, {"source": "example", "max_moves": 500}])
+def test_other_metadata_does_not_count_as_play(tmp_path, metadata):
+    path = replay(tmp_path)
+    if metadata:
+        set_metadata(path, metadata)
+    result = per_game.cleanup_orphan_games(path)
+    assert result.error is None and result.games_deleted == 1
+
+
+def test_preview_reports_a_lock_instead_of_reading_past_it(tmp_path):
+    path = replay(tmp_path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        result = per_game.cleanup_orphan_games(path)
+    assert "locked" in result.error and result.games_deleted == 0
+
+
+def test_preview_of_a_closed_wal_database_adds_no_files(tmp_path):
+    path = replay(tmp_path, mode="WAL")
+    for suffix in ("-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    result = per_game.cleanup_orphan_games(path)
+    assert result.error is None and result.games_deleted == 1
+    assert os.listdir(tmp_path) == [path.name]
