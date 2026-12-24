@@ -8,6 +8,7 @@ import weakref
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from app import main
 from app.ai.finished_trees import tree_cleaner
@@ -124,20 +125,46 @@ async def test_an_error_does_not_end_the_timer(players, monkeypatch):
     await run_timer(lambda: not main.ai_instances)
 
 
+class _Gate(_Node):
+    """Taking it apart waits until the test sets ``go``."""
+
+    def __init__(self, parent):
+        self.reached, self.go = threading.Event(), threading.Event()
+        self.threads = set()  # that asked for its children
+        super().__init__(parent)
+
+    @property
+    def children(self):
+        self.threads.add(threading.get_ident())
+        self.reached.set()
+        self.go.wait(20)  # an end for a test that would hang, not a time limit
+        return []
+
+    @children.setter
+    def children(self, nodes):
+        pass
+
+
 @pytest.mark.asyncio
-async def test_the_event_loop_runs_on_while_a_large_tree_is_taken_apart(players):
+async def test_the_service_answers_while_a_tree_is_taken_apart(players):
+    """Not timed: a full collection stops the loop too, for longer the more a process holds."""
+    assert await asyncio.to_thread(tree_cleaner.wait, 20)  # trees of earlier tests
     root = players("old").last_root
-    for _ in range(100_000):
-        _Node(root)
-    longest, last = 0.0, time.perf_counter()
+    gate = _Gate(root)
+    _Node(root)
     timer = asyncio.create_task(main._prune_idle_ais(0.01))
-    while main.ai_instances or not tree_cleaner.wait(0):
-        await asyncio.sleep(0.001)
-        now = time.perf_counter()
-        longest, last = max(longest, now - last), now
-    timer.cancel()
-    assert root.children == []
-    assert longest < 0.5
+    try:
+        await until(gate.reached.is_set)
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as client:
+            answer = await client.get("/live")
+        assert answer.status_code == 200
+        assert not tree_cleaner.wait(0), "the answer had to wait for the tree"
+    finally:
+        gate.go.set()
+        timer.cancel()
+    assert await asyncio.to_thread(tree_cleaner.wait, 20)
+    assert root.children == [] and gate.parent is None
+    assert threading.get_ident() not in gate.threads
 
 
 def test_the_service_starts_and_stops_the_timer(players, monkeypatch):
