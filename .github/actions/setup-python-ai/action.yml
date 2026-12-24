@@ -13,7 +13,7 @@ inputs:
   requirements-file:
     description: Requirements file to install.
     required: false
-    default: 'requirements.txt'
+    default: 'requirements-dev.txt'
   extra-index-url:
     description: Optional extra Python package index URL.
     required: false
@@ -31,7 +31,7 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
         cache: pip
-        cache-dependency-path: ${{ inputs.working-directory }}/${{ inputs.requirements-file }}
+        cache-dependency-path: ${{ inputs.working-directory }}/requirements*.txt
 
     - name: Install Python dependencies
       shell: bash

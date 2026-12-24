@@ -5,7 +5,7 @@ This is a lightweight health check for SSH-based tournament/selfplay tooling.
 By default it is read-only: it only reports missing Python dependencies.
 
 Optional remediation is explicit:
-  - ``--install`` runs ``python -m pip install -r requirements.txt`` on hosts.
+  - ``--install`` runs ``python -m pip install -r requirements-dev.txt`` on hosts.
   - ``--bootstrap-venv`` creates/refreshes ``ai-service/venv`` and installs deps.
 
 The host list is read from ``ai-service/config/distributed_hosts.yaml``.
@@ -95,7 +95,7 @@ def _bootstrap_venv(host: HostConfig, *, timeout_sec: int) -> tuple[bool, str]:
         "fi; "
         ". venv/bin/activate; "
         "python -m pip install --upgrade pip wheel setuptools; "
-        "python -m pip install -r requirements.txt"
+        "python -m pip install -r requirements-dev.txt"
     )
     rc, out, err = _run_remote(host, cmd, timeout=timeout_sec)
     if rc == 0:
@@ -108,7 +108,7 @@ def _install_requirements(host: HostConfig, *, timeout_sec: int) -> tuple[bool, 
     cmd = (
         "set -euo pipefail; "
         "python -m pip install --upgrade pip wheel setuptools; "
-        "python -m pip install -r requirements.txt"
+        "python -m pip install -r requirements-dev.txt"
     )
     rc, out, err = _run_remote(host, cmd, timeout=timeout_sec)
     if rc == 0:

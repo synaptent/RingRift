@@ -261,6 +261,7 @@ def test_pip_audit_command_requests_strict_json(monkeypatch: pytest.MonkeyPatch)
 
 def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     requirements = (ROOT / "ai-service" / "requirements.txt").read_text(encoding="utf-8")
+    dev_requirements = (ROOT / "ai-service" / "requirements-dev.txt").read_text(encoding="utf-8")
     main_dockerfile = (ROOT / "ai-service" / "Dockerfile").read_text(encoding="utf-8")
     inference_dockerfile = (ROOT / "ai-service" / "docker" / "Dockerfile.inference").read_text(encoding="utf-8")
     worker_dockerfile = (ROOT / "ai-service" / "docker" / "Dockerfile.cmaes-worker").read_text(encoding="utf-8")
@@ -270,7 +271,6 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
         "fastapi==0.168.1",
         "starlette==1.10.0",
         "aiohttp==3.14.5",
-        "black==26.12.0",
         "filelock>=4.6.1",
         "opentelemetry-api==1.46.1",
         "opentelemetry-sdk==1.46.1",
@@ -280,6 +280,8 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
         "msgpack==1.2.4",
     ):
         assert pin in requirements
+    assert "-r requirements.txt" in dev_requirements.splitlines()
+    assert "black==26.12.0" in dev_requirements
     assert not any(line.startswith("p2pd") for line in requirements.splitlines())
     assert "torch==2.13.0" in main_dockerfile
     assert "torch-scatter" not in main_dockerfile
