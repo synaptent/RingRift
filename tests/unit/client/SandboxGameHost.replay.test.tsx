@@ -710,6 +710,19 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(lastBoardViewProps.claim).toBeUndefined();
       expect(lastBoardViewProps.leaving).toBeUndefined();
 
+      // The replay panel sees the board is taken back and lets go of its replay.
+      const letGo = () => {
+        expect(replayPanelProps.hostInReplayMode).toBe(false);
+        act(() => {
+          replayPanelProps.onStateChange(null);
+          replayPanelProps.onReplayModeChange(false);
+          replayPanelProps.onAnimationChange(null);
+        });
+      };
+      letGo();
+      expect(lastBoardViewProps.board).toBe(forked.board);
+      expect(lastBoardViewProps.pendingAnimation).toBeUndefined();
+
       // Its first move is shown like any other.
       mockSandboxValue = {
         ...mockSandboxValue,
@@ -719,6 +732,11 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       };
       rerender(page());
       expect(lastBoardViewProps.pendingAnimation).toMatchObject({ to: { x: 6, y: 0 } });
+
+      // If it lets go this late, the move neither starts again nor ends early.
+      const first = lastBoardViewProps.pendingAnimation;
+      letGo();
+      expect(lastBoardViewProps.pendingAnimation).toBe(first);
     }
   );
 
