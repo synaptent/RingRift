@@ -130,6 +130,38 @@ describe('GameConnection - Reconnection', () => {
       expect(handlers.onError).toHaveBeenCalledWith(expect.any(Error));
     });
 
+    it('keeps reconnecting while Socket.IO retries, and explains an unreachable server', async () => {
+      const socket = mockSocket as typeof mockSocket & { active?: boolean };
+      try {
+        socket.active = true;
+        await connection.connect('game-1');
+        const fail = () => eventListeners.get('connect_error')!(new Error('websocket error'));
+
+        // Nothing is on screen yet, so the page must be able to offer a retry.
+        fail();
+        expect(connection.status).toBe('disconnected');
+
+        eventListeners.get('connect')!(undefined);
+        eventListeners.get('disconnect')!('transport close');
+        expect(connection.status).toBe('reconnecting');
+        fail();
+        expect(connection.status).toBe('reconnecting');
+        expect(handlers.onError).toHaveBeenLastCalledWith(
+          expect.objectContaining({ message: expect.stringContaining('could not be reached') })
+        );
+
+        // The server refused the connection, so nothing retries.
+        socket.active = false;
+        eventListeners.get('connect_error')!(new Error('Game is private'));
+        expect(connection.status).toBe('disconnected');
+        expect(handlers.onError).toHaveBeenLastCalledWith(
+          expect.objectContaining({ message: 'Game is private' })
+        );
+      } finally {
+        delete socket.active;
+      }
+    });
+
     it('should transition to reconnecting during reconnect attempts', async () => {
       await connection.connect('game-1');
 

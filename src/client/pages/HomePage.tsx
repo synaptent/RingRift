@@ -118,7 +118,7 @@ function RecentGames({ userId }: { userId: string }) {
               to={`/game/${game.id}`}
               className="flex min-h-14 flex-wrap items-center gap-x-5 px-5 py-2 hover:bg-line/40"
             >
-              <span className="w-12 font-bold">{historyResult(game, userId)}</span>
+              <span className="min-w-12 font-bold">{historyResult(game, userId)}</span>
               <span>
                 {BOARD_CHOICES.find(({ value }) => value === game.boardType)?.name ??
                   game.boardType}

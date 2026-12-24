@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { bindSocketSession } from './socketSession';
+import { bindSocketSession, ServerUnreachableError } from './socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import type {
   GameStateUpdateMessage,
@@ -91,8 +91,10 @@ export class SocketGameConnection implements GameConnection {
     this.stopSession = bindSocketSession(
       socket,
       (err) => {
-        this.handlers.onError(err);
-        this.setStatus('disconnected');
+        // An active socket failed in transport and will try again by itself.
+        // Otherwise the server refused it, and its message says why.
+        this.handlers.onError(socket.active ? new ServerUnreachableError(err) : err);
+        this.setStatus(socket.active && this._gameId ? 'reconnecting' : 'disconnected');
       },
       () => this.setStatus('reconnecting')
     );
@@ -184,7 +186,7 @@ export class SocketGameConnection implements GameConnection {
 
     socket.on('disconnect', (reason) => {
       this.handlers.onDisconnect(reason);
-      this.setStatus('disconnected');
+      this.setStatus(socket.active ? 'reconnecting' : 'disconnected');
       // Keep socket instance to allow Socket.IO auto-reconnect unless
       // we explicitly called disconnect().
       if (reason === 'io client disconnect') {
