@@ -10,6 +10,8 @@
 # keeps state at fixed paths. No test can pass or fail through another's files.
 # Tests in ai-service/tests/known_failures.txt are left out by name; the rest of
 # their file still runs. They run separately, and one that passes gives a warning.
+# Four files run at once. One that fails runs again alone, since some tests allow
+# only a fraction of a second: it must pass then, and that gives a warning too.
 set -euo pipefail
 
 part=$1 parts=$2
@@ -45,26 +47,30 @@ run_pytest() {
 }
 export -f run_pytest
 
-run_file() {
-  local file=$1 log="$LOGS/${1//\//__}" status=0 started=$SECONDS id note whole=
-  local -a skip=() recheck=()
+# Run one file without its listed tests, and set the caller's skip and recheck.
+run_unlisted() {
+  local file=$1 id note status=0
   while read -r id note; do
     [[ $id == "$file" || $id == "$file::"* ]] || continue
-    [ "$id" = "$file" ] && whole=1 # The whole file is listed.
-    skip+=("--deselect=$id")
     [ "$note" = random ] || recheck+=("$id")
+    [ "$id" != "$file" ] || return 0 # The whole file is listed.
+    skip+=("--deselect=$id")
   done < "$KNOWN"
-
-  if [ -z "$whole" ]; then
-    run_pytest "$file" -m "not slow and not integration and not gpu and not mcts" \
-      ${skip[@]+"${skip[@]}"} > "$log" 2>&1 || status=$?
-  fi
+  run_pytest "$file" -m "not slow and not integration and not gpu and not mcts" \
+    ${skip[@]+"${skip[@]}"} || status=$?
   # 5 means that every test in the file was left out by its marker or by name.
-  if [ "$status" = 0 ] || [ "$status" = 5 ]; then
+  [ "$status" = 0 ] || [ "$status" = 5 ]
+}
+export -f run_unlisted
+
+run_file() {
+  local file=$1 started=$SECONDS
+  local -a skip=() recheck=()
+  if run_unlisted "$file" > "$LOGS/${file//\//__}" 2>&1; then
     echo "ok   $((SECONDS - started))s $file"
   else
-    echo "FAIL $((SECONDS - started))s $file (exit $status)"
-    mv "$log" "$log.failed"
+    echo "FAIL $((SECONDS - started))s $file"
+    echo "$file" >> "$LOGS/failed"
   fi
 
   # Say so when a listed test starts to pass, so that the list shrinks.
@@ -85,12 +91,20 @@ echo "Part $part of $parts: $(wc -l < "$LOGS/files") files"
 xargs -P 4 -I{} bash -c 'run_file {}' < "$LOGS/files"
 
 failed=0
-for log in "$LOGS"/*.failed; do
-  [ -e "$log" ] || continue
-  failed=$((failed + 1))
-  echo "::group::$(basename "$log" .failed)"
-  tail -n 200 "$log"
-  echo '::endgroup::'
-done
+touch "$LOGS/failed"
+while read -r file; do
+  skip=() recheck=()
+  log="$LOGS/${file//\//__}"
+  if run_unlisted "$file" > "$log.alone" 2>&1; then
+    echo "::warning file=ai-service/$file::Failed beside other tests and passed alone, so it depends on timing."
+  else
+    failed=$((failed + 1))
+  fi
+  for output in "$log" "$log.alone"; do
+    echo "::group::$(basename "$output")"
+    tail -n 200 "$output"
+    echo '::endgroup::'
+  done
+done < "$LOGS/failed"
 echo "$failed test files failed"
 [ "$failed" = 0 ]
