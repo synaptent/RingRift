@@ -453,5 +453,64 @@ class TestDropoutBehavior:
         assert torch.allclose(to1, to2)
 
 
+class TestNNUEPolicyCorrectnessRegressions:
+    """Regression tests for temperature<=0, all-masked rows, and BoardType enum handling."""
+
+    def test_get_move_probabilities_zero_and_negative_temperature_greedy(self):
+        """temperature<=0 must return deterministic greedy one-hot probabilities without NaN/div0."""
+        from app.ai.nnue import get_feature_dim
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy
+
+        model = RingRiftNNUEWithPolicy(board_type=BoardType.SQUARE8, hidden_dim=16, num_hidden_layers=1)
+        model.eval()
+        features = torch.randn(2, get_feature_dim(BoardType.SQUARE8))
+        from_idx = torch.tensor([[0, 1, 2], [3, 4, 5]])
+        to_idx = torch.tensor([[10, 11, 12], [13, 14, 15]])
+        mask = torch.tensor([[True, True, False], [True, True, True]])
+
+        scores = model.score_moves(features, from_idx, to_idx, mask)
+        expected_argmax = torch.argmax(scores, dim=-1)
+
+        for temp in (0.0, -1.0):
+            probs = model.get_move_probabilities(features, from_idx, to_idx, mask, temperature=temp)
+            assert not torch.isnan(probs).any()
+            assert torch.allclose(probs.sum(dim=-1), torch.ones(2), atol=1e-5)
+            assert torch.equal(torch.argmax(probs, dim=-1), expected_argmax)
+            assert probs[0, 2].item() == 0.0
+
+    def test_get_move_probabilities_all_masked_row_returns_zeros_not_nan(self):
+        """An all-False move_mask row must yield 0.0 probabilities instead of NaN."""
+        from app.ai.nnue import get_feature_dim
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy
+
+        model = RingRiftNNUEWithPolicy(board_type=BoardType.SQUARE8, hidden_dim=16, num_hidden_layers=1)
+        model.eval()
+        features = torch.randn(2, get_feature_dim(BoardType.SQUARE8))
+        from_idx = torch.zeros((2, 4), dtype=torch.long)
+        to_idx = torch.zeros((2, 4), dtype=torch.long)
+        mask = torch.tensor([[False, False, False, False], [True, True, False, False]])
+
+        probs = model.get_move_probabilities(features, from_idx, to_idx, mask, temperature=1.0)
+        assert not torch.isnan(probs).any()
+        assert torch.all(probs[0] == 0.0)
+        assert probs[1].sum().item() == pytest.approx(1.0, abs=1e-5)
+
+    def test_nnue_policy_agent_accepts_board_type_enum_and_hex_alias(self):
+        """NNUEPolicyAgent must accept BoardType enum and 'hex' alias without crashing."""
+        from app.ai.nnue_policy import NNUEPolicyAgent, RingRiftNNUEWithPolicy
+
+        model_sq = RingRiftNNUEWithPolicy(board_type=BoardType.SQUARE8, hidden_dim=16, num_hidden_layers=1)
+        ckpt_sq = {"model_state_dict": model_sq.state_dict(), "hidden_dim": 16, "num_hidden_layers": 1}
+        with patch("app.utils.torch_utils.safe_load_checkpoint", return_value=ckpt_sq):
+            agent_sq = NNUEPolicyAgent("dummy.pt", board_type=BoardType.SQUARE8, device="cpu")
+        assert agent_sq.board_type == BoardType.SQUARE8
+
+        model_hex = RingRiftNNUEWithPolicy(board_type=BoardType.HEXAGONAL, hidden_dim=16, num_hidden_layers=1)
+        ckpt_hex = {"model_state_dict": model_hex.state_dict(), "hidden_dim": 16, "num_hidden_layers": 1}
+        with patch("app.utils.torch_utils.safe_load_checkpoint", return_value=ckpt_hex):
+            agent_hex = NNUEPolicyAgent("dummy.pt", board_type="hex", device="cpu")
+        assert agent_hex.board_type == BoardType.HEXAGONAL
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

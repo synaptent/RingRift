@@ -12,6 +12,7 @@
 
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from '../../src/server/game/GameSession';
+import { PASS_MOVE_TYPES } from '../../src/shared/validation/schemas';
 import type {
   GameState,
   Move,
@@ -287,17 +288,15 @@ describe('GameSession Move Handling', () => {
         const session = new GameSession('test-game-id', createMockIo(), {} as any, new Map());
         const from = { x: 3, y: 2 },
           to = { x: 3, y: 3 };
-        const options = ['0,0', '7,7']
-          .slice(0, count)
-          .map((key, i) => ({
-            id: 'slide' + i,
-            type: 'recovery_slide',
-            player: 1,
-            recoveryMode: 'fallback',
-            from,
-            to,
-            extractionStacks: [key],
-          }));
+        const options = ['0,0', '7,7'].slice(0, count).map((key, i) => ({
+          id: 'slide' + i,
+          type: 'recovery_slide',
+          player: 1,
+          recoveryMode: 'fallback',
+          from,
+          to,
+          extractionStacks: [key],
+        }));
         const state = createBaseGameState({ currentPhase: 'movement' });
         (session as any).gameEngine = { getGameState: () => state, getValidMoves: () => options };
         const applyMoveById = jest.fn().mockResolvedValue({ success: true, gameState: state });
@@ -864,6 +863,39 @@ describe('GameSession Move Handling', () => {
       await expect(session.handlePlayerMoveById(socket, 'invalid-move-id')).rejects.toThrow(
         'Invalid move selection'
       );
+    });
+  });
+
+  describe.each(PASS_MOVE_TYPES)('%s, sent by type', (moveType) => {
+    const send = (legal: unknown[]) => {
+      const session = new GameSession('test-game-id', createMockIo(), {} as any, new Map());
+      const state = createBaseGameState();
+      (session as any).gameEngine = { getGameState: () => state, getValidMoves: () => legal };
+      const applied = jest.fn().mockResolvedValue({ success: true, gameState: state });
+      const applyMove = jest.fn();
+      (session as any).rulesFacade = { applyMoveById: applied, applyMove };
+      jest.spyOn(session as any, 'persistMove').mockResolvedValue(undefined);
+      jest.spyOn(session as any, 'broadcastUpdate').mockResolvedValue(undefined);
+      jest.spyOn(session as any, 'maybePerformAITurn').mockResolvedValue(undefined);
+      const position = JSON.stringify({ to: { x: 0, y: 0 } });
+      const sent = session.handlePlayerMove(createMockSocket('player-1'), { position, moveType });
+      return { sent, applied, applyMove };
+    };
+
+    it('plays the legal move of that type', async () => {
+      const { sent, applied } = send([
+        { id: 'other', type: 'place_ring' },
+        { id: 'pass', type: moveType },
+      ]);
+      await sent;
+      expect(applied.mock.calls).toEqual([[1, 'pass']]);
+    });
+
+    it('is refused when the game does not list it', async () => {
+      const { sent, applied, applyMove } = send([{ id: 'other', type: 'place_ring' }]);
+      await expect(sent).rejects.toThrow('This step cannot be passed now');
+      expect(applied).not.toHaveBeenCalled();
+      expect(applyMove).not.toHaveBeenCalled();
     });
   });
 

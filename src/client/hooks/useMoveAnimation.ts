@@ -5,6 +5,10 @@ import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { debugLog, isSandboxAnimationDebugEnabled } from '../../shared/utils/envFlags';
 import type { MoveAnimationData } from '../components/BoardView';
 
+function isCaptureMoveType(type: Move['type']): boolean {
+  return type === 'overtaking_capture' || type === 'continue_capture_segment';
+}
+
 /**
  * Hook to manage move animations.
  * Generates animation data from moves and manages the animation lifecycle.
@@ -34,7 +38,7 @@ export function useMoveAnimation() {
       let type: MoveAnimationData['type'] = 'move';
       if (move.type === 'place_ring') {
         type = 'place';
-      } else if (move.type === 'overtaking_capture') {
+      } else if (isCaptureMoveType(move.type)) {
         type =
           options?.chainCapturePath && options.chainCapturePath.length > 0
             ? 'chain_capture'
@@ -119,6 +123,17 @@ export function useAutoMoveAnimation(
     const prevMoveCount = prevMoveCountRef.current;
     const prevBoard = prevBoardRef.current;
 
+    if (!enabled) {
+      clearAnimation();
+      prevMoveCountRef.current = currentMoveCount;
+      prevBoardRef.current = gameState.board;
+      return;
+    }
+
+    if (currentMoveCount < prevMoveCount) {
+      clearAnimation();
+    }
+
     // Check if a new move was made
     if (currentMoveCount > prevMoveCount && currentMoveCount > 0) {
       // A single update may include a move followed by mandatory passes.
@@ -132,11 +147,11 @@ export function useAutoMoveAnimation(
       if (lastMove && lastMove.to) {
         // Determine from/to positions as robustly as possible. Prefer the
         // explicit move fields, but fall back to a simple board diff when
-        // from is missing (or when engines emit minimal moves).
+        // from is missing on movement/capture moves (placements have no origin).
         let from: Position | undefined = lastMove.from;
         let to: Position | undefined = lastMove.to;
 
-        if ((!from || !to) && prevBoard) {
+        if (lastMove.type !== 'place_ring' && (!from || !to) && prevBoard) {
           const fromTo = deriveMovePositionsFromBoards(prevBoard, gameState.board, lastMove.player);
           from = from ?? fromTo.from;
           to = to ?? fromTo.to;
@@ -147,18 +162,33 @@ export function useAutoMoveAnimation(
 
           // Look for chain capture path in recent move history
           let chainCapturePath: Position[] | undefined;
-          if (lastMove.type === 'overtaking_capture') {
-            const recentMoves = gameState.moveHistory.slice(-10);
-            const chainMoves = recentMoves.filter(
-              (m) =>
-                m.type === 'overtaking_capture' &&
-                m.player === playerNumber &&
-                m.moveNumber === lastMove.moveNumber
-            );
+          if (isCaptureMoveType(lastMove.type)) {
+            const chainMoves: Move[] = [lastMove];
+            const minIndex = Math.max(0, index - 9);
+            for (let j = index - 1; j >= minIndex; j--) {
+              const candidate = gameState.moveHistory[j];
+              if (
+                !candidate ||
+                candidate.player !== playerNumber ||
+                !isCaptureMoveType(candidate.type)
+              ) {
+                break;
+              }
+              if (
+                chainMoves[0].type === 'overtaking_capture' &&
+                candidate.moveNumber !== chainMoves[0].moveNumber
+              ) {
+                break;
+              }
+              chainMoves.unshift(candidate);
+            }
 
             if (chainMoves.length > 1) {
-              // Build the chain path from all captures in this turn
-              chainCapturePath = chainMoves.slice(0, -1).map((m) => m.to);
+              // Build the chain path from all prior captures in this chain
+              chainCapturePath = chainMoves
+                .slice(0, -1)
+                .map((m) => m.to)
+                .filter((pos): pos is Position => Boolean(pos));
             }
           }
 

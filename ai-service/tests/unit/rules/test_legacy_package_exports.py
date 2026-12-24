@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import importlib
-import sys
 import warnings
+
+from tests.fixtures.module_state import preserve_modules
 
 
 def test_package_dir_lists_declared_legacy_rules_surface() -> None:
-    with warnings.catch_warnings(record=True) as caught:
+    module = importlib.import_module("app.rules.legacy")
+    with warnings.catch_warnings(record=True) as caught, preserve_modules("app.rules.legacy"):
         warnings.simplefilter("always")
-        existing = sys.modules.get("app.rules.legacy")
-        module = (
-            importlib.import_module("app.rules.legacy")
-            if existing is None
-            else importlib.reload(existing)
-        )
+        importlib.reload(module)
 
     warning_text = [
         str(warning.message)
