@@ -38,6 +38,7 @@ from app.utils.file_names import SAFE_FILE_NAME
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
+KEPT_CHECK_TIMEOUT_SECONDS = 600.0
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import SyncStats
@@ -147,6 +148,16 @@ class SyncPullMixin(SyncMixinBase):
 
         return total_pulled
 
+    def _find_problem_in_kept(self, kept: Path) -> str | None:
+        """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
+        from app.coordination.sync_integrity import check_sqlite_integrity
+
+        is_valid, message = self._validate_database_completeness(kept)
+        if not is_valid:
+            return message
+        is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
+        return None if is_intact else "; ".join(errors)
+
     async def _merge_kept_databases(self, source_node: str, node_dir: Path, games_dir: Path) -> int:
         """Try again to merge the copies of a node's databases that were kept earlier."""
         attempts: dict[Path, tuple[tuple[int, ...], int]] = self.__dict__.setdefault("_kept_merge_attempts", {})
@@ -158,8 +169,12 @@ class SyncPullMixin(SyncMixinBase):
                 tries = 0
             if tries >= MAX_KEPT_MERGE_ATTEMPTS:
                 continue
+            # An interrupted download is among them, and no pull has checked that one
+            problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
+            if problem:
+                logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
             game_count = await asyncio.to_thread(count_games, kept)
-            if await self._merge_into_canonical(kept, source_node, games_dir=games_dir):
+            if not problem and await self._merge_into_canonical(kept, source_node, games_dir=games_dir):
                 merged_games += game_count
                 delete_pulled(kept)
                 attempts.pop(kept, None)

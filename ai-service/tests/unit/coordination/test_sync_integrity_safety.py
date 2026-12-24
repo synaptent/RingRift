@@ -118,6 +118,25 @@ class TestCheckSqliteIntegrityThreeWayStatus:
         assert result.is_not_checked
         assert not result.is_damaged
 
+    @pytest.mark.parametrize("fast", [False, True])
+    @pytest.mark.parametrize("damaged", [False, True])
+    def test_wal_database_without_its_wal_file_is_checked(self, tmp_path: Path, fast: bool, damaged: bool) -> None:
+        """A closed database, or a pulled copy. macOS's SQLite can't open it with mode=ro."""
+        source = tmp_path / "source.db"
+        conn = sqlite3.connect(str(source))
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        copy = tmp_path / "copy" / "games.db"
+        copy.parent.mkdir()
+        content = source.read_bytes()
+        copy.write_bytes(content[:100] + b"\xff" * 400 + content[500:] if damaged else content)
+
+        result = check_sqlite_integrity(copy, use_fast_check=fast)
+
+        assert result.status == (IntegrityStatus.DAMAGED if damaged else IntegrityStatus.HEALTHY)
+
     def test_timeout_is_not_checked_not_damaged(self, tmp_path: Path) -> None:
         db_path = tmp_path / "slow.db"
         _create_valid_db(db_path)

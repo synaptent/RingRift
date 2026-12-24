@@ -73,6 +73,11 @@ def make_db(played):
             for game_id, count in contents.items():
                 status = "completed" if count > 0 else "active"
                 conn.execute("UPDATE games SET game_status = ? WHERE game_id = ?", (status, game_id))
+        # As a pulled copy arrives: only the .db, in WAL mode
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        for suffix in ("-wal", "-shm"):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
         return path
 
     return make
@@ -244,6 +249,32 @@ def test_file_of_an_interrupted_pull_is_set_aside(daemon, tmp_path, games, make_
     _pull(daemon, tmp_path, lambda p: make_db(p, {"now": 8}))
     assert _move_counts(canonical) == {"old": 8, "now": 8, "earlier": 8}
     assert _all_files(games / "pulled") == set()
+
+
+@pytest.mark.parametrize("has_canonical", [True, False])
+@pytest.mark.parametrize("fault", ["damaged", "incomplete"])
+def test_interrupted_download_is_checked_before_it_is_merged(
+    daemon, tmp_path, games, make_db, has_canonical, fault
+):
+    canonical = games / "canonical_hex8_2p.db"
+    if has_canonical:
+        make_db(canonical, {"old": 8})
+    left = make_db(games / "pulled" / "node-a" / "older-20261224_000000" / DB, {"earlier": 8})
+    if fault == "damaged":  # Its first pages are whole, as after a download that stopped
+        with left.open("r+b") as file:
+            file.truncate(left.stat().st_size // 2)
+        daemon._validate_database_completeness = lambda path: (True, "OK")
+    else:
+        daemon._validate_database_completeness = lambda path: (False, "1 incomplete games")
+    before = left.read_bytes()
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 0
+
+    assert left.read_bytes() == before
+    assert canonical.exists() == has_canonical
+    if has_canonical:
+        assert _move_counts(canonical) == {"old": 8}
 
 
 def test_part_of_a_failed_download_does_not_stay(daemon, tmp_path, games, make_db):
