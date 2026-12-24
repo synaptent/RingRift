@@ -6,7 +6,8 @@
 
 > **Older versions of this page were unsafe. Don't follow an old copy.** They deleted databases that looked
 > empty and `-wal` files. A program can create a database before it saves its first game, and a `-wal` file can
-> hold games that aren't in the `.db` file yet. This page no longer deletes or moves game files.
+> hold games that aren't in the `.db` file yet. They also deleted game files under `logs/`, where several programs
+> save games. This page no longer deletes or moves game files.
 
 ---
 
@@ -117,7 +118,8 @@ gzip data/training/archive/*.npz 2>/dev/null || true
 find logs/ -name "*.log" -size +50M -exec ls -lh {} \;
 ```
 
-**Fix**: Rotate and compress
+**Fix**: Rotate and compress. Some programs save games under `logs/`, for example `logs/selfplay/*.jsonl` and
+`logs/cmaes/**/games.db`. The commands below leave those files alone, so keep the `! -name` parts.
 
 ```bash
 # Rotate current logs
@@ -129,10 +131,11 @@ for log in logs/*.log; do
 done
 
 # Compress old logs
-gzip logs/*.log.* 2>/dev/null || true
+find logs -maxdepth 1 -type f -name "*.log.*" ! -name "*.gz" ! -name "*.jsonl*" ! -name "*.db*" ! -name "*.sqlite*" \
+  -exec gzip {} +
 
 # Delete logs older than 7 days
-find logs/ -name "*.log.*.gz" -mtime +7 -delete
+find logs -type f -name "*.log.*.gz" -mtime +7 ! -name "*.jsonl*" ! -name "*.db*" ! -name "*.sqlite*" -delete
 ```
 
 ### 4. Checkpoint Accumulation
@@ -235,8 +238,8 @@ python scripts/launch_daemons.py --stop AUTO_SYNC
 ### Step 2: Free Space Without Touching Games
 
 ```bash
-# Delete old logs
-find logs -name "*.log*" -mtime +3 -delete
+# Delete old logs, but not the games that some programs save there
+find logs -type f -name "*.log*" -mtime +3 ! -name "*.jsonl*" ! -name "*.db*" ! -name "*.sqlite*" -delete
 
 # Shrink the WAL files. SQLite does this itself, so never delete a -wal or -shm file by hand
 for db in data/games/*.db; do
@@ -299,9 +302,10 @@ Run cleanup across all nodes:
 # Create cleanup script
 cat > /tmp/cleanup_node.sh << 'EOF'
 cd ~/ringrift/ai-service || exit 1
-# Compress old logs
-gzip logs/*.log.* 2>/dev/null
-find logs -name "*.gz" -mtime +7 -delete
+# Compress old logs and delete the oldest, but not the games that some programs save there
+find logs -maxdepth 1 -type f -name "*.log.*" ! -name "*.gz" ! -name "*.jsonl*" ! -name "*.db*" ! -name "*.sqlite*" \
+  -exec gzip {} +
+find logs -type f -name "*.log.*.gz" -mtime +7 ! -name "*.jsonl*" ! -name "*.db*" ! -name "*.sqlite*" -delete
 # Checkpoint WALs
 for db in data/games/*.db; do
   sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)" 2>/dev/null

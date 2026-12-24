@@ -3,6 +3,10 @@
 **Last Updated:** 2025-12-28
 **Status:** Resolved - Permanent solution implemented
 
+> **Older versions of this page were unsafe. Don't follow an old copy.** They copied databases between machines
+> with plain `rsync`. That overwrites the database on the other side, including games that only it has, and leaves
+> out games that are still in the `-wal` file. This page now sends checked copies to a folder of their own.
+
 ---
 
 ## Overview
@@ -52,23 +56,56 @@ python scripts/run_python_parity_gate.py --all --populate-ts-hashes
 python scripts/run_python_parity_gate.py --db data/games/canonical_hex8_2p.db --populate-ts-hashes
 ```
 
-**Sync databases to cluster:**
+**Send copies to the cluster:**
+
+First make the copies and check them. `.backup` is safe while another program is writing, and the copies include
+the `ts_parity_hashes` table.
 
 ```bash
-# Sync to training nodes (includes ts_parity_hashes table)
-rsync -avz data/games/canonical_*.db ubuntu@nebius-backbone-1:~/ringrift/ai-service/data/games/
+COPIES=data/parity_copies/$(date +%Y%m%d_%H%M%S)
+mkdir -p "$COPIES"
+
+for db in data/games/canonical_*.db; do
+  [ -s "$db" ] || { echo "EMPTY   $db (left alone)"; continue; }
+  copy="$COPIES/$(basename "$db")"
+  sqlite3 "$db" ".backup '$copy'"
+  before=$(sqlite3 "$db" "SELECT COUNT(*) FROM games")
+  after=$(sqlite3 "$copy" "PRAGMA integrity_check; SELECT COUNT(*) FROM games" | tr '\n' ' ')
+  if [ -n "$before" ] && [ "$after" = "ok $before " ]; then
+    echo "COPIED  $db ($before games)"
+  else
+    echo "PROBLEM $db: $before games, copy says: $after"
+  fi
+done
 ```
+
+`PROBLEM` can also mean that a program saved a game between the copy and the count. Copy again when it is idle.
+
+Send the folder only if every line says `COPIED`, or `EMPTY` for a database you don't need. It gets the same name
+on the node:
+
+```bash
+NODE=ubuntu@nebius-backbone-1
+ssh "$NODE" "mkdir -p ~/ringrift/ai-service/$COPIES"
+rsync -avz --ignore-existing "$COPIES/" "$NODE:~/ringrift/ai-service/$COPIES/"
+```
+
+The databases in the node's own `data/games` stay as they are. They can hold games that the copy doesn't have, so
+replacing one is the owner's decision.
 
 **On Cluster Nodes (no Node.js):**
 
 ```bash
 cd ~/ringrift/ai-service
 
-# Validate against stored TS hashes
-python scripts/run_python_parity_gate.py --all --use-ts-hashes
+# The newest folder of copies
+COPIES=$(ls -d data/parity_copies/*/ | tail -1)
 
-# Check TS hash status for all databases
-python scripts/run_python_parity_gate.py --all --check-ts-hash-status
+for db in "$COPIES"*.db; do
+  # Check TS hash status, then validate against the stored TS hashes
+  python scripts/run_python_parity_gate.py --db "$db" --check-ts-hash-status
+  python scripts/run_python_parity_gate.py --db "$db" --use-ts-hashes
+done
 ```
 
 ### Database Schema
@@ -192,18 +229,26 @@ Since the local development machine has Node.js, run validation there:
 # On local machine with Node.js
 cd ~/Development/RingRift/ai-service
 
-# Sync database from cluster
-rsync -avz ubuntu@nebius-backbone-1:~/ringrift/ai-service/data/games/canonical_hex8_2p.db \
-  data/games/canonical_hex8_2p.db
+# Make a copy on the node and fetch it. Your own data/games/canonical_hex8_2p.db stays as it is
+NODE=ubuntu@nebius-backbone-1
+COPIES=data/parity_copies/$(date +%Y%m%d_%H%M%S)
+ssh "$NODE" "cd ~/ringrift/ai-service && [ -s data/games/canonical_hex8_2p.db ] && mkdir -p $COPIES &&
+  sqlite3 data/games/canonical_hex8_2p.db \".backup '$COPIES/canonical_hex8_2p.db'\""
+mkdir -p "$COPIES"
+rsync -avz --ignore-existing "$NODE:~/ringrift/ai-service/$COPIES/" "$COPIES/"
+
+# Go on only if this prints "ok" and the expected number of games
+DB=$COPIES/canonical_hex8_2p.db
+sqlite3 "$DB" "PRAGMA integrity_check; SELECT COUNT(*) FROM games;"
 
 # Run parity validation
 python scripts/check_ts_python_replay_parity.py \
-  --db data/games/canonical_hex8_2p.db \
-  --max-games 1000
+  --db "$DB" \
+  --limit-games-per-db 1000
 
 # If parity fails, emit a state bundle for debugging
 python scripts/check_ts_python_replay_parity.py \
-  --db data/games/canonical_hex8_2p.db \
+  --db "$DB" \
   --emit-state-bundles-dir parity_bundles
 
 # Diff a bundle to locate the first divergence
@@ -214,16 +259,8 @@ python scripts/diff_state_bundle.py \
 python scripts/run_canonical_selfplay_parity_gate.py --board-type hex8 --num-players 2
 ```
 
-**After validation passes:**
-
-```bash
-# Update database status
-sqlite3 data/games/canonical_hex8_2p.db "UPDATE metadata SET value='passed' WHERE key='parity_gate_status'"
-
-# Sync back to cluster
-rsync -avz data/games/canonical_hex8_2p.db \
-  ubuntu@nebius-backbone-1:~/ringrift/ai-service/data/games/
-```
+**After validation passes:** report the result, with the name of the copy and the number of games checked. Don't
+copy the database back: the node may have saved more games since, and they would be lost.
 
 ### Option 2: Install Node.js on Coordinator
 
@@ -322,15 +359,19 @@ INSERT OR REPLACE INTO metadata (key, value) VALUES ('parity_gate_error', 'Move 
 EOF
 ```
 
-### Step 4: Sync Updated Database to Cluster
+### Step 4: Send Copies to the Cluster
+
+Make the copies as shown under [Quick Start](#quick-start), then send that folder to each node:
 
 ```bash
-# Push to all GPU nodes
+# Send to all GPU nodes
 for host in nebius-backbone-1 runpod-h100 vast-12345; do
-  rsync -avz data/games/canonical_hex8_2p.db \
-    root@$host:~/ringrift/ai-service/data/games/
+  ssh "root@$host" "mkdir -p ~/ringrift/ai-service/$COPIES"
+  rsync -avz --ignore-existing "$COPIES/" "root@$host:~/ringrift/ai-service/$COPIES/"
 done
 ```
+
+This never replaces a database that a node is using. Whether a node should use the copy is the owner's decision.
 
 ---
 

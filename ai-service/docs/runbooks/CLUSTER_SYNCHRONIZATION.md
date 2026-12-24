@@ -147,9 +147,18 @@ curl -s http://localhost:8770/status | jq '.sync_stats.errors'
 2. Verify SSH key access between nodes
 3. Check for disk full conditions
 4. Try manual rsync to isolate issue:
+
    ```bash
-   rsync -avz --progress data/games/ user@peer:/data/games/
+   # -n only lists what would be sent
+   rsync -avzn data/games/ user@peer:/data/games/
+
+   # Send a small test file
+   echo test > /tmp/rsync_test.txt
+   rsync -avz /tmp/rsync_test.txt user@peer:/tmp/
    ```
+
+   Keep the `-n`. Without it, this overwrites databases of the same name on the other machine, including games that
+   only that machine has. To send databases, make [checked copies](PARITY_GATE_RESOLUTION.md#quick-start).
 
 ### 3. Bandwidth Saturation
 
