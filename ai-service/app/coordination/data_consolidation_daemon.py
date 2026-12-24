@@ -31,6 +31,7 @@ from app.coordination.canonical_schema import (
     copy_game_data,
     ensure_canonical_schema,
     find_game_not_in_canonical,
+    import_version,
     read_moves,
 )
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
@@ -511,20 +512,27 @@ class DataConsolidationDaemon(HandlerBase):
             stats.end_time = time.time()
 
             # Delete an import once each of its games, of any config, is in its canonical
-            # database move by move. Until then it stays. DiskSpaceManagerDaemon still
-            # removes imports older than 3 days.
+            # database with the same moves, result and starting position. Until then it stays.
+            # DiskSpaceManagerDaemon still removes imports older than 3 days.
             owc_dir = self.config.data_dir / "owc_imports"
             for source_db in source_dbs:
                 try:
                     # Check if source is inside owc_imports directory (not owc_imports_backup)
                     if source_db.resolve().is_relative_to(owc_dir.resolve()):
+                        version = import_version(source_db)
                         missing = await asyncio.to_thread(
                             find_game_not_in_canonical, source_db, self._get_canonical_db_path
                         )
                         if missing is not None:
                             logger.info(
                                 f"[DataConsolidationDaemon] Keeping {source_db.name}: game {missing} "
-                                f"isn't in its canonical database with the same moves"
+                                f"isn't in its canonical database with the same moves, result and start"
+                            )
+                            continue
+                        if import_version(source_db) != version:
+                            logger.info(
+                                f"[DataConsolidationDaemon] Keeping {source_db.name}: "
+                                f"it was changed while it was checked"
                             )
                             continue
                         source_db.unlink(missing_ok=True)

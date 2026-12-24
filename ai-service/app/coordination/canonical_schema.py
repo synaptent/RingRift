@@ -7,7 +7,9 @@ of them can make or fill a database that the others, or GameReplayDB, can't use.
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
@@ -17,7 +19,7 @@ from pydantic import ValidationError
 
 from app.config.thresholds import SQLITE_TIMEOUT
 from app.db.game_replay import SCHEMA_VERSION
-from app.db.replay_serialization import _deserialize_move
+from app.db.replay_serialization import _decompress_json, _deserialize_move
 from app.utils.sqlite_utils import connect_safe
 
 _GAME_TABLES = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
@@ -60,7 +62,8 @@ def _refuse_lost_moves(db_path: Path) -> None:
         columns = _columns(conn, "game_moves")
         if not columns or not _columns(conn, "games"):
             return
-        # A game is copied with move_json or without, so its first move is enough
+        # A game is copied with move_json or without, so its first move is enough. This
+        # doesn't see a game that lost only later moves, or that has no move rows at all.
         lost = "COALESCE(move_json, '') = ''" if "move_json" in columns else "1"
         count = conn.execute(f"""
             SELECT COUNT(*) FROM games WHERE (
@@ -248,22 +251,93 @@ def read_moves(conn: sqlite3.Connection, game_id: str) -> list[dict[str, Any]]:
         return []
 
 
-def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, int], Path]) -> str | None:
-    """Return the first game of an import that its canonical database doesn't hold move by move.
+def read_start(conn: sqlite3.Connection, game_id: str) -> dict[str, Any] | None:
+    """Return a game's starting position, or None if it has none. Raises if it can't be read."""
+    columns = _columns(conn, "game_initial_state")
+    # scripts/aggregate_cluster_dbs.py used to write state_json
+    state = next((c for c in ("initial_state_json", "state_json") if c in columns), None)
+    if state is None:
+        return None
+    compressed = "compressed" if "compressed" in columns else "0"
+    row = conn.execute(
+        f"SELECT {state}, {compressed} FROM game_initial_state WHERE game_id = ?", (game_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    start = json.loads(_decompress_json(row[0]) if row[1] else row[0])
+    # Written again by another program, the same position can have another id and other times
+    return {key: value for key, value in start.items() if key not in ("id", "createdAt", "lastMoveAt")}
 
-    Only if there is none (None) is it safe to delete the import.
+
+def _read_move_probs(conn: sqlite3.Connection, game_id: str) -> set[tuple[int, str]]:
+    if "move_probs" not in _columns(conn, "game_moves"):
+        return set()
+    return set(
+        conn.execute(
+            "SELECT move_number, move_probs FROM game_moves WHERE game_id = ? AND move_probs IS NOT NULL", (game_id,)
+        )
+    )
+
+
+def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str) -> bool:
+    """Tell whether canonical has the moves, move_probs, result and start that the source has."""
+    try:
+        moves = read_moves(source, game_id)
+        if not moves or moves != read_moves(canonical, game_id):
+            return False
+        known = _columns(source, "games")
+        result = ",".join(c for c in ("game_status", "winner", "termination_reason") if c in known)
+        query = f"SELECT {result} FROM games WHERE game_id = ?"
+        if source.execute(query, (game_id,)).fetchall() != canonical.execute(query, (game_id,)).fetchall():
+            return False
+        if not _read_move_probs(source, game_id) <= _read_move_probs(canonical, game_id):
+            return False
+        start = read_start(source, game_id)
+        return start is None or start == read_start(canonical, game_id)
+    except (AttributeError, TypeError, ValueError, OSError, EOFError, zlib.error):
+        return False  # A starting position that can't be read
+
+
+def import_version(import_db: Path) -> tuple[int, ...]:
+    """Return the mtime and size of a database and its WAL file, which can hold its newest games."""
+    stats = [import_db.stat()]
+    with suppress(FileNotFoundError):
+        stats.append(import_db.with_name(import_db.name + "-wal").stat())
+    # Opening a database can make an empty WAL file
+    return tuple(value for stat in stats if stat.st_size for value in (stat.st_mtime_ns, stat.st_size))
+
+
+def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, int], Path]) -> str | None:
+    """Return the first game of an import that its canonical database doesn't hold as it is.
+
+    Each game is read back from both. Canonical must have the same moves and result, and
+    the starting position and move_probs if the import has them. Not compared, as they
+    aren't copied or not needed to replay a game: intermediate positions, players, choices,
+    history entries, features, search statistics.
+
+    Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
+    the import is damaged, as games or moves could then be missing without a sign.
     """
     with _open_read_only(import_db) as source:
+        # Finds an index that hides rows. Canonical needs no such check: a hidden row there
+        # is a difference, which keeps the import.
+        damage = source.execute("PRAGMA integrity_check(1)").fetchone()[0]
+        if damage != "ok":
+            raise sqlite3.DatabaseError(f"{import_db} is damaged: {damage}")
+
         games: dict[tuple[str, int], list[str]] = {}
         for board_type, num_players, game_id in source.execute(
             "SELECT board_type, num_players, game_id FROM games"
         ):
             games.setdefault((board_type, num_players), []).append(game_id)
-        orphan = source.execute(
-            "SELECT game_id FROM game_moves WHERE game_id NOT IN (SELECT game_id FROM games) LIMIT 1"
-        ).fetchone()
-        if orphan:
-            return orphan[0]
+        for table in _GAME_TABLES:
+            if not _columns(source, table):
+                continue
+            orphan = source.execute(
+                f"SELECT game_id FROM {table} WHERE game_id NOT IN (SELECT game_id FROM games) LIMIT 1"
+            ).fetchone()
+            if orphan:
+                return orphan[0]
 
         # All ids first, as reading the moves takes long
         for config, game_ids in games.items():
@@ -277,7 +351,6 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
         for config, game_ids in games.items():
             with _open_read_only(canonical_path(*config)) as canonical:
                 for game_id in game_ids:
-                    moves = read_moves(source, game_id)
-                    if not moves or moves != read_moves(canonical, game_id):
+                    if not _is_same_game(source, canonical, game_id):
                         return game_id
     return None
