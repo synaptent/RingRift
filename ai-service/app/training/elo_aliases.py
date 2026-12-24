@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _has_tables(conn: sqlite3.Connection | sqlite3.Cursor, required: set[str]) -> bool:
@@ -20,40 +27,108 @@ def _has_tables(conn: sqlite3.Connection | sqlite3.Cursor, required: set[str]) -
     return found == required
 
 
-def _held_content(conn: sqlite3.Connection | sqlite3.Cursor, participant_id: str) -> str | None:
-    """Return the hash of what the participant's file held when it was last checked, if known."""
+def resolve_model_file_path(model_path: str) -> Path | None:
+    """Resolve model_path using the same lookup order as registration."""
+    path = Path(model_path)
+    if path.exists():
+        return path
+    for model_dir in (Path("models"), Path("models_essential")):
+        candidate = model_dir / path.name
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _hash_resolved_file(path: Path) -> tuple[str, int] | None:
+    """Compute (sha256_hex, file_size) for an existing file path."""
+    try:
+        sha256 = hashlib.sha256()
+        total_size = 0
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                sha256.update(chunk)
+                total_size += len(chunk)
+        return sha256.hexdigest(), total_size
+    except OSError as exc:
+        logger.warning(f"Could not compute hash for {path}: {exc}")
+        return None
+
+
+def compute_model_file_hash(model_path: str) -> tuple[str, int] | None:
+    """Resolve model_path like registration and return (sha256_hex, file_size) or None."""
+    resolved = resolve_model_file_path(model_path)
+    if resolved is None:
+        return None
+    return _hash_resolved_file(resolved)
+
+
+def _latest_stored_identity(
+    conn: sqlite3.Connection | sqlite3.Cursor, participant_id: str
+) -> tuple[str, str, float | None] | None:
+    """Return (model_path, content_sha256, last_verified_at) for the participant's latest stored identity."""
     if not _has_tables(conn, {"participants", "model_identities"}):
         return None
     row = conn.execute(
-        "SELECT mi.content_sha256 FROM participants p JOIN model_identities mi ON mi.model_path = p.model_path "
+        "SELECT p.model_path, mi.content_sha256, mi.last_verified_at "
+        "FROM participants p JOIN model_identities mi ON mi.model_path = p.model_path "
         "WHERE p.participant_id = ? ORDER BY mi.last_verified_at DESC, mi.rowid DESC LIMIT 1",
         (participant_id,),
     ).fetchone()
-    return row[0] if row else None
+    if not row or not row[0] or not row[1]:
+        return None
+    return row[0], row[1], row[2]
+
+
+def _held_content(conn: sqlite3.Connection | sqlite3.Cursor, participant_id: str) -> str | None:
+    """Return the hash of what the participant's file held when it was last checked, if known."""
+    identity = _latest_stored_identity(conn, participant_id)
+    return identity[1] if identity else None
 
 
 def find_participant_by_hash(
-    conn: sqlite3.Connection | sqlite3.Cursor, content_sha256: str
+    conn: sqlite3.Connection | sqlite3.Cursor,
+    content_sha256: str,
+    *,
+    exclude_participant_id: str | None = None,
 ) -> str | None:
     """Return the earliest registered participant whose file currently holds content_sha256."""
     if not _has_tables(conn, {"participants", "model_identities"}):
         return None
-    row = conn.execute(
-        """
-        SELECT DISTINCT p.participant_id
-        FROM model_identities mi
-        JOIN participants p ON mi.model_path = p.model_path
-        WHERE mi.content_sha256 = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM model_identities newer
-            WHERE newer.model_path = mi.model_path
-              AND (newer.last_verified_at, newer.rowid) > (mi.last_verified_at, mi.rowid)
-          )
-        ORDER BY p.created_at ASC, p.participant_id ASC
-        LIMIT 1
-        """,
-        (content_sha256,),
-    ).fetchone()
+    if exclude_participant_id is not None:
+        row = conn.execute(
+            """
+            SELECT DISTINCT p.participant_id
+            FROM model_identities mi
+            JOIN participants p ON mi.model_path = p.model_path
+            WHERE mi.content_sha256 = ?
+              AND p.participant_id != ?
+              AND NOT EXISTS (
+                SELECT 1 FROM model_identities newer
+                WHERE newer.model_path = mi.model_path
+                  AND (newer.last_verified_at, newer.rowid) > (mi.last_verified_at, mi.rowid)
+              )
+            ORDER BY p.created_at ASC, p.participant_id ASC
+            LIMIT 1
+            """,
+            (content_sha256, exclude_participant_id),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT DISTINCT p.participant_id
+            FROM model_identities mi
+            JOIN participants p ON mi.model_path = p.model_path
+            WHERE mi.content_sha256 = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM model_identities newer
+                WHERE newer.model_path = mi.model_path
+                  AND (newer.last_verified_at, newer.rowid) > (mi.last_verified_at, mi.rowid)
+              )
+            ORDER BY p.created_at ASC, p.participant_id ASC
+            LIMIT 1
+            """,
+            (content_sha256,),
+        ).fetchone()
     return row[0] if row else None
 
 
@@ -100,12 +175,157 @@ def resolve_participant_alias(conn: sqlite3.Connection | sqlite3.Cursor, partici
             (current,),
         ).fetchall():
             if held in (None, content) and _held_content(conn, primary) in (None, content):
+                if primary in seen:
+                    return min(seen[seen.index(primary):])
+                seen.append(primary)
                 break
         else:
             return current
-        if primary in seen:
-            return min(seen[seen.index(primary):])
-        seen.append(primary)
+
+
+def sync_participant_model_identity(
+    conn: sqlite3.Connection | sqlite3.Cursor,
+    participant_id: str,
+    model_path: str,
+    content_sha256: str,
+    *,
+    file_size: int | None = None,
+    verified_at: float | None = None,
+    sync_aliases: bool = True,
+) -> str | None:
+    """Record a verified file hash and, when requested, update participant aliases like register_model.
+
+    Returns the primary participant_id linked to participant_id, if any.
+    """
+    ts = time.time() if verified_at is None else verified_at
+    linked_primary: str | None = None
+
+    if sync_aliases and _has_tables(conn, {"participant_aliases"}):
+        conn.execute(
+            "DELETE FROM participant_aliases "
+            "WHERE (alias_participant_id = ? OR primary_participant_id = ?) AND content_sha256 != ?",
+            (participant_id, participant_id, content_sha256),
+        )
+        existing = find_participant_by_hash(
+            conn, content_sha256, exclude_participant_id=participant_id
+        )
+        if existing and existing != participant_id:
+            if resolve_participant_alias(conn, existing) != participant_id:
+                conn.execute(
+                    "INSERT INTO participant_aliases "
+                    "(primary_participant_id, alias_participant_id, content_sha256) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(primary_participant_id, alias_participant_id) DO UPDATE SET "
+                    "content_sha256 = excluded.content_sha256, created_at = strftime('%s', 'now')",
+                    (existing, participant_id, content_sha256),
+                )
+                linked_primary = existing
+
+    if _has_tables(conn, {"model_identities"}):
+        existing_row = conn.execute(
+            "SELECT rowid, first_seen_at FROM model_identities "
+            "WHERE model_path = ? AND content_sha256 = ?",
+            (model_path, content_sha256),
+        ).fetchone()
+        if existing_row is not None:
+            row_id, first_seen_at = existing_row[0], existing_row[1]
+            same_ts_newer = conn.execute(
+                "SELECT 1 FROM model_identities "
+                "WHERE model_path = ? AND last_verified_at = ? AND rowid > ? LIMIT 1",
+                (model_path, ts, row_id),
+            ).fetchone()
+            if same_ts_newer is not None:
+                conn.execute("DELETE FROM model_identities WHERE rowid = ?", (row_id,))
+                conn.execute(
+                    "INSERT INTO model_identities "
+                    "(model_path, content_sha256, file_size, first_seen_at, last_verified_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (model_path, content_sha256, file_size, first_seen_at, ts),
+                )
+            else:
+                conn.execute(
+                    "UPDATE model_identities "
+                    "SET file_size = COALESCE(?, file_size), last_verified_at = ? "
+                    "WHERE rowid = ?",
+                    (file_size, ts, row_id),
+                )
+        else:
+            conn.execute(
+                "INSERT INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
+                "VALUES (?, ?, ?, ?)",
+                (model_path, content_sha256, file_size, ts),
+            )
+
+    return linked_primary
+
+
+def refresh_match_content_hashes(
+    conn_read: sqlite3.Connection | sqlite3.Cursor,
+    commit_fn: Callable[[Callable[[sqlite3.Connection], Any]], Any],
+    participant_ids: Iterable[str],
+) -> dict[str, str]:
+    """Verify current on-disk hashes for participants before ratings are read.
+
+    Hashing happens outside any write transaction. Unchanged files cost only
+    stat()+lstat() with zero reads. Missing or unreadable changed files are
+    omitted (never reusing an old hash), and failures never stop match recording.
+    """
+    verified: dict[str, str] = {}
+    for pid in dict.fromkeys(participant_ids):
+        try:
+            identity = _latest_stored_identity(conn_read, pid)
+            if identity is None:
+                continue
+            model_path, stored_hash, last_verified_at = identity
+            resolved = resolve_model_file_path(model_path)
+            if resolved is None:
+                continue
+            try:
+                st = os.stat(resolved)
+                lst = os.lstat(resolved)
+            except OSError:
+                continue
+            file_ctime = max(st.st_ctime, lst.st_ctime)
+            if last_verified_at is not None and file_ctime < last_verified_at:
+                verified[pid] = stored_hash
+                continue
+
+            # Capture timestamp before reading so a concurrent replacement while
+            # hashing is still detected on the next match.
+            verified_at = time.time()
+            hashed = _hash_resolved_file(resolved)
+            if hashed is None:
+                continue
+            new_hash, file_size = hashed
+            content_changed = new_hash != stored_hash
+            commit_fn(
+                lambda write_conn, _pid=pid, _mp=model_path, _nh=new_hash, _fs=file_size, _ts=verified_at, _chg=content_changed: sync_participant_model_identity(
+                    write_conn,
+                    _pid,
+                    _mp,
+                    _nh,
+                    file_size=_fs,
+                    verified_at=_ts,
+                    sync_aliases=_chg,
+                )
+            )
+            verified[pid] = new_hash
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not refresh model identity for {pid}: {exc}")
+    return verified
+
+
+def merge_match_content_hashes(metadata: Any, hashes: dict[str, str]) -> Any:
+    """Return match metadata with verified content_sha256 attached, never mutating caller's dict."""
+    if not hashes:
+        return dict(metadata) if isinstance(metadata, dict) else metadata
+    if isinstance(metadata, dict):
+        updated = dict(metadata)
+        updated["content_sha256"] = dict(hashes)
+        return updated
+    if metadata is None:
+        return {"content_sha256": dict(hashes)}
+    return {"unreadable_metadata": metadata, "content_sha256": dict(hashes)}
 
 
 def attach_match_content_hashes(
@@ -113,21 +333,13 @@ def attach_match_content_hashes(
     participant_ids: Iterable[str],
     metadata: Any,
 ) -> Any:
-    """Return match metadata carrying content_sha256 for players with known contents, without mutating caller dict."""
+    """Return match metadata with content_sha256 for players with known stored contents, never mutating caller's dict."""
     hashes: dict[str, str] = {}
     for pid in dict.fromkeys(participant_ids):
-        sha = _held_content(conn, pid)
-        if isinstance(sha, str) and sha:
-            hashes[pid] = sha
-    if not hashes:
-        return dict(metadata) if isinstance(metadata, dict) else metadata
-    if isinstance(metadata, dict):
-        updated = dict(metadata)
-        updated["content_sha256"] = hashes
-        return updated
-    if metadata is None:
-        return {"content_sha256": hashes}
-    return {"unreadable_metadata": metadata, "content_sha256": hashes}
+        held = _held_content(conn, pid)
+        if held:
+            hashes[pid] = held
+    return merge_match_content_hashes(metadata, hashes)
 
 
 def serialize_match_metadata(value: Any) -> str | None:

@@ -551,3 +551,209 @@ def test_binary_metadata_does_not_stop_a_merge(tmp_path: Path) -> None:
     assert elo_db_sync.merge_matches_into_db(target, matches) == 2
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT games_played FROM elo_ratings WHERE participant_id = 'a'").fetchone() == (2,)
+
+
+# =========================================================================
+# Version 10 (Rule 6): Refresh stale on-disk model files before rating
+# =========================================================================
+
+
+def test_copy2_replaced_file_without_registration_credits_new_model_and_local_rating(tmp_path: Path) -> None:
+    """Worker's file replaced via shutil.copy2 without registration credits the new model locally and on merge."""
+    import os
+    import shutil
+
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir(); work_dir.mkdir()
+    recv = _svc(recv_dir / "recv.db")
+    work = _svc(work_dir / "work.db")
+
+    _promote(recv, recv_dir, "v13")
+    _promote(recv, recv_dir, "v14")
+
+    _promote(work, work_dir, "v13")
+    v14_work = work_dir / "v14.pth"
+    v14_work.write_bytes(b"v14" * 1000)
+    work.register_model("v14", "square8", 2, model_path=str(v14_work))
+    # Set an old mtime on v14_work so copy2 preserves an older mtime (only ctime advances).
+    os.utime(v14_work, (1_600_000_000, 1_600_000_000))
+
+    best_work = work_dir / f"{BEST}.pth"
+    shutil.copy2(v14_work, best_work)
+
+    work_v13_before = _rating_summary(work_dir / "work.db")["v13"]
+    work_v14_before = _rating_summary(work_dir / "work.db")["v14"]
+    work.record_match(BEST, "rival", BEST, "square8", 2)
+    work_after = _rating_summary(work_dir / "work.db")
+    # Local rating updated v14 (re-linked before reading ratings), not v13.
+    assert work_after["v13"] == work_v13_before
+    assert work_after["v14"][1] == work_v14_before[1] + 1
+
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+    recv_before = _rating_summary(recv_dir / "recv.db")
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+    recv_after = _rating_summary(recv_dir / "recv.db")
+    assert recv_after["v13"] == recv_before["v13"]
+    assert recv_after["v14"][1] == recv_before["v14"][1] + 1
+    assert recv_after["v14"][0] > recv_before["v14"][0]
+
+
+def test_changed_symlink_without_registration_credits_new_model(tmp_path: Path) -> None:
+    """Replacing a symlink to point at an older file (only lstat ctime advances) credits the new model on merge."""
+    import os
+
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir(); work_dir.mkdir()
+    recv = _svc(recv_dir / "recv.db")
+    work = _svc(work_dir / "work.db")
+
+    _promote(recv, recv_dir, "v13")
+    _promote(recv, recv_dir, "v14")
+
+    # Create both target files BEFORE registering best symlink -> v13 so v14's stat().st_ctime is older.
+    f13 = work_dir / "v13.pth"; f13.write_bytes(b"v13" * 1000)
+    f14 = work_dir / "v14.pth"; f14.write_bytes(b"v14" * 1000)
+    best_link = work_dir / f"{BEST}.pth"
+    os.symlink(f13, best_link)
+    work.register_model("v13", "square8", 2, model_path=str(f13))
+    work.register_model(BEST, "square8", 2, model_path=str(best_link))
+
+    # Atomically retarget symlink -> older f14 without registering.
+    tmp_link = work_dir / f"{BEST}.pth.new"
+    os.symlink(f14, tmp_link)
+    os.replace(tmp_link, best_link)
+
+    work.record_match(BEST, "rival", BEST, "square8", 2)
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+
+    recv_before = _rating_summary(recv_dir / "recv.db")
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+    recv_after = _rating_summary(recv_dir / "recv.db")
+    assert recv_after["v13"] == recv_before["v13"]
+    assert recv_after["v14"][1] == recv_before["v14"][1] + 1
+
+
+def test_deleted_model_file_leaves_hash_out_and_merges_unrated(tmp_path: Path) -> None:
+    """If the worker's file is gone when recording, the match is saved without a hash and merged unrated."""
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir(); work_dir.mkdir()
+    recv = _svc(recv_dir / "recv.db")
+    work = _svc(work_dir / "work.db")
+
+    _promote(recv, recv_dir, "v13")
+    _promote(recv, recv_dir, "v14")
+    _promote(work, work_dir, "v13")
+
+    (work_dir / f"{BEST}.pth").unlink()
+    work.record_match(BEST, "rival", BEST, "square8", 2)
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+    meta = json.loads(match["metadata"] or "{}")
+    assert BEST not in (meta.get("content_sha256") or {})
+
+    recv_before = _all_ratings_rows(recv_dir / "recv.db")
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+    assert _all_ratings_rows(recv_dir / "recv.db") == recv_before
+    merged_meta = json.loads(elo_db_sync.get_new_matches(recv_dir / "recv.db", 0)[-1]["metadata"])
+    assert "elo_unrated" in merged_meta
+
+
+def test_unreadable_changed_file_never_reuses_old_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If a changed file cannot be hashed, omit the name rather than saving the stale hash."""
+    from app.training import elo_aliases
+
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir(); work_dir.mkdir()
+    recv = _svc(recv_dir / "recv.db")
+    work = _svc(work_dir / "work.db")
+
+    _promote(recv, recv_dir, "v13")
+    _promote(recv, recv_dir, "v14")
+    _promote(work, work_dir, "v13")
+
+    (work_dir / f"{BEST}.pth").write_bytes(b"v14" * 1000)
+    monkeypatch.setattr(elo_aliases, "_hash_resolved_file", lambda _path: None, raising=False)
+    work.record_match(BEST, "rival", BEST, "square8", 2)
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+    meta = json.loads(match["metadata"] or "{}")
+    assert BEST not in (meta.get("content_sha256") or {})
+
+    recv_before = _all_ratings_rows(recv_dir / "recv.db")
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+    assert _all_ratings_rows(recv_dir / "recv.db") == recv_before
+    merged_meta = json.loads(elo_db_sync.get_new_matches(recv_dir / "recv.db", 0)[-1]["metadata"])
+    assert "elo_unrated" in merged_meta
+
+
+def test_unchanged_file_is_not_read_again_and_equal_ctime_rehashes_outside_write_txn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unchanged files skip hashing (only stat/lstat); equal ctime rehashes outside any write transaction."""
+    from app.training import elo_aliases
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    work = _svc(work_dir / "work.db")
+    f = work_dir / "v13.pth"
+    f.write_bytes(b"v13" * 1000)
+    work.register_model("v13", "square8", 2, model_path=str(f))
+
+    calls: list[bool] = []
+    real_hash = getattr(elo_aliases, "_hash_resolved_file", None)
+    assert real_hash is not None, "v10 _hash_resolved_file helper missing"
+
+    def spy_hash(path: Path):
+        calls.append(work._get_connection().in_transaction)
+        return real_hash(path)
+
+    monkeypatch.setattr(elo_aliases, "_hash_resolved_file", spy_hash)
+
+    # Unchanged file: zero hash calls across repeated matches.
+    work.record_match("v13", "rival", "v13", "square8", 2)
+    work.record_match("v13", "rival", "v13", "square8", 2)
+    assert calls == []
+
+    # Force last_verified_at == file ctime (equal timestamp boundary): must rehash outside write txn!
+    ctime = f.stat().st_ctime
+    with work._transaction() as conn:
+        conn.execute("UPDATE model_identities SET last_verified_at = ? WHERE model_path = ?", (ctime, str(f)))
+    work.record_match("v13", "rival", "v13", "square8", 2)
+    assert calls == [False]
+
+    # Immediately afterward with no file change: last_verified_at > ctime -> zero new hash calls.
+    work.record_match("v13", "rival", "v13", "square8", 2)
+    assert calls == [False]
+
+
+def test_relative_model_path_and_elo_database_share_refresh_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative model_path in models/ and EloDatabase.record_match_and_update both refresh on-disk files."""
+    import shutil
+    from app.tournament.unified_elo_db import EloDatabase
+
+    monkeypatch.chdir(tmp_path)
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    v13_file = models_dir / "v13.pth"; v13_file.write_bytes(b"v13" * 1000)
+    v14_file = models_dir / "v14.pth"; v14_file.write_bytes(b"v14" * 1000)
+    best_file = models_dir / f"{BEST}.pth"
+    shutil.copy2(v13_file, best_file)
+
+    recv = _svc(tmp_path / "recv.db")
+    recv.register_model("v13", "square8", 2, model_path="v13.pth")
+    recv.register_model("v14", "square8", 2, model_path="v14.pth")
+    recv.handle_model_promotion(str(v14_file), str(best_file), "v14", BEST, "square8", 2)
+    recv.register_model(BEST, "square8", 2, model_path=f"{BEST}.pth")
+
+    work_db_path = tmp_path / "work.db"
+    work_svc = _svc(work_db_path)
+    work_svc.register_model("v13", "square8", 2, model_path="v13.pth")
+    work_svc.register_model(BEST, "square8", 2, model_path=f"{BEST}.pth")
+
+    # Replace models/<BEST>.pth with v14 via copy2 without registering, then record via EloDatabase.
+    shutil.copy2(v14_file, best_file)
+    udb = EloDatabase(work_db_path)
+    udb.record_match_and_update([BEST, "rival"], [0, 1], "square8", 2, "t1")
+    match = elo_db_sync.get_new_matches(work_db_path, 0)[-1]
+    meta = json.loads(match["metadata"])
+    assert meta["content_sha256"][BEST] == recv._compute_model_hash("v14.pth")

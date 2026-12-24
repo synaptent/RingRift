@@ -62,21 +62,26 @@ def test_elo_db_sync_matches_elo_service_for_accumulated_alias_chain(tmp_path: P
     ref = EloService(db_path=ref_path, enforce_single_writer=False, use_raft=False)
     worker = EloService(db_path=worker_path, enforce_single_writer=False, use_raft=False)
 
+    import hashlib
+    shared_file = tmp_path / "shared.pth"
+    shared_file.write_bytes(b"shared-model-content")
+    shared_hash = hashlib.sha256(shared_file.read_bytes()).hexdigest()
     for svc in (coord, ref, worker):
         with svc._transaction() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
-                "VALUES ('/models/shared.pth', 'hash', 100, 1.0)"
+                "VALUES (?, ?, ?, ?)",
+                (str(shared_file), shared_hash, shared_file.stat().st_size, shared_file.stat().st_ctime + 1.0),
             )
             for name in ("original", "copy", "copy-of-copy"):
                 conn.execute(
-                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, '/models/shared.pth', 1.0)",
-                    (name,),
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, ?, 1.0)",
+                    (name, str(shared_file)),
                 )
     for svc in (coord, ref):
         svc.record_match("original", "m2", "original", "square8", 2)
-        svc._create_participant_alias("original", "copy", "hash")
-        svc._create_participant_alias("copy", "copy-of-copy", "hash")
+        svc._create_participant_alias("original", "copy", shared_hash)
+        svc._create_participant_alias("copy", "copy-of-copy", shared_hash)
 
     baseline = coord.get_rating("original", "square8", 2).rating
 
@@ -213,16 +218,21 @@ def test_preexisting_alias_cycle_resolves_identically_in_service_and_db_sync(tmp
     target = EloService(db_path=sync_db, enforce_single_writer=False, use_raft=False)
     src = EloService(db_path=src_db, enforce_single_writer=False, use_raft=False)
 
+    import hashlib
+    cycle_file = tmp_path / "cycle.pth"
+    cycle_file.write_bytes(b"cycle-model-content")
+    cycle_hash = hashlib.sha256(cycle_file.read_bytes()).hexdigest()
     for inst in (svc, target, src):
         with inst._transaction() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
-                "VALUES ('/models/cycle.pth', 'cycle_hash', 100, 1.0)"
+                "VALUES (?, ?, ?, ?)",
+                (str(cycle_file), cycle_hash, cycle_file.stat().st_size, cycle_file.stat().st_ctime + 1.0),
             )
             for name in ("alpha", "beta", "0_tail"):
                 conn.execute(
-                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, '/models/cycle.pth', 1.0)",
-                    (name,),
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, ?, 1.0)",
+                    (name, str(cycle_file)),
                 )
     for inst in (svc, target):
         for _ in range(2):
@@ -230,8 +240,8 @@ def test_preexisting_alias_cycle_resolves_identically_in_service_and_db_sync(tmp
             inst.record_match("beta", "seed_opp2", "seed_opp2", "square8", 2)
         with inst._transaction() as conn:
             conn.executemany(
-                "INSERT INTO participant_aliases (primary_participant_id, alias_participant_id, content_sha256) VALUES (?, ?, 'cycle_hash')",
-                [("alpha", "beta"), ("beta", "alpha"), ("beta", "0_tail")],
+                "INSERT INTO participant_aliases (primary_participant_id, alias_participant_id, content_sha256) VALUES (?, ?, ?)",
+                [("alpha", "beta", cycle_hash), ("beta", "alpha", cycle_hash), ("beta", "0_tail", cycle_hash)],
             )
 
     with sqlite3.connect(sync_db) as conn:

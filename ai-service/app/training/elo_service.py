@@ -32,7 +32,6 @@ Usage:
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import logging
 import math
@@ -58,10 +57,13 @@ from app.training.elo_algorithms import (
     pairwise_base_k,
 )
 from app.training.elo_aliases import (
-    attach_match_content_hashes,
+    compute_model_file_hash,
     find_participant_by_hash,
+    merge_match_content_hashes,
+    refresh_match_content_hashes,
     resolve_participant_alias,
     serialize_match_metadata,
+    sync_participant_model_identity,
 )
 from app.training.elo_api import (
     get_database_stats,  # noqa: F401
@@ -668,57 +670,28 @@ class EloService(EloReportingMixin):
     # =========================================================================
 
     def _compute_model_hash(self, model_path: str) -> str | None:
-        """Compute SHA256 hash of model file content.
-
-        Args:
-            model_path: Path to the model file
-
-        Returns:
-            SHA256 hex digest or None if file not found
-        """
-        path = Path(model_path)
-
-        # Check common model directories if not found directly
-        if not path.exists():
-            for model_dir in [Path("models"), Path("models_essential")]:
-                candidate = model_dir / path.name
-                if candidate.exists():
-                    path = candidate
-                    break
-
-        if not path.exists():
-            return None
-
-        try:
-            sha256 = hashlib.sha256()
-            with open(path, 'rb') as f:
-                for chunk in iter(lambda: f.read(65536), b''):
-                    sha256.update(chunk)
-            return sha256.hexdigest()
-        except OSError as e:
-            logger.warning(f"Could not compute hash for {model_path}: {e}")
-            return None
+        """Compute SHA256 hash of model file content."""
+        hashed = compute_model_file_hash(model_path)
+        return hashed[0] if hashed else None
 
     def _store_model_identity(
         self,
         model_path: str,
         content_sha256: str,
         file_size: int | None = None,
+        verified_at: float | None = None,
     ) -> None:
-        """Store model file identity in database.
-
-        Args:
-            model_path: Path to the model file
-            content_sha256: SHA256 hash of file content
-            file_size: Optional file size in bytes
-        """
+        """Store model file identity in database."""
         with self._transaction() as conn:
-            conn.execute("""
-                INSERT INTO model_identities (model_path, content_sha256, file_size, last_verified_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(model_path, content_sha256) DO UPDATE SET
-                    last_verified_at = excluded.last_verified_at
-            """, (model_path, content_sha256, file_size, time.time()))
+            sync_participant_model_identity(
+                conn,
+                "",
+                model_path,
+                content_sha256,
+                file_size=file_size,
+                verified_at=verified_at,
+                sync_aliases=False,
+            )
 
     def _find_participant_by_hash(self, content_sha256: str) -> str | None:
         """Find an existing participant ID with the same model content hash.
@@ -1160,26 +1133,15 @@ class EloService(EloReportingMixin):
                 )
                 return
 
-        # Compute model content hash for identity tracking (January 2026)
+        # Compute model content hash outside write transaction; capture timestamp first.
         content_hash: str | None = None
-        existing_participant: str | None = None
+        file_size: int | None = None
+        verified_at: float | None = None
         if model_path:
-            content_hash = self._compute_model_hash(model_path)
-            if content_hash:
-                self._drop_stale_aliases_for_hash(model_id, content_hash)
-                # Check if this exact model content is already registered under another ID
-                existing_participant = self._find_participant_by_hash(content_hash)
-                if existing_participant and existing_participant != model_id:
-                    # Create alias relationship - the existing participant becomes primary
-                    self._create_participant_alias(
-                        primary_id=existing_participant,
-                        alias_id=model_id,
-                        content_sha256=content_hash
-                    )
-                    logger.info(
-                        f"Model {model_id} has same content as {existing_participant}, "
-                        f"created alias (hash: {content_hash[:12]}...)"
-                    )
+            verified_at = time.time()
+            hashed = compute_model_file_hash(model_path)
+            if hashed is not None:
+                content_hash, file_size = hashed
 
         # Register as participant
         # Auto-detect deployable status from path if not explicitly set
@@ -1202,13 +1164,23 @@ class EloService(EloReportingMixin):
             is_deployable=effective_deployable,
         )
 
-        # Store model identity for future tracking
+        # Store identity, drop stale aliases, and link to any existing holder in one helper.
         if model_path and content_hash:
-            file_size = None
-            path = Path(model_path)
-            if path.exists():
-                file_size = path.stat().st_size
-            self._store_model_identity(model_path, content_hash, file_size)
+            with self._transaction() as conn:
+                linked = sync_participant_model_identity(
+                    conn,
+                    model_id,
+                    model_path,
+                    content_hash,
+                    file_size=file_size,
+                    verified_at=verified_at,
+                    sync_aliases=True,
+                )
+            if linked:
+                logger.info(
+                    f"Model {model_id} has same content as {linked}, "
+                    f"created alias (hash: {content_hash[:12]}...)"
+                )
 
         # Initialize rating
         self.get_rating(model_id, board_type, num_players)
@@ -1419,6 +1391,16 @@ class EloService(EloReportingMixin):
         self._ensure_participant_exists(participant_a)
         self._ensure_participant_exists(participant_b)
 
+        def _commit_identity(fn: Any) -> None:
+            with self._transaction() as txn_conn:
+                fn(txn_conn)
+
+        verified_hashes = refresh_match_content_hashes(
+            self._get_connection(),
+            _commit_identity,
+            (participant_a, participant_b),
+        )
+
         # December 30, 2025 - P5.2: Route to Raft backend for cluster-wide consistency
         if self._backend == EloBackendType.RAFT:
             try:
@@ -1437,8 +1419,8 @@ class EloService(EloReportingMixin):
                 # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
                 # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
                 with self._transaction() as conn:
-                    stored_metadata = attach_match_content_hashes(
-                        conn, (participant_a, participant_b), base_metadata
+                    stored_metadata = merge_match_content_hashes(
+                        base_metadata, verified_hashes
                     )
                     insert_match(conn, match_columns(conn), normalize_match({
                         "id": match_id,
@@ -1561,8 +1543,8 @@ class EloService(EloReportingMixin):
             # Record match with optional metadata (e.g., weight profiles used)
             # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
             # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
-            stored_metadata = attach_match_content_hashes(
-                conn, (participant_a, participant_b), base_metadata
+            stored_metadata = merge_match_content_hashes(
+                base_metadata, verified_hashes
             )
             insert_match(conn, match_columns(conn), normalize_match({
                 "id": match_id,
