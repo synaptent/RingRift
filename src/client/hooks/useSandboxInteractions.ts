@@ -92,6 +92,7 @@ export function useSandboxInteractions({
     resolveRecoveryChoice,
     requestRecoveryChoice,
     handleDecisionClick,
+    scheduleFollowUp,
   } = useSandboxDecisionHandlers({
     choiceResolverRef,
     maybeRunSandboxAiIfNeeded,
@@ -434,5 +435,6 @@ export function useSandboxInteractions({
     territoryRegionPrompt,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
+    scheduleFollowUp,
   };
 }
