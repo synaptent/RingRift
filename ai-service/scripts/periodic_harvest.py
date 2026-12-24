@@ -19,17 +19,20 @@ Cron example (every 6 hours):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 # Add project root to path
-SCRIPT_DIR = Path(__file__).parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -54,6 +57,15 @@ class HarvestConfig:
     harvest_dir: Path = Path("data/harvested")
     training_dir: Path = Path("data/training")
     log_dir: Path = Path("logs")
+
+    def __post_init__(self) -> None:
+        # Anchor relative caller paths once at construction so subprocesses
+        # running under PROJECT_ROOT and parent checks always use the exact
+        # same absolute paths.
+        self.data_dir = Path(self.data_dir).resolve()
+        self.harvest_dir = Path(self.harvest_dir).resolve()
+        self.training_dir = Path(self.training_dir).resolve()
+        self.log_dir = Path(self.log_dir).resolve()
 
     @property
     def config_key(self) -> str:
@@ -228,8 +240,19 @@ class PeriodicHarvester:
         self.metrics.set("harvest_quality_avg", stats.avg_quality)
         return games
 
+    @staticmethod
+    def _record_dedup_key(game: dict[str, Any], stripped_line: str) -> str:
+        raw_id = game.get("game_id")
+        if raw_id is not None and str(raw_id).strip():
+            return str(raw_id).strip()
+        return hashlib.sha256(stripped_line.encode("utf-8")).hexdigest()[:20]
+
     def _merge_accumulated(self, harvest_file: Path) -> tuple[int, int]:
-        """Merge harvest with accumulated data, deduplicating.
+        """Merge harvest with accumulated data, deduplicating atomically.
+
+        Drops malformed/non-dict JSONL lines from both sources so downstream
+        fail-closed JSONL->NPZ conversion is never poisoned by stray corrupt
+        records, and uses deterministic SHA-256 fallback IDs across runs.
 
         Args:
             harvest_file: Path to new harvest file
@@ -239,72 +262,100 @@ class PeriodicHarvester:
         """
         seen_ids: set[str] = set()
         accumulated_file = self.config.accumulated_file
-        temp_file = accumulated_file.with_suffix(".tmp")
-
-        # Load existing game IDs
-        if accumulated_file.exists():
-            with open(accumulated_file) as f:
-                for line in f:
-                    try:
-                        game = json.loads(line.strip())
-                        game_id = game.get("game_id", str(hash(line))[:20])
-                        seen_ids.add(game_id)
-                    except json.JSONDecodeError:
-                        pass
-
-        existing_count = len(seen_ids)
+        accumulated_file.parent.mkdir(parents=True, exist_ok=True)
+        existing_count = 0
         new_count = 0
 
-        # Write deduplicated output
-        with open(temp_file, "w") as out:
-            # First, copy existing accumulated data
-            if accumulated_file.exists():
-                with open(accumulated_file) as f:
-                    for line in f:
-                        out.write(line if line.endswith("\n") else line + "\n")
+        fd, temp_name = tempfile.mkstemp(
+            dir=str(accumulated_file.parent),
+            prefix=f".{accumulated_file.name}.",
+            suffix=".tmp",
+        )
+        temp_file = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                # First, preserve valid unique records from existing accumulated data
+                if accumulated_file.exists():
+                    with open(accumulated_file, encoding="utf-8") as f:
+                        for raw_line in f:
+                            stripped = raw_line.strip()
+                            if not stripped:
+                                continue
+                            try:
+                                game = json.loads(stripped)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(game, dict):
+                                continue
+                            game_id = self._record_dedup_key(game, stripped)
+                            if game_id in seen_ids:
+                                continue
+                            seen_ids.add(game_id)
+                            existing_count += 1
+                            out.write(stripped + "\n")
 
-            # Then add new unique games
-            with open(harvest_file) as f:
-                for line in f:
-                    try:
-                        game = json.loads(line.strip())
-                        game_id = game.get("game_id", str(hash(line))[:20])
-
+                # Then append new unique valid games from harvest
+                with open(harvest_file, encoding="utf-8") as f:
+                    for raw_line in f:
+                        stripped = raw_line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            game = json.loads(stripped)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(game, dict):
+                            continue
+                        game_id = self._record_dedup_key(game, stripped)
                         if game_id not in seen_ids:
                             seen_ids.add(game_id)
                             new_count += 1
-                            out.write(line if line.endswith("\n") else line + "\n")
+                            out.write(stripped + "\n")
 
-                    except json.JSONDecodeError:
-                        pass
-
-        # Replace accumulated file
-        temp_file.rename(accumulated_file)
+            os.replace(temp_file, accumulated_file)
+        except Exception:
+            temp_file.unlink(missing_ok=True)
+            raise
 
         total_count = existing_count + new_count
         return new_count, total_count
 
+    def _fresh_npz_path(self) -> Path:
+        """Return an absolute NPZ path guaranteed not to exist before conversion."""
+        base = self.config.training_dir / f"accumulated_{self.config.config_key}_{self.timestamp}.npz"
+        if not base.exists():
+            return base
+        return self.config.training_dir / (
+            f"accumulated_{self.config.config_key}_{self.timestamp}_{uuid.uuid4().hex[:8]}.npz"
+        )
+
     def _trigger_training(self) -> int | None:
-        """Trigger training with accumulated data.
+        """Trigger training with accumulated data into an isolated candidate path.
 
         Returns:
             PID of training process if started, None otherwise
         """
-        # First convert to NPZ
-        npz_output = (
-            self.config.training_dir /
-            f"accumulated_{self.config.config_key}_{self.timestamp}.npz"
-        )
+        accumulated_file = self.config.accumulated_file.resolve()
+        if not accumulated_file.is_file() or accumulated_file.stat().st_size == 0:
+            logger.error(f"Accumulated JSONL input missing or empty: {accumulated_file}")
+            return None
+
+        # Always target a fresh nonexistent path so a converter returning 0
+        # without producing new output can never silently reuse a stale file.
+        npz_output = self._fresh_npz_path().resolve()
+        npz_output.parent.mkdir(parents=True, exist_ok=True)
 
         logger.info(f"Converting to NPZ: {npz_output}")
 
+        subproc_env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT)}
+
         try:
-            # Run NPZ conversion
+            # Run NPZ conversion with explicit absolute paths, cwd, and PYTHONPATH
             convert_result = subprocess.run(
                 [
                     sys.executable,
                     str(SCRIPT_DIR / "jsonl_to_npz.py"),
-                    "--input", str(self.config.accumulated_file),
+                    "--input", str(accumulated_file),
                     "--output", str(npz_output),
                     "--board-type", self.config.board_type,
                     "--num-players", str(self.config.num_players),
@@ -312,14 +363,16 @@ class PeriodicHarvester:
                 capture_output=True,
                 text=True,
                 timeout=3600,  # 1 hour timeout
+                cwd=str(PROJECT_ROOT),
+                env=subproc_env,
             )
 
             if convert_result.returncode != 0:
                 logger.error(f"NPZ conversion failed: {convert_result.stderr}")
                 return None
 
-            if not npz_output.exists():
-                logger.error("NPZ file not created")
+            if not npz_output.is_file() or npz_output.stat().st_size == 0:
+                logger.error("NPZ file not created or empty")
                 return None
 
             logger.info(f"NPZ conversion complete: {npz_output}")
@@ -331,23 +384,35 @@ class PeriodicHarvester:
             logger.error(f"NPZ conversion error: {e}")
             return None
 
-        # Start training in background
+        # Start training into an isolated candidate checkpoint path (never
+        # defaulting to canonical_*.pth) with explicit multiplayer value mode
+        # for 3p/4p configs.
         log_file = self.config.log_dir / f"training_{self.timestamp}.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        candidate_save_path = (
+            self.config.training_dir
+            / f"candidate_{self.config.config_key}_{self.timestamp}.pth"
+        ).resolve()
+
+        train_cmd = [
+            sys.executable,
+            "-m", "app.training.train",
+            "--data-path", str(npz_output),
+            "--board-type", self.config.board_type,
+            "--num-players", str(self.config.num_players),
+            "--save-path", str(candidate_save_path),
+        ]
+        if self.config.num_players >= 3:
+            train_cmd.append("--multi-player")
 
         try:
             with open(log_file, "w") as log_out:
                 process = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-m", "app.training.train",
-                        "--data", str(npz_output),
-                        "--board-type", self.config.board_type,
-                        "--num-players", str(self.config.num_players),
-                    ],
+                    train_cmd,
                     stdout=log_out,
                     stderr=subprocess.STDOUT,
                     cwd=str(PROJECT_ROOT),
-                    env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT)},
+                    env=subproc_env,
                 )
 
             logger.info(f"Training started (PID: {process.pid})")

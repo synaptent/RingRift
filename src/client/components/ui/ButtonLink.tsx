@@ -13,21 +13,22 @@ export interface ButtonLinkProps extends Omit<LinkProps, 'className'> {
 }
 
 const baseClasses =
-  'inline-flex items-center justify-center rounded-md text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900';
+  'inline-flex items-center justify-center gap-2 rounded-xl font-display font-bold transition-[transform,box-shadow,background-color] duration-100';
 
 const variantClasses: Record<ButtonLinkVariant, string> = {
-  primary: 'bg-emerald-600 text-white hover:bg-emerald-500 focus:ring-emerald-500',
-  secondary: 'bg-slate-700 text-slate-100 hover:bg-slate-600 focus:ring-slate-500',
-  ghost: 'bg-transparent text-slate-200 hover:bg-slate-800/60 focus:ring-slate-500',
+  primary:
+    'bg-accent text-on-accent shadow-[0_4px_0_var(--color-accent-edge)] hover:bg-accent-hover active:translate-y-[3px] active:shadow-[0_1px_0_var(--color-accent-edge)]',
+  secondary: 'bg-slate-700 text-slate-100 hover:bg-slate-600 active:translate-y-px',
+  ghost: 'bg-transparent text-slate-200 hover:bg-slate-800/60',
   outline:
-    'border border-slate-600 bg-transparent text-slate-100 hover:bg-slate-800/40 focus:ring-slate-500',
-  danger: 'bg-red-600 text-white hover:bg-red-500 focus:ring-red-500',
+    'border-2 border-slate-300 bg-transparent text-slate-100 hover:bg-slate-800/60 active:translate-y-px',
+  danger: 'bg-red-600 text-white hover:bg-red-700 active:translate-y-px',
 };
 
 const sizeClasses: Record<ButtonLinkSize, string> = {
-  sm: 'px-3 py-1.5 text-xs',
-  md: 'px-4 py-2 text-sm',
-  lg: 'px-5 py-2.5 text-base',
+  sm: 'min-h-[36px] px-3 py-1.5 text-sm',
+  md: 'min-h-[44px] px-4 py-2 text-base',
+  lg: 'min-h-[52px] px-6 py-2.5 text-lg',
 };
 
 export const ButtonLink = React.forwardRef<HTMLAnchorElement, ButtonLinkProps>(

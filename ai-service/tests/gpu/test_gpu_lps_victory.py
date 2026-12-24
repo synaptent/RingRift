@@ -51,6 +51,12 @@ def test_gpu_lps_victory_requires_exclusive_rounds() -> None:
 
     # Player 2 has no real actions (no rings, no stacks), but is not permanently
     # eliminated because recovery moves exist (buried rings + marker).
+    state.stack_owner[g, 0, 0] = p1
+    state.stack_height[g, 0, 0] = 6
+    state.cap_height[g, 0, 0] = 1
+    state.ring_under_cap[g, 0, 0] = p2
+    state.ring_stack[g, 0, 0, :6] = torch.tensor([p2] * 5 + [p1])
+    state.buried_at[g, p2, 0, 0] = 5
     state.buried_rings[g, p2] = 5
     state.marker_owner[g, 4, 4] = p2
 

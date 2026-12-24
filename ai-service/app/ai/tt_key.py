@@ -88,6 +88,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         frozenset(actor_mask.items()) if actor_mask else frozenset(),
         state.lps_exclusive_player_for_completed_round, state.lps_consecutive_exclusive_rounds,
         state.lps_consecutive_exclusive_player, state.lps_rounds_required,
+        frozenset(state.lps_counts.items()),
         turn_evidence,
         _rules_key(rules),
     ))

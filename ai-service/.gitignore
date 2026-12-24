@@ -214,3 +214,6 @@ test_data/
 nohup*.out
 ai-service/nohup*.out
 <MagicMock*
+
+# Compiled turn search (app/ai/native/build.py)
+app/ai/native/_turn_search.so*

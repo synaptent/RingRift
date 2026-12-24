@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Layout from '../components/Layout';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
+import { useLook, type Look } from '../contexts/ThemeContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
@@ -17,8 +19,15 @@ import {
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 
-const ringNames: Record<ColorVisionMode, readonly [string, string]> = {
-  normal: ['green', 'blue'],
+const lookRingNames: Record<Look, readonly [string, string]> = {
+  tabletop: ['orange', 'teal'],
+  poster: ['blue', 'yellow'],
+  chart: ['plum', 'blue'],
+  notebook: ['blue', 'rust'],
+};
+
+/** Colour-vision palettes replace the look's own piece colours. */
+const ringNames: Partial<Record<ColorVisionMode, readonly [string, string]>> = {
   deuteranopia: ['blue', 'orange'],
   protanopia: ['blue', 'orange'],
   tritanopia: ['pink', 'cyan'],
@@ -81,21 +90,16 @@ export default function ChainPuzzlePage() {
     if (bank.length > 0) open((index + 1) % bank.length);
   };
   return (
-    <main className="mx-auto max-w-5xl px-3 py-4 text-slate-100">
-      <div className="mb-3 flex items-center justify-between text-sm text-slate-300">
-        <Link className="inline-flex min-h-11 items-center hover:underline" to="/">
-          ← Home
-        </Link>
-        {puzzle && (
-          <span>
-            Hex8 · Puzzle {index + 1} of {bank.length}
-          </span>
-        )}
-      </div>
+    <Layout>
+      {puzzle && (
+        <p className="text-soft">
+          Puzzle {index + 1} of {bank.length}
+        </p>
+      )}
       <h1
         tabIndex={-1}
         ref={heading}
-        className="mb-3 text-2xl font-bold"
+        className="mb-3 text-4xl leading-none font-extrabold"
         aria-label={
           puzzle ? 'Chain capture, puzzle ' + (index + 1) + ' of ' + bank.length : undefined
         }
@@ -115,7 +119,7 @@ export default function ChainPuzzlePage() {
             Retry
           </button>
           <Link to="/sandbox" className="ml-4 underline">
-            Go to practice
+            Play a game
           </Link>
         </div>
       ) : !bank.length ? (
@@ -136,13 +140,13 @@ export default function ChainPuzzlePage() {
             </button>
           )}
           <Link to="/sandbox" className="ml-4 underline">
-            Go to practice
+            Play a game
           </Link>
         </div>
       ) : (
         <Challenge key={puzzle.id} initial={initial} puzzle={puzzle} next={next} />
       )}
-    </main>
+    </Layout>
   );
 }
 
@@ -156,9 +160,10 @@ function Challenge({
   next: () => void;
 }) {
   const { colorVisionMode } = useAccessibility();
+  const look = useLook();
   const player = initial.currentPlayer;
   const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
-  const name = (ringNames[colorVisionMode] ?? ringNames.normal)[player - 1];
+  const name = (ringNames[colorVisionMode] ?? lookRingNames[look])[player - 1];
   const [state, setState] = useState(initial);
   const [help, setHelp] = useState(false);
   const prompt = useRef<HTMLParagraphElement>(null);
@@ -251,7 +256,6 @@ function Challenge({
     <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="flex min-w-0 justify-center overflow-clip rounded-2xl border border-slate-700 bg-slate-900/70 p-2">
         <BoardView
-          fitParent
           board={state.board}
           boardType={state.boardType}
           onCellClick={attempt}

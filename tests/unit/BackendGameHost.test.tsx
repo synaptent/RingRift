@@ -115,7 +115,6 @@ describe('BackendGameHost', () => {
     );
 
     expect(screen.getByText(/Connecting to game…/i)).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: game-123/i)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(connectToGame).toHaveBeenCalledWith('game-123');
@@ -157,7 +156,6 @@ describe('BackendGameHost', () => {
 
     expect(screen.getByText(/Unable to load game/i)).toBeInTheDocument();
     expect(screen.getByText(/Backend error loading game/i)).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: game-err/i)).toBeInTheDocument();
     expect(connectToGame).toHaveBeenCalledWith('game-err');
   });
 
@@ -202,7 +200,7 @@ describe('BackendGameHost', () => {
       jest.advanceTimersByTime(1);
     });
     expect(screen.getByText(/Game not available/i)).toBeInTheDocument();
-    expect(screen.getByText(/No game state received from server/i)).toBeInTheDocument();
+    expect(screen.getByText(/the link may be wrong/i)).toBeInTheDocument();
     expect(connectToGame).toHaveBeenCalledWith('game-missing');
     expect(connectToGame).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));

@@ -371,10 +371,10 @@ describe('SandboxContext - Default Configuration', () => {
     expect(result.current.config.boardType).toBe('square8');
   });
 
-  it('has default player types of human, human, ai, ai', () => {
+  it('has default player types of human, ai, ai, ai', () => {
     const { result } = renderHook(() => useSandbox(), { wrapper });
 
-    expect(result.current.config.playerTypes).toEqual(['human', 'human', 'ai', 'ai']);
+    expect(result.current.config.playerTypes).toEqual(['human', 'ai', 'ai', 'ai']);
   });
 
   it('has default AI difficulties of 4 for all slots', () => {

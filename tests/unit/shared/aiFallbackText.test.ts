@@ -18,9 +18,10 @@ describe('AI fallback notice', () => {
 
   it('words known and unknown reasons for players', () => {
     expect(describeAiFallback(8, 'requested_neural_net_unavailable')).toBe(
-      'The level 8 AI is playing without its full engine (its neural network could not be loaded), ' +
-        'so it is weaker than that level should be.'
+      'Level 8 is not at full strength, because part of it could not be loaded.'
     );
-    expect(describeAiFallback(5, 'no_move_from_service')).toContain('(no move from service)');
+    expect(describeAiFallback(5, 'no_move_from_service')).toBe(
+      'Level 5 is not at full strength, because of a problem on our side.'
+    );
   });
 });

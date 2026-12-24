@@ -12,6 +12,11 @@ import {
 import ResetPasswordPage from '../../src/client/pages/ResetPasswordPage';
 import { ResetPasswordSchema } from '../../src/shared/validation/schemas';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 function renderPage(url = '/reset-password?token=tok-123') {
   return render(
     <MemoryRouter initialEntries={[url]}>
@@ -120,9 +125,7 @@ describe('ResetPasswordPage password validation', () => {
     ];
 
     for (const [pw, accepted] of cases) {
-      expect(ResetPasswordSchema.safeParse({ token: 't', newPassword: pw }).success).toBe(
-        accepted
-      );
+      expect(ResetPasswordSchema.safeParse({ token: 't', newPassword: pw }).success).toBe(accepted);
 
       fetchMock.mockClear();
       const { unmount } = renderPage();

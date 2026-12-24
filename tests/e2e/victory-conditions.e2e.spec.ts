@@ -46,16 +46,16 @@ test.describe('Victory Conditions E2E Tests', () => {
 
       // Victory modal elements are conditionally rendered
       // We verify that the game page structure is correct for handling victory
-      const gamePageContainer = page.locator('.container');
-      await expect(gamePageContainer.first()).toBeVisible();
+      await expect(gamePage.table).toBeVisible();
 
       // Verify victory condition help text is shown in the HUD
-      const victoryHelp = page.locator('[data-testid="victory-conditions-help"]:visible').first();
+      await gamePage.openMore();
+      const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible({ timeout: 10_000 });
 
       // Verify victory conditions are documented in the UI
-      await expect(page.locator('text=/elimination/i').first()).toBeVisible();
-      await expect(page.locator('text=/territory/i').first()).toBeVisible();
+      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Territory', { exact: true })).toBeVisible();
     });
 
     test('game HUD shows victory condition explanations', async ({ page }) => {
@@ -66,18 +66,19 @@ test.describe('Victory Conditions E2E Tests', () => {
       await gamePage.waitForReady();
 
       // Find the victory conditions help section
-      const victoryHelp = page.locator('[data-testid="victory-conditions-help"]:visible').first();
+      await gamePage.openMore();
+      const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible({ timeout: 10_000 });
 
       // Verify all victory conditions are documented
       // Ring elimination
-      await expect(victoryHelp.getByText('Ring Elimination', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
 
       // Territory control
-      await expect(victoryHelp.getByText('Territory Control', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Territory', { exact: true })).toBeVisible();
 
       // Last player standing
-      await expect(victoryHelp.getByText('Last Player Standing', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Last one moving', { exact: true })).toBeVisible();
     });
 
     test('game displays player statistics that would appear in victory modal', async ({ page }) => {
@@ -163,11 +164,12 @@ test.describe('Victory Conditions E2E Tests', () => {
       await gamePage.waitForReady();
 
       // Verify ring elimination is documented as a victory condition
-      const victoryHelp = page.locator('[data-testid="victory-conditions-help"]:visible').first();
+      await gamePage.openMore();
+      const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible();
 
       // The text should mention eliminating rings (ringsPerPlayer = starting supply)
-      await expect(victoryHelp.getByText('Ring Elimination', { exact: true })).toBeVisible();
+      await expect(victoryHelp.getByText('Rings out', { exact: true })).toBeVisible();
     });
 
     test('game understands territory control victory condition', async ({ page }) => {
@@ -178,11 +180,12 @@ test.describe('Victory Conditions E2E Tests', () => {
       await gamePage.waitForReady();
 
       // Verify territory control is documented as a victory condition
-      const victoryHelp = page.locator('[data-testid="victory-conditions-help"]:visible').first();
+      await gamePage.openMore();
+      const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible();
 
-      // The text should mention controlling territory (>50% of board)
-      await expect(victoryHelp.locator('text=/territory.*50%|50%.*space|control/i')).toBeVisible();
+      // The text names the number of spaces to hold
+      await expect(victoryHelp.getByText(/Hold \d+ spaces/)).toBeVisible();
     });
 
     test('game understands last player standing victory condition', async ({ page }) => {
@@ -193,11 +196,11 @@ test.describe('Victory Conditions E2E Tests', () => {
       await gamePage.waitForReady();
 
       // Verify last player standing is documented
-      const victoryHelp = page.locator('[data-testid="victory-conditions-help"]:visible').first();
+      await gamePage.openMore();
+      const victoryHelp = page.getByTestId('victory-conditions-help');
       await expect(victoryHelp).toBeVisible();
 
-      // The text should mention last player standing
-      await expect(victoryHelp.locator('text=/last.*player.*standing/i')).toBeVisible();
+      await expect(victoryHelp.getByText('Last one moving', { exact: true })).toBeVisible();
     });
 
     test('victory modal displays close button for dismissal', async ({ page }) => {

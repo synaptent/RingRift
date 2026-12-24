@@ -315,10 +315,10 @@ class TestGetRequiredLineLength:
         assert get_required_line_length(8, 4) == 3
 
     def test_multiplayer_other_boards(self):
-        """Test line length for 3-4 player on non-8x8."""
-        # Non-8x8 boards with 3-4 players still use 4
+        """Test line length for 3-4 player on other boards."""
+        # hex8 (a 9x9 canvas) uses 3 like 8x8; the others still use 4
+        assert get_required_line_length(9, 3) == 3
         assert get_required_line_length(7, 3) == 4
-        assert get_required_line_length(9, 3) == 4
         assert get_required_line_length(10, 4) == 4
 
 

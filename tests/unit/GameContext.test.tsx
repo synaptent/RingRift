@@ -1360,7 +1360,7 @@ describe('GameContext', () => {
       });
       expect(result.current.rematchLastStatus).toBe('declined');
       expect(result.current.pendingRematchRequest).toBeNull();
-      expect(mockToast).toHaveBeenCalledWith('Rematch declined', expect.anything());
+      expect(mockToast).toHaveBeenCalledWith('The rematch was declined');
     });
 
     it('offers only rematches from the requested game', async () => {
@@ -3096,7 +3096,7 @@ describe('GameContext - Player disconnect/reconnect events', () => {
     expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['user-3']);
     expect(result.current.gameState?.currentPlayer).toBe(2);
     expect(mockToast).toHaveBeenCalledWith(
-      expect.stringContaining('18s to reconnect'),
+      expect.stringContaining('18 seconds to return'),
       expect.anything()
     );
     act(() => {
@@ -3245,8 +3245,8 @@ describe('GameContext - Player disconnect/reconnect events', () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith(
-      'Player2 disconnected (30s to reconnect)',
-      expect.objectContaining({ icon: '⚠️', id: 'disconnect-user-2' })
+      'Player2 lost their connection. They have 30 seconds to return.',
+      expect.objectContaining({ id: 'disconnect-user-2' })
     );
   });
 
@@ -3418,7 +3418,7 @@ describe('GameContext - Reconnection toast behavior', () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith(
-      'Reconnecting...',
+      'Reconnecting…',
       expect.objectContaining({ id: 'reconnecting' })
     );
     expect(result.current.connectionStatus).toBe('reconnecting');

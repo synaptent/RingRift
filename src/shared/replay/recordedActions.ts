@@ -3,6 +3,7 @@ import { BOARD_CONFIGS } from '../types/game';
 import { deserializeGameState, type SerializedGameState } from '../engine/contracts/serialization';
 import { processTurn } from '../engine/orchestration/turnOrchestrator';
 import { createLpsTrackingState } from '../engine/lpsTracking';
+import { isLastPlayerWithRings } from '../engine/turnStartLps';
 import { checkReplayVictory } from './replayVictory';
 import { readStoredMove } from './storedMove';
 
@@ -117,12 +118,17 @@ export function replayRecordedActions(
       state = checkReplayVictory(
         { ...nextState, moveHistory: [...before.moveHistory, move] },
         before,
-        lps
+        lps,
+        i + 1 === totalMoves
       );
     } catch {
       throw new RecordingError('Recording has an invalid action at step ' + (i + 1) + '.');
     }
     visit?.(before, move, state);
+  }
+  if (count === totalMoves && record.completed && isLastPlayerWithRings(state, record.winner)) {
+    const winner = state.currentPlayer;
+    state = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
   }
   if (
     count === totalMoves &&

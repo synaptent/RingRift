@@ -35,13 +35,15 @@ describe('line length teaching copy', () => {
       /4 or more of your markers/
     );
     expect(describeOverlengthLineOptions({ boardType: 'square8', numPlayers: 3 })).toMatch(
-      /more than 3 markers is overlength/
+      /longer than 3 gives you a choice/
     );
   });
 
   it('lists the per-board values when the game is unknown, never 5+/6+', () => {
     const generic = describeLineLengthRequirement();
-    expect(generic).toMatch(/4 in a 2-player game and 3 in a 3–4 player game/);
+    expect(generic).toMatch(
+      /4 or more of your markers with two players, and 3 or more with three or four/
+    );
     expect(generic).not.toMatch(/5\+|6\+/);
     for (const topic of ['line_bonus', 'line_territory_order'] as const) {
       for (const tip of getTeachingContent(topic).tips) {

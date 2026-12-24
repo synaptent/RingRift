@@ -76,14 +76,14 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
   },
   // Three-round requirement emphasis
   {
-    text: 'LPS requires THREE rounds: Across all three rounds, you must have and take at least one real action while all others have none. Victory is declared after the third round completes.',
+    text: 'LPS requires THREE rounds: In all three rounds you can take a real action and nobody else can. What counts is whether you can, not whether you do. The win is declared at the start of your next turn.',
     category: 'lps',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-02',
   },
   // GAP-LPS-03: Emphasize FE ≠ real action
   {
-    text: 'Forced elimination is NOT a real action: even if you are forced to eliminate caps, that does not count as a move for LPS purposes. If your opponent has real moves and you only have forced eliminations, they have not lost yet.',
+    text: 'Forced elimination is NOT a real action: even if you are forced to eliminate caps, that does not count as a move for LPS purposes. If your opponent can still place, move or capture and you can only give up rings, you do not count as able to play, and after three such rounds in a row they win.',
     category: 'lps',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-03',
@@ -104,7 +104,7 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
   },
   // GAP-STALE-01: Tiebreak ladder
   {
-    text: 'TIEBREAK LADDER: In a stalemate, the winner is determined by: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers on board, 4) Who made the last real action.',
+    text: 'TIEBREAK LADDER: In a stalemate, the winner is determined by: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers on board, 4) The tied player who most recently completed a turn action.',
     category: 'tiebreak',
     emphasis: 'normal',
     addressesGap: 'GAP-STALE-01',
@@ -145,12 +145,12 @@ export const ACTIVE_NO_MOVES_TIPS: TeachingTip[] = [
     emphasis: 'important',
   },
   {
-    text: 'If you still control stacks but have no placements or movements, the game applies forced elimination caps until a real move becomes available or your stacks are exhausted.',
+    text: 'If you still control stacks but have no placements or movements, you must eliminate the whole cap of one stack you choose, on each turn you are blocked (unless you claim a region that turn).',
     category: 'anm',
     emphasis: 'normal',
   },
   {
-    text: 'On some boards a full plateau can occur where no player has real moves or forced eliminations; in that case the game ends and the final score comes from territory and eliminated rings, not further play.',
+    text: 'If no stacks are left and nobody can place, the game ends. The most territory wins, then the most eliminated rings (including rings in hand), then the most markers, then the tied player who most recently completed a turn action.',
     category: 'plateau',
     emphasis: 'normal',
   },
@@ -169,7 +169,7 @@ export const ACTIVE_NO_MOVES_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-ANM-03',
   },
   {
-    text: 'While blocked, forced elimination gradually removes your ring caps. If moves open up before you lose all caps, you can resume normal play.',
+    text: 'On each turn you are blocked, you must eliminate the whole cap of one stack you choose. If moves open up before you lose all your stacks, you can resume normal play.',
     category: 'recovery',
     emphasis: 'normal',
     addressesGap: 'GAP-ANM-03',
@@ -269,7 +269,7 @@ export const TERRITORY_TIPS: TeachingTip[] = [
   },
   // GAP-TERR-04: Self-elimination cost explanation
   {
-    text: 'WHY DID I LOSE MY OWN RINGS? Processing a disconnected region eliminates all interior rings (scoring for you), but you MUST also eliminate the entire cap from an eligible stack OUTSIDE the region.',
+    text: 'WHY DID I LOSE MY OWN RINGS? Claiming a disconnected region eliminates all interior rings (scoring for you), but you must also eliminate the entire cap of one stack you control OUTSIDE it. Claiming is optional.',
     category: 'self_elimination',
     emphasis: 'critical',
     addressesGap: 'GAP-TERR-04',
@@ -288,7 +288,7 @@ export const TERRITORY_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-TERR-03',
   },
   {
-    text: 'Border stacks (on region boundary) become markers when the region is processed. They cannot pay the self-elimination cost.',
+    text: 'Border markers that touch the region side-on become your territory. Diagonal corners stay markers.',
     category: 'mechanics',
     emphasis: 'normal',
   },
@@ -300,7 +300,7 @@ export const TERRITORY_TIPS: TeachingTip[] = [
  */
 export const LPS_FIRST_OCCURRENCE_TIPS: TeachingTip[] = [
   {
-    text: 'LAST PLAYER STANDING ALERT: When you are the only player with real moves for a full round, the LPS countdown begins. Two more rounds of exclusive actions wins the game!',
+    text: 'LAST PLAYER STANDING ALERT: When you are the only player with real moves for a full round, the LPS countdown begins. If that holds for two more rounds, you win at the start of your next turn.',
     category: 'first_occurrence',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-01',
@@ -312,7 +312,7 @@ export const LPS_FIRST_OCCURRENCE_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-LPS-01',
   },
   {
-    text: 'If you regain real moves before the third round completes, the LPS countdown resets. Fight back by opening up movement options!',
+    text: 'If another player can place, move or capture again before the third round completes, the count restarts.',
     category: 'recovery',
     emphasis: 'normal',
     addressesGap: 'GAP-LPS-01',
@@ -338,7 +338,7 @@ export const RECOVERY_ACTION_TIPS: TeachingTip[] = [
   },
   // Two recovery modes
   {
-    text: 'TWO RECOVERY MODES: (a) LINE RECOVERY - slide a marker to complete a line of required length, OR (b) FALLBACK RECOVERY - if no line-forming slide exists, slide any marker to an adjacent empty cell (including slides that cause territory disconnection).',
+    text: "TWO RECOVERY MODES: (a) LINE RECOVERY - slide a marker to complete a line of required length, OR (b) FALLBACK RECOVERY - if no line-forming slide exists, slide any marker to an adjacent empty cell (including slides that cause territory disconnection) or onto an adjacent stack, which removes the marker and eliminates that stack's top ring. You may also skip recovery.",
     category: 'modes',
     emphasis: 'critical',
   },
@@ -350,7 +350,7 @@ export const RECOVERY_ACTION_TIPS: TeachingTip[] = [
   },
   // Option 1/2 for overlength
   {
-    text: 'OVERLENGTH LINES: If your slide creates a line longer than minimum, you choose: Option 1 - collapse ALL markers (costs 1 buried ring). Option 2 - collapse only the minimum length (FREE, remaining markers stay on board).',
+    text: 'OVERLENGTH LINES: If your slide creates a line longer than minimum, you choose: Option 1 - collapse ALL markers (costs 1 buried ring). Option 2 - collapse only the minimum length, including the marker you just moved (FREE, remaining markers stay on board).',
     category: 'overlength',
     emphasis: 'important',
   },
@@ -361,7 +361,7 @@ export const RECOVERY_ACTION_TIPS: TeachingTip[] = [
   },
   // Fallback recovery mechanics
   {
-    text: 'FALLBACK RECOVERY: When no line-forming slide exists, you may slide any marker to an adjacent empty cell (including slides that cause territory disconnection). Cost: 1 buried ring extraction.',
+    text: "FALLBACK RECOVERY: When no line-forming slide exists, you may slide any marker to an adjacent empty cell (including slides that cause territory disconnection) or onto an adjacent stack, which removes the marker and eliminates that stack's top ring. Cost: 1 buried ring extraction.",
     category: 'fallback',
     emphasis: 'important',
   },
@@ -372,7 +372,7 @@ export const RECOVERY_ACTION_TIPS: TeachingTip[] = [
   },
   // LPS interaction
   {
-    text: 'Recovery does NOT count as a real action for Last Player Standing (LPS). If recovery is your only option, the LPS countdown still advances. You must place rings or make stack moves to reset LPS.',
+    text: 'Recovery does NOT count as a real action for Last Player Standing (LPS). If recovery is your only option, the LPS countdown still advances. You must be able to place, move or capture to reset it.',
     category: 'lps',
     emphasis: 'important',
   },

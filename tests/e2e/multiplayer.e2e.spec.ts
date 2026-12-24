@@ -98,7 +98,7 @@ test.describe('Multiplayer Game E2E', () => {
    * Click the first valid placement target on a page.
    */
   async function clickValidTarget(page: Page, timeout = 25_000): Promise<void> {
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout,
@@ -177,11 +177,14 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Verify both players are shown in game state', async () => {
-        for (const page of [player1Page, player2Page]) {
-          for (const player of [player1User, player2User]) {
-            await expect(
-              page.getByRole('article', { name: new RegExp(player.username) })
-            ).toBeVisible({ timeout: 15_000 });
+        for (const [page, opponent] of [
+          [player1Page, player2User],
+          [player2Page, player1User],
+        ] as const) {
+          for (const name of ['You', opponent.username]) {
+            await expect(page.getByRole('region', { name, exact: true })).toBeVisible({
+              timeout: 15_000,
+            });
           }
         }
       });
@@ -319,13 +322,13 @@ test.describe('Multiplayer Game E2E', () => {
         await player1Page.waitForTimeout(2000);
         await player2Page.waitForTimeout(2000);
 
-        // Both players should see game phase indicator
-        const p1Phase = player1Page.locator('text=/Phase|placement|movement/i');
-        const p2Phase = player2Page.locator('text=/Phase|placement|movement/i');
-
-        // At least one phase indicator should be visible on both
-        await expect(p1Phase.first()).toBeVisible({ timeout: 10_000 });
-        await expect(p2Phase.first()).toBeVisible({ timeout: 10_000 });
+        const phases = await Promise.all(
+          [player1Page, player2Page].map((page) =>
+            new GamePage(page).turnGuide.getAttribute('data-phase')
+          )
+        );
+        expect(phases[0]).toBeTruthy();
+        expect(phases[1]).toBe(phases[0]);
       });
     });
   });
@@ -352,22 +355,15 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Both players see game end state', async () => {
-          // Wait for game to process and show result
-          await setup!.player1.page.waitForTimeout(3000);
-
-          // Check for victory/defeat indicators on both screens
-          const p1GameEnd = setup!.player1.page.locator('text=/victory|defeat|game.*over|winner/i');
-          const p2GameEnd = setup!.player2.page.locator(
-            'text=/victory|defeat|game.*over|eliminated/i'
-          );
-
-          await expect
-            .poll(
-              async () =>
-                (await p1GameEnd.first().isVisible()) && (await p2GameEnd.first().isVisible()),
-              { timeout: 20_000 }
-            )
-            .toBe(true);
+          for (const [player, title] of [
+            [setup!.player1, 'You won'],
+            [setup!.player2, 'You lost'],
+          ] as const) {
+            const result = player.page.getByTestId('victory-modal');
+            await expect(result.getByRole('heading', { name: title })).toBeVisible({
+              timeout: 20_000,
+            });
+          }
         });
       } finally {
         if (setup) {
@@ -387,19 +383,13 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Both players see victory condition explanations', async () => {
-        const victoryHelpP1 = player1Page
-          .locator('[data-testid="victory-conditions-help"]:visible')
-          .first();
-        const victoryHelpP2 = player2Page
-          .locator('[data-testid="victory-conditions-help"]:visible')
-          .first();
-
-        await expect(victoryHelpP1).toBeVisible({ timeout: 15_000 });
-        await expect(victoryHelpP2).toBeVisible({ timeout: 15_000 });
-
-        // Verify content contains victory conditions
-        await expect(victoryHelpP1.getByText('Ring Elimination', { exact: true })).toBeVisible();
-        await expect(victoryHelpP2.getByText('Territory Control', { exact: true })).toBeVisible();
+        for (const page of [player1Page, player2Page]) {
+          await new GamePage(page).openMore();
+          const help = page.getByTestId('victory-conditions-help');
+          for (const way of ['Rings out', 'Territory', 'Last one moving']) {
+            await expect(help.getByText(way, { exact: true })).toBeVisible();
+          }
+        }
       });
     });
 
@@ -429,7 +419,7 @@ test.describe('Multiplayer Game E2E', () => {
           expect(currentIdP1).toBe(originalGameId);
           expect(currentIdP2).toBe(originalGameId);
 
-          await setup!.player1.page.getByRole('button', { name: /Play Again/i }).click();
+          await setup!.player1.page.getByRole('button', { name: 'Ask for a rematch' }).click();
         });
 
         await test.step('Player 2 sees rematch offer and accepts', async () => {
@@ -459,7 +449,7 @@ test.describe('Multiplayer Game E2E', () => {
           expect(newGameIdP1).not.toBe(originalGameId);
 
           // Basic sanity check that the fresh session rendered its canonical HUD.
-          await expect(setup!.player1.gamePage.phaseIndicator).toBeVisible();
+          await expect(setup!.player1.gamePage.turnGuide).toBeVisible();
         });
       } finally {
         if (setup) {
@@ -485,7 +475,8 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Player 1 returns to lobby', async () => {
-          await setup!.player1.page.getByRole('button', { name: /Return to Lobby/i }).click();
+          const result = setup!.player1.page.getByTestId('victory-modal');
+          await result.getByRole('button', { name: 'Back to lobby' }).click();
           await setup!.player1.page.waitForURL('**/lobby', { timeout: 20_000 });
 
           await expect(
@@ -587,7 +578,7 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Verify player is in decision phase', async () => {
-          await setup!.player1.gamePage.assertPhase('Line');
+          await setup!.player1.gamePage.assertPhase('line_processing');
         });
 
         await test.step('Wait for timeout warning to appear', async () => {
@@ -619,13 +610,13 @@ test.describe('Multiplayer Game E2E', () => {
         });
 
         await test.step('Verify player is in decision phase', async () => {
-          await setup!.player1.gamePage.assertPhase('Line');
+          await setup!.player1.gamePage.assertPhase('line_processing');
         });
 
         await test.step('Wait for auto-resolve after timeout', async () => {
           // The 12s phase timer selects the line. Its elimination choice
           // then has a separate 30s deadline before the result is broadcast.
-          const autoResolved = /Decision timed out - move applied automatically/i;
+          const autoResolved = /Time ran out, so the game made the choice/;
           await Promise.all([
             expect(setup!.player1.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),
             expect(setup!.player2.page.getByText(autoResolved)).toBeVisible({ timeout: 55_000 }),
@@ -691,7 +682,7 @@ test.describe('Multiplayer Game E2E', () => {
 
         await test.step('Verify Player 1 sees victory', async () => {
           // P1 should see victory text (they won)
-          const victoryText = setup!.player1.page.locator('text=/victory|winner|you.*win/i');
+          const victoryText = setup!.player1.page.getByRole('heading', { name: 'You won' });
           await expect(victoryText.first()).toBeVisible({ timeout: 15_000 });
         });
 
@@ -915,7 +906,7 @@ test.describe('Multiplayer Game E2E', () => {
         await player2Page.waitForTimeout(2000);
 
         // Look for the message in P2's chat area
-        await expect(player2Page.getByText('Hello Player 2!', { exact: true }).first()).toBeVisible(
+        await expect(player2Page.getByTestId('game-chat').getByText('Hello Player 2!')).toBeVisible(
           {
             timeout: 10_000,
           }
@@ -959,12 +950,8 @@ test.describe('Multiplayer Game E2E', () => {
         // Wait for full sync
         await Promise.all([player1Page.waitForTimeout(2000), player2Page.waitForTimeout(2000)]);
 
-        // Check that game log section exists on both
-        const p1Log = player1Page.locator('text=/Game log|Recent moves/i');
-        const p2Log = player2Page.locator('text=/Game log|Recent moves/i');
-
-        await expect(p1Log.first()).toBeVisible({ timeout: 15_000 });
-        await expect(p2Log.first()).toBeVisible({ timeout: 15_000 });
+        await new GamePage(player1Page).assertRecentMovesVisible();
+        await new GamePage(player2Page).assertRecentMovesVisible();
       });
     });
   });
@@ -985,11 +972,14 @@ test.describe('Multiplayer Game E2E', () => {
       });
 
       await test.step('Players can see player indicators', async () => {
-        for (const page of [player1Page, player2Page]) {
-          for (const player of [player1User, player2User]) {
-            await expect(
-              page.getByRole('article', { name: new RegExp(player.username) })
-            ).toBeVisible({ timeout: 15_000 });
+        for (const [page, opponent] of [
+          [player1Page, player2User],
+          [player2Page, player1User],
+        ] as const) {
+          for (const name of ['You', opponent.username]) {
+            await expect(page.getByRole('region', { name, exact: true })).toBeVisible({
+              timeout: 15_000,
+            });
           }
         }
       });
@@ -1022,10 +1012,9 @@ test.describe('Multiplayer Game E2E', () => {
           // Spectator should see the board and explicit spectator indicators
           const spectatorBoard = spectatorPage.getByTestId('board-view');
           await expect(spectatorBoard).toBeVisible({ timeout: 20_000 });
-          const spectatorBanner = spectatorPage
-            .getByRole('status')
-            .filter({ hasText: /Spectator Mode.*You are watching this game/i });
-          await expect(spectatorBanner).toBeVisible({ timeout: 10_000 });
+          await expect(spectatorPage.getByText('Watching', { exact: true })).toBeVisible({
+            timeout: 10_000,
+          });
           await expect(spectatorBoard.getByRole('button').first()).toBeDisabled();
         });
 

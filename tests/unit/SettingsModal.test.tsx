@@ -323,31 +323,31 @@ describe('SettingsModal', () => {
     it('renders high contrast toggle', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      expect(screen.getByText('High Contrast Mode')).toBeInTheDocument();
+      expect(screen.getByText('High contrast')).toBeInTheDocument();
     });
 
     it('renders reduce motion toggle', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      expect(screen.getByText('Reduce Motion')).toBeInTheDocument();
+      expect(screen.getByText('Reduce motion')).toBeInTheDocument();
     });
 
     it('renders large text toggle', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      expect(screen.getByText('Large Text')).toBeInTheDocument();
+      expect(screen.getByText('Large text')).toBeInTheDocument();
     });
 
     it('renders color vision mode selector', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      expect(screen.getByText('Color Vision Mode')).toBeInTheDocument();
+      expect(screen.getByText('Color vision')).toBeInTheDocument();
     });
 
     it('allows changing settings', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      const highContrastToggle = screen.getByRole('switch', { name: /high contrast mode/i });
+      const highContrastToggle = screen.getByRole('switch', { name: /high contrast/i });
       fireEvent.click(highContrastToggle);
 
       expect(mockSetPreference).toHaveBeenCalledWith('highContrastMode', true);
@@ -375,7 +375,7 @@ describe('SettingsModal', () => {
     it('has rounded modal content', () => {
       render(<SettingsModal isOpen={true} onClose={jest.fn()} />, { wrapper: Wrapper });
 
-      expect(screen.getByRole('dialog')).toHaveClass('rounded-xl');
+      expect(screen.getByRole('dialog')).toHaveClass('rounded-2xl');
     });
 
     it('has max-width constraint', () => {

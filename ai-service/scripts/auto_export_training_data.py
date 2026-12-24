@@ -192,19 +192,16 @@ def find_databases(config: ExportConfig) -> list[Path]:
     databases = []
     seen_paths: set[Path] = set()
 
-    # Try configured patterns first
+    # Try configured patterns first (use SELFPLAY_DIR.glob so intermediate '*' globs work)
     for pattern in config.db_patterns:
-        full_pattern = SELFPLAY_DIR / pattern
-        # Handle glob patterns
         if "*" in pattern:
-            parent = full_pattern.parent
-            if parent.exists():
-                for match in parent.parent.glob(pattern.split("/")[-2] + "/" + pattern.split("/")[-1]):
-                    if match.exists() and match.stat().st_size > 0 and match not in seen_paths:
-                        databases.append(match)
-                        seen_paths.add(match)
+            for match in sorted(SELFPLAY_DIR.glob(pattern)):
+                if match.is_file() and match.stat().st_size > 0 and match not in seen_paths:
+                    databases.append(match)
+                    seen_paths.add(match)
         else:
-            if full_pattern.exists() and full_pattern.stat().st_size > 0 and full_pattern not in seen_paths:
+            full_pattern = SELFPLAY_DIR / pattern
+            if full_pattern.is_file() and full_pattern.stat().st_size > 0 and full_pattern not in seen_paths:
                 databases.append(full_pattern)
                 seen_paths.add(full_pattern)
 
@@ -223,27 +220,37 @@ def find_databases(config: ExportConfig) -> list[Path]:
 
 
 def count_available_games(databases: list[Path]) -> int:
-    """Count total available games across all databases."""
+    """Count total available games across all databases without leaking connections."""
     total = 0
     for db_path in databases:
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(str(db_path))
             cursor = conn.cursor()
-            cursor.execute(
-                "SELECT COUNT(*) FROM games WHERE game_status='completed' AND excluded_from_training=0"
-            )
+            cols = {row[1] for row in cursor.execute("PRAGMA table_info(games)").fetchall()}
+            if "excluded_from_training" in cols:
+                cursor.execute(
+                    "SELECT COUNT(*) FROM games WHERE game_status='completed' AND excluded_from_training=0"
+                )
+            else:
+                cursor.execute("SELECT COUNT(*) FROM games WHERE game_status='completed'")
             count = cursor.fetchone()[0]
             total += count
-            conn.close()
-        except Exception as e:
+        except sqlite3.Error as e:
             logger.warning(f"Error counting games in {db_path}: {e}")
+        finally:
+            if conn is not None:
+                conn.close()
     return total
 
 
 def run_export(config: ExportConfig, databases: list[Path]) -> tuple[bool, str]:
     """Run the export script for a configuration."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_file = TRAINING_DIR / f"{config.output_prefix}_auto_{timestamp}.npz"
+    prefix = config.output_prefix
+    if getattr(config, "allow_noncanonical", False) and not prefix.startswith(("experimental_", "legacy_")):
+        prefix = f"experimental_{prefix}"
+    output_file = TRAINING_DIR / f"{prefix}_auto_{timestamp}.npz"
 
     # Build command
     cmd = [

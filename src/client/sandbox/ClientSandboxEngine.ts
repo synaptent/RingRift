@@ -23,6 +23,7 @@
  */
 
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
@@ -1230,47 +1231,19 @@ export class ClientSandboxEngine {
     const state = this.getGameState();
 
     // DEBUG: Log chain capture context request
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Called:', {
-      gameStatus: state.gameStatus,
-      currentPhase: state.currentPhase,
-      currentPlayer: state.currentPlayer,
-      chainCapturePosition: state.chainCapturePosition,
-    });
 
     if (state.gameStatus !== 'active' || state.currentPhase !== 'chain_capture') {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Early exit: not in chain_capture phase'
-      );
       return null;
     }
 
     const allMoves = this.getValidMoves(state.currentPlayer);
     // DEBUG: Log all moves
-    // eslint-disable-next-line no-console
-    console.log(
-      '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] getValidMoves returned:',
-      {
-        totalMoves: allMoves.length,
-        moveTypes: allMoves.map((m) => m.type),
-      }
-    );
 
     const moves = allMoves.filter((m) => m.type === 'continue_capture_segment');
 
     // DEBUG: Log filtered moves
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] After filtering:', {
-      continueMoves: moves.length,
-      moves: moves.map((m) => ({ type: m.type, from: m.from, to: m.to })),
-    });
 
     if (moves.length === 0) {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] No continuation moves found'
-      );
       return null;
     }
 
@@ -1698,7 +1671,7 @@ export class ClientSandboxEngine {
       lastMoveAt: move.timestamp,
     };
 
-    this.appendHistoryEntry(before, move);
+    this.appendHistoryEntry(before, move, { skipMoveHistory: true });
     return true;
   }
 
@@ -3119,20 +3092,9 @@ export class ClientSandboxEngine {
       if (outcome.pendingSelfElimination && actualTerritoryGain > 0) {
         pendingSelfElimination = true;
 
-        const territoryEliminationContext = ((): 'territory' | 'recovery' => {
-          // Recovery-context territory self-elimination (RR-CANON-R114) applies
-          // when the current turn included a recovery_slide.
-          for (let i = state.moveHistory.length - 1; i >= 0; i--) {
-            const prior = state.moveHistory[i];
-            if (prior.player !== movingPlayer) {
-              break;
-            }
-            if (prior.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+        const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, movingPlayer)
+          ? 'recovery'
+          : 'territory';
 
         const shouldPromptElimination =
           !!this.interactionHandler && isHumanPlayer && !this.traceMode;
@@ -3205,21 +3167,6 @@ export class ClientSandboxEngine {
                   };
                 }),
               };
-
-              // RR-DEBUG-2026-01-10: Log territory elimination choice for debugging
-              // eslint-disable-next-line no-console
-              console.log('[ClientSandboxEngine] Building territory ring_elimination choice:', {
-                choiceId: choice.id,
-                playerNumber: choice.playerNumber,
-                eliminationContext: territoryEliminationContext,
-                optionsCount: choice.options.length,
-                options: choice.options.map((opt) => ({
-                  stackPosition: opt.stackPosition,
-                  capHeight: opt.capHeight,
-                  totalHeight: opt.totalHeight,
-                  ringsToEliminate: opt.ringsToEliminate,
-                })),
-              });
 
               const response = await this.interactionHandler.requestChoice(choice);
               const selectedPos = response.selectedOption?.stackPosition as Position | undefined;
@@ -3383,18 +3330,9 @@ export class ClientSandboxEngine {
     // - Territory: any controlled stack (including height-1), eliminate entire cap
     const eliminationContext = pendingLineReward
       ? 'line'
-      : (() => {
-          for (let i = this.gameState.moveHistory.length - 1; i >= 0; i--) {
-            const move = this.gameState.moveHistory[i];
-            if (move.player !== movingPlayer) {
-              break;
-            }
-            if (move.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+      : didCurrentTurnIncludeRecoverySlide(this.gameState, movingPlayer)
+        ? 'recovery'
+        : 'territory';
     return enumerateTerritoryEliminationMoves(this.gameState, movingPlayer, { eliminationContext });
   }
 
@@ -3773,6 +3711,23 @@ export class ClientSandboxEngine {
       state.moveHistory.length === edit.before.moveHistory.length + 1 &&
       state.moveHistory[state.moveHistory.length - 1]?.type === 'place_ring'
     );
+  }
+
+  /** How many rings the player may still choose for the stack they just placed. */
+  public getPlacementChoice(): { counts: number[]; current: number } | null {
+    const edit = this.editablePlacement;
+    if (!edit || !this.canAdjustPlacement(stringToPosition(edit.key))) return null;
+    return { counts: edit.counts, current: this._ringsPlacedThisTurn };
+  }
+
+  /** Replaces this turn's placement with another number of rings on the same space. */
+  public async changePlacementCount(count: number): Promise<boolean> {
+    const edit = this.editablePlacement;
+    const choice = this.getPlacementChoice();
+    if (!edit || !choice || count === choice.current || !choice.counts.includes(count)) {
+      return false;
+    }
+    return this.placeForHuman(edit.before, stringToPosition(edit.key), count, true);
   }
 
   private async placeForHuman(
@@ -4240,8 +4195,7 @@ export class ClientSandboxEngine {
       // returned it to match Python's GameEngine.apply_move semantics. In
       // normal sandbox UX we still auto-process to a terminal shape.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS (one player
-        // has all material) without needing to advance phases further.
+        // First, check victory immediately, before advancing phases further.
         this.checkAndApplyVictory();
 
         // PARITY FIX: In traceMode, do NOT advance phases after the last move.
@@ -4339,7 +4293,7 @@ export class ClientSandboxEngine {
       // End-game phase completion for no-change moves (same logic as changed branch).
       // PARITY FIX: In traceMode, skip phase advancement after last move.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS.
+        // First, check victory immediately.
         this.checkAndApplyVictory();
 
         // In traceMode, do NOT advance phases after the last move for parity with Python.

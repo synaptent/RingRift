@@ -323,15 +323,21 @@ class RingCapAndLPSTests(unittest.TestCase):
             # After round 1 finalization: no exclusive player (P1+P2 had actions)
             self.assertIsNone(state.lps_exclusive_player_for_completed_round)
 
-            # Continue round 2 with P2 and P3
-            for pid in (2, 3):
-                state.current_player = pid
-                GameEngine._update_lps_round_tracking_for_current_player(
-                    state,
-                )  # type: ignore[attr-defined]
-
-            # Round 2 not finalized yet
+            # P2's turn completes the round that started with their first turn.
+            # They had a real action in it, so there is still no exclusive player.
+            state.current_player = 2
+            GameEngine._update_lps_round_tracking_for_current_player(
+                state,
+            )  # type: ignore[attr-defined]
             self.assertIsNone(state.lps_exclusive_player_for_completed_round)
+
+            # P3, P1, P2 is a full round too, whichever seat opened the game.
+            state.current_player = 3
+            GameEngine._update_lps_round_tracking_for_current_player(
+                state,
+            )  # type: ignore[attr-defined]
+            self.assertEqual(state.lps_exclusive_player_for_completed_round, 1)
+            self.assertEqual(state.lps_consecutive_exclusive_rounds, 1)
 
             # Cycle back to P1 - this finalizes round 2
             state.current_player = 1

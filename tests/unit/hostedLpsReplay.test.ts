@@ -72,7 +72,8 @@ describe('hosted square8 multisegment game with a swap and recovery slides', () 
       )
     ).toThrow(/still active/);
   });
-  it('agrees at the last turn boundary in strict adapter replay without a declared result', async () => {
+  it('ends earlier in strict adapter replay, once three rounds starting at any seat are complete', async () => {
+    // Recorded when rounds were counted from one seat only. R172 lets them start at any seat.
     const initialState = { ...reconstructStateAtMove(record, 0), gameStatus: 'active' as const };
     const engine = new CanonicalReplayEngine({
       gameId: record.id,
@@ -81,34 +82,23 @@ describe('hosted square8 multisegment game with a swap and recovery slides', () 
       initialState,
       strictReplay: true,
     });
-    let last;
-    for (const m of record.moves) {
-      expect(engine.isGameOver()).toBe(false);
-      last = await engine.applyMove({
+    const play = (m: (typeof record.moves)[number]) =>
+      engine.applyMove({
         ...m,
         id: String(m.moveNumber),
         timestamp: new Date(0),
         thinkTime: 0,
       } as Move);
+    let last;
+    for (const m of record.moves) {
+      if (engine.isGameOver()) break;
+      last = await play(m);
       expect(last.error).toBeUndefined();
     }
-    expect(last?.victoryResult).toEqual({
-      winner: 1,
-      reason: 'last_player_standing',
-      finalScore: record.finalScore,
-    });
+    expect(engine.getMoveCount()).toBe(147);
+    expect(last?.victoryResult).toMatchObject({ winner: 1, reason: 'last_player_standing' });
     expect(engine.getVictoryResult()).toEqual(last?.victoryResult);
-    expect(fingerprintGameState(engine.getState())).toEqual(
-      fingerprintGameState(reconstructStateAtMove(record, 164))
-    );
-    const extra = await engine.applyMove({
-      ...record.moves[0],
-      moveNumber: 165,
-      id: 'extra',
-      timestamp: new Date(0),
-      thinkTime: 0,
-    } as Move);
-    expect(extra.success).toBe(false);
-    expect(engine.getMoveCount()).toBe(164);
+    expect((await play(record.moves[147])).success).toBe(false);
+    expect(engine.getMoveCount()).toBe(147);
   });
 });

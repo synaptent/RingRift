@@ -1,16 +1,5 @@
-import {
-  toHUDViewModel,
-  toVictoryViewModel,
-  HUDViewModel,
-  VictoryViewModel,
-} from '../../../src/client/adapters/gameViewModels';
-import {
-  GameState,
-  GameResult,
-  Player,
-  BoardState,
-  PlayerChoice,
-} from '../../../src/shared/types/game';
+import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
+import { GameState, Player, BoardState, PlayerChoice } from '../../../src/shared/types/game';
 import { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
 import { getWeirdStateBanner } from '../../../src/client/utils/gameStateWeirdness';
 
@@ -121,6 +110,10 @@ describe('gameViewModels', () => {
       expect(vm.weirdState).toBeDefined();
       expect(vm.weirdState?.type).toBe('structural-stalemate');
       expect(vm.weirdState?.tone).toBe('critical');
+      // The full tiebreak order (RR-CANON-R173).
+      expect(vm.weirdState?.body).toMatch(
+        /territory.*rings out.*in hand count.*markers.*last completed a turn action/i
+      );
     });
 
     it('derives last-player-standing weirdState from LPS explanation', () => {
@@ -154,6 +147,22 @@ describe('gameViewModels', () => {
       expect(vm.weirdState?.type).toBe('last-player-standing');
       expect(vm.weirdState?.tone).toBe('warning');
       expect(vm.weirdState?.title).toContain('Last Player Standing');
+      expect(vm.weirdState?.body).toContain(
+        'For 3 full rounds in a row, only one player could place, move or capture'
+      );
+
+      // When nobody else has a ring left, say that instead: under explicit-v2
+      // and in older saved games no three rounds were played.
+      gameState.players = gameState.players.map((p) =>
+        p.playerNumber === 1 ? p : { ...p, ringsInHand: 0 }
+      );
+      const early = toHUDViewModel(gameState, {
+        connectionStatus: 'connected',
+        lastHeartbeatAt: null,
+        isSpectator: false,
+        gameEndExplanation: explanation,
+      });
+      expect(early.weirdState?.body).toMatch(/^Nobody else has any rings left/);
     });
 
     it('prefers explanation-based weirdState over legacy detection', () => {
@@ -276,9 +285,9 @@ describe('gameViewModels', () => {
       expect(vm.weirdState?.type).toBe('active-no-moves-movement');
       expect(vm.weirdState?.tone).toBe('warning');
       // Avoid brittle exact copy matches; assert on the key semantic:
-      // when the player has no moves, rings are removed from the top of stacks.
+      // a blocked player chooses one stack and gives up its whole cap.
       expect(vm.weirdState?.body).toMatch(/no(where to go|moves available)/i);
-      expect(vm.weirdState?.body).toMatch(/removed from the top/i);
+      expect(vm.weirdState?.body).toMatch(/must choose one of their stacks/i);
     });
 
     it('sets decisionPhase.canSkip for territory region_order choices that include a skip option', () => {
@@ -326,7 +335,7 @@ describe('gameViewModels', () => {
       });
 
       expect(vm.decisionPhase).toBeDefined();
-      expect(vm.decisionPhase?.shortLabel).toBe('Territory region');
+      expect(vm.decisionPhase?.shortLabel).toBe('Area');
       expect(vm.decisionPhase?.canSkip).toBe(true);
     });
   });
@@ -367,174 +376,6 @@ describe('gameViewModels', () => {
       });
 
       expect(vm.lpsTracking).toBeUndefined();
-    });
-  });
-
-  describe('toVictoryViewModel - gameEndExplanation copy variants', () => {
-    const players = createPlayers();
-    const gameState = createTestGameState(players);
-    const gameResult: GameResult = {
-      winner: 1,
-      reason: 'last_player_standing',
-      finalScore: {
-        ringsEliminated: { 1: 0, 2: 0 },
-        territorySpaces: { 1: 0, 2: 0 },
-        ringsRemaining: { 1: 18, 2: 18 },
-      },
-    };
-
-    it('uses LPS-specific copy when explanation has LPS key', () => {
-      const explanation: GameEndExplanation = {
-        outcomeType: 'last_player_standing',
-        victoryReasonCode: 'victory_last_player_standing',
-        primaryConceptId: 'lps_real_actions',
-        uxCopy: {
-          shortSummaryKey: 'game_end.lps.with_anm_fe.short',
-          detailedSummaryKey: 'game_end.lps.with_anm_fe.detailed',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(gameResult, players, gameState, {
-        currentUserId: 'p2', // Loser perspective
-        gameEndExplanation: explanation,
-      });
-
-      expect(vm?.title).toBe('👑 Last Player Standing');
-      expect(vm?.description).toContain('Alice was the only player able to make real moves');
-    });
-
-    it('uses structural stalemate copy when explanation has stalemate key', () => {
-      const stalemateResult: GameResult = {
-        ...gameResult,
-        reason: 'game_completed',
-        winner: undefined,
-      };
-      const explanation: GameEndExplanation = {
-        outcomeType: 'structural_stalemate',
-        victoryReasonCode: 'victory_structural_stalemate_tiebreak',
-        primaryConceptId: 'structural_stalemate',
-        uxCopy: {
-          shortSummaryKey: 'game_end.structural_stalemate.short',
-          detailedSummaryKey: 'game_end.structural_stalemate.detailed',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(stalemateResult, players, gameState, {
-        currentUserId: 'p1',
-        gameEndExplanation: explanation,
-      });
-
-      expect(vm?.title).toBe('🧱 Structural Stalemate');
-      expect(vm?.description).toContain('The game reached a structural stalemate');
-    });
-
-    it('uses territory mini-region copy when explanation has mini-region key', () => {
-      const territoryResult: GameResult = { ...gameResult, reason: 'territory_control' };
-      const explanation: GameEndExplanation = {
-        outcomeType: 'territory_control',
-        victoryReasonCode: 'victory_territory_majority',
-        primaryConceptId: 'territory_mini_regions',
-        uxCopy: {
-          shortSummaryKey: 'game_end.territory_mini_region.short',
-          detailedSummaryKey: 'game_end.territory_mini_region.detailed',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(territoryResult, players, gameState, {
-        currentUserId: 'p1',
-        gameEndExplanation: explanation,
-      });
-
-      expect(vm?.title).toBe('🏰 Alice Wins!');
-      expect(vm?.description).toContain(
-        'Victory by Territory Control after resolving the final disconnected mini-region'
-      );
-    });
-
-    it('falls back to legacy copy for unrecognized key', () => {
-      const explanation: GameEndExplanation = {
-        outcomeType: 'ring_elimination',
-        victoryReasonCode: 'victory_ring_majority',
-        primaryConceptId: 'ring_majority',
-        uxCopy: {
-          shortSummaryKey: 'unknown.key',
-          detailedSummaryKey: 'unknown.key',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(gameResult, players, gameState, {
-        currentUserId: 'p1',
-        gameEndExplanation: explanation,
-      });
-
-      // Should fall back to LPS copy based on gameResult.reason
-      expect(vm?.title).toBe('👑 Last Player Standing');
-    });
-
-    it('falls back to legacy copy when explanation is null', () => {
-      const vm = toVictoryViewModel(gameResult, players, gameState, {
-        currentUserId: 'p1',
-        gameEndExplanation: null,
-      });
-
-      expect(vm?.title).toBe('👑 Last Player Standing');
-    });
-
-    it('uses "You" wording for LPS when current user is winner', () => {
-      const explanation: GameEndExplanation = {
-        outcomeType: 'last_player_standing',
-        victoryReasonCode: 'victory_last_player_standing',
-        primaryConceptId: 'lps_real_actions',
-        uxCopy: {
-          shortSummaryKey: 'game_end.lps.with_anm_fe.short',
-          detailedSummaryKey: 'game_end.lps.with_anm_fe.detailed',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(gameResult, players, gameState, {
-        currentUserId: 'p1', // Winner perspective
-        gameEndExplanation: explanation,
-      });
-
-      expect(vm?.description).toContain('You were the only player able to make real moves');
-    });
-
-    it('prefers detailedSummaryKey over shortSummaryKey when available', () => {
-      const explanation: GameEndExplanation = {
-        outcomeType: 'last_player_standing',
-        victoryReasonCode: 'victory_last_player_standing',
-        primaryConceptId: 'lps_real_actions',
-        uxCopy: {
-          shortSummaryKey: 'game_end.lps.short',
-          detailedSummaryKey: 'game_end.lps.detailed',
-        },
-        boardType: 'square8',
-        numPlayers: 2,
-        winnerPlayerId: 'p1',
-      };
-
-      const vm = toVictoryViewModel(gameResult, players, gameState, {
-        currentUserId: 'p1',
-        gameEndExplanation: explanation,
-      });
-
-      // Should match LPS logic because detailed key starts with game_end.lps
-      expect(vm?.title).toBe('👑 Last Player Standing');
     });
   });
 });

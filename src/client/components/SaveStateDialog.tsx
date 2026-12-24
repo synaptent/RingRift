@@ -97,7 +97,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
       closeOnBackdropClick={false}
       className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-md p-6 shadow-2xl"
     >
-      <h2 id="save-state-title" className="text-xl font-bold text-white mb-4">
+      <h2 id="save-state-title" className="text-xl font-bold text-ink mb-4">
         Save Game State
       </h2>
 
@@ -113,7 +113,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="My saved game"
-            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-ink placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
             disabled={saving || !!pendingExport}
           />
         </div>
@@ -128,7 +128,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Describe this game state..."
             rows={3}
-            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white placeholder-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-ink placeholder-slate-400 resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
             disabled={saving || !!pendingExport}
           />
         </div>
