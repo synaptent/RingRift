@@ -440,11 +440,25 @@ export const gameApi = {
    * form { success, data: { game }, message }.
    */
   async createGame(gameData: CreateGameRequest): Promise<Game> {
-    const response = await api.post('/games', gameData);
-    return confirmedGame<Game>(
-      response.data,
-      'Could not confirm the new game. Check your games before trying again.'
-    );
+    const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
+    let response;
+    try {
+      response = await api.post('/games', gameData, { timeout: 30_000 });
+    } catch (error) {
+      // The server may have created the game before the connection failed.
+      // Leave the decision to retry to the player.
+      if (
+        axios.isAxiosError(error) &&
+        !error.response &&
+        (error.code === 'ECONNABORTED' ||
+          error.code === 'ETIMEDOUT' ||
+          error.code === 'ERR_NETWORK')
+      ) {
+        throw new Error(unconfirmed);
+      }
+      throw error;
+    }
+    return confirmedGame<Game>(response.data, unconfirmed);
   },
 
   async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
