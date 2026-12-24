@@ -36,7 +36,7 @@ python3 --version  # Should be 3.10 or higher
 
 # Install core dependencies
 cd ai-service
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Verify PyYAML for config parsing
 python3 -c "import yaml; print('PyYAML OK')"
@@ -60,7 +60,7 @@ source ~/ringrift/ai-service/venv/bin/activate
 
 # Install dependencies
 cd ~/ringrift/ai-service
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Verify PyTorch installation
 python3 -c "import torch; print(f'PyTorch {torch.__version__}')"
@@ -904,7 +904,7 @@ rsync -avz worker-node-2:~/ringrift/ai-service/data/games/selfplay.db data/games
    cd ~/ringrift/ai-service
    python3 -m venv venv
    source venv/bin/activate
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
    "
    ```
 
@@ -957,7 +957,7 @@ for name in config.get('hosts', {}).keys():
     print(name)
 "); do
     echo "Updating $node..."
-    ssh $node "cd ~/ringrift/ai-service && git pull && source venv/bin/activate && pip install -r requirements.txt"
+    ssh $node "cd ~/ringrift/ai-service && git pull && source venv/bin/activate && pip install -r requirements-dev.txt"
 done
 ```
 

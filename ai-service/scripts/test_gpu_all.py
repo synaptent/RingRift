@@ -14,7 +14,7 @@ Usage:
 For cloud deployment:
     # On cloud GPU instance (Lambda H100, etc.)
     cd /path/to/RingRift/ai-service
-    pip install -r requirements.txt
+    pip install -r requirements-dev.txt
     PYTHONPATH=. python scripts/test_gpu_all.py --full 2>&1 | tee gpu_test_results.log
 """
 

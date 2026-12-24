@@ -6,6 +6,9 @@ import {
   extractChainCapturePath,
 } from '../../../src/client/hooks/useSandboxScenarios';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
+import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
+import { saveCurrentGameState } from '../../../src/client/sandbox/statePersistence';
 import type { GameState } from '../../../src/shared/types/game';
 
 // Mock toast
@@ -425,6 +428,52 @@ describe('useSandboxScenarios', () => {
   });
 
   describe('handleForkFromReplay', () => {
+    afterEach(() => localStorage.clear());
+
+    it.each([0, 12345, undefined])(
+      'carries replay seed %s through independent forks and saves',
+      (seed) => {
+        const handler = { requestChoice: jest.fn() };
+        const newGame = () =>
+          new ClientSandboxEngine({
+            config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+            interactionHandler: handler,
+          });
+        const position = newGame().getGameState();
+        const originalId = position.id;
+        if (seed === undefined) delete position.rngSeed;
+        else position.rngSeed = seed;
+        const forks: GameState[] = [];
+        const init = jest.fn(({ state }: LoadableScenario) => {
+          const game = newGame();
+          game.initFromSerializedState(state, ['human', 'human'], handler);
+          forks.push(game.getGameState());
+          return game;
+        });
+        const { result } = renderHook(() => useSandboxScenarios({ initSandboxWithScenario: init }));
+        const seen = new Set([originalId]);
+        for (let i = 0; i < 2; i++) {
+          act(() => {
+            result.current.handleForkFromReplay(position, 0);
+          });
+          const snapshot = init.mock.calls[i][0].state;
+          if (seed === undefined) expect(snapshot).not.toHaveProperty('rngSeed');
+          else expect(snapshot.rngSeed).toBe(seed);
+
+          const fork = forks[i];
+          expect(seen.has(fork.id)).toBe(false);
+          seen.add(fork.id);
+          expect(Number.isSafeInteger(fork.rngSeed)).toBe(true);
+          if (seed !== undefined) expect(fork.rngSeed).toBe(seed);
+          const saved = saveCurrentGameState(fork, { name: 'Fork' });
+          const loaded = loadCustomScenarios().find((s) => s.id === saved.id);
+          expect(loaded?.state.rngSeed).toBe(fork.rngSeed);
+        }
+        expect(position.id).toBe(originalId);
+        expect(position.rngSeed).toBe(seed);
+      }
+    );
+
     it('transfers the actual map-based position and assigns a fresh game ID on every fork', () => {
       const handler = { requestChoice: jest.fn() };
       const game = new ClientSandboxEngine({

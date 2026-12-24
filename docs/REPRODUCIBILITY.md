@@ -22,7 +22,7 @@ from claims that require the S3 archive or live operator logs.
 
 - Python 3.10 (Lambda Ubuntu 22.04)
 - PyTorch 2.x with CUDA
-- All other dependencies: `pip install -r requirements.txt`
+- All other dependencies: `pip install -r requirements-dev.txt`
 
 ## Exact Training Command
 

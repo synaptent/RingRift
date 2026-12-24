@@ -28,13 +28,13 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
-import shutil
+import shlex
 import socket
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,11 +44,9 @@ import yaml
 
 from app.distributed.cluster_manifest import (
     ClusterManifest,
-    DataType,
-    ModelLocation,
     get_cluster_manifest,
 )
-from app.models.discovery import ModelInfo, get_model_info, discover_models
+from app.models.discovery import ModelInfo, discover_models
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +100,9 @@ class ClusterModelDiscovery:
         self._ssh_configs: dict[str, dict[str, str]] = {}
         self._load_config(config_path)
 
-        # Cache for remote discoveries
-        self._discovery_cache: dict[str, list[RemoteModelInfo]] = {}
+        # Cache for remote discoveries (timestamps kept separately from model lists)
+        self._discovery_cache: dict[Any, list[RemoteModelInfo]] = {}
+        self._discovery_cache_times: dict[Any, float] = {}
         self._cache_ttl = 300  # 5 minute cache
 
         # Local paths
@@ -124,9 +123,13 @@ class ClusterModelDiscovery:
 
         try:
             with open(config_path) as f:
-                config = yaml.safe_load(f)
+                config = yaml.safe_load(f) or {}
+            if not isinstance(config, dict):
+                logger.warning(f"Ignoring non-dict host config at {config_path}")
+                return
 
-            self._hosts_config = config.get("hosts", {})
+            hosts = config.get("hosts", {})
+            self._hosts_config = hosts if isinstance(hosts, dict) else {}
 
             # Extract SSH configurations
             for host_name, host_config in self._hosts_config.items():
@@ -167,11 +170,11 @@ class ClusterModelDiscovery:
         Returns:
             List of RemoteModelInfo sorted by priority
         """
-        cache_key = f"{board_type}_{num_players}p"
+        cache_key = (board_type, num_players, include_local, include_remote)
 
         # Check cache
         if cache_key in self._discovery_cache:
-            cache_time = self._discovery_cache.get(f"{cache_key}_time", 0)
+            cache_time = self._discovery_cache_times.get(cache_key, 0.0)
             if time.time() - cache_time < self._cache_ttl:
                 return self._discovery_cache[cache_key]
 
@@ -206,7 +209,7 @@ class ClusterModelDiscovery:
 
         # Update cache
         self._discovery_cache[cache_key] = results
-        self._discovery_cache[f"{cache_key}_time"] = time.time()
+        self._discovery_cache_times[cache_key] = time.time()
 
         return results
 
@@ -218,8 +221,9 @@ class ClusterModelDiscovery:
         """Discover models on the local node."""
         results: list[RemoteModelInfo] = []
 
-        # Use existing discover_models function
+        # Use existing discover_models function scoped to self._models_dir
         local_models = discover_models(
+            models_dir=self._models_dir,
             board_type=board_type,
             num_players=num_players,
         )
@@ -358,22 +362,25 @@ class ClusterModelDiscovery:
         """Query a remote node for models via SSH."""
         results: list[RemoteModelInfo] = []
 
-        # Build SSH command to discover models
+        # Build SSH command to discover models without shell/Python injection
         remote_path = ssh_config["path"]
-        python_script = f'''
-import sys
-sys.path.insert(0, "{remote_path}")
-try:
-    from app.models.discovery import discover_models
-    import json
-    models = discover_models(board_type="{board_type}", num_players={num_players})
-    for m in models:
-        print(json.dumps(m.to_dict()))
-except Exception as e:
-    print(f"ERROR: {{e}}", file=sys.stderr)
-'''
+        python_script = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {json.dumps(remote_path)})\n"
+            "try:\n"
+            "    from app.models.discovery import discover_models\n"
+            f"    models = discover_models(board_type={json.dumps(board_type)}, num_players={int(num_players)})\n"
+            "    for m in models:\n"
+            "        print(json.dumps(m.to_dict()))\n"
+            "except Exception as e:\n"
+            "    print(f'ERROR: {e}', file=sys.stderr)\n"
+        )
 
         ssh_key = os.path.expanduser(ssh_config["key"])
+        remote_cmd = (
+            f"cd {shlex.quote(remote_path)} && "
+            f"python3 -c {shlex.quote(python_script)}"
+        )
         ssh_cmd = [
             "ssh",
             "-i", ssh_key,
@@ -381,7 +388,7 @@ except Exception as e:
             "-o", "StrictHostKeyChecking=no",
             "-o", "BatchMode=yes",
             f"{ssh_config['user']}@{ssh_config['host']}",
-            f"cd {remote_path} && python3 -c '{python_script}'",
+            remote_cmd,
         ]
 
         try:
@@ -398,6 +405,8 @@ except Exception as e:
                         continue
                     try:
                         data = json.loads(line)
+                        if not isinstance(data, dict):
+                            continue
                         model = ModelInfo.from_dict(data)
 
                         rm = RemoteModelInfo(
@@ -478,19 +487,26 @@ except Exception as e:
 
         # Build local path
         model_name = Path(remote_model.remote_path).name
+        if not model_name or model_name in (".", ".."):
+            logger.error(f"Invalid remote model path: {remote_model.remote_path!r}")
+            return None
         local_path = local_dir / model_name
+        temp_local_path = local_dir / (
+            f".{model_name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
 
-        # Rsync command
+        # Rsync command (stage to temp path and atomically replace on success)
         ssh_key = os.path.expanduser(ssh_config["key"])
         remote_full_path = f"{ssh_config['user']}@{ssh_config['host']}:{remote_model.remote_path}"
+        ssh_transport = f"ssh -i {shlex.quote(ssh_key)} -o StrictHostKeyChecking=no -o BatchMode=yes"
 
         rsync_cmd = [
             "rsync",
             "-avz",
             "--progress",
-            "-e", f"ssh -i {ssh_key} -o StrictHostKeyChecking=no",
+            "-e", ssh_transport,
             remote_full_path,
-            str(local_path),
+            str(temp_local_path),
         ]
 
         try:
@@ -503,17 +519,29 @@ except Exception as e:
                 timeout=timeout,
             )
 
-            if result.returncode == 0 and local_path.exists():
+            if result.returncode == 0 and temp_local_path.exists():
+                os.replace(temp_local_path, local_path)
                 logger.info(f"Model synced: {local_path}")
 
-                # Also sync sidecar if exists
+                # Also sync sidecar if exists (best-effort; never fail a completed model sync)
                 sidecar_remote = remote_full_path + ".json"
-                sidecar_local = str(local_path) + ".json"
-                subprocess.run(
-                    [*rsync_cmd[:-2], sidecar_remote, sidecar_local],
-                    capture_output=True,
-                    timeout=30,
+                sidecar_local = Path(str(local_path) + ".json")
+                sidecar_tmp = local_dir / (
+                    f".{sidecar_local.name}.{os.getpid()}.{threading.get_ident()}.tmp"
                 )
+                try:
+                    sidecar_res = subprocess.run(
+                        [*rsync_cmd[:-2], sidecar_remote, str(sidecar_tmp)],
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if sidecar_res.returncode == 0 and sidecar_tmp.exists():
+                        os.replace(sidecar_tmp, sidecar_local)
+                    else:
+                        sidecar_tmp.unlink(missing_ok=True)
+                except (subprocess.TimeoutExpired, OSError) as sidecar_err:
+                    sidecar_tmp.unlink(missing_ok=True)
+                    logger.debug(f"Optional sidecar sync failed for {model_name}: {sidecar_err}")
 
                 # Register local copy
                 self._manifest.register_model(
@@ -527,13 +555,16 @@ except Exception as e:
 
                 return local_path
             else:
+                temp_local_path.unlink(missing_ok=True)
                 logger.error(f"Rsync failed: {result.stderr}")
                 return None
 
         except subprocess.TimeoutExpired:
+            temp_local_path.unlink(missing_ok=True)
             logger.error(f"Rsync timeout syncing from {remote_model.node_id}")
             return None
         except Exception as e:
+            temp_local_path.unlink(missing_ok=True)
             logger.error(f"Rsync error: {e}")
             return None
 

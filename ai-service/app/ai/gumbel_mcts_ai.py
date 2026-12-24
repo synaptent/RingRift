@@ -43,6 +43,7 @@ import math
 import os
 import re
 import time
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -59,7 +60,7 @@ from .heuristic_ai import HeuristicAI
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .neural_net import NeuralNetAI
 from .position_history import begin_search, earlier_frames
-from .turn_budget import check_search_cancelled
+from .turn_budget import active_deadline, check_search_cancelled, selection_deadline
 
 
 def _infer_num_players(game_state: GameState) -> int:
@@ -897,7 +898,12 @@ class GumbelMCTSAI(BaseAI):
             self._leaf_memo = {}
             self._leaf_memo_bytes = 0
             self._move_key_memo = {}
-            best_move = self._gumbel_mcts_search(game_state, valid_moves)
+            with self._own_deadline():
+                best_move = self._gumbel_mcts_search(game_state, valid_moves)
+            if self._use_gpu_tree and self._deadline_hit():
+                # A CPU fallback cut short says nothing about the tree's speed.
+                # A finished tree search reports its own count below.
+                sims_this_move = None
         finally:
             self._leaf_memo = None
             self._leaf_memo_bytes = 0
@@ -1002,6 +1008,19 @@ class GumbelMCTSAI(BaseAI):
     # current best action; None (default) means no deadline. Set per move by
     # select_move from config.hard_deadline_ms. Not honoured by the GPU tree.
     _hard_deadline_at: float | None = None
+
+    def _own_deadline(self) -> AbstractContextManager[None]:
+        """A stop at think_time for a tree search whose caller set none.
+
+        The service and the match runner set selection_deadline themselves and
+        are left alone. Without one the tree only counts simulations, and a
+        plan based on earlier moves can take many times think_time. Self-play
+        keeps its full simulation count.
+        """
+        if not self._use_gpu_tree or getattr(self, "self_play", False) or active_deadline() is not None:
+            return nullcontext()
+        think_ms = getattr(self.config, "think_time", None)
+        return selection_deadline(think_ms) if think_ms and think_ms > 0 else nullcontext()
 
     def _deadline_hit(self) -> bool:
         at = self._hard_deadline_at
@@ -1114,7 +1133,13 @@ class GumbelMCTSAI(BaseAI):
                 # Use logger.exception() for safe exception logging (avoids __str__ crash)
                 record_fallback("search_backend_failed")
                 logger.exception("GPU tree search failed, falling back to CPU")
-                # Fall through to CPU implementation
+                # Fall through to CPU implementation, which has its own clock
+                # and must stop at the caller's deadline too.
+                limit = active_deadline()
+                if limit is not None:
+                    at = time.perf_counter() + limit - time.monotonic()
+                    own = self._hard_deadline_at
+                    self._hard_deadline_at = at if own is None else min(own, at)
 
         self._begin_mp_search(game_state)
 
