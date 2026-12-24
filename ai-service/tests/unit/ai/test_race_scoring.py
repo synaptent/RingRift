@@ -6,6 +6,7 @@ import random
 import pytest
 
 from app.ai import fast_turn_search as fts
+from app.ai import turn_race
 from app.ai.descent_ai import DescentAI
 from app.ai.minimax_ai import MinimaxAI
 from app.ai.native import build
@@ -82,5 +83,19 @@ def test_what_the_scoring_does_not_cover_gets_the_hand_evaluation(method, missin
     board = BoardType.SQUARE19 if missing == "board" else BoardType.SQUARE8
     first = create_initial_state(board, int(missing[0])) if "players" in missing else None
     race, hand = player(method, race_scoring=True), player(method, use_neural_net=False)
+    warnings = []
+    monkeypatch.setattr(turn_race.logger, "warning", lambda *args: warnings.append(args))
     for state in positions(board, 10, first):
         assert race.evaluate_position(state) == hand.evaluate_position(state)
+    assert len(warnings) == 1  # once per player, not per position
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_state_that_cannot_be_read_gets_the_hand_evaluation(method, monkeypatch):
+    def unreadable(_):
+        raise KeyError("stacks")
+
+    monkeypatch.setattr(fts, "encode", unreadable)
+    race, hand = player(method, race_scoring=True), player(method, use_neural_net=False)
+    state = next(positions(BoardType.SQUARE8, 1))
+    assert race.evaluate_position(state) == hand.evaluate_position(state)

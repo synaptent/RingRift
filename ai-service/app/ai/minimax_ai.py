@@ -299,9 +299,9 @@ class MinimaxAI(HeuristicAI):
                 return 0.0
 
         if self.config.race_scoring:
-            from .turn_race import static_value
+            from .turn_race import scored_value
 
-            value = static_value(game_state, self.player_number)
+            value = scored_value(self, game_state)
             if value is not None:
                 return 100.0 * value
 

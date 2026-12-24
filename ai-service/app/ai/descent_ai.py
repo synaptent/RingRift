@@ -2130,9 +2130,9 @@ class DescentAI(BaseAI):
             Evaluation score in range (-1.0, 1.0), positive favoring this player.
         """
         if self.config.race_scoring:
-            from .turn_race import static_value
+            from .turn_race import scored_value
 
-            value = static_value(game_state, self.player_number)
+            value = scored_value(self, game_state)
             if value is not None:
                 return 0.99 * math.tanh(value / 2)
 

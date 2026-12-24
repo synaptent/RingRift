@@ -1697,8 +1697,9 @@ struct Player {
     bool known = turns.run(s, opt.inner_nodes * more, until, true);
     nodes += turns.nodes;
     expansions++;
-    if (!known) { tree[i].expanded = true; tree[i].lists = LISTS; }  // something there is not modelled: keep the static value
-    else if (!turns.ends.empty()) add_children(i, turns, (size_t)opt.width * KEPT * more);
+    if (!known) tree[i].lists = LISTS;  // something there is not modelled
+    if (!turns.ends.empty() && known) add_children(i, turns, (size_t)opt.width * KEPT * more);
+    else if (tree[i].lists >= LISTS) tree[i].expanded = true;  // nothing to add, and not listed again: keep the static value
     back_up(i);
   }
 

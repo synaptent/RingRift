@@ -3,12 +3,14 @@
 import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from app.ai import fast_turn_search as fts
 from app.ai.native import build
+from app.ai.turn_budget import cancellation_signal, selection_deadline
 from app.ai.turn_race import WEIGHTS, TurnRaceAI, position, static_value
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
@@ -167,6 +169,70 @@ def test_more_than_two_players_get_the_hand_written_player(players):
     assert ai.select_move(state) in _moves_for(state)
     assert ai.thoughts == [{"fallback": True}]
     assert static_value(state, 1) is None
+
+
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_plan_holds_when_pieces_arrive_in_another_order(board):
+    state, rng, longest = after_random_moves(board, 5, 30), random.Random(3), 0
+    ai = TurnRaceAI(1, AIConfig(difficulty=5, think_time=30, rngSeed=1))
+    for _ in range(8):
+        before, steps = len(ai.thoughts), 0
+        while state.game_status == GameStatus.ACTIVE and state.current_player == 1:
+            state = state.model_copy(deep=True)
+            for name in ("stacks", "markers"):
+                pieces = list(getattr(state.board, name).items())
+                rng.shuffle(pieces)
+                setattr(state.board, name, dict(pieces))
+            state, steps = GameEngine.apply_move(state, ai.select_move(state)), steps + 1
+        assert len(ai.thoughts) - before <= 1
+        longest = max(longest, steps)
+        while state.game_status == GameStatus.ACTIVE and state.current_player != 1:
+            state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+    assert longest > 1
+    assert not any("fallback" in t for t in ai.thoughts)
+
+
+def test_an_engine_error_switches_the_search_off(monkeypatch):
+    state, right, calls = after_random_moves(BoardType.SQUARE8, 1, 30, turn=True), GameEngine.apply_move, []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("refused")
+        return right(*args, **kwargs)
+
+    monkeypatch.setattr(GameEngine, "apply_move", staticmethod(fails_once))
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=30, rngSeed=1))
+    assert ai.select_move(state) in _moves_for(state)
+    assert fts.get_core() is None
+    assert ai.thoughts[-1] == {"fallback": True}
+
+
+def test_a_state_that_cannot_be_read_is_not_covered(monkeypatch):
+    state = after_random_moves(BoardType.SQUARE8, 1, 30, turn=True)
+
+    def unreadable(_):
+        raise KeyError("stacks")
+
+    monkeypatch.setattr(fts, "encode", unreadable)
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=30, rngSeed=1))
+    assert ai.select_move(state) in _moves_for(state)
+    assert ai.thoughts == [{"fallback": True}]
+    assert static_value(state, 1) is None
+    assert fts.get_core() is not None
+
+
+def test_it_keeps_to_a_budget_around_it_and_does_not_start_when_cancelled():
+    state = after_random_moves(BoardType.SQUARE8, 1, 30, turn=True)
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=20_000, rngSeed=1))
+    began = time.monotonic()
+    with selection_deadline(200):
+        ai.select_move(state)
+    assert time.monotonic() - began < 5
+    ai.plan = []
+    with cancellation_signal() as stop, pytest.raises(TimeoutError):
+        stop.set()
+        ai.select_move(state)
 
 
 def test_takes_a_win_and_leaves_none():

@@ -15,10 +15,12 @@ Not connected to any difficulty level or to AIFactory.
 from __future__ import annotations
 
 import logging
+import time
 
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from . import fast_turn_search as fts
 from .base import BaseAI
+from .turn_budget import active_deadline, check_search_cancelled
 from .turn_tactics import _moves_for
 
 logger = logging.getLogger(__name__)
@@ -44,11 +46,36 @@ def static_value(state: GameState, player: int, weights: dict | None = None) -> 
     if core is None:
         return None
     try:
-        terms = core.terms(fts.encode(state))
+        terms = core.terms(_encode(state))
     except fts.Unsupported:
         return None
     value = sum(w * t for w, t in zip((weights or WEIGHTS)[state.board.type], terms, strict=True))
     return value if state.current_player == player else -value
+
+
+def scored_value(ai: BaseAI, state: GameState) -> float | None:
+    """``static_value`` for a player with ``AIConfig.race_scoring``. Logs once per player when it does not apply."""
+    value = static_value(state, ai.player_number)
+    if value is None:
+        _warn_once(ai, state, "race_scoring does not cover this game: hand evaluation, no network")
+    return value
+
+
+def _warn_once(ai: BaseAI, state: GameState, text: str) -> None:
+    if not getattr(ai, "_race_warned", False):
+        ai._race_warned = True
+        logger.warning("Player %d in game %s: %s", ai.player_number, state.id, text)
+
+
+def _encode(state: GameState) -> fts.RtState:
+    """``fts.encode``; a state of an unexpected shape is not modelled either."""
+    try:
+        return fts.encode(state)
+    except fts.Unsupported:
+        raise
+    except Exception as error:
+        logger.debug("Compiled turn search could not read a state: %r", error)
+        raise fts.Unsupported from error
 
 
 class TurnRaceAI(BaseAI):
@@ -58,13 +85,14 @@ class TurnRaceAI(BaseAI):
         super().__init__(player_number, config)
         self.search_options = search_options
         self.weights = WEIGHTS
-        self.plan: list[tuple[bytes, tuple]] = []  # (position before the step, step)
+        self.plan: list[tuple[tuple, tuple]] = []  # (game and position before the step, step)
         self.thoughts: list[dict] = []
 
     def select_move(self, game_state: GameState) -> Move | None:
         moves = _moves_for(game_state)
         if not moves:
             return None
+        check_search_cancelled()
         swap = self.maybe_select_swap_move(game_state, moves)
         if swap is not None:
             return swap
@@ -80,17 +108,22 @@ class TurnRaceAI(BaseAI):
         return 0.0 if value is None else value
 
     def _planned(self, state: GameState, moves: list[Move]) -> Move:
-        encoded = fts.encode(state)
+        encoded = _encode(state)
+        here = (state.id, state.board.type, position(encoded))
         while self.plan:
             before, key = self.plan.pop(0)
-            if before == bytes(encoded):
-                return next(m for m in moves if fts.move_key(state.board.type, m) == key)
+            move = self._find(state, moves, key) if before == here else None
+            if move is not None:
+                return move
         core = fts.get_core()
         if core is None:
             raise fts.Unsupported
         if len(moves) == 1:
             return moves[0]
         seconds = (self.config.think_time or DEFAULT_THINK_MS) / 1000
+        deadline = active_deadline()  # of a budget around this decision, if any
+        if deadline is not None:
+            seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         line, found, after = core.think(encoded, seconds, self.weights[state.board.type], seed=self.rng.getrandbits(32),
                                         **self.search_options)
         self.thoughts.append({
@@ -100,10 +133,26 @@ class TurnRaceAI(BaseAI):
             "judged": found.judged, "safe": found.safe, "bytes": found.bytes,
         })
         self.plan = self._confirm(state, line, after)
-        return self._planned(state, moves)
+        move = self._find(state, moves, self.plan.pop(0)[1])
+        if move is None:
+            raise fts.Unsupported
+        return move
 
-    def _confirm(self, state: GameState, line: list[fts.RtMove], after: fts.RtState) -> list[tuple[bytes, tuple]]:
+    @staticmethod
+    def _find(state: GameState, moves: list[Move], key: tuple) -> Move | None:
+        return next((m for m in moves if fts.move_key(state.board.type, m) == key), None)
+
+    def _confirm(self, state: GameState, line: list[fts.RtMove], after: fts.RtState) -> list[tuple[tuple, tuple]]:
         """The plan, if GameEngine allows every step and reaches the same position."""
+        try:
+            return self._replayed(state, line, after)
+        except fts.Unsupported:
+            raise
+        except Exception as error:
+            fts._switch_off(f"GameEngine raised {error!r} in a planned turn in game {state.id}")
+            raise fts.Unsupported from error
+
+    def _replayed(self, state: GameState, line: list[fts.RtMove], after: fts.RtState) -> list[tuple[tuple, tuple]]:
         from app.game_engine import GameEngine
 
         me, plan, start = state.current_player, [], state
@@ -111,16 +160,16 @@ class TurnRaceAI(BaseAI):
             key = fts.core_key(step)
             move = None
             if state.game_status == GameStatus.ACTIVE and state.current_player == me:
-                move = next((m for m in _moves_for(state) if fts.move_key(state.board.type, m) == key), None)
+                move = self._find(state, _moves_for(state), key)
             if move is None:
                 fts._switch_off(f"GameEngine does not allow a step of a planned turn in game {start.id}")
                 raise fts.Unsupported
-            plan.append((bytes(fts.encode(state)), key))
+            plan.append(((state.id, state.board.type, position(_encode(state))), key))
             state = GameEngine.apply_move(state, move)
         # The core's own fields after the game is over are not compared, only the result.
         same = (state.game_status != GameStatus.ACTIVE, state.winner or 0) == (bool(after.completed), after.winner)
         if same and state.game_status == GameStatus.ACTIVE:
-            same = position(fts.encode(state)) == position(after)
+            same = position(_encode(state)) == position(after)
         if not same:
             fts._switch_off(f"GameEngine reaches another position after a planned turn in game {start.id}")
             raise fts.Unsupported
@@ -130,6 +179,7 @@ class TurnRaceAI(BaseAI):
         from .heuristic_ai import HeuristicAI
 
         self.thoughts.append({"fallback": True})
+        _warn_once(self, state, "the whole-turn search does not cover this position or found no turn in time")
         return moves[0] if len(moves) == 1 else HeuristicAI(self.player_number, self.config).select_move(state)
 
 
