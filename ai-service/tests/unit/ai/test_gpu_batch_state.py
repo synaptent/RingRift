@@ -215,11 +215,11 @@ class TestCreateBatch:
             board_type="hexagonal",
         )
 
-        # Corner cells should be collapsed
+        # Two canvas corners are off the board, the other two are tips of the hexagon
         assert state.is_collapsed[0, 0, 0].item()
         assert state.is_collapsed[0, 24, 24].item()
-        assert state.is_collapsed[0, 0, 24].item()
-        assert state.is_collapsed[0, 24, 0].item()
+        assert not state.is_collapsed[0, 0, 24].item()
+        assert not state.is_collapsed[0, 24, 0].item()
 
         # Center should not be collapsed
         assert not state.is_collapsed[0, 12, 12].item()
