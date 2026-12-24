@@ -16,9 +16,8 @@ import logging
 logging.getLogger('app.ai.gpu_parallel_games').setLevel(logging.WARNING)
 
 # GPU bookkeeping moves that CPU phase machine handles implicitly
-# Note: choose_line_option and choose_territory_option are NOT bookkeeping - they are
-# real actions that need to be matched and applied. process_line is automatic on CPU
-# when lines are detected, but territory decisions remain explicit canonical moves.
+# Note: process_line, choose_line_option and choose_territory_option are NOT bookkeeping -
+# they are real actions that need to be matched and applied.
 GPU_BOOKKEEPING_MOVES = {
     'skip_capture',
     'skip_recovery',
@@ -26,7 +25,6 @@ GPU_BOOKKEEPING_MOVES = {
     'no_movement_action',
     'no_line_action',
     'no_territory_action',
-    'process_line',  # Line processing is automatic on CPU
 }
 
 # Phase ordering for comparison (lower index = earlier in turn)
@@ -209,6 +207,11 @@ def find_matching_move(valid_moves, move_type, from_pos, to_pos, state=None):
         elif move_type == MoveType.CHOOSE_TERRITORY_OPTION:
             # Match by position (representative cell of the region)
             if v_to == m_to:
+                return v
+            # The recorded square may be any cell of the offered region
+            if m_to is not None and any(
+                m_to == cell.to_key() for region in v.disconnected_regions or () for cell in region.spaces
+            ):
                 return v
             # If positions differ, check if they refer to the same region
             # GPU and CPU may use different representatives for the same region

@@ -63,6 +63,7 @@ import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
 import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
+import { BrandMark } from '../components/ui/BrandMark';
 
 /**
  * Get friendly display name for AI difficulty level with description.
@@ -92,7 +93,7 @@ function renderGameHeader(gameState: GameState) {
   return (
     <>
       <h1 className="text-base sm:text-lg lg:text-xl font-bold flex items-center gap-1.5">
-        <img src="/ringrift-icon.png" alt="RingRift" className="w-5 h-5 sm:w-6 sm:h-6" />
+        <BrandMark className="w-5 h-5 sm:w-6 sm:h-6" title="RingRift" />
         Game
       </h1>
       <p className="text-[10px] sm:text-xs text-gray-500 hidden sm:block">

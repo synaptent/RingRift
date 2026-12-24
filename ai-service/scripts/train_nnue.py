@@ -93,6 +93,7 @@ from app.training.nnue_dataset import (
 )
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.seed_utils import seed_all
+from app.config.cluster_auth import cluster_auth_headers
 
 # Unified resource guard - 80% utilization limits (enforced 2025-12-16)
 try:
@@ -256,7 +257,7 @@ def report_training_metrics(
         for metric in metrics:
             try:
                 resp = requests.post(
-                    f"http://{orchestrator_host}:{orchestrator_port}/metrics/record",
+                    f"http://{orchestrator_host}:{orchestrator_port}/metrics/record", headers=cluster_auth_headers(),
                     json=metric,
                     timeout=2,
                 )

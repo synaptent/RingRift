@@ -18,7 +18,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -26,6 +25,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.config.cluster_auth import load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT, get_local_p2p_url
 
 try:
@@ -735,7 +735,7 @@ class P2PIntegrationManager:
 
         # Load auth token from environment if not set
         if not self.config.auth_token:
-            self.config.auth_token = os.environ.get("RINGRIFT_CLUSTER_AUTH_TOKEN")
+            self.config.auth_token = load_cluster_auth_token() or None
 
         # Initialize components
         self.client = P2PAPIClient(self.config)

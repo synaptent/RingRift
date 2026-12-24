@@ -55,7 +55,7 @@ describe('Select', () => {
         </Select>
       );
       const select = screen.getByRole('combobox');
-      expect(select).toHaveClass('text-sm', 'py-2');
+      expect(select).toHaveClass('text-base', 'py-2');
     });
 
     it('applies small size classes', () => {
@@ -65,7 +65,7 @@ describe('Select', () => {
         </Select>
       );
       const select = screen.getByRole('combobox');
-      expect(select).toHaveClass('text-xs', 'py-1.5');
+      expect(select).toHaveClass('text-sm', 'py-1.5');
     });
 
     it('applies large size classes', () => {
@@ -75,7 +75,7 @@ describe('Select', () => {
         </Select>
       );
       const select = screen.getByRole('combobox');
-      expect(select).toHaveClass('text-base', 'py-2.5');
+      expect(select).toHaveClass('text-lg', 'py-2.5');
     });
   });
 

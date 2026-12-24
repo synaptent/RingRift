@@ -13,6 +13,11 @@ import LeaderboardPage from '../../../src/client/pages/LeaderboardPage';
 import ResetPasswordPage from '../../../src/client/pages/ResetPasswordPage';
 import { userApi } from '../../../src/client/services/api';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 jest.mock('../../../src/client/services/api', () => ({
   userApi: {
     getLeaderboard: jest.fn(),

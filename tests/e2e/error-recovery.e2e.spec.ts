@@ -97,7 +97,7 @@ test.describe('Error Recovery - Network Failures', () => {
 
     // Page should still be usable after the transient failure. The login
     // heading is the stable recovery surface; an alert may also be present.
-    await expect(page.getByRole('heading', { name: /login/i })).toBeVisible({
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible({
       timeout: 10_000,
     });
   });
@@ -321,7 +321,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await registerAndLogin(page);
 
     // Verify we're authenticated
-    await expect(page.getByRole('button', { name: /logout/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
 
     // Authentication is bearer-token based, so expiring only cookies leaves
     // the real session intact. Remove both browser credential stores and force
@@ -332,7 +332,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await page.goto('/lobby');
 
     await expect(page).toHaveURL(/\/login(?:\?|$)/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: /RingRift.*Login/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   });
 
   test('handles expired token on API request', async ({ page, context }) => {
@@ -361,7 +361,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await expect
       .poll(
         async () =>
-          (await page.getByRole('heading', { name: /login/i }).isVisible()) ||
+          (await page.getByRole('heading', { name: 'Sign in', exact: true }).isVisible()) ||
           (await page.getByRole('alert').isVisible()),
         { timeout: 15_000 }
       )

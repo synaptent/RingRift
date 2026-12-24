@@ -448,7 +448,8 @@ class NodeResilience:
     def _local_orchestrator_get_json(self, path: str, *, timeout: int = 5) -> dict[str, Any] | None:
         try:
             url = self._local_orchestrator_url(path)
-            with urllib.request.urlopen(url, timeout=timeout) as response:
+            request = urllib.request.Request(url, headers=self._local_orchestrator_headers())
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 data = json.loads(response.read().decode())
             return data if isinstance(data, dict) else None
         except (urllib.error.URLError, ConnectionError, TimeoutError, json.JSONDecodeError, OSError):

@@ -72,7 +72,7 @@ function calculateEvalDelta(
 function getQualityStyle(quality: string): { bg: string; text: string; label: string } {
   switch (quality) {
     case 'excellent':
-      return { bg: 'bg-emerald-500/30', text: 'text-emerald-300', label: 'Excellent' };
+      return { bg: 'bg-green-500/30', text: 'text-green-300', label: 'Excellent' };
     case 'good':
       return { bg: 'bg-green-500/30', text: 'text-green-300', label: 'Good' };
     case 'neutral':
@@ -189,7 +189,7 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-400">Position Eval:</span>
             <span
-              className={`font-mono ${currentEval && currentEval > 0 ? 'text-emerald-300' : currentEval && currentEval < 0 ? 'text-rose-300' : 'text-slate-200'}`}
+              className={`font-mono ${currentEval && currentEval > 0 ? 'text-green-300' : currentEval && currentEval < 0 ? 'text-rose-300' : 'text-slate-200'}`}
             >
               {currentEval !== undefined
                 ? `${currentEval > 0 ? '+' : ''}${currentEval.toFixed(1)}`
@@ -201,7 +201,7 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-400">Eval Change:</span>
               <span
-                className={`font-mono ${evalResult.delta > 0 ? 'text-emerald-300' : evalResult.delta < 0 ? 'text-rose-300' : 'text-slate-200'}`}
+                className={`font-mono ${evalResult.delta > 0 ? 'text-green-300' : evalResult.delta < 0 ? 'text-rose-300' : 'text-slate-200'}`}
               >
                 {evalResult.delta > 0 ? '+' : ''}
                 {evalResult.delta.toFixed(1)}

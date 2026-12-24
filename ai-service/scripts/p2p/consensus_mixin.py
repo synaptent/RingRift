@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, Any
 from app.core.async_context import safe_create_task
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 
+from app.config.cluster_auth import require_cluster_auth_token
+
 
 class RaftInitState(str, Enum):
     """State machine for Raft initialization.
@@ -148,7 +150,10 @@ if PYSYNCOBJ_AVAILABLE:
             # When manual_tick=True, AsyncRaftManager handles ticking to avoid busy-wait.
             # When manual_tick=False (default), autoTick=True uses slower 0.1s tick period.
             manual_tick = _consts["RAFT_USE_MANUAL_TICK"]
+            # PySyncObj unpickles what it receives. With a password it first decrypts
+            # and authenticates each message, so only cluster members get that far.
             conf = _SyncObjConf(
+                password=require_cluster_auth_token(),
                 autoTick=not manual_tick,
                 autoTickPeriod=0.1,  # 100ms tick period (vs ~1ms default)
                 appendEntriesUseBatch=True,
@@ -387,7 +392,10 @@ if PYSYNCOBJ_AVAILABLE:
 
             # Jan 24, 2026: Use RAFT_USE_MANUAL_TICK to control ticking mode.
             manual_tick = _consts["RAFT_USE_MANUAL_TICK"]
+            # PySyncObj unpickles what it receives. With a password it first decrypts
+            # and authenticates each message, so only cluster members get that far.
             conf = _SyncObjConf(
+                password=require_cluster_auth_token(),
                 autoTick=not manual_tick,
                 autoTickPeriod=0.1,  # 100ms tick period (vs ~1ms default)
                 appendEntriesUseBatch=True,

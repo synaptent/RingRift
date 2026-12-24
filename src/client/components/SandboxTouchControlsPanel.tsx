@@ -28,32 +28,6 @@ export interface SandboxTouchControlsPanelProps {
   phaseLabel: string;
   /** Optional short hint for the current phase/decision, derived by the host. */
   phaseHint?: string;
-  /**
-   * Optional flag indicating that a skip_territory_processing action is
-   * currently available during territory processing. When true and
-   * onSkipTerritoryProcessing is provided, the panel surfaces a dedicated
-   * "Skip territory processing" control.
-   */
-  canSkipTerritoryProcessing?: boolean;
-  /** Optional handler invoked when the user taps the skip territory button. */
-  onSkipTerritoryProcessing?: () => void;
-  /**
-   * Optional flag indicating that a skip_capture action is currently
-   * available during the capture phase. When true and onSkipCapture is
-   * provided, the panel surfaces a dedicated "Skip capture" control.
-   */
-  canSkipCapture?: boolean;
-  /** Optional handler invoked when the user taps the skip capture button. */
-  onSkipCapture?: () => void;
-  /**
-   * Optional flag indicating that a skip_recovery action is currently
-   * available during the movement phase for recovery-eligible players.
-   * When true and onSkipRecovery is provided, the panel surfaces a dedicated
-   * "Skip recovery" control.
-   */
-  canSkipRecovery?: boolean;
-  /** Optional handler invoked when the user taps the skip recovery button. */
-  onSkipRecovery?: () => void;
   autoSaveGames?: boolean;
   onToggleAutoSave?: (next: boolean) => void;
   gameSaveStatus?: 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
@@ -95,12 +69,6 @@ export const SandboxTouchControlsPanel: FC<SandboxTouchControlsPanelProps> = ({
   onToggleTerritoryOverlays,
   phaseLabel,
   phaseHint,
-  canSkipTerritoryProcessing,
-  onSkipTerritoryProcessing,
-  canSkipCapture,
-  onSkipCapture,
-  canSkipRecovery,
-  onSkipRecovery,
   autoSaveGames,
   onToggleAutoSave,
   gameSaveStatus,
@@ -149,7 +117,7 @@ export const SandboxTouchControlsPanel: FC<SandboxTouchControlsPanelProps> = ({
 
         {hasSelection ? (
           <div className="space-y-1">
-            <div className="font-mono text-sm text-white">{selectionLabel}</div>
+            <div className="font-mono text-sm text-ink">{selectionLabel}</div>
             {stackSummary ? (
               <div className="text-[11px] text-slate-300">{stackSummary}</div>
             ) : (
@@ -173,55 +141,6 @@ export const SandboxTouchControlsPanel: FC<SandboxTouchControlsPanelProps> = ({
             Tap any stack or empty cell to begin. Use the buttons below to clear or adjust your
             selection.
           </p>
-        )}
-
-        {canSkipTerritoryProcessing && onSkipTerritoryProcessing && (
-          <div className="mt-2 space-y-1">
-            <button
-              type="button"
-              onClick={onSkipTerritoryProcessing}
-              className="px-4 py-2.5 min-h-[44px] rounded-lg border border-amber-400 text-[11px] font-semibold text-amber-100 bg-amber-900/40 hover:border-amber-200 hover:bg-amber-800/70 active:scale-[0.98] transition touch-manipulation"
-              data-testid="sandbox-skip-territory-button"
-            >
-              Skip territory processing
-            </button>
-            <p className="text-[10px] text-amber-200/80">
-              Leave remaining disconnected regions unprocessed for this turn.
-            </p>
-          </div>
-        )}
-
-        {canSkipCapture && onSkipCapture && (
-          <div className="mt-2 space-y-1">
-            <button
-              type="button"
-              onClick={onSkipCapture}
-              className="px-4 py-2.5 min-h-[44px] rounded-lg border border-amber-400 text-[11px] font-semibold text-amber-100 bg-amber-900/40 hover:border-amber-200 hover:bg-amber-800/70 active:scale-[0.98] transition touch-manipulation"
-              data-testid="sandbox-skip-capture-button"
-            >
-              Skip capture
-            </button>
-            <p className="text-[10px] text-amber-200/80">
-              Decline optional overtaking capture from this position and continue to line and
-              territory processing.
-            </p>
-          </div>
-        )}
-
-        {canSkipRecovery && onSkipRecovery && (
-          <div className="mt-2 space-y-1">
-            <button
-              type="button"
-              onClick={onSkipRecovery}
-              className="px-4 py-2.5 min-h-[44px] rounded-lg border border-amber-400 text-[11px] font-semibold text-amber-100 bg-amber-900/40 hover:border-amber-200 hover:bg-amber-800/70 active:scale-[0.98] transition touch-manipulation"
-              data-testid="sandbox-skip-recovery-button"
-            >
-              Skip recovery
-            </button>
-            <p className="text-[10px] text-amber-200/80">
-              Decline recovery this turn and continue to line and territory bookkeeping.
-            </p>
-          </div>
         )}
       </div>
 

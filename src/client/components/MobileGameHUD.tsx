@@ -293,9 +293,9 @@ function MobilePhaseBar({
         {phase.icon && (
           <span className="text-lg bg-white/15 rounded-lg p-1.5 shadow-inner">{phase.icon}</span>
         )}
-        <span className="font-bold text-sm text-white truncate tracking-tight">{phase.label}</span>
+        <span className="font-bold text-sm text-ink truncate tracking-tight">{phase.label}</span>
       </div>
-      <div className="flex items-center gap-2 text-xs text-white/90">
+      <div className="flex items-center gap-2 text-xs text-ink/90">
         <span className="font-mono bg-black/20 px-2 py-0.5 rounded-md">Turn {turnNumber}</span>
         {isMyTurn && (
           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/25 text-[10px] font-bold uppercase shadow-sm border border-white/20">
@@ -824,7 +824,7 @@ export function MobileGameHUD({
           <span
             className={
               decisionPhase.statusChip.tone === 'attention'
-                ? 'px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-semibold border border-amber-300'
+                ? 'px-2 py-0.5 rounded-full bg-amber-500 text-on-accent text-[10px] font-semibold border border-amber-300'
                 : 'px-2 py-0.5 rounded-full bg-sky-900/60 text-sky-100 text-[10px] font-medium border border-sky-500/60'
             }
             data-testid="mobile-decision-status-chip"

@@ -6,6 +6,7 @@ import {
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
 import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { isBeatenSeat } from './seatStatus';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
@@ -1190,7 +1191,7 @@ export class GameSession {
     }
 
     const player = currentState.players.find((p) => p.id === userId && p.type === 'human');
-    if (!player) {
+    if (!player || isBeatenSeat(currentState, player.playerNumber)) {
       return null;
     }
 
@@ -1223,6 +1224,7 @@ export class GameSession {
     if (!currentState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')) {
       return null;
     }
+    if (isBeatenSeat(currentState, playerNumber)) return null;
     const engineResult = awardWinToOpponent
       ? this.gameEngine.abandonPlayer(playerNumber)
       : this.gameEngine.abandonGameAsDraw();

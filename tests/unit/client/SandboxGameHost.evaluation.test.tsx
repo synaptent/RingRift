@@ -533,9 +533,9 @@ describe('SandboxGameHost - Evaluation Panel', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Show advanced options/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
 
-    const launchButton = screen.getByRole('button', { name: /Launch Game/i });
+    const launchButton = screen.getByRole('button', { name: 'Start game' });
     fireEvent.click(launchButton);
 
     await waitFor(() => {

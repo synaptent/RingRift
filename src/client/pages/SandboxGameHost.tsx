@@ -42,16 +42,20 @@ import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
-import { SandboxBoardSection, SandboxGameSidebar } from '../components/sandbox';
+import {
+  OptionalMoveBar,
+  SandboxBoardSection,
+  SandboxGameSidebar,
+  type OptionalStep,
+} from '../components/sandbox';
 import { useFirstTimePlayer } from '../hooks/useFirstTimePlayer';
 import { useTutorialHints } from '../hooks/useTutorialHints';
 import { TutorialHintBanner } from '../components/tutorial/TutorialHintBanner';
 import { TeachingOverlay, type TeachingTopic } from '../components/TeachingOverlay';
-import {
-  SandboxGameConfig,
-  BOARD_PRESETS,
-  QUICK_START_PRESETS,
-} from '../components/SandboxGameConfig';
+import { SandboxGameConfig } from '../components/SandboxGameConfig';
+import { SiteNav } from '../components/SiteNav';
+import { BOARD_CHOICES } from '../components/BoardPicker';
+import { QUICK_START_PRESETS } from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -262,6 +266,9 @@ const PHASE_COPY: Record<
   },
 };
 
+/** Marks a payment prompt this page worked out from the board, not one the engine waits for. */
+const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
+
 /**
  * Host component for the local sandbox experience.
  *
@@ -280,10 +287,8 @@ export const SandboxGameHost: React.FC = () => {
   const { user } = useAuth();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
   const {
-    shouldShowWelcome,
     markWelcomeSeen,
     markGameCompleted,
-    isFirstTimePlayer,
     state: onboardingState,
     markPhaseHintSeen,
     setTutorialHintsEnabled,
@@ -944,6 +949,7 @@ export const SandboxGameHost: React.FC = () => {
   // containing object is recreated on each render.
   const applyQuickStartPreset = lifecycleActions.applyQuickStartPreset;
 
+  const [showIntro, setShowIntro] = useState(false);
   const presetHandledRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1366,11 +1372,9 @@ export const SandboxGameHost: React.FC = () => {
       : null;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
-  const boardPresetInfo = BOARD_PRESETS.find((preset) => preset.value === boardTypeValue);
-  const boardDisplayLabel = boardPresetInfo?.label ?? boardTypeValue;
-  const boardDisplaySubtitle = boardPresetInfo?.subtitle ?? 'Custom configuration';
-  const _boardDisplayBlurb =
-    boardPresetInfo?.blurb ?? 'Custom layout selected for this local sandbox match.';
+  const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
+  const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
+  const boardDisplaySubtitle = boardChoice?.note ?? '';
 
   // When a ring elimination decision is active in the sandbox, repurpose the
   // heuristic/status chip under the board as an explicit elimination prompt so
@@ -1504,7 +1508,7 @@ export const SandboxGameHost: React.FC = () => {
     }));
 
   const sandboxCurrentPlayerNumber = sandboxGameState?.currentPlayer ?? 1;
-  const _sandboxCurrentPlayer =
+  const sandboxCurrentPlayer =
     sandboxPlayersList.find((p) => p.playerNumber === sandboxCurrentPlayerNumber) ??
     sandboxPlayersList[0];
 
@@ -1635,6 +1639,18 @@ export const SandboxGameHost: React.FC = () => {
   // 3. No sandboxPendingChoice is currently set
   // Then we derive and set a RingEliminationChoice to trigger the visual highlights.
   useEffect(() => {
+    // Answering a payment clears its prompt just before the engine applies it,
+    // so this effect can ask again for a payment that is already being made.
+    // Nobody waits for a derived choice, so drop it once the payment is done.
+    const history = sandboxGameState?.moveHistory ?? [];
+    if (
+      sandboxPendingChoice?.id.startsWith(DERIVED_PAYMENT_ID) &&
+      history[history.length - 1]?.type !== 'choose_territory_option'
+    ) {
+      setSandboxPendingChoice(null);
+      return;
+    }
+
     // Only derive if we don't already have a pending choice
     if (sandboxPendingChoice) {
       return;
@@ -1699,7 +1715,7 @@ export const SandboxGameHost: React.FC = () => {
 
     // Build the RingEliminationChoice
     const choice: RingEliminationChoice = {
-      id: `derived-territory-elim-${Date.now()}`,
+      id: `${DERIVED_PAYMENT_ID}${Date.now()}`,
       gameId: sandboxGameState.id,
       playerNumber: currentPlayer,
       type: 'ring_elimination',
@@ -2258,16 +2274,61 @@ export const SandboxGameHost: React.FC = () => {
     };
   })();
 
-  // RR-FIX-2026-01-12: Use memoized skipCaptureMoves/skipRecoveryMoves instead of getValidMoves
-  const canSkipCaptureForTouch =
-    !!sandboxGameState &&
-    sandboxGameState.currentPhase === 'capture' &&
-    skipCaptureMoves.length > 0;
+  // The optional step the player at the board may turn down right now. Never
+  // offered during the computer's turn or while looking back at earlier moves.
+  const humanToAct =
+    sandboxCurrentPlayer?.type === 'human' &&
+    sandboxGameState?.gameStatus === 'active' &&
+    !isInReplayMode &&
+    !isViewingHistory;
+  const optionalStep: OptionalStep | null = !humanToAct
+    ? null
+    : sandboxGameState.currentPhase === 'capture' && skipCaptureMoves.length > 0
+      ? 'capture'
+      : sandboxGameState.currentPhase === 'movement' && skipRecoveryMoves.length > 0
+        ? 'recovery'
+        : canSkipTerritoryProcessing
+          ? 'territory'
+          : null;
 
-  const canSkipRecoveryForTouch =
-    !!sandboxGameState &&
-    sandboxGameState.currentPhase === 'movement' &&
-    skipRecoveryMoves.length > 0;
+  const declineTerritory = () => {
+    if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
+    const currentChoice = sandboxPendingChoice;
+    const options = (currentChoice.options ?? []) as Array<{
+      regionId: string;
+      size: number;
+      representativePosition: Position;
+      moveId: string;
+    }>;
+    const skipOption =
+      options.find((opt) => opt.regionId === 'skip' || opt.size <= 0) ?? options[0];
+    const resolver = sandboxChoiceResolverRef.current;
+    if (resolver) {
+      resolver({
+        choiceId: currentChoice.id,
+        playerNumber: currentChoice.playerNumber,
+        choiceType: currentChoice.type,
+        selectedOption: skipOption,
+      } as PlayerChoiceResponseFor<PlayerChoice>);
+      sandboxChoiceResolverRef.current = null;
+    }
+    setSandboxPendingChoice(null);
+    setSandboxStateVersion((v) => v + 1);
+    maybeRunSandboxAiIfNeeded();
+  };
+
+  const declineOptionalStep = async () => {
+    if (optionalStep === 'territory') {
+      declineTerritory();
+      return;
+    }
+    const skipMove = optionalStep === 'capture' ? skipCaptureMoves[0] : skipRecoveryMoves[0];
+    if (!sandboxEngine || !skipMove) return;
+    await sandboxEngine.applyCanonicalMove(skipMove as Move);
+    setSandboxStateVersion((v) => v + 1);
+    clearSandboxSelection();
+    maybeRunSandboxAiIfNeeded();
+  };
 
   // Most global keyboard shortcuts are handled via useGlobalGameShortcuts.
   // Keep a narrow Escape handler here so the overlay closes even if it is
@@ -2325,34 +2386,39 @@ export const SandboxGameHost: React.FC = () => {
   // Pre-game setup view
   if (!isConfigured || !sandboxEngine) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100">
-        <fieldset
-          className="m-0 min-w-0 border-0 p-0"
-          disabled={!!launchStage}
-          aria-busy={!!launchStage}
-        >
-          <SandboxGameConfig
-            config={config}
-            onConfigChange={handleSetupChange}
-            onPlayerTypeChange={handlePlayerTypeChange}
-            onAIDifficultyChange={handleAIDifficultyChange}
-            clockEnabled={sandboxClockEnabled}
-            onClockEnabledChange={setSandboxClockEnabled}
-            timeControl={sandboxTimeControl}
-            onResetPlayerTimes={resetSandboxPlayerTimes}
-            onStartGame={handleStartLocalGame}
-            onQuickStartPreset={applyQuickStartPreset}
-            onShowScenarioPicker={() => setShowScenarioPicker(true)}
-            onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
-            isBeginnerMode={isBeginnerMode}
-            onModeChange={setSandboxMode}
-            developerToolsEnabled={developerToolsEnabled}
-            isFirstTimePlayer={isFirstTimePlayer}
-            isLoggedIn={!!user}
-            backendSandboxError={backendSandboxError}
-          />
-        </fieldset>
-        {launchProgress && <div className="fixed inset-x-3 bottom-4 z-40">{launchProgress}</div>}
+      <div className="min-h-screen bg-ground text-ink">
+        <SiteNav />
+        <main id="main-content">
+          <fieldset
+            className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
+            disabled={!!launchStage}
+            aria-busy={!!launchStage}
+          >
+            <SandboxGameConfig
+              config={config}
+              onConfigChange={handleSetupChange}
+              onPlayerTypeChange={handlePlayerTypeChange}
+              onAIDifficultyChange={handleAIDifficultyChange}
+              clockEnabled={sandboxClockEnabled}
+              onClockEnabledChange={setSandboxClockEnabled}
+              timeControl={sandboxTimeControl}
+              onResetPlayerTimes={resetSandboxPlayerTimes}
+              onStartGame={handleStartLocalGame}
+              onQuickStartPreset={applyQuickStartPreset}
+              onShowScenarioPicker={() => setShowScenarioPicker(true)}
+              onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
+              onShowIntro={() => setShowIntro(true)}
+              isBeginnerMode={isBeginnerMode}
+              onModeChange={setSandboxMode}
+              developerToolsEnabled={developerToolsEnabled}
+              isLoggedIn={!!user}
+              backendSandboxError={backendSandboxError}
+            />
+          </fieldset>
+        </main>
+        {launchProgress && (
+          <div className="fixed inset-x-3 bottom-24 z-40 sm:bottom-4">{launchProgress}</div>
+        )}
         <ScenarioPickerModal
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
@@ -2368,10 +2434,13 @@ export const SandboxGameHost: React.FC = () => {
           />
         )}
 
-        {/* First-time player onboarding modal */}
+        {/* The rules in four steps, opened from the setup screen */}
         <OnboardingModal
-          isOpen={shouldShowWelcome}
-          onClose={markWelcomeSeen}
+          isOpen={showIntro}
+          onClose={() => {
+            setShowIntro(false);
+            markWelcomeSeen();
+          }}
           onStartTutorial={handleStartTutorial}
         />
       </div>
@@ -2637,9 +2706,6 @@ export const SandboxGameHost: React.FC = () => {
             overlays={overlays}
             phaseLabel={sandboxPhaseDetails.label}
             phaseHint={sandboxTouchPhaseHint}
-            canSkipCapture={canSkipCaptureForTouch}
-            canSkipTerritoryProcessing={canSkipTerritoryProcessing}
-            canSkipRecovery={canSkipRecoveryForTouch}
             isRingEliminationChoice={isRingEliminationChoice}
             isInReplayMode={isInReplayMode}
             isViewingHistory={isViewingHistory}
@@ -2691,57 +2757,6 @@ export const SandboxGameHost: React.FC = () => {
             onToggleValidTargets={setShowValidTargets}
             onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
             onToggleTerritoryOverlays={developerToolsEnabled ? setShowTerritoryOverlays : undefined}
-            onSkipCapture={
-              // RR-FIX-2026-01-12: Use memoized skipCaptureMoves instead of getValidMoves
-              canSkipCaptureForTouch && sandboxEngine && sandboxGameState
-                ? async () => {
-                    const skipMove = skipCaptureMoves[0];
-                    if (!skipMove) return;
-                    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-                    setSandboxStateVersion((v) => v + 1);
-                    clearSandboxSelection();
-                    maybeRunSandboxAiIfNeeded();
-                  }
-                : undefined
-            }
-            onSkipTerritoryProcessing={() => {
-              if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
-              const currentChoice = sandboxPendingChoice;
-              const options = (currentChoice.options ?? []) as Array<{
-                regionId: string;
-                size: number;
-                representativePosition: Position;
-                moveId: string;
-              }>;
-              const skipOption =
-                options.find((opt) => opt.regionId === 'skip' || opt.size <= 0) ?? options[0];
-              const resolver = sandboxChoiceResolverRef.current;
-              if (resolver) {
-                resolver({
-                  choiceId: currentChoice.id,
-                  playerNumber: currentChoice.playerNumber,
-                  choiceType: currentChoice.type,
-                  selectedOption: skipOption,
-                } as PlayerChoiceResponseFor<PlayerChoice>);
-                sandboxChoiceResolverRef.current = null;
-              }
-              setSandboxPendingChoice(null);
-              setSandboxStateVersion((v) => v + 1);
-              maybeRunSandboxAiIfNeeded();
-            }}
-            onSkipRecovery={
-              // RR-FIX-2026-01-12: Use memoized skipRecoveryMoves instead of getValidMoves
-              canSkipRecoveryForTouch && sandboxEngine && sandboxGameState
-                ? async () => {
-                    const skipMove = skipRecoveryMoves[0];
-                    if (!skipMove) return;
-                    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-                    setSandboxStateVersion((v) => v + 1);
-                    clearSandboxSelection();
-                    maybeRunSandboxAiIfNeeded();
-                  }
-                : undefined
-            }
             onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
             onToggleAutoSave={setAutoSaveGames}
             onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
@@ -2817,6 +2832,9 @@ export const SandboxGameHost: React.FC = () => {
           />
         )}
       </div>
+
+      {/* Outside the spaced column, which would leave a gap for it even while it is empty. */}
+      <OptionalMoveBar step={optionalStep} onDecline={() => void declineOptionalStep()} />
     </div>
   );
 };

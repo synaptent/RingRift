@@ -16,7 +16,7 @@ const VARIANT_CLASSES: Record<StatusBannerVariant, string> = {
   error: 'bg-red-900/30 border-red-500/60 text-red-100',
   warning: 'bg-amber-900/30 border-amber-500/60 text-amber-100',
   info: 'bg-slate-900/60 border-slate-600 text-slate-100',
-  success: 'bg-emerald-900/30 border-emerald-500/60 text-emerald-100',
+  success: 'bg-green-900/30 border-green-500/60 text-green-100',
 };
 
 export function StatusBanner({
