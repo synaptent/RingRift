@@ -133,7 +133,7 @@ Notes:
 - AI games must set `isRated=false`. `aiOpponents.difficulty` must provide at least `count` entries.
 - `aiOpponents.mode` is `local_heuristic` or `service`. `aiTypes` (per opponent, same ordering as `difficulty`) overrides `aiType` (single value).
 - Allowed AI types (public create-game schema): `random`, `heuristic`, `minimax`, `mcts`, `descent`, `policy_only`, `gumbel_mcts`, `ig_gmo`.
-- `policy_only` and `ig_gmo` are not part of the canonical difficulty ladder; use them only via explicit AI overrides (testing/tournaments).
+- `policy_only` and `ig_gmo` are not part of the canonical difficulty ladder. The AI service has no trained player for them and refuses (`422 ai_type_unavailable`); the game server then plays its local stand-in and reports the fallback.
 - `rulesOptions` overrides per-game rules (swap rule for 2‑player, ring supply, LPS rounds).
 - `seed` pins the RNG for deterministic replays and parity debugging.
 - Calibration fields are optional metadata for AI difficulty studies (typically paired with AI opponents and unrated games).

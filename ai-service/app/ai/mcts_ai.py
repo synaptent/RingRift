@@ -464,6 +464,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # Similar to MinimaxAI's policy ordering but integrated into MCTS priors
         self.nnue_policy_model: RingRiftNNUEWithPolicy | None = None
         self._pending_nnue_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         # Policy temperature for NNUE priors - higher values flatten the distribution
         # to reduce the influence of low-confidence policy predictions.
@@ -575,6 +577,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Use cached model loading to avoid repeated disk I/O
         self.nnue_policy_model = _get_cached_nnue_policy(board_type, num_players)
+        if self.nnue_policy_model is None:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def _compute_nnue_policy(
         self,

@@ -356,6 +356,8 @@ export interface MoveResponse {
   fallback_used?: boolean | null;
   /** Why the requested neural engine did not serve this move (null when it did). */
   fallback_reason?: string | null;
+  /** An optional move-ordering network this level played without. Not a fallback. */
+  optional_network_missing?: string | null;
 }
 
 export interface EvaluationRequest {
@@ -779,6 +781,7 @@ export class AIServiceClient {
               evalMode: response.data.eval_mode,
               simulationBudget: response.data.simulation_budget,
               device: response.data.device,
+              optionalNetworkMissing: response.data.optional_network_missing,
               searchStatsSummary: response.data.search_stats_summary,
             });
             AIServiceClient.recordMoveSuccess();
