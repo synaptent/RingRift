@@ -27,6 +27,7 @@ from app.routes.cluster import (
     SyncStatusResponse,
     SyncTriggerRequest,
     SyncTriggerResponse,
+    admin_router,
     router,
 )
 
@@ -105,6 +106,7 @@ def test_client():
 
     app = FastAPI()
     app.include_router(router)
+    app.include_router(admin_router)
     return TestClient(app)
 
 
