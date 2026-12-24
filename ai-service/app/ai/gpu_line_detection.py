@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from .gpu_game_types import DetectedLine, get_required_line_length
-from .gpu_move_generation import compute_cap_from_ring_stack
+from .gpu_move_generation import compute_cap_from_ring_stack, refresh_stack_metadata
 
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
@@ -388,6 +388,7 @@ def _eliminate_one_ring_from_any_stack(
         # Cap not fully eliminated, player keeps ownership
         state.cap_height[game_idx, y, x] = new_cap_height
 
+    refresh_stack_metadata(state, torch.tensor([game_idx], device=state.device))
     return True, y, x
 
 
@@ -397,9 +398,13 @@ def process_lines_batch(
     option2_probability: float = 0.3,
     exact_length_games: set[int] | None = None,
 ) -> dict[int, tuple[int, int]]:
-    """Process formed marker lines for all players (in-place).
+    """Process one formed marker line per game (in-place).
 
-    Per RR-CANON-R121-R122:
+    Per RR-CANON-R121, lines are processed one at a time: apply the pending
+    elimination, then call again until no line is left. A second line that lost
+    markers to the first collapse no longer counts, and each line costs its own ring.
+
+    Per RR-CANON-R122:
     - Lines are formed by MARKERS (not stacks)
     - Exact-length lines: Collapse all markers, pay one ring elimination
     - Overlength lines (len > required): Player chooses Option 1 or Option 2
@@ -426,7 +431,7 @@ def process_lines_batch(
 
     required_length = get_required_line_length(board_size, state.num_players)
 
-    # Track first line position per game for move recording
+    # Track the processed line's position per game (at most one line per game)
     line_positions: dict[int, tuple[int, int]] = {}
 
     max_lines_estimate = 100
@@ -446,57 +451,56 @@ def process_lines_batch(
         stack_owners_np = state.stack_owner[games_with_p_lines].cpu().numpy()
 
         for idx, g in enumerate(games_with_p_lines):
+            if g in line_positions:
+                continue
             game_lines = lines_with_meta[g]
             stack_owner_np = stack_owners_np[idx]
 
-            for line in game_lines:
-                positions_to_collapse = line.positions
+            line = game_lines[0]
+            positions_to_collapse = line.positions
 
-                # Determine if this line requires elimination (Option 1)
-                requires_elimination = False
+            # Determine if this line requires elimination (Option 1)
+            requires_elimination = False
 
-                if line.is_overlength:
-                    use_option2 = random_vals[random_idx % max_lines_estimate] < option2_probability
-                    random_idx += 1
+            if line.is_overlength:
+                use_option2 = random_vals[random_idx % max_lines_estimate] < option2_probability
+                random_idx += 1
 
-                    if use_option2:
-                        all_positions = line.positions
-                        if len(all_positions) > required_length:
-                            indices = torch.randperm(len(all_positions), device=device)[:required_length]
-                            indices = indices.sort().values
-                            positions_to_collapse = [all_positions[i] for i in indices.tolist()]
-                        else:
-                            positions_to_collapse = all_positions[:required_length]
+                if use_option2:
+                    all_positions = line.positions
+                    if len(all_positions) > required_length:
+                        indices = torch.randperm(len(all_positions), device=device)[:required_length]
+                        indices = indices.sort().values
+                        positions_to_collapse = [all_positions[i] for i in indices.tolist()]
                     else:
-                        # Option 1: collapse all, requires elimination
-                        positions_to_collapse = line.positions
-                        if (stack_owner_np == p).any():
-                            requires_elimination = True
+                        positions_to_collapse = all_positions[:required_length]
                 else:
-                    # Exact-length line always requires elimination
+                    # Option 1: collapse all, requires elimination
+                    positions_to_collapse = line.positions
                     if (stack_owner_np == p).any():
                         requires_elimination = True
+            else:
+                # Exact-length line always requires elimination
+                if (stack_owner_np == p).any():
+                    requires_elimination = True
 
-                # RR-CANON-R123: Set pending flag instead of inline elimination
-                if requires_elimination:
-                    state.pending_line_elimination[g] = True
+            # RR-CANON-R123: Set pending flag instead of inline elimination
+            if requires_elimination:
+                state.pending_line_elimination[g] = True
 
-                # Record first line position for line move recording
-                # Only record first line for each game (CPU exports first line position)
-                # BUG FIX 2025-12-22: Use canonical ordering to match CPU.
-                # CPU orders line positions by (x, y), so we find min by (x, y) coords.
-                # Since tensor positions are (y, x), we sort by (p[1], p[0]).
-                if g not in line_positions and positions_to_collapse:
-                    canonical_first = min(positions_to_collapse, key=lambda p: (p[1], p[0]))
-                    line_positions[g] = canonical_first
-                    if exact_length_games is not None and not line.is_overlength:
-                        exact_length_games.add(g)
+            # Record the line's first position for line move recording
+            # BUG FIX 2025-12-22: Use canonical ordering to match CPU.
+            # CPU orders line positions by (x, y), so we find min by (x, y) coords.
+            # Since tensor positions are (y, x), we sort by (p[1], p[0]).
+            line_positions[g] = min(positions_to_collapse, key=lambda p: (p[1], p[0]))
+            if exact_length_games is not None and not line.is_overlength:
+                exact_length_games.add(g)
 
-                for (y, x) in positions_to_collapse:
-                    state.marker_owner[g, y, x] = 0
-                    state.territory_owner[g, y, x] = p
-                    state.is_collapsed[g, y, x] = True
-                    state.territory_count[g, p] += 1
+            for (y, x) in positions_to_collapse:
+                state.marker_owner[g, y, x] = 0
+                state.territory_owner[g, y, x] = p
+                state.is_collapsed[g, y, x] = True
+                state.territory_count[g, p] += 1
 
     return line_positions
 

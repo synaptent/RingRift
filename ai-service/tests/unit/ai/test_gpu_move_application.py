@@ -130,7 +130,7 @@ class MockBatchGameState:
             self.game_status = torch.zeros(bs, dtype=torch.int8, device=self.device)
 
         if self.buried_at is None:
-            self.buried_at = torch.zeros((bs, self.num_players + 1, bz, bz), dtype=torch.bool, device=self.device)
+            self.buried_at = torch.zeros((bs, self.num_players + 1, bz, bz), dtype=torch.int8, device=self.device)
 
         if self.must_move_from_y is None:
             self.must_move_from_y = torch.full((bs,), -1, dtype=torch.int32, device=self.device)
@@ -742,7 +742,14 @@ class TestApplyRecoveryMovesVectorized:
         state = MockBatchGameState(batch_size=1, board_size=7, device=device)
         state.current_player[0] = 1
         state.place_marker(0, 3, 3, owner=1)
-        state.buried_rings[0, 1] = 2  # Player has 2 buried rings
+        # Player has 2 buried rings, both under player 2's cap at (0, 0)
+        state.stack_owner[0, 0, 0] = 2
+        state.stack_height[0, 0, 0] = 3
+        state.cap_height[0, 0, 0] = 1
+        state.ring_under_cap[0, 0, 0] = 1
+        state.ring_stack[0, 0, 0, :3] = torch.tensor([1, 1, 2])
+        state.buried_at[0, 1, 0, 0] = 2
+        state.buried_rings[0, 1] = 2
 
         moves = MockBatchMoves(batch_size=1, total_moves=1, device=device)
         moves.from_y[0] = 3

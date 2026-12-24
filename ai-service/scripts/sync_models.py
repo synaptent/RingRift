@@ -86,6 +86,7 @@ from app.coordination.helpers import (
     release_sync_lock_safe,
     request_bandwidth_safe,
 )
+from app.utils.file_names import SAFE_FILE_NAME
 
 HAS_SYNC_LOCK = has_sync_lock()
 HAS_BANDWIDTH_MANAGER = has_bandwidth_manager()
@@ -675,6 +676,10 @@ def sync_model_to_host(
     Dec 2025: Added retry queue - failed syncs are automatically queued for retry
     with exponential backoff (10s, 20s, 40s). Use skip_retry_queue=True to disable.
     """
+    # The name becomes part of a command on the host, and models can come from any node
+    if not SAFE_FILE_NAME.fullmatch(model_name):
+        return False, f"Unsafe file name: {model_name!r}"
+
     if HAS_STORAGE_PROVIDER and not should_sync_to_node(host.name):
         record_nfs_skip("models")
         return True, f"Skipped sync to {host.name} (shared NFS storage)"
@@ -857,6 +862,10 @@ def collect_model_from_host(
     dry_run: bool = False,
 ) -> tuple[bool, str]:
     """Collect a model from a remote host to local."""
+    # The host chose this name, and it becomes part of a local path
+    if not SAFE_FILE_NAME.fullmatch(model_name):
+        return False, f"Unsafe file name: {model_name!r}"
+
     if HAS_STORAGE_PROVIDER and not should_sync_to_node(host.name):
         record_nfs_skip("models")
         return True, f"Skipped collection from {host.name} (shared NFS storage)"
