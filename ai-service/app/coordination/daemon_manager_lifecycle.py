@@ -925,6 +925,8 @@ class DaemonManagerLifecycleMixin:
         blocked_daemons: list[str] = []
 
         for daemon_type in sorted_restarts:
+            if self._shutdown_event.is_set():
+                return  # shutdown() came during this round and stops every daemon
             # Dec 30, 2025: Per-daemon circuit breaker check
             # Critical daemons bypass all breakers, others check their category
             allowed, reason = self._cascade_breaker.can_restart(daemon_type)
@@ -938,12 +940,10 @@ class DaemonManagerLifecycleMixin:
             # First stop the daemon if it's still running (unhealthy but not crashed)
             info = self._daemons.get(daemon_type)
             if info and info.state == DaemonState.RUNNING:
-                logger.info(
-                    f"Stopping unhealthy daemon {daemon_type.value} before restart"
-                )
+                logger.info(f"Stopping unhealthy daemon {daemon_type.value} before restart")
                 await self.stop(daemon_type)
-            # Now start (or restart) the daemon
-            await self.start(daemon_type)
+            if not self._shutdown_event.is_set():  # stop() can swallow shutdown()'s cancel
+                await self.start(daemon_type)
 
         # Log blocked daemons summary
         if blocked_daemons:
