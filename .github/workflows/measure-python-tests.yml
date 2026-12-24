@@ -1,0 +1,30 @@
+name: Measure Python tests (temporary)
+on:
+  push:
+    branches: [claude/python-test-measure-1224]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      PYTHONPATH: .
+      RINGRIFT_FORCE_CPU: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-python-ai
+        with:
+          python-version: '3.11'
+      - run: bash .github/measure/run.sh ${{ matrix.shard }} 4
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: measure-${{ matrix.shard }}
+          path: out
+          retention-days: 7
