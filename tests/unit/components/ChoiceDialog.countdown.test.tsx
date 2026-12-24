@@ -37,7 +37,7 @@ describe('ChoiceDialog countdown + server cap styling', () => {
     expect(screen.getByText(/when time runs out, the game will keep your rings/i)).toBeVisible();
     expect(countdown).toHaveAttribute('data-severity', 'warning');
     expect(countdown).toHaveAttribute('data-server-capped', 'true');
-    expect(screen.getByText(/Server deadline – respond within/i)).toBeInTheDocument();
+    expect(screen.getByText('Time left')).toBeInTheDocument();
     expect(screen.getByText(/4s/)).toBeInTheDocument();
 
     // Progress bar width should reflect 4s remaining out of 20s (≈20%).
@@ -61,11 +61,11 @@ describe('ChoiceDialog countdown + server cap styling', () => {
 
     const countdown = screen.getByTestId('choice-countdown');
     expect(countdown).toHaveAttribute('data-severity', 'critical');
-    expect(screen.getByText(/Respond within/i)).toBeInTheDocument();
+    expect(screen.getByText('Time left')).toBeInTheDocument();
     expect(screen.getByText(/2s/)).toBeInTheDocument();
   });
 
-  it('falls back to timeout copy when time remaining is unknown', () => {
+  it('shows no countdown when the time remaining is unknown', () => {
     const choice = buildLineRewardChoice();
 
     render(
@@ -79,8 +79,7 @@ describe('ChoiceDialog countdown + server cap styling', () => {
       />
     );
 
-    expect(screen.getByTestId('choice-countdown')).toBeInTheDocument();
-    expect(screen.getByText(/Choice timeout active/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('choice-countdown')).not.toBeInTheDocument();
   });
 
   it('marks normal severity when plenty of time remains', () => {

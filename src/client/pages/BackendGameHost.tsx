@@ -13,17 +13,25 @@ import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoice
 import { Button } from '../components/ui/Button';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { OpponentNotice } from '../components/OpponentNotice';
-import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
-import { PlayerClockRow } from '../components/GameHUD';
-import { BackendBoardSection } from '../components/backend/BackendBoardSection';
 import {
   BackendDecisionClock,
   useCurrentDecision,
   DecisionAnnouncements,
-  TimedGameSidebar,
+  TimedChoiceDialog,
 } from '../components/backend/BackendDecisionClock';
+import { BackendGameTools } from '../components/backend/BackendGameTools';
+import { BackendTurnGuide, isAnsweredOnPage } from '../components/backend/BackendTurnGuide';
+import { BoardView } from '../components/BoardView';
+import { BOARD_CHOICES } from '../components/BoardPicker';
+import Layout from '../components/Layout';
+import { ResignButton } from '../components/ResignButton';
+import { ChatPanel } from '../components/game/ChatPanel';
+import { GameTable } from '../components/game/GameTable';
+import { GameTopBar } from '../components/game/GameTopBar';
+import { namePlayers } from '../components/game/playerNames';
+import type { OptionalStep } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
-import { GameState, GameResult, Position, positionToString } from '../../shared/types/game';
+import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
   toBoardViewModel,
   toEventLogViewModel,
@@ -34,7 +42,6 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useGame } from '../contexts/GameContext';
-import { getGameOverBannerText } from '../utils/gameCopy';
 import {
   buildGameEndExplanationFromEngineView,
   type GameEndEngineView,
@@ -49,7 +56,6 @@ import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import { useInvalidMoveFeedback } from '../hooks/useInvalidMoveFeedback';
-import { useIsMobile } from '../hooks/useIsMobile';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
@@ -64,60 +70,6 @@ import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
 import { useAutoAdvancePhases } from '../hooks/useAutoAdvancePhases';
 
-/**
- * Get friendly display name for AI difficulty level with description.
- * Kept aligned with the ladder used elsewhere in the client.
- */
-function getAIDifficultyLabel(difficulty: number): { label: string; color: string } {
-  if (difficulty <= 2) return { label: 'Beginner', color: 'text-green-400' };
-  if (difficulty <= 5) return { label: 'Intermediate', color: 'text-blue-400' };
-  if (difficulty <= 8) return { label: 'Advanced', color: 'text-purple-400' };
-  return { label: 'Expert', color: 'text-red-400' };
-}
-
-function renderGameHeader(gameState: GameState) {
-  const playerSummary = [...gameState.players]
-    .sort((a, b) => a.playerNumber - b.playerNumber)
-    .map((p) => {
-      if (p.type === 'ai') {
-        if (p.aiProfile?.mode === 'local_heuristic') return 'Weaker local AI';
-        const difficulty = p.aiProfile?.difficulty ?? p.aiDifficulty ?? 5;
-        const diffLabel = getAIDifficultyLabel(difficulty);
-        return `${p.username || `AI-${p.playerNumber}`} (AI ${diffLabel.label} Lv${difficulty})`;
-      }
-      return `${p.username || `P${p.playerNumber}`} (Human)`;
-    })
-    .join(', ');
-
-  return (
-    <>
-      <h1 className="text-base sm:text-lg lg:text-xl font-bold flex items-center gap-1.5">
-        <img src="/ringrift-icon.png" alt="RingRift" className="w-5 h-5 sm:w-6 sm:h-6" />
-        Game
-      </h1>
-      <p className="text-[10px] sm:text-xs text-gray-500 hidden sm:block">
-        Board: {gameState.boardType} • {playerSummary}
-      </p>
-      <p className="text-xs text-gray-500 sm:hidden">
-        {gameState.boardType} • {gameState.players.length}P
-      </p>
-    </>
-  );
-}
-
-// Mounted once per AI decision. Ordinary socket updates keep the same timer.
-function HostedAIProgress({ player }: { player: GameState['players'][number] }) {
-  const [startedAt] = useState(Date.now);
-  return (
-    <AIThinkTimeProgress
-      isAiThinking
-      thinkingStartedAt={startedAt}
-      aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
-      aiPlayerName={player.username || `AI-${player.playerNumber}`}
-    />
-  );
-}
-
 export interface BackendGameHostProps {
   /** Game id from the route (e.g. /game/:gameId or /spectate/:gameId) */
   gameId: string;
@@ -128,7 +80,7 @@ export interface BackendGameHostProps {
  * Host component for server-backed games (play + spectate). Owns:
  * - WebSocket lifecycle via GameContext
  * - Board interaction wiring for backend-valid moves
- * - HUD, event log, chat, and victory modal
+ * - Turn guide, player panels, event log, chat and result
  *
  * Rules semantics remain in the shared TS engine + orchestrator; this host
  * only orchestrates UI and backend integration.
@@ -174,15 +126,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { messages: backendChatMessages, sendMessage: sendChatMessage } = useChatMessages();
 
   // Move animations - auto-detects moves from game state changes
-  const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(gameState, {
-    enabled: !effectiveReducedMotion,
+  const { colorVisionMode } = useAccessibility();
+  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(gameState);
+
+  // Invalid move feedback - shake animation, and the reason in the turn guide
+  const { shakingCellKey, triggerInvalidMove, invalidMoveMessage } = useInvalidMoveFeedback({
+    showToast: false,
   });
-
-  // Invalid move feedback - shake animation and explanatory toasts
-  const { shakingCellKey, triggerInvalidMove } = useInvalidMoveFeedback();
-
-  const isMobile = useIsMobile();
 
   const { pendingChoice, choiceDeadline, respondToChoice } = useCurrentDecision();
 
@@ -230,6 +180,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     setFatalGameError,
     isVictoryModalDismissed,
     dismissVictoryModal,
+    showVictoryModal,
     isResigning,
     isResignConfirmOpen,
     setIsResignConfirmOpen,
@@ -259,25 +210,18 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   const { value: showAdvancedSidebarPanels, change: setShowAdvancedSidebarPanels } =
     useDisplayPreference('ringrift_backend_sidebar_show_advanced', false);
-  const { value: showMovementGrid, toggle: handleToggleMovementGrid } = useDisplayPreference(
+  const { value: showMovementGrid, change: setShowMovementGrid } = useDisplayPreference(
     'ringrift_backend_show_movement_grid',
-    true
+    false
   );
-  const { value: showValidTargets, change: handleToggleValidTargets } = useDisplayPreference(
+  const { value: showValidTargets, change: setShowValidTargets } = useDisplayPreference(
     'ringrift_backend_show_valid_targets',
     true
   );
-  const { value: showCoordinateLabels, toggle: handleToggleCoordinateLabels } =
-    useDisplayPreference('ringrift_backend_show_coord_labels', true);
-  const { value: showLineOverlays, toggle: handleToggleLineOverlays } = useDisplayPreference(
-    'ringrift_backend_show_line_overlays',
+  const { value: showCoordinateLabels, change: setShowCoordinateLabels } = useDisplayPreference(
+    'ringrift_backend_show_coord_labels',
     true
   );
-  const { value: showTerritoryRegionOverlays, toggle: handleToggleTerritoryOverlays } =
-    useDisplayPreference('ringrift_backend_show_territory_overlays', true);
-
-  // Square rank from bottom: always true for square boards (not user-configurable)
-  const squareRankFromBottom = true;
 
   // Derive current player info for announcements
   const currentPlayerForAnnouncements = gameState?.players.find(
@@ -362,66 +306,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       void document.documentElement.requestFullscreen?.();
     },
   });
-  const boardInteractionMessage = (() => {
-    if (!isPlayer) {
-      return 'Spectating — moves are disabled.';
-    }
-    if (!isConnectionActive) {
-      return connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
-        ? 'Reconnecting to server…'
-        : 'Disconnected from server.';
-    }
-    if (victoryState) {
-      return 'Game over!';
-    }
-    return null;
-  })();
-
-  const getInstruction = () => {
-    if (!playing || !gameState || !currentPlayer) return undefined;
-    if (!isPlayer) {
-      return `Spectating: ${currentPlayer.username || `Player ${currentPlayer.playerNumber}`}'s turn`;
-    }
-    if (!isMyTurn) {
-      return `Waiting for ${currentPlayer.username || `Player ${currentPlayer.playerNumber}`}...`;
-    }
-
-    // Phase warnings can arrive without a choice dialog. A warning that
-    // names a prompt, however, must never replace the next prompt's instructions.
-    const warning = decisionPhaseTimeoutWarning?.data;
-    if (
-      warning &&
-      warning.gameId === gameId &&
-      warning.phase === gameState.currentPhase &&
-      warning.playerNumber === currentPlayer.playerNumber &&
-      (warning.choiceId === undefined ||
-        (warning.choiceId === pendingChoice?.id &&
-          warning.playerNumber === pendingChoice.playerNumber))
-    ) {
-      // The event records a single time sample. Only the countdown ticks.
-      return 'Respond now or this decision will be auto-resolved.';
-    }
-
-    switch (gameState.currentPhase) {
-      case 'ring_placement':
-        return 'Place a ring on an empty space or on top of a stack.';
-      case 'movement':
-        return 'Select one of your stacks to move.';
-      case 'capture':
-        return 'Jump over an opponent to capture their top ring.';
-      case 'chain_capture':
-        return 'Keep jumping! Select your next capture target.';
-      case 'line_processing':
-        return 'You formed a line! Choose how to score it.';
-      case 'territory_processing':
-        return 'Territory captured! Choose which region to claim.';
-      case 'forced_elimination':
-        return 'No moves available — choose a stack to sacrifice from.';
-      default:
-        return 'Your turn — make your move.';
-    }
-  };
-
   // Placeholder hook for future game_error events (kept for parity with previous GamePage logic)
   useEffect(() => {
     if (!routeGameId) return;
@@ -663,6 +547,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     pendingRingPlacement,
     confirmPendingRingPlacement,
     clearPendingRingPlacement,
+    choosePlacementCount,
   } = boardHandlers;
 
   // Ring placement keyboard shortcuts (Enter to confirm, Escape to cancel)
@@ -751,36 +636,36 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [submitMove]);
 
   // Early-loading states
-  const joinActions = (
-    <div className="mt-4 flex gap-2">
-      {!isConnecting && routeGameId && (
-        <Button type="button" onClick={connection.reconnect}>
-          Retry
+  const problemPage = (title: string, text?: string) => (
+    <Layout>
+      <h1 className="text-3xl">{title}</h1>
+      {text && <p className="mt-2 text-soft">{text}</p>}
+      <div className="mt-5 flex flex-wrap gap-2">
+        {!isConnecting && routeGameId && (
+          <Button type="button" onClick={connection.reconnect}>
+            Retry
+          </Button>
+        )}
+        <Button type="button" variant="secondary" onClick={() => navigate('/lobby')}>
+          Lobby
         </Button>
-      )}
-      <Button type="button" variant="secondary" onClick={() => navigate('/lobby')}>
-        Lobby
-      </Button>
-    </div>
+      </div>
+    </Layout>
   );
 
-  if (isConnecting && !gameState) {
-    return (
-      <div className="container mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold mb-2">Connecting to game…</h1>
-        <p className="text-sm text-gray-500">Game ID: {routeGameId}</p>
-        {joinActions}
-      </div>
+  if (isConnecting && !gameState) return problemPage('Connecting to game…');
+  if (error && !gameState) return problemPage('Unable to load game', error);
+  if (!gameState || !gameId) {
+    return problemPage(
+      'Game not available',
+      'It may have ended, or the link may be wrong. Try again, or pick a game in the lobby.'
     );
   }
 
   const reconnectionBanner =
-    connectionStatus !== 'connected' && gameState ? (
+    connectionStatus !== 'connected' ? (
       <StatusBanner
         variant="warning"
-        icon={
-          <div className="animate-spin h-4 w-4 border-2 border-amber-500 border-t-transparent rounded-full" />
-        }
         actions={
           <>
             <Button
@@ -797,79 +682,42 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             </Button>
           </>
         }
-        className="mb-4"
       >
         {connectionStatus === 'reconnecting'
-          ? 'Connection lost. Attempting to reconnect…'
+          ? 'Connection lost. Reconnecting…'
           : connectionStatus === 'connecting'
-            ? 'Connecting to game server…'
-            : 'Disconnected from server. Moves are paused.'}
+            ? 'Connecting to the game…'
+            : 'You are not connected, so you cannot move.'}
       </StatusBanner>
     ) : null;
 
-  if (error && !gameState) {
-    return (
-      <div className="container mx-auto px-4 py-8 space-y-3">
-        <h1 className="text-2xl font-bold mb-2">Unable to load game</h1>
-        <p className="text-sm text-red-400">{error}</p>
-        <p className="text-xs text-gray-500">Game ID: {routeGameId}</p>
-        {joinActions}
-      </div>
-    );
-  }
-
-  if (!gameState || !gameId) {
-    return (
-      <div className="container mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold mb-2">Game not available</h1>
-        <p className="text-sm text-gray-500">No game state received from server.</p>
-        {joinActions}
-      </div>
-    );
-  }
-
-  const board = gameState.board;
-  const boardType = gameState.boardType;
-  const boardDisplayLabel = (() => {
-    const typeLabels: Record<string, string> = {
-      square8: '8×8 Square',
-      square19: '19×19 Square',
-      hex8: 'Small Hex',
-      hexagonal: 'Large Hex',
-    };
-    return typeLabels[boardType] ?? boardType;
-  })();
+  const { board, boardType } = gameState;
+  const boardName = BOARD_CHOICES.find(({ value }) => value === boardType)?.name ?? boardType;
+  const isSquare = boardType === 'square8' || boardType === 'square19';
 
   if (gameState.gameStatus === 'waiting') {
     return (
-      <>
+      <Layout>
         {reconnectionBanner}
         <WaitingRoom
           key={gameId}
           gameId={gameId}
           players={gameState.players}
           userId={user?.id}
-          boardLabel={boardDisplayLabel}
+          boardLabel={boardName}
         />
-      </>
+      </Layout>
     );
   }
 
-  const rulesUxContext = {
+  const aiLevels = gameState.players
+    .filter((p) => p.type === 'ai')
+    .map((p) => p.aiProfile?.difficulty ?? p.aiDifficulty ?? 0);
+  const helpContext = {
     boardType,
     numPlayers: gameState.players.length,
-    aiDifficulty: (() => {
-      const aiPlayers = gameState.players.filter((p) => p.type === 'ai');
-      let maxDifficulty = 0;
-      for (const p of aiPlayers) {
-        const d = p.aiProfile?.difficulty ?? p.aiDifficulty;
-        if (typeof d === 'number' && Number.isFinite(d) && d > maxDifficulty) {
-          maxDifficulty = d;
-        }
-      }
-      return maxDifficulty > 0 ? maxDifficulty : undefined;
-    })(),
-  } as const;
+    aiDifficulty: Math.max(0, ...aiLevels) || undefined,
+  };
 
   // Derive decision-phase board highlights (if any) from the current GameState
   // and pending PlayerChoice, then feed them into the BoardViewModel so the
@@ -958,33 +806,31 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     }
   }
 
-  // Decision phase status indicators - matching sandbox host behavior
-  const isRingEliminationChoice = decisionHighlights?.choiceKind === 'ring_elimination';
-  const isRegionOrderChoice = pendingChoice?.type === 'region_order';
-  const isCaptureDirectionPending = decisionHighlights?.choiceKind === 'capture_direction';
-  const isChainCaptureContinuationStep = !!(
-    gameState &&
-    gameState.gameStatus === 'active' &&
-    gameState.currentPhase === 'chain_capture' &&
-    Array.isArray(validMoves) &&
-    validMoves.length > 0 &&
-    validMoves.some((m) => m.type === 'overtaking_capture' || m.type === 'continue_capture_segment')
-  );
+  // A picked stack that cannot move leaves the places for a new ring marked.
+  const placing = isPlayer && isMyTurn && gameState.currentPhase === 'ring_placement';
+  const boardTargets =
+    placing && selected && !pendingRingPlacement && validTargets.length === 0
+      ? (Array.isArray(validMoves) ? validMoves : [])
+          .filter((move) => move.type === 'place_ring')
+          .map((move) => move.to)
+      : validTargets;
+  // Escape puts a picked stack back, except once a ring is down and has to move.
+  const canUnpick =
+    !!pendingRingPlacement ||
+    (!!selected &&
+      isMyTurn &&
+      !pendingChoice &&
+      !backendMustMoveFrom &&
+      (placing || gameState.currentPhase === 'movement'));
 
-  // Board display subtitle - shows move count and game status
-  const boardDisplaySubtitle = `Move ${gameState.moveHistory.length} • ${
-    gameState.gameStatus === 'active' ? 'Active' : gameState.gameStatus
-  }`;
-
-  const backendBoardViewModel = toBoardViewModel(board, {
+  const boardViewModel = toBoardViewModel(board, {
     selectedPosition: selected || backendMustMoveFrom,
-    validTargets,
+    validTargets: boardTargets,
     decisionHighlights,
     colorVisionMode,
   });
 
-  let hudViewModel = toHUDViewModel(gameState, {
-    instruction: getInstruction(),
+  const baseHudViewModel = toHUDViewModel(gameState, {
     connectionStatus,
     lastHeartbeatAt,
     isSpectator: !isPlayer,
@@ -996,135 +842,128 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     // Pass LPS tracking from server GameState for UI display (RR-CANON-R172)
     lpsTracking: gameState.lpsTracking,
   });
-
-  // Optional-capture HUD chip (backend): when capture is available directly
-  // from the capture phase (with skip_capture as an option) but no explicit
-  // decision choice is active, surface a bright attention chip so players do
-  // not miss the opportunity. This mirrors the sandbox host behaviour.
-  if (
-    hudViewModel &&
-    !hudViewModel.decisionPhase &&
-    gameState.gameStatus === 'active' &&
-    gameState.currentPhase === 'capture' &&
-    Array.isArray(validMoves) &&
-    validMoves.length > 0
-  ) {
-    const hasCaptureMove = validMoves.some((m) => m.type === 'overtaking_capture');
-    const hasSkipCaptureMove = validMoves.some((m) => m.type === 'skip_capture');
-
-    if (hasCaptureMove) {
-      const actingVm = hudViewModel.players.find((p) => p.isCurrentPlayer);
-      const actingPlayerNumber = actingVm?.playerNumber ?? gameState.currentPlayer;
-      const actingPlayerName =
-        actingVm?.username ||
-        gameState.players.find((p) => p.playerNumber === actingPlayerNumber)?.username ||
-        `Player ${actingPlayerNumber}`;
-
-      hudViewModel = {
-        ...hudViewModel,
-        decisionPhase: {
-          isActive: true,
-          actingPlayerNumber,
-          actingPlayerName,
-          isLocalActor: !!(actingVm?.isUserPlayer && isMyTurn),
-          label: hasSkipCaptureMove
-            ? 'Optional capture available'
-            : 'Capture available from this stack',
-          description: hasSkipCaptureMove
-            ? 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture, or skip capture to continue this turn.'
-            : 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture from your last move.',
-          shortLabel: 'Capture opportunity',
-          timeRemainingMs: null,
-          showCountdown: false,
-          warningThresholdMs: undefined,
-          isServerCapped: undefined,
-          spectatorLabel: hasSkipCaptureMove
-            ? `${actingPlayerName} may choose an overtaking capture or skip.`
-            : `${actingPlayerName} may choose an overtaking capture.`,
-          statusChip: {
-            text: hasSkipCaptureMove
-              ? 'Capture available – click a landing or skip'
-              : 'Capture available – click a landing',
-            tone: 'attention',
-          },
-          canSkip: hasSkipCaptureMove,
-        },
-      };
-    }
-  }
+  const isTimed = gameState.timeControl?.initialTime > 0;
+  const hudViewModel = {
+    ...baseHudViewModel,
+    players: namePlayers(baseHudViewModel.players, myPlayer?.playerNumber).map(
+      ({ timeRemaining, ...player }) => (isTimed ? { ...player, timeRemaining } : player)
+    ),
+  };
 
   const victoryViewModel = toVictoryViewModel(victoryState, gameState.players, gameState, {
     currentUserId: user?.id,
-    isDismissed: isVictoryModalDismissed,
     colorVisionMode,
-    gameEndExplanation,
   });
 
-  const hudCurrentPlayer = hudViewModel.players.find((p) => p.isCurrentPlayer);
+  const territorySkip =
+    pendingChoice?.type === 'region_order'
+      ? pendingChoice.options.find((option) => option.regionId === 'skip')
+      : undefined;
+  const optionalStep: OptionalStep | null = territorySkip
+    ? 'territory'
+    : !isPlayer || !isMyTurn
+      ? null
+      : canSkipCapture
+        ? 'capture'
+        : canSkipTerritory
+          ? 'territory'
+          : canSkipRecovery
+            ? 'recovery'
+            : null;
+  const declineOptionalStep = () => {
+    if (pendingChoice?.type === 'region_order' && territorySkip) {
+      respondToChoice(pendingChoice, territorySkip);
+    } else if (optionalStep === 'capture') handleSkipCapture();
+    else if (optionalStep === 'territory') handleSkipTerritory();
+    else if (optionalStep === 'recovery') handleSkipRecovery();
+  };
 
-  const backendSelectedStackDetails = (() => {
-    if (!backendBoardViewModel || !selected) return null;
-    const key = positionToString(selected);
-    const cell = backendBoardViewModel.cells.find((c) => c.positionKey === key);
-    const stack = cell?.stack;
-    if (!stack) return null;
-    return {
-      height: stack.stackHeight,
-      cap: stack.capHeight,
-      controllingPlayer: stack.controllingPlayer,
-    };
-  })();
+  const canSwapColours =
+    isMyTurn &&
+    myPlayer?.playerNumber === 2 &&
+    gameState.players.length === 2 &&
+    gameState.rulesOptions?.swapRuleEnabled === true &&
+    gameState.moveHistory.some((m) => m.player === 1) &&
+    !gameState.moveHistory.some((m) => m.player === 2 || m.type === 'swap_sides');
 
-  const gameOverBannerText =
-    victoryState && isVictoryModalDismissed && victoryState.reason
-      ? getGameOverBannerText(victoryState.reason)
-      : null;
+  // Warnings can arrive without a choice. One that names a choice must never
+  // stand in for a later one.
+  const timeWarning = decisionPhaseTimeoutWarning?.data;
+  const isTimeNearlyUp =
+    isMyTurn &&
+    !!timeWarning &&
+    timeWarning.gameId === gameId &&
+    timeWarning.phase === gameState.currentPhase &&
+    timeWarning.playerNumber === currentPlayer?.playerNumber &&
+    timeWarning.choiceId === undefined;
+
+  const showChat =
+    !isPlayer ||
+    chatMessages.length > 0 ||
+    gameState.players.filter((p) => p.type === 'human').length > 1;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="container mx-auto px-2 sm:px-4 pt-0.5 pb-1 sm:pt-1 sm:pb-2 space-y-0.5">
+    <div className="min-h-screen bg-ground text-ink">
+      <GameTopBar title={boardName} onShowControls={() => setShowBoardControls(true)}>
+        {!isPlayer && <span className="text-base text-soft">Watching</span>}
+        {(!isPlayer || !playing) && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="min-h-11!"
+            onClick={() => navigate('/lobby')}
+          >
+            Back to lobby
+          </Button>
+        )}
+        {isPlayer && gameState.gameStatus === 'active' && (
+          <ResignButton
+            onResign={handleResign}
+            disabled={!isConnectionActive}
+            isResigning={isResigning}
+            isConfirmOpen={isResignConfirmOpen}
+            onConfirmOpenChange={setIsResignConfirmOpen}
+          />
+        )}
+      </GameTopBar>
+
+      <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {/* Screen reader live region for game announcements */}
         <DecisionAnnouncements {...announcements} />
 
         {reconnectionBanner}
+        {hudViewModel.isConnectionStale && playing && (
+          <StatusBanner variant="warning">
+            The game server has been quiet for a while, so this picture may be out of date.
+          </StatusBanner>
+        )}
 
         {!victoryState && aiFallback && (
           <OpponentNotice
             fallback={aiFallback}
+            name={
+              hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
+                ?.username ?? 'The computer'
+            }
             status={aiFallbackStatus}
             userId={user?.id}
             respond={respondToAIFallback}
           />
         )}
 
-        {/* Opponent disconnection banner - shown when opponents have disconnected but game continues */}
+        {/* Opponents have disconnected but the game continues */}
         {disconnectedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
-          <StatusBanner
-            variant="warning"
-            icon={
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                />
-              </svg>
-            }
-            actions={<div className="animate-pulse h-2 w-2 rounded-full bg-amber-300" />}
-            className="mb-4"
-          >
+          <StatusBanner variant="warning">
             {disconnectedOpponents.length === 1
-              ? `${disconnectedOpponents[0].username || 'A player'} has disconnected. Waiting for reconnection…`
-              : `${disconnectedOpponents.length} players have disconnected. Waiting for reconnection…`}
+              ? `${disconnectedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+              : `${disconnectedOpponents.length} players have lost their connection. Waiting for them to come back…`}
           </StatusBanner>
         )}
 
-        {/* Abandonment banner - shown when game ended due to reconnection timeout */}
         {gameEndedByAbandonment && (
           <StatusBanner
             variant="error"
-            title="Game ended by abandonment"
+            title="The game ended early"
             actions={
               <Button
                 type="button"
@@ -1135,15 +974,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 Lobby
               </Button>
             }
-            className="mb-4"
           >
-            A player failed to reconnect within the allowed time.
-          </StatusBanner>
-        )}
-
-        {gameOverBannerText && (
-          <StatusBanner variant="success" className="mb-2">
-            {gameOverBannerText}
+            A player lost their connection and did not come back in time.
           </StatusBanner>
         )}
 
@@ -1163,272 +995,207 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             }
           >
             {process.env.NODE_ENV === 'development' && fatalGameError.technical ? (
-              <div className="text-xs font-mono text-red-200/90">
-                Technical: {fatalGameError.technical}
-              </div>
+              <div className="font-mono text-xs">Technical: {fatalGameError.technical}</div>
             ) : null}
           </StatusBanner>
         )}
+      </div>
 
-        <header className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
-            {renderGameHeader(gameState)}
-            {!isPlayer && (
-              <span className="px-2 py-0.5 bg-purple-900/50 border border-purple-500/50 text-purple-200 text-xs rounded-full uppercase tracking-wider font-bold">
-                Spectating
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-            <span className="hidden sm:inline">Status: {gameState.gameStatus}</span>
-            <span className="hidden sm:inline">• Phase: {hudViewModel.phase.label}</span>
-            <span className="hidden lg:inline">
-              • Current:{' '}
-              {hudCurrentPlayer
-                ? hudCurrentPlayer.username || `P${hudCurrentPlayer.playerNumber}`
-                : '—'}
-            </span>
-            {!isPlayer && (
-              <button
-                type="button"
-                onClick={() => navigate('/lobby')}
-                className="px-3 py-1 rounded bg-slate-800 border border-slate-600 text-[11px] text-slate-100 hover:bg-slate-700 hover:border-slate-400 transition-colors"
-              >
-                Back to lobby
-              </button>
-            )}
-          </div>
-        </header>
+      <VictoryModal
+        isOpen={!!victoryState && !isVictoryModalDismissed}
+        viewModel={victoryViewModel}
+        gameEndExplanation={gameEndExplanation}
+        key={routeGameId}
+        onReview={
+          gameState.moveHistory.length
+            ? () =>
+                loadOnlineReview({
+                  ...gameState,
+                  winner: victoryState?.winner ?? gameState.winner,
+                })
+            : undefined
+        }
+        onClose={dismissVictoryModal}
+        onReturnToLobby={() => navigate('/lobby')}
+        {...(canRematch && {
+          onRequestRematch: requestRematch,
+          onAcceptRematch: acceptRematch,
+          onDeclineRematch: declineRematch,
+        })}
+        {...(canRematch && rematchStatus && { rematchStatus })}
+        {...(user?.id && { currentUserId: user.id })}
+      />
 
-        <VictoryModal
-          isOpen={!!victoryState && !isVictoryModalDismissed}
-          viewModel={victoryViewModel}
-          gameEndExplanation={gameEndExplanation}
-          key={routeGameId}
-          onReview={
-            gameState.moveHistory.length
-              ? () =>
-                  loadOnlineReview({
-                    ...gameState,
-                    winner: victoryState?.winner ?? gameState.winner,
-                  })
-              : undefined
-          }
-          onClose={dismissVictoryModal}
-          onReturnToLobby={() => navigate('/lobby')}
-          {...(canRematch && {
-            onRequestRematch: requestRematch,
-            onAcceptRematch: acceptRematch,
-            onDeclineRematch: declineRematch,
-          })}
-          {...(canRematch && rematchStatus && { rematchStatus })}
-          {...(user?.id && { currentUserId: user.id })}
+      {isPlayer && (
+        <TimedChoiceDialog
+          boardType={boardType}
+          choice={pendingChoice && !isAnsweredOnPage(pendingChoice) ? pendingChoice : null}
+          deadline={choiceDeadline}
+          onSelectOption={(choice, option) => respondToChoice(choice, option)}
         />
+      )}
 
-        <main className="flex flex-col lg:flex-row lg:gap-2 gap-4">
-          {/* Board container - centers on mobile, takes available space on desktop */}
-          <BackendBoardSection
-            boardType={boardType}
-            turnStatus={
-              <>
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-slate-200">
-                  <span data-testid="hosted-turn-owner">
-                    {gameState.gameStatus === 'active'
-                      ? isMyTurn
-                        ? 'Your turn'
-                        : 'Player ' + gameState.currentPlayer + ' to play'
-                      : gameState.gameStatus}
-                  </span>
-                  {gameState.timeControl?.initialTime > 0 && (
-                    <div className="lg:hidden" data-testid="hosted-board-clocks">
-                      <PlayerClockRow players={hudViewModel.players} />
-                    </div>
-                  )}
-                </div>
-                {thinkingAI && (
-                  <HostedAIProgress
-                    key={[
-                      gameState.id,
-                      thinkingAI.playerNumber,
-                      thinkingAI.id,
-                      gameState.currentPhase,
-                      gameState.moveHistory.length,
-                      gameState.history?.length,
-                    ].join(':')}
-                    player={thinkingAI}
-                  />
-                )}
-              </>
-            }
-            board={board}
-            viewModel={backendBoardViewModel}
-            selectedPosition={selected || backendMustMoveFrom}
-            validTargets={showValidTargets ? validTargets : []}
-            isSpectator={!isPlayer}
-            pendingAnimation={pendingAnimation ?? undefined}
-            chainCapturePath={chainCapturePath}
-            shakingCellKey={shakingCellKey}
-            pendingRingPlacement={
-              pendingRingPlacement
-                ? {
+      <main id="main-content">
+        <GameTable
+          viewModel={hudViewModel}
+          nearPlayer={myPlayer?.playerNumber ?? 1}
+          board={
+            <div className="flex min-w-0 justify-center overflow-clip">
+              <BoardView
+                boardType={boardType}
+                board={board}
+                viewModel={boardViewModel}
+                selectedPosition={selected || backendMustMoveFrom}
+                validTargets={showValidTargets ? boardTargets : []}
+                onCellClick={(pos) => handleBackendCellClick(pos, board)}
+                onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
+                onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
+                onCellLongPress={(pos) => handleBackendCellContextMenu(pos, board)}
+                onClearSelection={canUnpick ? clearPendingRingPlacement : undefined}
+                onShowKeyboardHelp={() => setShowBoardControls(true)}
+                isSpectator={!isPlayer}
+                pendingAnimation={pendingAnimation ?? undefined}
+                onAnimationComplete={clearAnimation}
+                chainCapturePath={chainCapturePath}
+                shakingCellKey={shakingCellKey}
+                pendingRingPlacement={
+                  pendingRingPlacement && {
                     positionKey: pendingRingPlacement.positionKey,
                     count: pendingRingPlacement.currentCount,
-                    onConfirm: confirmPendingRingPlacement,
-                    onCancel: clearPendingRingPlacement,
                     playerNumber: gameState.currentPlayer,
                   }
-                : null
-            }
-            showMovementGrid={showMovementGrid}
-            showCoordinateLabels={showCoordinateLabels}
-            squareRankFromBottom={squareRankFromBottom}
-            showLineOverlays={showLineOverlays}
-            showTerritoryRegionOverlays={showTerritoryRegionOverlays}
-            decisionHighlights={decisionHighlights}
-            isRingEliminationChoice={isRingEliminationChoice}
-            isRegionOrderChoice={isRegionOrderChoice}
-            isChainCaptureContinuationStep={isChainCaptureContinuationStep}
-            boardDisplaySubtitle={boardDisplaySubtitle}
-            boardDisplayLabel={boardDisplayLabel}
-            phaseLabel={hudViewModel.phase.label}
-            players={hudViewModel.players.map((p) => ({
-              playerNumber: p.playerNumber,
-              username: p.username,
-              type: p.aiInfo.isAI ? 'ai' : 'human',
-            }))}
-            currentPlayerNumber={gameState.currentPlayer}
-            onCellClick={(pos) => handleBackendCellClick(pos, board)}
-            onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
-            onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
-            onCellLongPress={(pos) => handleBackendCellContextMenu(pos, board)}
-            onAnimationComplete={clearAnimation}
-            onShowBoardControls={() => setShowBoardControls(true)}
-          />
-
-          <TimedGameSidebar
-            hudViewModel={hudViewModel}
-            gameState={gameState}
-            boardType={boardType}
-            timeControl={gameState.timeControl}
-            isMobile={isMobile}
-            isPlayer={isPlayer}
-            isMyTurn={isMyTurn}
-            isConnectionActive={isConnectionActive}
-            rulesUxContext={rulesUxContext}
-            selectedPosition={selected}
-            selectedStackDetails={backendSelectedStackDetails}
-            boardInteractionMessage={boardInteractionMessage}
-            validTargets={validTargets}
-            isCaptureDirectionPending={isCaptureDirectionPending}
-            phaseLabel={hudViewModel.phase.label}
-            phaseHint={undefined}
-            onClearSelection={() => setSelected(undefined)}
-            pendingChoice={pendingChoice}
-            choiceDeadline={choiceDeadline}
-            decisionAutoResolved={decisionAutoResolved}
-            moveHistory={gameState.moveHistory}
-            currentMoveIndex={gameState.moveHistory.length - 1}
-            eventLogViewModel={toEventLogViewModel(
-              gameState.history,
-              showSystemEventsInLog ? eventLog : [],
-              victoryState,
-              { maxEntries: 40, boardType, squareRankFromBottom }
-            )}
-            showSystemEventsInLog={showSystemEventsInLog}
-            isResigning={isResigning}
-            isResignConfirmOpen={isResignConfirmOpen}
-            showAdvancedSidebarPanels={showAdvancedSidebarPanels}
-            gameId={gameId}
-            hasVictoryState={!!victoryState}
-            evaluationHistory={evaluationHistory}
-            showSwapSidesPrompt={
-              isPlayer &&
-              isConnectionActive &&
-              gameState.gameStatus === 'active' &&
-              gameState.players.length === 2 &&
-              gameState.rulesOptions?.swapRuleEnabled === true &&
-              !!hudCurrentPlayer &&
-              hudCurrentPlayer.playerNumber === gameState.currentPlayer &&
-              hudCurrentPlayer.playerNumber === 2 &&
-              !gameState.moveHistory.some((m) => m.type === 'swap_sides') &&
-              gameState.moveHistory.some((m) => m.player === 1) &&
-              !gameState.moveHistory.some((m) => m.player === 2 && m.type !== 'swap_sides')
-            }
-            hudCurrentPlayer={hudCurrentPlayer}
-            chatMessages={chatMessages}
-            chatInput={chatInput}
-            onRespondToChoice={respondToChoice}
-            onResign={handleResign}
-            onResignConfirmOpenChange={setIsResignConfirmOpen}
-            onSwapSides={() => {
-              submitMove({
-                type: 'swap_sides',
-                to: { x: 0, y: 0 },
-              } as PartialMove);
-            }}
-            onToggleSystemEventsInLog={() => setShowSystemEventsInLog((prev) => !prev)}
-            onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
-            onHistoryError={(err) => {
-              console.warn('Failed to load game history:', err.message);
-            }}
-            onChatInputChange={setChatInput}
-            onChatSubmit={handleChatSubmit}
-            onShowBoardControls={() => setShowBoardControls(true)}
-            canSkipCapture={canSkipCapture}
-            canSkipTerritory={canSkipTerritory}
-            canSkipRecovery={canSkipRecovery}
-            onSkipCapture={handleSkipCapture}
-            onSkipTerritory={handleSkipTerritory}
-            onSkipRecovery={handleSkipRecovery}
-            showMovementGrid={showMovementGrid}
-            onToggleMovementGrid={handleToggleMovementGrid}
-            showValidTargets={showValidTargets}
-            onToggleValidTargets={handleToggleValidTargets}
-            showCoordinateLabels={showCoordinateLabels}
-            onToggleCoordinateLabels={handleToggleCoordinateLabels}
-            showLineOverlays={showLineOverlays}
-            onToggleLineOverlays={handleToggleLineOverlays}
-            showTerritoryRegionOverlays={showTerritoryRegionOverlays}
-            onToggleTerritoryOverlays={handleToggleTerritoryOverlays}
-            isRingEliminationChoice={isRingEliminationChoice}
-          />
-        </main>
-
-        <RingPlacementCountDialog
-          isOpen={!!ringPlacementCountPrompt}
-          maxCount={ringPlacementCountPrompt?.maxCount ?? 1}
-          legalCounts={ringPlacementCountPrompt?.placeMovesAtPos.map((m) => m.placementCount ?? 1)}
-          defaultCount={
-            ringPlacementCountPrompt?.hasStack
-              ? 1
-              : Math.min(2, ringPlacementCountPrompt?.maxCount ?? 1)
+                }
+                showMovementGrid={showMovementGrid}
+                showCoordinateLabels={showCoordinateLabels}
+                squareRankFromBottom={isSquare}
+                decisionHighlights={decisionHighlights}
+              />
+            </div>
           }
-          isStackPlacement={ringPlacementCountPrompt?.hasStack ?? false}
-          onClose={closeRingPlacementPrompt}
-          onConfirm={handleConfirmRingPlacementCount}
+          guide={
+            <BackendTurnGuide
+              gameState={gameState}
+              viewModel={hudViewModel}
+              helpContext={helpContext}
+              mySeat={myPlayer?.playerNumber}
+              isMyTurn={isMyTurn}
+              isConnected={isConnectionActive}
+              result={
+                playing
+                  ? null
+                  : {
+                      title: victoryViewModel?.title ?? 'Game over',
+                      text: victoryViewModel?.description ?? '',
+                      onShow:
+                        victoryState && isVictoryModalDismissed ? showVictoryModal : undefined,
+                    }
+              }
+              validMoves={Array.isArray(validMoves) ? validMoves : []}
+              pendingChoice={pendingChoice}
+              onChoose={respondToChoice}
+              selected={selected || backendMustMoveFrom}
+              landings={validTargets}
+              placement={pendingRingPlacement}
+              onPlacementCount={choosePlacementCount}
+              onCancelPlacement={clearPendingRingPlacement}
+              mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}
+              optionalStep={optionalStep}
+              onDecline={declineOptionalStep}
+              onSwapColours={
+                canSwapColours
+                  ? () => submitMove({ type: 'swap_sides', to: { x: 0, y: 0 } } as PartialMove)
+                  : undefined
+              }
+              warning={invalidMoveMessage}
+              isTimeNearlyUp={isTimeNearlyUp}
+              autoResolved={decisionAutoResolved}
+              thinkingAI={thinkingAI}
+            />
+          }
+          tools={
+            <>
+              {showChat && (
+                <ChatPanel
+                  messages={chatMessages}
+                  draft={chatInput}
+                  onDraftChange={setChatInput}
+                  onSend={handleChatSubmit}
+                />
+              )}
+              <BackendGameTools
+                open={showAdvancedSidebarPanels}
+                onToggle={setShowAdvancedSidebarPanels}
+                gameId={gameId}
+                gameState={gameState}
+                isOver={!!victoryState}
+                ringGoal={hudViewModel.victoryProgress?.ringElimination.threshold}
+                territoryGoal={hudViewModel.victoryProgress?.territory.threshold}
+                boardOptions={[
+                  {
+                    label: 'Mark the spaces I can use',
+                    checked: showValidTargets,
+                    onChange: setShowValidTargets,
+                  },
+                  {
+                    label: 'Draw the lines stacks move along',
+                    checked: showMovementGrid,
+                    onChange: setShowMovementGrid,
+                  },
+                  {
+                    label: 'Show the names of rows and columns',
+                    checked: showCoordinateLabels,
+                    onChange: setShowCoordinateLabels,
+                  },
+                ]}
+                eventLog={toEventLogViewModel(
+                  gameState.history,
+                  showSystemEventsInLog ? eventLog : [],
+                  victoryState,
+                  { maxEntries: 40, boardType, squareRankFromBottom: isSquare }
+                )}
+                showTechnicalNotes={showSystemEventsInLog}
+                onToggleTechnicalNotes={setShowSystemEventsInLog}
+                evaluationHistory={!isPlayer || victoryState ? evaluationHistory : null}
+              />
+            </>
+          }
         />
+      </main>
 
-        <RecoveryLineChoiceDialog
-          boardType={boardType}
-          choices={recoveryChoices}
-          onChoose={resolveRecoveryChoice}
+      <RingPlacementCountDialog
+        isOpen={!!ringPlacementCountPrompt}
+        maxCount={ringPlacementCountPrompt?.maxCount ?? 1}
+        legalCounts={ringPlacementCountPrompt?.placeMovesAtPos.map((m) => m.placementCount ?? 1)}
+        defaultCount={
+          ringPlacementCountPrompt?.hasStack
+            ? 1
+            : Math.min(2, ringPlacementCountPrompt?.maxCount ?? 1)
+        }
+        isStackPlacement={ringPlacementCountPrompt?.hasStack ?? false}
+        onClose={closeRingPlacementPrompt}
+        onConfirm={handleConfirmRingPlacementCount}
+      />
+
+      <RecoveryLineChoiceDialog
+        boardType={boardType}
+        choices={recoveryChoices}
+        onChoose={resolveRecoveryChoice}
+      />
+
+      <TerritoryRegionChoiceDialog
+        isOpen={!!territoryRegionPrompt}
+        options={territoryRegionPrompt?.options ?? []}
+        boardType={boardType}
+        onClose={closeTerritoryRegionPrompt}
+        onConfirm={handleConfirmTerritoryRegion}
+      />
+
+      {showBoardControls && (
+        <BoardControlsOverlay
+          mode={isPlayer ? 'backend' : 'spectator'}
+          onClose={() => setShowBoardControls(false)}
         />
-
-        <TerritoryRegionChoiceDialog
-          isOpen={!!territoryRegionPrompt}
-          options={territoryRegionPrompt?.options ?? []}
-          onClose={closeTerritoryRegionPrompt}
-          onConfirm={handleConfirmTerritoryRegion}
-        />
-
-        {showBoardControls && (
-          <BoardControlsOverlay
-            mode={isPlayer ? 'backend' : 'spectator'}
-            hasTouchControlsPanel
-            onClose={() => setShowBoardControls(false)}
-          />
-        )}
-      </div>
+      )}
     </div>
   );
 };

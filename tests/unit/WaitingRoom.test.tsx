@@ -61,7 +61,7 @@ it('counts a reserved AI seat, retries failed reads and offers manual copying', 
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
   expect(await screen.findByText(/2 of 3 seats filled/)).toBeVisible();
   expect(screen.getByRole('button', { name: 'Cancel game' })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'Copy Invite Link' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Copy the invite link' }));
   expect(await screen.findByLabelText(/Select and copy/)).toHaveValue(
     window.location.origin + '/join/invite-a'
   );
@@ -89,7 +89,7 @@ describe('waiting detail integrity', () => {
       render(view([host, guest]));
       await act(async () => {});
       expect(screen.queryByText(/join\//)).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Copy Invite Link' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Copy the invite link' })).toBeNull();
       expect(screen.getAllByRole('listitem')).toHaveLength(2);
       expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));

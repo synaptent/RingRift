@@ -165,7 +165,7 @@ export function useGameState(): RawGameState {
  * const hudVM = useHUDViewModel({ instruction: 'Place a ring', currentUserId: user.id });
  *
  * if (!hudVM) return null;
- * return <GameHUD viewModel={hudVM} />;
+ * return <GameTable hud={hudVM} />;
  * ```
  */
 export function useHUDViewModel(options: UseHUDViewModelOptions = {}): HUDViewModel | null {

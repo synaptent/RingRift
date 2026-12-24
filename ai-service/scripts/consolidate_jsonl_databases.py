@@ -264,6 +264,7 @@ def ensure_canonical_schema(db_path: Path, reference_db: Path = None) -> None:
             position_q INTEGER,
             position_r INTEGER,
             move_type TEXT,
+            move_json TEXT,
             move_probs TEXT,
             PRIMARY KEY (game_id, move_number),
             FOREIGN KEY (game_id) REFERENCES games(game_id)
@@ -392,23 +393,33 @@ def merge_games(
             return stats
 
         # Get valid games that HAVE move data (INNER JOIN ensures moves exist)
-        cursor = src_conn.execute("""
+        src_game_cols_info = src_conn.execute("PRAGMA table_info(games)").fetchall()
+        src_game_col_names = {row[1] for row in src_game_cols_info}
+        excluded_clause = (
+            "AND COALESCE(g.excluded_from_training, 0) = 0"
+            if "excluded_from_training" in src_game_col_names
+            else ""
+        )
+
+        cursor = src_conn.execute(f"""
             SELECT DISTINCT g.*
             FROM games g
             INNER JOIN game_moves m ON g.game_id = m.game_id
             WHERE g.board_type = ? AND g.num_players = ?
             AND g.game_status IN ('completed', 'finished')
             AND g.total_moves >= ?
+            {excluded_clause}
         """, (board_type, num_players, MIN_MOVES_FOR_VALID))
 
         games_to_merge = []
         game_ids_to_merge = []
+        seen_in_batch: set[str] = set()
 
         for row in cursor:
             stats.games_scanned += 1
             game_id = row["game_id"]
 
-            if game_id in existing_ids:
+            if game_id in existing_ids or game_id in seen_in_batch:
                 stats.games_duplicate += 1
                 continue
 
@@ -417,16 +428,17 @@ def merge_games(
             stats.games_valid += 1
             games_to_merge.append(row_dict)
             game_ids_to_merge.append(game_id)
-            existing_ids.add(game_id)  # Track for dedup within this merge
+            seen_in_batch.add(game_id)
 
         # Also count games WITHOUT moves to report them
-        cursor = src_conn.execute("""
+        cursor = src_conn.execute(f"""
             SELECT COUNT(g.game_id) as no_moves_count
             FROM games g
             LEFT JOIN game_moves m ON g.game_id = m.game_id
             WHERE g.board_type = ? AND g.num_players = ?
             AND g.game_status IN ('completed', 'finished')
             AND g.total_moves >= ?
+            {excluded_clause}
             AND m.game_id IS NULL
         """, (board_type, num_players, MIN_MOVES_FOR_VALID))
         no_moves_count = cursor.fetchone()[0]
@@ -452,159 +464,243 @@ def merge_games(
             src_conn.close()
             return stats
 
-        # Insert games into destination
+        def _is_valid_pos(pos: Any) -> bool:
+            return isinstance(pos, dict) and "x" in pos and "y" in pos
+
+        def _validate_move_rows(move_rows: list[Any], move_json_idx: int | None) -> bool:
+            if not move_rows:
+                return False
+            if move_json_idx is None:
+                return True
+            for row in move_rows:
+                move_json = row[move_json_idx]
+                if not move_json:
+                    continue
+                try:
+                    move_data = json.loads(move_json)
+                except (json.JSONDecodeError, TypeError):
+                    return False
+                if not isinstance(move_data, dict):
+                    return False
+                move_type = move_data.get("type")
+                to_pos = move_data.get("to")
+                from_pos = move_data.get("from") or move_data.get("from_pos")
+                capture_target = move_data.get("captureTarget") or move_data.get("capture_target")
+
+                if move_type == "place_ring" and not _is_valid_pos(to_pos):
+                    return False
+                if move_type in ("move_stack", "move_ring", "build_stack"):
+                    if not _is_valid_pos(from_pos) or not _is_valid_pos(to_pos):
+                        return False
+                if move_type == "overtaking_capture":
+                    if (
+                        not _is_valid_pos(from_pos)
+                        or not _is_valid_pos(to_pos)
+                        or not _is_valid_pos(capture_target)
+                    ):
+                        return False
+                if move_type == "continue_capture_segment" and not _is_valid_pos(to_pos):
+                    return False
+            return True
+
+        # Insert games and related tables atomically per game using SAVEPOINT
         dest_conn = sqlite3.connect(str(dest_db))
+        try:
+            dest_game_cols = {
+                row[1] for row in dest_conn.execute("PRAGMA table_info(games)").fetchall()
+            }
+            columns = [c for c in games_to_merge[0].keys() if c in dest_game_cols]
+            placeholders = ", ".join(["?" for _ in columns])
+            col_names = ", ".join(columns)
+            insert_sql = f"INSERT INTO games ({col_names}) VALUES ({placeholders})"
 
-        # Get column names from games table
-        columns = list(games_to_merge[0].keys())
-        placeholders = ", ".join(["?" for _ in columns])
-        col_names = ", ".join(columns)
+            # Precompute common columns for each available related table
+            related_meta: list[tuple[str, list[str], bool]] = []
+            for table_name in RELATED_TABLES:
+                src_exists = src_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table_name,),
+                ).fetchone()
+                dest_exists = dest_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table_name,),
+                ).fetchone()
+                if not src_exists or not dest_exists:
+                    continue
+                src_cols = [row[1] for row in src_conn.execute(f"PRAGMA table_info({table_name})").fetchall()]
+                dest_cols = {row[1] for row in dest_conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+                common_cols = [c for c in src_cols if c in dest_cols]
+                if not common_cols or "game_id" not in common_cols:
+                    continue
+                has_src_move_json = table_name == "game_moves" and "move_json" in src_cols
+                related_meta.append((table_name, common_cols, has_src_move_json))
 
-        insert_sql = f"INSERT OR IGNORE INTO games ({col_names}) VALUES ({placeholders})"
+            moves_meta = next((m for m in related_meta if m[0] == "game_moves"), None)
+            if moves_meta is None:
+                stats.errors.append("No compatible game_moves schema between source and destination")
+                return stats
 
-        for game in games_to_merge:
-            try:
-                values = [game.get(col) for col in columns]
-                dest_conn.execute(insert_sql, values)
-                stats.games_merged += 1
-            except sqlite3.Error as e:
-                stats.errors.append(f"Insert error: {e}")
+            _, move_cols, has_src_move_json = moves_meta
+            move_num_idx = move_cols.index("move_number") if "move_number" in move_cols else None
 
-        # Copy related tables for merged games
-        for table_name in RELATED_TABLES:
-            try:
-                # Check if source table exists
-                cursor = src_conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    (table_name,)
-                )
-                if not cursor.fetchone():
+            for idx, game in enumerate(games_to_merge):
+                game_id = game["game_id"]
+                sp_name = f"sp_game_{idx}"
+
+                # Verify true destination duplicate BEFORE any insert or savepoint
+                if (
+                    dest_conn.execute(
+                        "SELECT 1 FROM games WHERE game_id = ?",
+                        (game_id,),
+                    ).fetchone()
+                    is not None
+                ):
+                    stats.games_duplicate += 1
+                    existing_ids.add(game_id)
                     continue
 
-                # Check if dest table exists
-                cursor = dest_conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                    (table_name,)
-                )
-                if not cursor.fetchone():
+                # Validate source move completeness and move_json BEFORE touching destination
+                move_col_sql = ", ".join(move_cols)
+                move_rows = src_conn.execute(
+                    f"SELECT {move_col_sql} FROM game_moves WHERE game_id = ?",
+                    (game_id,),
+                ).fetchall()
+                if not move_rows:
+                    stats.games_invalid += 1
                     continue
 
-                # Get column names for this table
-                cursor = src_conn.execute(f"PRAGMA table_info({table_name})")
-                table_cols = [row[1] for row in cursor.fetchall()]
+                declared_moves = game.get("total_moves")
+                if declared_moves is not None:
+                    if (
+                        isinstance(declared_moves, bool)
+                        or not isinstance(declared_moves, int)
+                        or declared_moves <= 0
+                        or len(move_rows) != declared_moves
+                    ):
+                        logger.debug(
+                            f"  Skipping game {game_id}: move count {len(move_rows)} != declared {declared_moves}"
+                        )
+                        stats.games_invalid += 1
+                        continue
 
-                if not table_cols:
-                    continue
+                if move_num_idx is not None:
+                    move_nums = [r[move_num_idx] for r in move_rows]
+                    if any(isinstance(n, bool) or not isinstance(n, int) for n in move_nums):
+                        logger.debug(f"  Skipping game {game_id}: non-integer move_number")
+                        stats.games_invalid += 1
+                        continue
+                    sorted_nums = sorted(move_nums)
+                    n_moves = len(move_rows)
+                    if sorted_nums != list(range(n_moves)) and sorted_nums != list(range(1, n_moves + 1)):
+                        logger.debug(
+                            f"  Skipping game {game_id}: non-contiguous move_number sequence"
+                        )
+                        stats.games_invalid += 1
+                        continue
 
-                # Build placeholders for the columns
-                placeholders = ", ".join(["?" for _ in table_cols])
-                col_list = ", ".join(table_cols)
+                if has_src_move_json:
+                    src_move_json_rows = src_conn.execute(
+                        "SELECT move_json FROM game_moves WHERE game_id = ?",
+                        (game_id,),
+                    ).fetchall()
+                    if not _validate_move_rows(src_move_json_rows, 0):
+                        logger.debug(f"  Skipping game {game_id}: failed move validation")
+                        stats.games_invalid += 1
+                        continue
 
-                # Copy rows for merged games
-                # RR-FIX-2025-12-28: Validate move positions during consolidation
-                # to prevent copying corrupt game data
-                move_json_col_idx = None
-                if table_name == "game_moves" and "move_json" in table_cols:
-                    move_json_col_idx = table_cols.index("move_json")
-
-                for game_id in game_ids_to_merge:
-                    cursor = src_conn.execute(
-                        f"SELECT * FROM {table_name} WHERE game_id = ?",
-                        (game_id,)
-                    )
-                    rows = cursor.fetchall()
-
-                    for row in rows:
-                        # Validate move positions if this is game_moves table
-                        if move_json_col_idx is not None:
-                            try:
-                                move_json = row[move_json_col_idx]
-                                if move_json:
-                                    move_data = json.loads(move_json)
-                                    move_type = move_data.get("type")
-                                    to_pos = move_data.get("to")
-                                    from_pos = move_data.get("from")
-                                    capture_target = move_data.get("captureTarget")
-
-                                    # Check position requirements by move type
-                                    # place_ring requires 'to'
-                                    if move_type == "place_ring" and to_pos is None:
-                                        logger.debug(
-                                            f"  Skipping game {game_id}: place_ring with to=null"
-                                        )
-                                        # Remove this game from merged list
-                                        if game_id in game_ids_to_merge:
-                                            stats.games_merged -= 1
-                                            stats.games_invalid += 1
-                                        break  # Skip all moves for this game
-
-                                    # move_stack requires 'from' and 'to'
-                                    if move_type in ("move_stack", "move_ring", "build_stack"):
-                                        if from_pos is None or to_pos is None:
-                                            logger.debug(
-                                                f"  Skipping game {game_id}: {move_type} with null positions"
-                                            )
-                                            if game_id in game_ids_to_merge:
-                                                stats.games_merged -= 1
-                                                stats.games_invalid += 1
-                                            break
-
-                                    # overtaking_capture requires all three
-                                    if move_type == "overtaking_capture":
-                                        if from_pos is None or to_pos is None or capture_target is None:
-                                            logger.debug(
-                                                f"  Skipping game {game_id}: overtaking_capture with null positions"
-                                            )
-                                            if game_id in game_ids_to_merge:
-                                                stats.games_merged -= 1
-                                                stats.games_invalid += 1
-                                            break
-
-                                    # continue_capture_segment requires 'to'
-                                    if move_type == "continue_capture_segment" and to_pos is None:
-                                        logger.debug(
-                                            f"  Skipping game {game_id}: continue_capture_segment with to=null"
-                                        )
-                                        if game_id in game_ids_to_merge:
-                                            stats.games_merged -= 1
-                                            stats.games_invalid += 1
-                                        break
-                            except (json.JSONDecodeError, KeyError, TypeError):
-                                pass  # Invalid JSON, skip validation
-
-                        try:
+                dest_conn.execute(f"SAVEPOINT {sp_name}")
+                try:
+                    values = [game.get(col) for col in columns]
+                    cur = dest_conn.execute(insert_sql, values)
+                    if cur.rowcount != 1:
+                        # Only classify as duplicate if destination actually holds the parent row
+                        actually_present = (
                             dest_conn.execute(
-                                f"INSERT OR IGNORE INTO {table_name} ({col_list}) VALUES ({placeholders})",
-                                tuple(row)
+                                "SELECT 1 FROM games WHERE game_id = ?",
+                                (game_id,),
+                            ).fetchone()
+                            is not None
+                        )
+                        dest_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                        if actually_present:
+                            stats.games_duplicate += 1
+                            existing_ids.add(game_id)
+                        else:
+                            stats.errors.append(
+                                f"Insert error for {game_id}: parent row was not inserted"
                             )
-                        except sqlite3.Error:
-                            pass  # Ignore duplicate key errors
+                        continue
 
-            except sqlite3.Error as e:
-                logger.debug(f"  Could not copy {table_name}: {e}")
+                    for table_name, common_cols, _ in related_meta:
+                        col_sql = ", ".join(common_cols)
+                        ph_sql = ", ".join(["?"] * len(common_cols))
+                        if table_name == "game_moves":
+                            rows = move_rows
+                        else:
+                            rows = src_conn.execute(
+                                f"SELECT {col_sql} FROM {table_name} WHERE game_id = ?",
+                                (game_id,),
+                            ).fetchall()
+                        for row in rows:
+                            child_cur = dest_conn.execute(
+                                f"INSERT INTO {table_name} ({col_sql}) VALUES ({ph_sql})",
+                                tuple(row),
+                            )
+                            if child_cur.rowcount != 1:
+                                raise sqlite3.IntegrityError(
+                                    f"Row insert ignored for {table_name} (game_id={game_id})"
+                                )
 
-        # RR-FIX-2025-12-28: Validate all merged games have move data before commit
-        # This prevents orphan games (games without moves) from being committed
-        orphan_check = dest_conn.execute("""
-            SELECT g.game_id FROM games g
-            LEFT JOIN game_moves m ON g.game_id = m.game_id
-            WHERE g.game_id IN ({})
-            GROUP BY g.game_id
-            HAVING COUNT(m.game_id) = 0
-        """.format(",".join("?" * len(game_ids_to_merge))), tuple(game_ids_to_merge))
-        orphan_games = [row[0] for row in orphan_check.fetchall()]
+                    dest_move_count = dest_conn.execute(
+                        "SELECT COUNT(*) FROM game_moves WHERE game_id = ?",
+                        (game_id,),
+                    ).fetchone()[0]
+                    if dest_move_count != len(move_rows) or (
+                        declared_moves is not None and dest_move_count != declared_moves
+                    ):
+                        raise sqlite3.IntegrityError(
+                            f"Inserted move count {dest_move_count} != expected {len(move_rows)} for {game_id}"
+                        )
 
-        if orphan_games:
-            logger.warning(
-                f"  Found {len(orphan_games)} games without moves - removing before commit"
-            )
-            for orphan_id in orphan_games:
-                dest_conn.execute("DELETE FROM games WHERE game_id = ?", (orphan_id,))
-                stats.games_merged -= 1
-            stats.errors.append(f"Removed {len(orphan_games)} orphan games (no moves)")
+                    dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    stats.games_merged += 1
+                    existing_ids.add(game_id)
+                except sqlite3.Error as e:
+                    dest_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                    dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    stats.errors.append(f"Insert error for {game_id}: {e}")
 
-        dest_conn.commit()
-        dest_conn.close()
+            # Batched orphan check (safe beyond SQLITE_MAX_VARIABLE_NUMBER)
+            orphan_games: list[str] = []
+            merged_candidates = [g["game_id"] for g in games_to_merge if g["game_id"] in existing_ids]
+            for start in range(0, len(merged_candidates), 500):
+                batch = merged_candidates[start : start + 500]
+                ph = ",".join("?" * len(batch))
+                rows = dest_conn.execute(
+                    f"""
+                    SELECT g.game_id FROM games g
+                    LEFT JOIN game_moves m ON g.game_id = m.game_id
+                    WHERE g.game_id IN ({ph})
+                    GROUP BY g.game_id
+                    HAVING COUNT(m.game_id) = 0
+                    """,
+                    tuple(batch),
+                ).fetchall()
+                orphan_games.extend(r[0] for r in rows)
+
+            if orphan_games:
+                logger.warning(
+                    f"  Found {len(orphan_games)} games without moves - removing before commit"
+                )
+                for orphan_id in orphan_games:
+                    dest_conn.execute("DELETE FROM games WHERE game_id = ?", (orphan_id,))
+                    stats.games_merged = max(0, stats.games_merged - 1)
+                stats.errors.append(f"Removed {len(orphan_games)} orphan games (no moves)")
+
+            dest_conn.commit()
+        finally:
+            dest_conn.close()
         src_conn.close()
 
     except sqlite3.Error as e:

@@ -1,0 +1,469 @@
+import React from 'react';
+import { ReplayPanel } from '../ReplayPanel';
+import { HistoryPlaybackPanel } from '../HistoryPlaybackPanel';
+import { MoveHistory } from '../MoveHistory';
+import { GameEventLog } from '../GameEventLog';
+import { SandboxDevTools } from '../SandboxDevTools';
+import { MorePanel, MoreSection } from '../game/MorePanel';
+import { OptionList, type Option } from '../game/OptionList';
+import { WaysToWin } from '../game/WaysToWin';
+import { Button } from '../ui/Button';
+import { GameSyncService } from '../../services/GameSyncService';
+import { getReplayService } from '../../services/ReplayService';
+import type { MoveNotationOptions } from '../../../shared/engine/notation';
+import type { GameState } from '../../../shared/types/game';
+import type { EventLogViewModel } from '../../adapters/gameViewModels';
+import type { LocalConfig } from '../../contexts/SandboxContext';
+import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
+import type { MoveAnimationData } from '../BoardView';
+import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
+
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
+
+export interface SyncState {
+  status: 'idle' | 'syncing' | 'offline' | 'error';
+  lastSyncAt?: Date;
+  nextRetryAt?: number | null;
+  error?: string;
+}
+
+export interface SandboxGameToolsProps {
+  /** Current game state */
+  gameState: GameState | null;
+  /** Game configuration */
+  config: LocalConfig;
+  /** Board state for move history notation */
+  boardState: { type: string; size?: number } | null;
+  /** Whether user is logged in */
+  isLoggedIn: boolean;
+  /** Whether beginner mode is active */
+  isBeginnerMode: boolean;
+  /** Whether developer tools are enabled */
+  developerToolsEnabled: boolean;
+  /** What players call this board */
+  boardName: string;
+  /** What each way to win takes in this game */
+  ringGoal?: number | undefined;
+  territoryGoal?: number | undefined;
+
+  // Overlay visibility
+  overlays: {
+    showMovementGrid: boolean;
+    showValidTargets: boolean;
+    showLineOverlays: boolean;
+    showTerritoryOverlays: boolean;
+  };
+
+  // Replay state
+  /** Whether in replay mode */
+  isInReplayMode: boolean;
+  /** Whether viewing history */
+  isViewingHistory: boolean;
+  /** Current history view index */
+  historyViewIndex: number;
+  /** Whether history snapshots are available */
+  hasHistorySnapshots: boolean;
+
+  // Sidebar panel state
+  /** Whether advanced panels are shown */
+  showAdvancedSidebarPanels: boolean;
+
+  // Recording state
+  /** Whether auto-save is enabled */
+  autoSaveGames: boolean;
+  /** Current save status */
+  gameSaveStatus: SaveStatus;
+  /** Number of pending local games */
+  pendingLocalGames: number;
+  /** Sync state */
+  syncState: SyncState | null;
+
+  // AI tracking state
+  /** AI ladder health data */
+  aiLadderHealth: Record<string, unknown> | null;
+  /** AI ladder health error */
+  aiLadderHealthError: string | null;
+  /** AI ladder health loading state */
+  aiLadderHealthLoading: boolean;
+
+  // Evaluation state
+  /** Evaluation history */
+  evaluationHistory: PositionEvaluationPayload['data'][];
+  /** Evaluation error */
+  evaluationError: string | null;
+  /** Whether evaluation is in progress */
+  isEvaluating: boolean;
+
+  // Event log
+  /** Event log view model */
+  eventLogViewModel: EventLogViewModel;
+
+  // Sandbox engine reference (for dev tools)
+  sandboxEngine: ClientSandboxEngine | null;
+
+  // Handlers - Replay/History
+  onReplayStateChange: (state: GameState | null) => void;
+  onReplayModeChange: (mode: boolean) => void;
+  onReplayAnimationChange: (animation: MoveAnimationData | null) => void;
+  onForkFromReplay: (state: GameState) => void;
+  onHistoryIndexChange: (index: number) => void;
+  onExitHistoryView: () => void;
+  onEnterHistoryView: () => void;
+
+  // Handlers - Overlay toggles
+  onToggleMovementGrid: (show: boolean) => void;
+  onToggleValidTargets: (show: boolean) => void;
+  onToggleLineOverlays?: (show: boolean) => void;
+  onToggleTerritoryOverlays?: (show: boolean) => void;
+
+  // Handlers - Sidebar panel toggle
+  onAdvancedPanelsToggle: (show: boolean) => void;
+
+  // Handlers - Recording toggle
+  onToggleAutoSave: (enabled: boolean) => void;
+
+  // Handlers - AI tracking
+  onRefreshLadderHealth: () => void;
+  onCopyLadderHealth: () => void;
+
+  // Handlers - Diagnostics
+  onCopyAiTrace: () => void;
+  onCopyAiMeta: () => void;
+  onExportScenario: () => void;
+  onCopyTestFixture: () => void;
+
+  // Handlers - Evaluation
+  onRequestEvaluation: () => void;
+
+  // Handlers - Saved positions
+  onSaveState: () => void;
+  onLoadScenario: () => void;
+  onDeveloperMode: (on: boolean) => void;
+}
+
+/**
+ * What a player of a game in this browser rarely needs: the ways to win, the
+ * moves so far, display settings, saving, replays and the developer tools.
+ */
+export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
+  gameState,
+  config,
+  boardState,
+  isLoggedIn,
+  isBeginnerMode,
+  developerToolsEnabled,
+  boardName,
+  ringGoal,
+  territoryGoal,
+  overlays,
+  isInReplayMode,
+  isViewingHistory,
+  historyViewIndex,
+  hasHistorySnapshots,
+  showAdvancedSidebarPanels,
+  autoSaveGames,
+  gameSaveStatus,
+  pendingLocalGames,
+  syncState,
+  aiLadderHealth,
+  aiLadderHealthError,
+  aiLadderHealthLoading,
+  evaluationHistory,
+  evaluationError,
+  isEvaluating,
+  eventLogViewModel,
+  sandboxEngine,
+  onReplayStateChange,
+  onReplayModeChange,
+  onReplayAnimationChange,
+  onForkFromReplay,
+  onHistoryIndexChange,
+  onExitHistoryView,
+  onEnterHistoryView,
+  onToggleMovementGrid,
+  onToggleValidTargets,
+  onToggleLineOverlays,
+  onToggleTerritoryOverlays,
+  onAdvancedPanelsToggle,
+  onToggleAutoSave,
+  onRefreshLadderHealth,
+  onCopyLadderHealth,
+  onCopyAiTrace,
+  onCopyAiMeta,
+  onExportScenario,
+  onCopyTestFixture,
+  onRequestEvaluation,
+  onSaveState,
+  onLoadScenario,
+  onDeveloperMode,
+}) => {
+  // A failed first read can leave the count at its initial zero.
+  const syncConfigured =
+    (showAdvancedSidebarPanels || isInReplayMode) &&
+    isLoggedIn &&
+    (pendingLocalGames > 0 || syncState?.status === 'error') &&
+    getReplayService().isConfigured();
+  const retryHelpId = React.useId();
+  const syncFailed = syncConfigured && syncState?.status === 'error';
+  const retryAt = syncFailed ? syncState.nextRetryAt : null;
+  const [now, setNow] = React.useState(Date.now);
+  const waiting = retryAt != null && now < retryAt;
+
+  // Refresh the button once when manual sync becomes available. Only the
+  // service decides when to run an automatic upload.
+  React.useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waiting, retryAt, now]);
+
+  // Say where this game runs and what leaves the browser.
+  const humanSeatCount =
+    gameState?.players.filter((p) => p.type === 'human').length ??
+    config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
+  const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
+  const sandboxModeNotes = isInReplayMode
+    ? ['This is a replay. Use the playback controls to step through it.']
+    : [
+        `${boardName} with ${humanSeatCount} ${humanSeatCount === 1 ? 'person' : 'people'} and ${aiSeatCount} ${aiSeatCount === 1 ? 'computer' : 'computers'}.`,
+        'This game runs in your browser.',
+      ];
+  if (!isInReplayMode) {
+    // A browser-hosted board can use a different opponent for each seat.
+    // Only a live profile confirms that a seat switched to local play.
+    const serviceSeats: string[] = [];
+    for (const player of gameState?.players ?? []) {
+      if (player.type !== 'ai') continue;
+      const seat = `player ${player.playerNumber}`;
+      if (player.aiProfile?.mode === 'local_heuristic') {
+        sandboxModeNotes.push(
+          `The computer in seat ${player.playerNumber} is the weaker one that runs in your browser.`
+        );
+      } else {
+        serviceSeats.push(seat);
+      }
+    }
+    if (serviceSeats.length) {
+      sandboxModeNotes.push(
+        `The game sends positions to our server to choose moves for ${serviceSeats.join(', ')}.`
+      );
+    }
+    if (isLoggedIn && (autoSaveGames || pendingLocalGames > 0)) {
+      sandboxModeNotes.push('Finished games are saved to your account.');
+    } else if (!isLoggedIn && autoSaveGames) {
+      sandboxModeNotes.push('Finished games are saved in this browser only.');
+    }
+  }
+
+  // Derive move history notation options
+  const notationOptions = ((): MoveNotationOptions | undefined => {
+    if (!gameState) return undefined;
+    if (gameState.boardType === 'square8' || gameState.boardType === 'square19') {
+      const size = boardState?.size ?? 0;
+      return {
+        boardType: gameState.boardType,
+        boardSizeOverride: size > 0 ? size : undefined,
+        squareRankFromBottom: true,
+      };
+    }
+    return undefined;
+  })();
+
+  const display: Option[] = [
+    {
+      label: 'Mark the spaces I can use',
+      checked: overlays.showValidTargets,
+      onChange: onToggleValidTargets,
+    },
+    {
+      label: 'Draw the lines stacks move along',
+      checked: overlays.showMovementGrid,
+      onChange: onToggleMovementGrid,
+    },
+    ...(developerToolsEnabled && onToggleLineOverlays && onToggleTerritoryOverlays
+      ? [
+          {
+            label: 'Outline detected lines',
+            checked: overlays.showLineOverlays,
+            onChange: onToggleLineOverlays,
+          },
+          {
+            label: 'Outline detected areas',
+            checked: overlays.showTerritoryOverlays,
+            onChange: onToggleTerritoryOverlays,
+          },
+        ]
+      : []),
+  ];
+
+  const saveNote: Record<SaveStatus, string | null> = {
+    idle: null,
+    saving: 'Saving…',
+    saved: 'Saved to your account.',
+    'saved-local': 'Saved in this browser.',
+    error: 'This game could not be saved.',
+  };
+  const games = `${pendingLocalGames} game${pendingLocalGames === 1 ? '' : 's'}`;
+
+  return (
+    <MorePanel
+      open={showAdvancedSidebarPanels || isInReplayMode}
+      onToggle={(open) => {
+        // A replay opens the panel by itself. Keep the player's own choice for afterwards.
+        if (!isInReplayMode) onAdvancedPanelsToggle(open);
+      }}
+      testId="sandbox-advanced-sidebar-panels"
+    >
+      <MoreSection title="Three ways to win">
+        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} />
+      </MoreSection>
+
+      {!isInReplayMode && gameState && (
+        <div className="grid gap-3">
+          {gameState.moveHistory.length > 0 && (
+            <HistoryPlaybackPanel
+              totalMoves={gameState.moveHistory.length}
+              currentMoveIndex={isViewingHistory ? historyViewIndex : gameState.moveHistory.length}
+              isViewingHistory={isViewingHistory}
+              onMoveIndexChange={(index) => {
+                onHistoryIndexChange(index);
+                if (index >= gameState.moveHistory.length) {
+                  onExitHistoryView();
+                }
+              }}
+              onExitHistoryView={onExitHistoryView}
+              onEnterHistoryView={onEnterHistoryView}
+              hasSnapshots={hasHistorySnapshots}
+            />
+          )}
+          <MoveHistory
+            moves={gameState.moveHistory}
+            boardType={gameState.boardType}
+            currentMoveIndex={
+              isViewingHistory ? historyViewIndex - 1 : gameState.moveHistory.length - 1
+            }
+            onMoveClick={(index) => {
+              if (hasHistorySnapshots) {
+                onEnterHistoryView();
+                onHistoryIndexChange(index + 1);
+              }
+            }}
+            notationOptions={notationOptions}
+          />
+          <GameEventLog viewModel={eventLogViewModel} />
+        </div>
+      )}
+
+      <MoreSection title="On the board">
+        <OptionList options={display} />
+      </MoreSection>
+
+      <MoreSection title="Saving">
+        <OptionList
+          options={[
+            {
+              label: 'Save finished games',
+              checked: autoSaveGames,
+              onChange: onToggleAutoSave,
+            },
+          ]}
+        />
+        {saveNote[gameSaveStatus] && <p className="text-base">{saveNote[gameSaveStatus]}</p>}
+        {isLoggedIn && pendingLocalGames > 0 && !syncConfigured && (
+          <p className="text-base">{games} saved on this device</p>
+        )}
+        {syncConfigured && (
+          <div className="flex items-center justify-between gap-3 text-base">
+            <p>
+              {pendingLocalGames > 0
+                ? `${games} ${
+                    syncState?.status === 'syncing'
+                      ? 'syncing…'
+                      : syncState?.status === 'offline'
+                        ? 'waiting for a connection'
+                        : 'pending'
+                  }`
+                : 'Pending count unavailable.'}
+              {syncFailed && (
+                <span id={retryHelpId} className="block text-red-300">
+                  Sync failed.{' '}
+                  {waiting
+                    ? `Retry available at ${new Date(retryAt).toLocaleTimeString()}.`
+                    : 'Retry now.'}
+                </span>
+              )}
+            </p>
+            <Button
+              variant="secondary"
+              onClick={() => GameSyncService.triggerSync()}
+              disabled={
+                waiting || syncState?.status === 'syncing' || syncState?.status === 'offline'
+              }
+              aria-describedby={syncFailed ? retryHelpId : undefined}
+            >
+              Sync
+            </Button>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={onSaveState}>
+            Save this position
+          </Button>
+          <Button variant="secondary" onClick={onLoadScenario}>
+            Load a position
+          </Button>
+        </div>
+      </MoreSection>
+
+      <ReplayPanel
+        onStateChange={onReplayStateChange}
+        onReplayModeChange={onReplayModeChange}
+        onForkFromPosition={onForkFromReplay}
+        onAnimationChange={onReplayAnimationChange}
+        defaultCollapsed={true}
+      />
+
+      <MoreSection title="About this game">
+        <div className="grid gap-1 text-base text-soft">
+          {sandboxModeNotes.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+        </div>
+      </MoreSection>
+
+      {(developerToolsEnabled || process.env.NODE_ENV === 'development') && (
+        <MoreSection title="Developer tools">
+          <OptionList
+            options={[
+              {
+                label: 'Show developer tools',
+                checked: !isBeginnerMode,
+                onChange: onDeveloperMode,
+              },
+            ]}
+          />
+          {!isBeginnerMode && (
+            <SandboxDevTools
+              aiLadderHealth={aiLadderHealth}
+              aiLadderHealthError={aiLadderHealthError}
+              aiLadderHealthLoading={aiLadderHealthLoading}
+              onRefreshLadderHealth={onRefreshLadderHealth}
+              onCopyLadderHealth={onCopyLadderHealth}
+              onCopyAiTrace={onCopyAiTrace}
+              onCopyAiMeta={onCopyAiMeta}
+              onExportScenario={onExportScenario}
+              onCopyTestFixture={onCopyTestFixture}
+              evaluationHistory={evaluationHistory}
+              evaluationError={evaluationError}
+              isEvaluating={isEvaluating}
+              onRequestEvaluation={onRequestEvaluation}
+              gameState={gameState}
+              sandboxEngine={sandboxEngine}
+              aiDifficulties={config.aiDifficulties}
+            />
+          )}
+        </MoreSection>
+      )}
+    </MorePanel>
+  );
+};

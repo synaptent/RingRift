@@ -9,7 +9,7 @@
 # Usage:
 #   ./scripts/retrain_d10_fresh.sh [--dry-run] [--skip-convert] [--skip-train]
 
-set -e
+set -euo pipefail
 
 # Configuration
 SELFPLAY_DIR="data/gumbel_selfplay"
@@ -72,16 +72,18 @@ if [ "$SKIP_CONVERT" = false ]; then
     echo "Step 1: Converting JSONL to NPZ..."
     mkdir -p "${TRAINING_DIR}"
 
-    CMD="PYTHONPATH=. python scripts/jsonl_to_npz.py \
-        --input ${SELFPLAY_FILE} \
-        --output ${NPZ_FILE} \
-        --board-type ${BOARD_TYPE} \
-        --num-players ${NUM_PLAYERS}"
+    CONVERT_CMD=(
+        python scripts/jsonl_to_npz.py
+        --input "${SELFPLAY_FILE}"
+        --output "${NPZ_FILE}"
+        --board-type "${BOARD_TYPE}"
+        --num-players "${NUM_PLAYERS}"
+    )
 
     if [ "$DRY_RUN" = true ]; then
-        echo "[DRY RUN] Would run: $CMD"
+        echo "[DRY RUN] Would run: PYTHONPATH=. ${CONVERT_CMD[*]}"
     else
-        eval $CMD
+        PYTHONPATH=. "${CONVERT_CMD[@]}"
         echo "NPZ file created: ${NPZ_FILE}"
     fi
 else
@@ -100,22 +102,24 @@ if [ "$SKIP_TRAIN" = false ]; then
     echo ""
     echo "Step 2: Training with integrated enhancements..."
 
-    CMD="python -m app.training.train \
-        --data-path ${NPZ_FILE} \
-        --save-path ${MODEL_FILE} \
-        --use-integrated-enhancements \
-        --enable-augmentation \
-        --enable-background-eval \
-        --auto-tune-batch-size \
-        --board-type ${BOARD_TYPE} \
-        --num-players ${NUM_PLAYERS} \
-        --epochs 50 \
-        --early-stopping-patience 10"
+    TRAIN_CMD=(
+        python -m app.training.train
+        --data-path "${NPZ_FILE}"
+        --save-path "${MODEL_FILE}"
+        --use-integrated-enhancements
+        --enable-augmentation
+        --enable-background-eval
+        --auto-tune-batch-size
+        --board-type "${BOARD_TYPE}"
+        --num-players "${NUM_PLAYERS}"
+        --epochs 50
+        --early-stopping-patience 10
+    )
 
     if [ "$DRY_RUN" = true ]; then
-        echo "[DRY RUN] Would run: $CMD"
+        echo "[DRY RUN] Would run: ${TRAIN_CMD[*]}"
     else
-        eval $CMD
+        "${TRAIN_CMD[@]}"
         echo "Model saved: ${MODEL_FILE}"
     fi
 else
@@ -127,18 +131,20 @@ echo ""
 echo "Step 3: Run tier evaluation..."
 CANDIDATE_ID=$(basename "${MODEL_FILE}" .pth)
 
-CMD="python scripts/select_best_checkpoint_by_elo.py \
-    --candidate-id ${CANDIDATE_ID} \
-    --games 20 \
-    --board-type ${BOARD_TYPE} \
-    --num-players ${NUM_PLAYERS} \
-    --copy-best"
+EVAL_CMD=(
+    python scripts/select_best_checkpoint_by_elo.py
+    --candidate-id "${CANDIDATE_ID}"
+    --games 20
+    --board-type "${BOARD_TYPE}"
+    --num-players "${NUM_PLAYERS}"
+    --copy-best
+)
 
 if [ "$DRY_RUN" = true ]; then
-    echo "[DRY RUN] Would run: $CMD"
+    echo "[DRY RUN] Would run: ${EVAL_CMD[*]}"
 else
     echo "Run this command to evaluate checkpoints:"
-    echo "  $CMD"
+    echo "  ${EVAL_CMD[*]}"
 fi
 
 echo ""

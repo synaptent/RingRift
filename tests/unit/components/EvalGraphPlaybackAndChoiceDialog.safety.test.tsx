@@ -193,8 +193,7 @@ describe('ChoiceDialog safety regressions', () => {
       />
     );
 
-    const countdown = screen.getByTestId('choice-countdown');
-    expect(countdown.textContent).not.toContain('NaN');
-    expect(screen.getByText(/Choice timeout active/i)).toBeInTheDocument();
+    expect(screen.getByRole('dialog').textContent).not.toContain('NaN');
+    expect(screen.queryByTestId('choice-countdown')).not.toBeInTheDocument();
   });
 });

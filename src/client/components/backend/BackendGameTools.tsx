@@ -1,0 +1,87 @@
+import type { GameState } from '../../../shared/types/game';
+import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
+import type { EventLogViewModel } from '../../adapters/gameViewModels';
+import { EvaluationPanel } from '../EvaluationPanel';
+import { GameEventLog } from '../GameEventLog';
+import { GameHistoryPanel } from '../GameHistoryPanel';
+import { MoveHistory } from '../MoveHistory';
+import { MorePanel, MoreSection } from '../game/MorePanel';
+import { OptionList, type Option } from '../game/OptionList';
+import { WaysToWin } from '../game/WaysToWin';
+
+export interface BackendGameToolsProps {
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  gameId: string;
+  gameState: GameState;
+  isOver: boolean;
+  ringGoal: number | undefined;
+  territoryGoal: number | undefined;
+  boardOptions: Option[];
+  eventLog: EventLogViewModel;
+  showTechnicalNotes: boolean;
+  onToggleTechnicalNotes: (show: boolean) => void;
+  /** The computer's view of the game, for people who watch and after the game. */
+  evaluationHistory: PositionEvaluationPayload['data'][] | null;
+}
+
+/** What a player of an online game rarely needs during a turn. */
+export function BackendGameTools({
+  open,
+  onToggle,
+  gameId,
+  gameState,
+  isOver,
+  ringGoal,
+  territoryGoal,
+  boardOptions,
+  eventLog,
+  showTechnicalNotes,
+  onToggleTechnicalNotes,
+  evaluationHistory,
+}: BackendGameToolsProps) {
+  const { boardType, moveHistory, gameStatus, players } = gameState;
+  const lastMove = moveHistory[moveHistory.length - 1];
+  return (
+    <MorePanel open={open} onToggle={onToggle} testId="backend-advanced-sidebar-panels">
+      <MoreSection title="Three ways to win">
+        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} />
+      </MoreSection>
+
+      {evaluationHistory && (
+        <EvaluationPanel evaluationHistory={evaluationHistory} players={players} />
+      )}
+
+      <div className="grid gap-3">
+        <MoveHistory
+          moves={moveHistory}
+          boardType={boardType}
+          currentMoveIndex={moveHistory.length - 1}
+          notationOptions={{
+            squareRankFromBottom: boardType === 'square8' || boardType === 'square19',
+          }}
+        />
+        <GameEventLog viewModel={eventLog} />
+        <OptionList
+          options={[
+            {
+              label: 'Include technical notes',
+              checked: showTechnicalNotes,
+              onChange: onToggleTechnicalNotes,
+            },
+          ]}
+        />
+        <GameHistoryPanel
+          gameId={gameId}
+          historyRevision={`${moveHistory.length}:${lastMove?.id ?? ''}:${gameStatus}:${isOver}`}
+          defaultCollapsed
+          onError={(error) => console.warn('Failed to load game history:', error.message)}
+        />
+      </div>
+
+      <MoreSection title="On the board">
+        <OptionList options={boardOptions} />
+      </MoreSection>
+    </MorePanel>
+  );
+}

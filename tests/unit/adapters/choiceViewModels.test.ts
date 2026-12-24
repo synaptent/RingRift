@@ -29,28 +29,28 @@ describe('choiceViewModels adapter', () => {
     const expectations: Array<{ type: PlayerChoiceType; title: RegExp; shortLabel: RegExp }> = [
       {
         type: 'line_order',
-        title: /multiple lines formed/i,
+        title: /which line first/i,
         shortLabel: /line order/i,
       },
       {
         type: 'line_reward_option',
-        title: /overlength line.*choose your reward/i,
-        shortLabel: /line reward/i,
+        title: /how much of the line/i,
+        shortLabel: /line choice/i,
       },
       {
         type: 'ring_elimination',
-        title: /remove a ring/i,
-        shortLabel: /ring elimination/i,
+        title: /give up rings/i,
+        shortLabel: /rings given up/i,
       },
       {
         type: 'region_order',
-        title: /territory captured/i,
-        shortLabel: /territory region/i,
+        title: /claim an area/i,
+        shortLabel: /area/i,
       },
       {
         type: 'capture_direction',
-        title: /chain capture.*keep jumping/i,
-        shortLabel: /capture direction/i,
+        title: /keep jumping/i,
+        shortLabel: /next jump/i,
       },
     ];
 
@@ -80,7 +80,7 @@ describe('choiceViewModels adapter', () => {
 
     expect(vm.type).toBe(unknownType);
     expect(vm.kind).toBe('other');
-    expect(vm.copy.title).toMatch(/decision required/i);
+    expect(vm.copy.title).toMatch(/your choice/i);
     expect(vm.copy.shortLabel).toMatch(/decision/i);
   });
 

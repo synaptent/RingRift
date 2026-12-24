@@ -216,7 +216,7 @@ export function EvaluationPanel({
                   parts.push('R ' + signedMargin(ev.ringEval));
                 }
                 const totalClass =
-                  total > 0 ? 'text-emerald-300' : total < 0 ? 'text-rose-300' : 'text-slate-200';
+                  total > 0 ? 'text-green-300' : total < 0 ? 'text-rose-300' : 'text-slate-200';
 
                 return (
                   <div key={playerNumber} className="flex items-center justify-between text-xs">
