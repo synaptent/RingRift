@@ -329,6 +329,11 @@ class SyncHandlersMixin(BaseP2PHandler):
                 else:
                     local_path = local_data_dir / rel_path
 
+            if ".." in Path(rel_path).parts or (
+                storage_tier != "s3" and not _is_in_storage(local_path, Path("data"))
+            ):
+                return self.error_response("Invalid path", status=400)
+
             # Ensure parent directory exists
             local_path.parent.mkdir(parents=True, exist_ok=True)
 
