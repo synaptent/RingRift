@@ -1,5 +1,10 @@
 # Cluster Deployment Runbook
 
+> **Out of date (December 2026). Do not start the cluster from this page.** Its firewall steps open
+> cluster ports to everyone, and it calls the cluster password optional. The password is now
+> required, and the services listen on Tailscale only. Use
+> [CLUSTER_RESTART_CHECKLIST.md](CLUSTER_RESTART_CHECKLIST.md) instead.
+
 This runbook covers the complete process for deploying and managing the RingRift distributed training cluster, from initial setup to health verification.
 
 **Last Updated:** December 2025

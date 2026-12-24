@@ -41,16 +41,16 @@ Any other address, `0.0.0.0` included, is refused unless
 These listen on loopback and the node's Tailscale addresses only, with no
 override except for a CMA-ES worker in a container (see below). Without Tailscale they listen on loopback until it comes up.
 
-| Service                      | Port | Open without the token | Needs the token                 |
-| ---------------------------- | ---- | ---------------------- | ------------------------------- |
-| Daemon manager health server | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
-| Unified data sync API        | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
-| Data server                  | 8766 | `GET /health`          | Everything else                 |
-| Elo sync coordinator         | 8766 | `GET /health`          | Everything else                 |
-| Model server                 | 8765 | `GET /health`          | Everything else                 |
-| CMA-ES worker                | 8765 | `GET /health`          | Everything else                 |
+| Service                       | Port | Open without the token | Needs the token                 |
+| ----------------------------- | ---- | ---------------------- | ------------------------------- |
+| Daemon manager health server  | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
+| Unified data sync API         | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
+| Data server                   | 8766 | `GET /health`          | Everything else                 |
+| Elo sync coordinator          | 8766 | `GET /health`          | Everything else                 |
+| Model server                  | 8765 | `GET /health`          | Everything else                 |
+| CMA-ES worker                 | 8765 | `GET /health`          | Everything else                 |
 | GPU and unified CMA-ES worker | 8766 | `GET /health`          | Everything else                 |
-| Gossip data sync             | 8771 | Nothing                | Every connection                |
+| Gossip data sync              | 8771 | Nothing                | Every connection                |
 
 If no token is configured, the HTTP services answer health checks only and
 gossip sync does not start. A gossip connection proves that both sides hold the
@@ -257,6 +257,7 @@ Gossip runs over the main HTTP API port.
 
 ## Related Documentation
 
+- [CLUSTER_RESTART_CHECKLIST.md](../runbooks/CLUSTER_RESTART_CHECKLIST.md) - Starting the cluster again safely
 - [VAST_P2P_ORCHESTRATION.md](VAST_P2P_ORCHESTRATION.md) - Vast.ai P2P setup
 - [DISTRIBUTED_SELFPLAY.md](../training/DISTRIBUTED_SELFPLAY.md) - Cluster selfplay
 - [TRAINING_PIPELINE.md](../training/TRAINING_PIPELINE.md) - Training workflow
