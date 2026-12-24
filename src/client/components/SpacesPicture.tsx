@@ -34,7 +34,7 @@ export function SpacesPicture({ spaces, all }: { spaces: Position[]; all: Positi
             width={0.88}
             height={space.z === undefined ? 0.88 : HEX_ROW - 0.06}
             rx={space.z === undefined ? 0.12 : 0.4}
-            className={marked ? 'fill-accent' : 'fill-track'}
+            className={marked ? 'fill-accent' : 'fill-line'}
             data-marked={marked || undefined}
           />
         );

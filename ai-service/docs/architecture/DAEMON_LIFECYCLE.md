@@ -273,20 +273,25 @@ DaemonManager exposes health endpoints on port 8790:
 | `/ready`   | Readiness probe    | `{"ready": true}` or 503  |
 | `/metrics` | Prometheus metrics | OpenMetrics format        |
 
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](../infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
+
 ### Kubernetes Integration
+
+Probes must run inside the container, because the port is not open on the pod's
+own address.
 
 ```yaml
 livenessProbe:
-  httpGet:
-    path: /health
-    port: 8790
+  exec:
+    command: [curl, -sf, http://127.0.0.1:8790/health]
   initialDelaySeconds: 30
   periodSeconds: 10
 
 readinessProbe:
-  httpGet:
-    path: /ready
-    port: 8790
+  exec:
+    command: [curl, -sf, http://127.0.0.1:8790/ready]
   initialDelaySeconds: 10
   periodSeconds: 5
 ```

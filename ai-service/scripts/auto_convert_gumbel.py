@@ -21,6 +21,9 @@ import sys
 import time
 from pathlib import Path
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parent
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -56,16 +59,32 @@ def count_games_in_jsonl(path: Path) -> int:
 
 
 def find_gumbel_files(base_dir: Path, board: str, players: int) -> list[Path]:
-    """Find all gumbel JSONL files for a config."""
-    patterns = [
-        f"gumbel_{board}_{players}p*.jsonl",
-        f"gumbel_{board[:3]}*{players}p*.jsonl",
-        f"*gumbel*{board}*{players}p*.jsonl",
-    ]
-    files = []
-    for pattern in patterns:
-        files.extend(base_dir.glob(f"**/{pattern}"))
-    return list(set(files))
+    """Find all gumbel JSONL files for a specific board/player config.
+
+    Avoids short prefixes like ``board[:3]`` (which previously matched both
+    ``hex8``/``hexagonal`` and ``square8``/``square19`` into the same batch).
+    """
+    short_aliases: dict[str, tuple[str, ...]] = {
+        "square8": ("square8", "sq8"),
+        "square19": ("square19", "sq19"),
+        "hex8": ("hex8",),
+        "hexagonal": ("hexagonal",),
+    }
+    aliases = short_aliases.get(board, (board,))
+    seen: dict[Path, Path] = {}
+    for alias in aliases:
+        patterns = (
+            f"gumbel_{alias}_{players}p.jsonl",
+            f"gumbel_{alias}_{players}p_*.jsonl",
+            f"*gumbel*{alias}_{players}p.jsonl",
+            f"*gumbel*{alias}_{players}p_*.jsonl",
+        )
+        for pattern in patterns:
+            for candidate in base_dir.glob(f"**/{pattern}"):
+                if candidate.is_file() and not candidate.name.startswith("_combined_"):
+                    resolved = candidate.resolve()
+                    seen.setdefault(resolved, resolved)
+    return sorted(seen.values(), key=lambda p: str(p))
 
 
 def convert_to_npz(
@@ -73,37 +92,70 @@ def convert_to_npz(
     output_path: Path,
     board: str,
     players: int,
+    *,
+    gpu_selfplay: bool = False,
 ) -> bool:
-    """Run NPZ conversion."""
-    if len(input_files) == 1:
-        input_arg = str(input_files[0])
-    else:
-        # Create a temp combined file
-        combined = output_path.parent / f"_combined_{board}_{players}p.jsonl"
-        with open(combined, "w") as out:
-            for f in input_files:
-                with open(f) as inp:
-                    out.write(inp.read())
-        input_arg = str(combined)
+    """Run NPZ conversion via repeatable --input flags (no lossy temp concat)."""
+    if not input_files:
+        logger.error("No input JSONL files provided for %s_%dp", board, players)
+        return False
+
+    resolved_inputs = [Path(f).resolve() for f in input_files]
+    resolved_output = Path(output_path).resolve()
+    resolved_output.parent.mkdir(parents=True, exist_ok=True)
+    # Stage into a fresh sibling file so a converter exiting 0 without writing
+    # can never silently reuse a stale pre-existing output file.
+    tmp_output = resolved_output.parent / f".{resolved_output.stem}.{os.getpid()}.{time.time_ns()}.tmp.npz"
 
     cmd = [
         sys.executable,
-        "scripts/jsonl_to_npz.py",
-        "--input", input_arg,
-        "--output", str(output_path),
-        "--board-type", board,
-        "--num-players", str(players),
+        str(SCRIPT_DIR / "jsonl_to_npz.py"),
     ]
+    for input_file in resolved_inputs:
+        cmd.extend(["--input", str(input_file)])
+    cmd.extend(
+        [
+            "--output",
+            str(tmp_output),
+            "--board-type",
+            board,
+            "--num-players",
+            str(players),
+        ]
+    )
+    if gpu_selfplay:
+        cmd.append("--gpu-selfplay")
+
+    env = os.environ.copy()
+    existing_py = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{PROJECT_ROOT}{os.pathsep}{existing_py}" if existing_py else str(PROJECT_ROOT)
+    )
 
     logger.info(f"Running: {' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            cwd=str(PROJECT_ROOT),
+            env=env,
+        )
 
-    if result.returncode != 0:
-        logger.error(f"Conversion failed: {result.stderr}")
-        return False
+        if result.returncode != 0:
+            logger.error(f"Conversion failed: {result.stderr}")
+            return False
 
-    logger.info(f"Conversion complete: {output_path}")
-    return True
+        if not tmp_output.is_file() or tmp_output.stat().st_size == 0:
+            logger.error("Conversion exited 0 without producing non-empty %s", resolved_output)
+            return False
+
+        os.replace(tmp_output, resolved_output)
+        logger.info(f"Conversion complete: {resolved_output}")
+        return True
+    finally:
+        if tmp_output.exists():
+            tmp_output.unlink(missing_ok=True)
 
 
 def check_and_convert(
@@ -111,6 +163,8 @@ def check_and_convert(
     output_dir: Path,
     target_games: int = 200,
     force: bool = False,
+    *,
+    gpu_selfplay: bool = False,
 ) -> dict:
     """Check all configs and convert those with enough games."""
     results = {}
@@ -119,8 +173,8 @@ def check_and_convert(
         config_name = f"{board}_{players}p"
         output_path = output_dir / f"gumbel_{config_name}.npz"
 
-        # Skip if already converted (unless force)
-        if output_path.exists() and not force:
+        # Skip only if a non-empty converted artifact already exists (unless force)
+        if output_path.is_file() and output_path.stat().st_size > 0 and not force:
             logger.info(f"{config_name}: Already converted, skipping")
             results[config_name] = {"status": "exists", "games": 0}
             continue
@@ -135,7 +189,9 @@ def check_and_convert(
             continue
 
         logger.info(f"{config_name}: {total_games} games (converting...)")
-        success = convert_to_npz(files, output_path, board, players)
+        success = convert_to_npz(
+            files, output_path, board, players, gpu_selfplay=gpu_selfplay
+        )
         results[config_name] = {
             "status": "converted" if success else "failed",
             "games": total_games,

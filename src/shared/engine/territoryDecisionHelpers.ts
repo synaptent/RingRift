@@ -19,6 +19,7 @@
 import type { GameState, Move, Territory, RingStack } from '../types/game';
 import { positionToString } from '../types/game';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
+import { didCurrentTurnIncludeRecoverySlide } from './turnHistory';
 import {
   eliminateFromStack,
   isStackEligibleForElimination,
@@ -33,19 +34,6 @@ import {
   canProcessTerritoryRegion,
 } from './territoryProcessing';
 import type { TerritoryProcessingContext } from './territoryProcessing';
-
-function didCurrentTurnIncludeRecoverySlide(state: GameState, player: number): boolean {
-  for (let i = state.moveHistory.length - 1; i >= 0; i--) {
-    const move = state.moveHistory[i];
-    if (move.player !== player) {
-      break;
-    }
-    if (move.type === 'recovery_slide') {
-      return true;
-    }
-  }
-  return false;
-}
 
 function isTerritoryRegionMoveType(type: Move['type']): boolean {
   return type === 'choose_territory_option' || type === 'process_territory_region';

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { getDatabaseClient } from '../database/connection';
@@ -51,6 +52,7 @@ interface RefreshTokenPayload {
   userId: string;
   email: string;
   type: 'refresh';
+  jti?: string;
   tv?: number;
 }
 
@@ -314,17 +316,23 @@ export const generateToken = (user: {
   } as SignOptions);
 };
 
-export const generateRefreshToken = (user: {
-  id: string;
-  email: string;
-  tokenVersion?: number;
-}): string => {
+export const generateRefreshToken = (
+  user: {
+    id: string;
+    email: string;
+    tokenVersion?: number;
+  },
+  options?: {
+    expiresIn?: SignOptions['expiresIn'];
+  }
+): string => {
   const secret = getRefreshTokenSecret();
 
   const payload: RefreshTokenPayload = {
     userId: user.id,
     email: user.email,
     type: 'refresh',
+    jti: randomUUID(),
   };
 
   // Mirror the access-token tokenVersion claim on refresh tokens so that
@@ -334,7 +342,7 @@ export const generateRefreshToken = (user: {
   }
 
   return jwt.sign(payload, secret, {
-    expiresIn: config.auth.refreshTokenExpiresIn,
+    expiresIn: options?.expiresIn ?? config.auth.refreshTokenExpiresIn,
     issuer: 'ringrift',
     audience: 'ringrift-users',
   } as SignOptions);

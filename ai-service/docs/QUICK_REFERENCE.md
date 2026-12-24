@@ -152,6 +152,10 @@ Single-page reference for RingRift AI Service coordination infrastructure.
 | `/status`  | 8770 | P2P cluster status (leader, peers, jobs)            |
 | `/health`  | 8770 | P2P node health                                     |
 
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
+
 **Environment variables:**
 
 - `RINGRIFT_HEALTH_PORT` - Health server port (default: 8790)

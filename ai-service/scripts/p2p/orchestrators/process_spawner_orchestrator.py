@@ -927,10 +927,11 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         if is_jsonl:
             export_script = self._get_script_path("jsonl_to_npz.py")
+            input_flag = "--input-dir" if Path(input_path).is_dir() else "--input"
             cmd = [
                 python_exec,
                 export_script,
-                "--input", str(input_path),
+                input_flag, str(input_path),
                 "--output", str(output_path),
                 "--board-type", board_type,
                 "--num-players", str(num_players),

@@ -13,6 +13,10 @@ Architecture:
 - Missing data is pulled from neighbors that have it
 - New data is pushed to neighbors that don't have it
 
+Access:
+- The server listens on loopback and this node's Tailscale addresses only
+- Every connection must prove it holds the cluster token (see gossip_channel.py)
+
 Usage:
     # Start gossip daemon on each host
     python -m app.distributed.gossip_sync --start
@@ -30,7 +34,6 @@ import logging
 import random
 import socket
 import sqlite3
-import struct
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +42,10 @@ from typing import Any
 import yaml
 
 # Import centralized port constants (December 2025)
+from app.config.cluster_auth import load_cluster_auth_token, require_cluster_auth_token
+from app.config.cluster_listener import PrivateListener
 from app.config.ports import GOSSIP_PORT
+from app.distributed.gossip_channel import GossipAuthError, GossipChannel
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +154,8 @@ class GossipSyncDaemon:
         self.listen_port = listen_port
         self.state = GossipSyncState(node_id=node_id)
         self._running = False
-        self._server: asyncio.Server | None = None
+        self._servers: list[asyncio.Server] = []
+        self._listener = PrivateListener("Gossip server", self._listen_on)
 
         # Load hosts to exclude from receiving synced data (e.g., coordinator)
         self.exclude_hosts = set(exclude_hosts or [])
@@ -220,17 +227,35 @@ class GossipSyncDaemon:
             bf.add(game_id)
         return bf
 
+    async def _listen_on(self, host: str) -> None:
+        """Accept gossip connections on one address."""
+        server = await asyncio.start_server(self._handle_connection, host, self.listen_port)
+        if self._running:
+            self._servers.append(server)
+        else:
+            server.close()  # stop() was called in the meantime
+
     async def start(self):
-        """Start the gossip daemon."""
-        self._running = True
+        """Start the gossip daemon.
+
+        Raises:
+            RuntimeError: if no cluster token is configured. Without one, this
+                node could neither accept a peer nor be accepted by one.
+        """
+        try:
+            require_cluster_auth_token()
+        except ValueError as e:
+            raise RuntimeError(f"gossip sync not started: {e}") from e
 
         # Start TCP server for incoming gossip
-        self._server = await asyncio.start_server(
-            self._handle_connection,
-            "0.0.0.0",
-            self.listen_port,
-        )
-        logger.info(f"Server listening on port {self.listen_port}")
+        self._running = True
+        self._listener = PrivateListener("Gossip server", self._listen_on)
+        try:
+            await self._listener.bind()
+        except OSError:
+            self._running = False
+            raise
+        logger.info(f"Server listening on {self._listener.hosts}, port {self.listen_port}")
 
         # Start background sync loop
         asyncio.create_task(self._sync_loop())
@@ -240,15 +265,19 @@ class GossipSyncDaemon:
     async def stop(self):
         """Stop the gossip daemon."""
         self._running = False
-        if self._server:
-            self._server.close()
-            await self._server.wait_closed()
+        for server in self._servers:
+            server.close()
+        for server in self._servers:
+            await server.wait_closed()
+        self._servers.clear()
         logger.info("Daemon stopped")
 
     async def _sync_loop(self):
         """Main sync loop - periodically sync with peers."""
         while self._running:
             try:
+                # Tailscale may come up after this process
+                await self._listener.bind()
                 await self._sync_cycle()
                 self.state.sync_cycles += 1
             except Exception as e:
@@ -288,9 +317,11 @@ class GossipSyncDaemon:
             raise ConnectionError(f"Cannot connect to {peer.name}: {e}")
 
         try:
+            channel = await GossipChannel.connect(reader, writer, load_cluster_auth_token())
+
             # Phase 1: Exchange bloom filters
             my_bloom = self._build_bloom_filter()
-            await self._send_message(writer, {
+            await channel.send({
                 "type": "bloom_filter",
                 "node_id": self.node_id,
                 "bloom": my_bloom.to_bytes().hex(),
@@ -298,7 +329,7 @@ class GossipSyncDaemon:
             })
 
             # Receive peer's bloom filter
-            response = await self._recv_message(reader)
+            response = await channel.recv()
             if response["type"] != "bloom_filter":
                 return
 
@@ -315,7 +346,7 @@ class GossipSyncDaemon:
             if games_to_push:
                 # Push games peer doesn't have
                 games_data = self._get_games_data(games_to_push)
-                await self._send_message(writer, {
+                await channel.send({
                     "type": "push_games",
                     "games": games_data,
                 })
@@ -330,13 +361,13 @@ class GossipSyncDaemon:
 
             if games_to_pull:
                 # Request games from peer
-                await self._send_message(writer, {
+                await channel.send({
                     "type": "pull_games",
                     "game_ids": games_to_pull[:MAX_GAMES_PER_PUSH],
                 })
 
                 # Receive games
-                pull_response = await self._recv_message(reader)
+                pull_response = await channel.recv()
                 if pull_response["type"] == "games_data":
                     received = self._store_games(pull_response["games"])
                     self.state.total_games_pulled += received
@@ -493,32 +524,23 @@ class GossipSyncDaemon:
         # In a full implementation, this would be more sophisticated
         return sample
 
-    async def _send_message(self, writer: asyncio.StreamWriter, message: dict):
-        """Send a JSON message with length prefix."""
-        data = json.dumps(message).encode()
-        writer.write(struct.pack(">I", len(data)))
-        writer.write(data)
-        await writer.drain()
-
-    async def _recv_message(self, reader: asyncio.StreamReader) -> dict:
-        """Receive a JSON message with length prefix."""
-        length_data = await asyncio.wait_for(reader.readexactly(4), timeout=30)
-        length = struct.unpack(">I", length_data)[0]
-        data = await asyncio.wait_for(reader.readexactly(length), timeout=60)
-        return json.loads(data.decode())
-
     async def _handle_connection(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter
     ):
-        """Handle incoming gossip connection."""
+        """Handle incoming gossip connection.
+
+        Nothing the peer sends is parsed until it has proved that it holds the
+        cluster token.
+        """
         try:
+            channel = await GossipChannel.accept(reader, writer, load_cluster_auth_token())
             while True:
                 try:
-                    message = await self._recv_message(reader)
-                except asyncio.TimeoutError:
-                    break
+                    message = await channel.recv()
+                except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+                    break  # Peer is idle or has finished
 
                 if message["type"] == "bloom_filter":
                     # Respond with our bloom filter
@@ -529,7 +551,7 @@ class GossipSyncDaemon:
                         min(100, len(self.state.known_game_ids))
                     ) if self.state.known_game_ids else []
 
-                    await self._send_message(writer, {
+                    await channel.send({
                         "type": "bloom_filter",
                         "node_id": self.node_id,
                         "bloom": my_bloom.to_bytes().hex(),
@@ -545,11 +567,14 @@ class GossipSyncDaemon:
                 elif message["type"] == "pull_games":
                     # Send requested games
                     games_data = self._get_games_data(message["game_ids"])
-                    await self._send_message(writer, {
+                    await channel.send({
                         "type": "games_data",
                         "games": games_data,
                     })
 
+        except (GossipAuthError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+            peer = writer.get_extra_info("peername")
+            logger.warning(f"Refused gossip connection from {peer}: {e or type(e).__name__}")
         except Exception as e:
             logger.error(f"Connection handler error: {e}")
         finally:

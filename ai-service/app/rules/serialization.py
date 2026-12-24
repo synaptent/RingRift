@@ -445,6 +445,10 @@ def serialize_game_state(state: GameState) -> SerializedDict:
             "lpsExclusivePlayerForCompletedRound": state.lps_exclusive_player_for_completed_round,
             "lpsConsecutiveExclusivePlayer": state.lps_consecutive_exclusive_player,
             "lpsConsecutiveExclusiveRounds": state.lps_consecutive_exclusive_rounds,
+            "lpsCounts": {
+                seat: [[list(turn) for turn in count.turns], count.rounds, count.player, count.spent]
+                for seat, count in state.lps_counts.items()
+            },
         })
     if state.lps_rounds_required is not None:
         payload["lpsRoundsRequired"] = state.lps_rounds_required
@@ -716,6 +720,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
         lpsRoundIndex=int(data["lpsRoundIndex"]) if data.get("lpsRoundIndex") is not None else 0,
         lpsCurrentRoundActorMask=lps_actor_mask,
         lpsCurrentRoundFirstPlayer=data.get("lpsCurrentRoundFirstPlayer"),
+        lpsCounts=data.get("lpsCounts") or {},
         lpsExclusivePlayerForCompletedRound=data.get("lpsExclusivePlayerForCompletedRound"),
         lpsConsecutiveExclusivePlayer=data.get("lpsConsecutiveExclusivePlayer"),
         lpsConsecutiveExclusiveRounds=(

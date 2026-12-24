@@ -1171,9 +1171,8 @@ describe('VictoryAggregate branch coverage', () => {
       });
 
       const result = evaluateVictory(state);
-      expect(result.isGameOver).toBe(true);
-      expect(result.winner).toBe(1);
-      expect(result.reason).toBe('last_player_standing');
+      // The last player with rings still needs three rounds (RR-CANON-R172)
+      expect(result.isGameOver).toBe(false);
     });
 
     it('handles 4-player game standings', () => {

@@ -36,6 +36,22 @@ Any other address, `0.0.0.0` included, is refused unless
 
 - Raft messages (port 4321) are encrypted with the same token.
 
+## Other services that use the token
+
+These listen on loopback and the node's Tailscale addresses only, with no
+override. Without Tailscale they listen on loopback until it comes up.
+
+| Service                      | Port | Open without the token | Needs the token                 |
+| ---------------------------- | ---- | ---------------------- | ------------------------------- |
+| Daemon manager health server | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
+| Unified data sync API        | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
+| Gossip data sync             | 8771 | Nothing                | Every connection                |
+
+If no token is configured, the two HTTP services answer health checks only and
+gossip sync does not start. A gossip connection proves that both sides hold the
+token without sending it (`app/distributed/gossip_channel.py`). Nodes from before
+this change cannot gossip with newer ones, so update them together.
+
 ## Token sources (priority order)
 
 1. CLI: `--auth-token`
@@ -128,10 +144,10 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 
 ### Authentication Arguments
 
-| Argument         | Description              | Default |
-| ---------------- | ------------------------ | ------- |
-| `--require-auth` | No effect; always on     | -       |
-| `--auth-token`   | Bearer token value       | -       |
+| Argument         | Description          | Default |
+| ---------------- | -------------------- | ------- |
+| `--require-auth` | No effect; always on | -       |
+| `--auth-token`   | Bearer token value   | -       |
 
 ### Network Resilience Arguments
 

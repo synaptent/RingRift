@@ -26,11 +26,13 @@ export const buildActionDelegates = (state: GameState) => {
   };
 };
 
-/** Match the parity harness, including a victory reached before the next turn. */
+/** Match the parity harness, including a victory reached before the next turn.
+ * A last-player win counts only after the last recorded action: see isLastPlayerWithRings. */
 export function checkReplayVictory(
   state: GameState,
   before: GameState,
-  lps: LpsTrackingState
+  lps: LpsTrackingState,
+  lastAction = true
 ): GameState {
   // R170–173 require finishing a chain, processing lines and territory, and
   // recording any forced elimination before a victory is decided.
@@ -57,7 +59,7 @@ export function checkReplayVictory(
       hasAnyRealAction: hasAction,
       hasMaterial,
     });
-    if (result.isVictory) winner = result.winner;
+    if (result.isVictory && lastAction) winner = result.winner;
   }
   if (!verdict.isGameOver && winner === undefined) return state;
   return {
