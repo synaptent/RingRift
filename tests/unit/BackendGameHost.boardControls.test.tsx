@@ -189,4 +189,24 @@ describe('BackendGameHost board controls overlay wiring', () => {
 
     expect(screen.queryByText('BoardControlsOverlay-backend')).not.toBeInTheDocument();
   });
+
+  it.each([false, true])('offers Resign until you have left (left: %s)', (left) => {
+    const gameState = createTestGameState();
+    gameState.players.push({ ...gameState.players[1], id: 'user-3', playerNumber: 3 });
+    gameState.maxPlayers = 3;
+    gameState.currentPlayer = 2;
+    gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+    if (left) {
+      gameState.moveHistory = [
+        { id: 'r', type: 'resign', player: 1, to: { x: 0, y: 0 }, moveNumber: 1 } as any,
+      ];
+    }
+    mockedUseGame.mockReturnValue({ ...mockedUseGame(), gameState });
+    renderHost();
+    expect(screen.queryAllByTestId('resign-button').length > 0).toBe(!left);
+    if (!left) {
+      fireEvent.click(screen.getAllByTestId('resign-button')[0]);
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('the others play on');
+    }
+  });
 });

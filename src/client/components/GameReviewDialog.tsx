@@ -66,6 +66,10 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
         return 'had no line to settle';
       case 'no_territory_action':
         return 'had no area to claim';
+      case 'resign':
+        return 'left the game';
+      case 'timeout':
+        return 'ran out of time';
       default:
         return `played: ${formatMoveTypeLabel(move.type)}`;
     }

@@ -288,6 +288,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             aiOpponents: { count: levels.length, difficulty: levels, mode },
             // Pie rule (swap sides) is opt-in for 2-player games.
             // Data shows P2 wins >55% with pie rule enabled by default.
+            // The server adds what three and four player games need.
             rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
           };
 

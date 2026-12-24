@@ -6,6 +6,29 @@ import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
 
 describe('completed sandbox review', () => {
+  it('shows a game for three in which two clocks ran out', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 1)).toBe(true);
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    expect(await engine.tryPlaceRings({ x: 4, y: 4 }, 2)).toBe(true);
+    expect(engine.forfeitOnTime(2)).toBe(true);
+    const game = engine.getGameState();
+    expect(game).toMatchObject({ gameStatus: 'completed', winner: 3 });
+    const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
+    expect(review.moves.map((m) => m.type)).toEqual([
+      'place_ring',
+      'timeout',
+      'place_ring',
+      'timeout',
+    ]);
+    expect([0, 1, 2, 3, 4].map((step) => review.boardAt(step)?.stacks.size)).toEqual([
+      0, 1, 0, 1, 0,
+    ]);
+  });
+
   describe.each(['square8', 'hex8'] as const)('real %s game', (boardType) => {
     let engine: ClientSandboxEngine;
     beforeAll(async () => {

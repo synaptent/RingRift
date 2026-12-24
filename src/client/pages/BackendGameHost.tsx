@@ -25,6 +25,7 @@ import { BoardView } from '../components/BoardView';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import Layout from '../components/Layout';
 import { ResignButton } from '../components/ResignButton';
+import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { ChatPanel } from '../components/game/ChatPanel';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
@@ -255,6 +256,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
+  const hasLeft =
+    !!gameState && !!myPlayer && departedSeats(gameState).includes(myPlayer.playerNumber);
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
   // Hide the search timer while someone answers a choice or fallback offer.
@@ -282,7 +285,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       setShowBoardControls((prev) => !prev);
     },
     onResign: () => {
-      if (!isPlayer || !gameState || gameState.gameStatus !== 'active') {
+      if (!isPlayer || hasLeft || !gameState || gameState.gameStatus !== 'active') {
         return;
       }
       setIsResignConfirmOpen(true);
@@ -916,8 +919,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             Back to lobby
           </Button>
         )}
-        {isPlayer && gameState.gameStatus === 'active' && (
+        {isPlayer && gameState.gameStatus === 'active' && !hasLeft && (
           <ResignButton
+            othersPlayOn={playsOnAfterDeparture(gameState)}
             onResign={handleResign}
             disabled={!isConnectionActive}
             isResigning={isResigning}

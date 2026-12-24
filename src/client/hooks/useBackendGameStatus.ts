@@ -24,6 +24,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } fr
 import { toast } from 'react-hot-toast';
 import { gameApi } from '../services/api';
 import type { GameState, GameResult } from '../../shared/types/game';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
@@ -209,7 +210,12 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
       }
 
       await gameApi.leaveGame(gameId, 'active');
-      if (active.current === session) toast.success('You have resigned from the game.');
+      if (active.current === session)
+        toast.success(
+          gameState && playsOnAfterDeparture(gameState)
+            ? 'You have left the game. The others play on.'
+            : 'You have resigned from the game.'
+        );
       // The server will broadcast victory/game over state via WebSocket
     } catch (err) {
       if (active.current !== session) return;

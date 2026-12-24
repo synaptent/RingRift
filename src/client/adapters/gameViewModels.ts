@@ -1513,6 +1513,12 @@ function describeHistoryEntry(
       const decisionTag = getDecisionTagForMove(action) ?? '';
       return `${moveLabel} — ${decisionTag}${playerLabel} skipped further territory processing this turn`;
     }
+    case 'resign': {
+      return `${moveLabel} — ${playerLabel} left the game`;
+    }
+    case 'timeout': {
+      return `${moveLabel} — ${playerLabel} ran out of time`;
+    }
     default: {
       return `${moveLabel} — ${playerLabel} performed ${action.type}`;
     }
