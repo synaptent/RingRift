@@ -20,7 +20,16 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from .gpu_game_types import MAX_RING_STACK_DEPTH, MAX_STACK_HEIGHT, GamePhase, MoveType
+from .gpu_game_types import (
+    MAX_RING_STACK_DEPTH,
+    MAX_STACK_HEIGHT,
+    GamePhase,
+    MoveType,
+    get_line_directions,
+    get_movement_directions,
+    get_required_line_length,
+    is_hex_board,
+)
 
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
@@ -175,24 +184,6 @@ def _empty_batch_moves(batch_size: int, device: torch.device) -> BatchMoves:
     )
 
 
-# Pre-computed direction vectors for dead-placement checking
-# Using same 8 directions as movement: N, NE, E, SE, S, SW, W, NW
-_PLACEMENT_DIRECTIONS = torch.tensor([
-    [-1, 0], [-1, 1], [0, 1], [1, 1],
-    [1, 0], [1, -1], [0, -1], [-1, -1]
-], dtype=torch.int32)
-
-_PLACEMENT_DIRECTIONS_CACHE: dict = {}
-
-
-def _get_placement_directions(device: torch.device) -> torch.Tensor:
-    """Get directions tensor for placement validation (cached)."""
-    key = str(device)
-    if key not in _PLACEMENT_DIRECTIONS_CACHE:
-        _PLACEMENT_DIRECTIONS_CACHE[key] = _PLACEMENT_DIRECTIONS.to(device)
-    return _PLACEMENT_DIRECTIONS_CACHE[key]
-
-
 def _check_can_move_after_placement(
     state: BatchGameState,
     game_indices: torch.Tensor,  # (N,) game index for each candidate
@@ -222,8 +213,8 @@ def _check_can_move_after_placement(
 
     device = state.device
     board_size = state.board_size
-    directions = _get_placement_directions(device)
-    n_dirs = 8
+    directions = _get_directions(board_size, device)
+    n_dirs = directions.shape[0]
     max_dist = board_size - 1
 
     # Expand positions for all 8 directions
@@ -332,10 +323,7 @@ def _check_can_capture_after_placement(
     # This is slower but necessary for correct dead-placement filtering
     result = torch.zeros(N, dtype=torch.bool, device=device)
 
-    directions = [
-        (-1, 0), (-1, 1), (0, 1), (1, 1),
-        (1, 0), (1, -1), (0, -1), (-1, -1)
-    ]
+    directions = get_movement_directions(board_size)
 
     # Pre-extract state arrays for efficiency
     stack_owner_np = state.stack_owner.cpu().numpy()
@@ -554,22 +542,17 @@ def generate_placement_moves_batch(
 # =============================================================================
 
 
-# Pre-computed direction vectors for 8-directional movement
-# Shape: (8, 2) for (dy, dx) pairs
-DIRECTIONS = torch.tensor([
-    [-1, 0], [-1, 1], [0, 1], [1, 1],
-    [1, 0], [1, -1], [0, -1], [-1, -1]
-], dtype=torch.int32)
-
 # Device-cached directions to avoid repeated .to(device) calls
 _DIRECTIONS_CACHE: dict = {}
 
 
-def _get_directions(device: torch.device) -> torch.Tensor:
-    """Get directions tensor for a specific device (cached)."""
-    key = str(device)
+def _get_directions(board_size: int, device: torch.device) -> torch.Tensor:
+    """(dy, dx) pairs for this board as a cached tensor: (8, 2) on square boards, (6, 2) on hex."""
+    key = (is_hex_board(board_size), str(device))
     if key not in _DIRECTIONS_CACHE:
-        _DIRECTIONS_CACHE[key] = DIRECTIONS.to(device)
+        _DIRECTIONS_CACHE[key] = torch.tensor(
+            get_movement_directions(board_size), dtype=torch.int32, device=device
+        )
     return _DIRECTIONS_CACHE[key]
 
 
@@ -675,7 +658,7 @@ def generate_movement_moves_batch_vectorized(
     device = state.device
     batch_size = state.batch_size
     board_size = state.board_size
-    directions = _get_directions(device)
+    directions = _get_directions(board_size, device)
 
     # === Step 1: Find all player stacks across all games ===
     player_expanded = state.current_player.view(-1, 1, 1).expand(-1, board_size, board_size)
@@ -708,7 +691,7 @@ def generate_movement_moves_batch_vectorized(
 
     stack_heights = state.stack_height[stack_game_idx, stack_y, stack_x]
     max_dist = board_size - 1
-    n_dirs = 8
+    n_dirs = directions.shape[0]
 
     # === Step 2: Compute ray-blocking distances for each (stack, direction) ===
     # For each stack and direction, find the first distance at which we hit a blocker
@@ -954,11 +937,8 @@ def _generate_movement_moves_batch_legacy(
     batch_size = state.batch_size
     board_size = state.board_size
 
-    # 8 directions: (dy, dx)
-    directions = [
-        (-1, 0), (-1, 1), (0, 1), (1, 1),
-        (1, 0), (1, -1), (0, -1), (-1, -1)
-    ]
+    # (dy, dx)
+    directions = get_movement_directions(board_size)
 
     candidate_game_idx = []
     candidate_from = []
@@ -1127,9 +1107,9 @@ def generate_capture_moves_batch_vectorized(
     device = state.device
     batch_size = state.batch_size
     board_size = state.board_size
-    directions = _get_directions(device)
+    directions = _get_directions(board_size, device)
     max_dist = board_size - 1
-    n_dirs = 8
+    n_dirs = directions.shape[0]
 
     # === Step 1: Find all player stacks ===
     player_expanded = state.current_player.view(-1, 1, 1).expand(-1, board_size, board_size)
@@ -1406,10 +1386,7 @@ def _generate_capture_moves_batch_legacy(
     batch_size = state.batch_size
     board_size = state.board_size
 
-    directions = [
-        (-1, 0), (-1, 1), (0, 1), (1, 1),
-        (1, 0), (1, -1), (0, -1), (-1, -1)
-    ]
+    directions = get_movement_directions(board_size)
 
     all_game_idx = []
     all_from_y = []
@@ -1591,10 +1568,7 @@ def generate_chain_capture_moves_from_position(
     if my_height <= 0:
         return []
 
-    directions = [
-        (-1, 0), (-1, 1), (0, 1), (1, 1),
-        (1, 0), (1, -1), (0, -1), (-1, -1)
-    ]
+    directions = get_movement_directions(board_size)
 
     captures: list[tuple[int, int]] = []
 
@@ -2371,26 +2345,15 @@ def generate_recovery_moves_batch(
     batch_size = state.batch_size
     board_size = state.board_size
 
-    # Line-length threshold per RR-CANON-R112:
-    # - square8 2p: 4
-    # - square8 3-4p: 3
-    # - square19 / hex (GPU board_size != canonical embedding): 4
+    # Line-length threshold per RR-CANON-R112
     num_players = int(getattr(state, "num_players", 2) or 2)
-    required_line_length = 4 if board_size != 8 else (4 if num_players == 2 else 3)
+    required_line_length = get_required_line_length(board_size, num_players)
 
-    # 8 directions for sliding (Moore neighborhood)
-    directions = [
-        (-1, 0), (-1, 1), (0, 1), (1, 1),
-        (1, 0), (1, -1), (0, -1), (-1, -1)
-    ]
+    # Slides go to any neighbouring cell
+    directions = get_movement_directions(board_size)
 
     # Unique line axes (direction + opposite) for line-formation checks.
-    line_axes = [
-        (0, 1),
-        (1, 0),
-        (1, 1),
-        (1, -1),
-    ]
+    line_axes = get_line_directions(board_size)
 
     # Pre-extract state arrays as numpy once to avoid repeated .item() calls
     active_mask_np = active_mask.cpu().numpy()
@@ -2595,7 +2558,6 @@ def generate_recovery_moves_batch(
 
 
 __all__ = [
-    'DIRECTIONS',
     'BatchMoves',
     '_empty_batch_moves',
     '_generate_capture_moves_batch_legacy',
