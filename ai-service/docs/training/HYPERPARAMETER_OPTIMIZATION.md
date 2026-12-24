@@ -49,7 +49,11 @@ tune the four weights that the simulated games read when they choose a move:
 The list lives in `GPU_TUNABLE_WEIGHTS` in `app/ai/gpu_selection.py`. `run_unified_cmaes.py` tunes
 every heuristic weight, but its GPU games read only these four. Use `--no-gpu` to tune the others.
 
+The scripts search from -10 to 10 (`GPU_TUNING_RANGE`). A negative weight makes the games avoid
+that feature. For example, avoiding the centre beats the default on hex8.
+
 GPU results from before 23 December 2026 are not usable: the candidate's weights had no effect.
+The capture weight had no effect until 24 December 2026.
 
 ### GPU-Accelerated CMA-ES
 
