@@ -100,6 +100,7 @@ Inspect the readiness payload for the AI service entry (naming may vary slightly
 
 - Check that the AI entry is present.
 - Note its `status` (e.g. `healthy`, `degraded`, `unhealthy`) and any `error` message.
+- In production the `error` only names the dependency. The full reason is in the app log, in the entry with `event: health_check_dependency_failed`.
 
 If `/ready` is unhealthy for AI and other dependencies (DB, Redis) at the same time, prioritise **availability** and dependency runbooks (`SERVICE_DEGRADATION.md`, `DATABASE_DOWN.md`, `REDIS_DOWN.md`).
 

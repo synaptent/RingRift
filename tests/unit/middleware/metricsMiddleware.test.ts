@@ -45,6 +45,7 @@ describe('metricsMiddleware', () => {
     };
 
     mockRes = {
+      on: jest.fn(),
       statusCode: 200,
       write: originalWrite,
       end: originalEnd,
@@ -673,6 +674,7 @@ describe('safeMetricsMiddleware', () => {
     };
 
     mockRes = {
+      on: jest.fn(),
       statusCode: 200,
       write: jest.fn().mockReturnValue(true),
       end: jest.fn().mockReturnThis(),

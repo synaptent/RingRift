@@ -1,8 +1,11 @@
 """The whole-turn list and the whole-turn player (app/ai/turn_race.py) against GameEngine."""
 
+import os
 import random
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -233,6 +236,46 @@ def test_it_keeps_to_a_budget_around_it_and_does_not_start_when_cancelled():
     with cancellation_signal() as stop, pytest.raises(TimeoutError):
         stop.set()
         ai.select_move(state)
+
+
+@pytest.mark.parametrize("board", BOARDS)
+@pytest.mark.parametrize(("after", "busy"), ((0.0, 0), (0.1, 0), (0.6, 0), (0.3, 2)))
+def test_a_cancel_during_the_search_stops_it(board, after, busy):
+    """Like the other players it then raises, and it can go on with the game afterwards."""
+    state = after_random_moves(board, 1, 12, turn=True)
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=20_000, rngSeed=1))
+    with cancellation_signal() as stop:
+        def work():  # like another game's move: holds the interpreter lock
+            while not stop.is_set():
+                pass
+
+        cancel = threading.Timer(after, stop.set)
+        for _ in range(busy):
+            threading.Thread(target=work, daemon=True).start()
+        began = time.monotonic()
+        cancel.start()
+        with pytest.raises(TimeoutError, match="search was cancelled"):
+            ai.select_move(state)
+        assert time.monotonic() - began < after + 2
+    assert not ai.plan
+    assert fts.get_core() is not None
+    ai.config = ai.config.model_copy(update={"think_time": 50})
+    assert ai.select_move(state) in _moves_for(state)
+    assert "fallback" not in ai.thoughts[-1]
+
+
+def test_an_interrupt_during_the_search_is_not_lost(request):
+    # A shell starts background jobs with SIGINT ignored.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, before))
+    state = after_random_moves(BoardType.SQUARE8, 1, 12, turn=True)
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=1000, rngSeed=1))
+    returned = []
+    with cancellation_signal(), pytest.raises(KeyboardInterrupt):
+        threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+        returned.append(ai.select_move(state))
+        time.sleep(5)  # so that a late interrupt cannot end the test run
+    assert not returned
 
 
 def test_takes_a_win_and_leaves_none():

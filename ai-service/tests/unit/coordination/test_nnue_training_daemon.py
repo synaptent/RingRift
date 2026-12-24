@@ -274,6 +274,13 @@ class TestEventSubscriptions:
 class TestShouldTrain:
     """Tests for _should_train logic."""
 
+    @pytest.fixture(autouse=True)
+    def _allow_nnue_training(self, monkeypatch):
+        """The cluster block has its own tests; these cover the logic behind it."""
+        monkeypatch.setattr(
+            "app.coordination.nnue_training_daemon.NNUE_CLUSTER_TRAINING_BLOCKED", False
+        )
+
     def test_should_train_threshold_met(self, daemon):
         """Training triggers when threshold is met."""
         # Config has threshold of 100 for hex8_2p

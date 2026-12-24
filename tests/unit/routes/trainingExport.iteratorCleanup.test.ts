@@ -6,7 +6,7 @@ const mockExportHumanVsAiGamesAsJsonl = jest.fn();
 
 jest.mock('../../../src/server/middleware/auth', () => ({
   authenticate: (req: Request, _res: Response, next: NextFunction) => {
-    Object.assign(req, { user: { id: 'admin-1', role: 'admin' } });
+    Object.assign(req, { user: { id: 'admin-1', role: 'ADMIN' } });
     next();
   },
   authorize: () => (_req: Request, _res: Response, next: NextFunction) => next(),

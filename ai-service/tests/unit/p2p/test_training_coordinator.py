@@ -23,6 +23,14 @@ from scripts.p2p.managers.training_coordinator import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _allow_nnue_training(monkeypatch):
+    """The cluster block has its own tests; these cover the logic behind it."""
+    monkeypatch.setattr(
+        "scripts.p2p.managers.training_coordinator.NNUE_CLUSTER_TRAINING_BLOCKED", False
+    )
+
+
 # Mock classes for testing
 @dataclass
 class MockTrainingThresholds:

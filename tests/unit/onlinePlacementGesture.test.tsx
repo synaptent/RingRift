@@ -5,11 +5,11 @@ import { fireEvent, render } from '@testing-library/react';
 import { usePlacementGesture } from '../../src/client/hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../../src/client/hooks/useBackendBoardHandlers';
 import { useBackendBoardSelection } from '../../src/client/hooks/useBackendBoardSelection';
-import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import type { Position } from '../../src/shared/types/game';
-import { addCollapsedSpace, createTestGameState } from '../utils/fixtures';
+import { addCollapsedSpace, addStack, createTestGameState } from '../utils/fixtures';
 
-function table(boardType: 'square8' | 'hex8') {
+function table(boardType: 'square8' | 'hex8', reserve?: 0 | 17) {
   const gameState = createTestGameState({ boardType, currentPlayer: 1 });
   const board = gameState.board;
   const square = boardType === 'square8';
@@ -21,15 +21,25 @@ function table(boardType: 'square8' | 'hex8') {
     ? [point(2, 0), point(0, 2), point(2, 2)]
     : [point(-2, 0), point(-4, 2), point(-2, -2)];
   for (const pos of blockers) addCollapsedSpace(board, pos, 2);
+  if (reserve !== undefined) {
+    addStack(board, first, 1);
+    gameState.players[0].ringsInHand = reserve;
+    if (reserve === 0) addStack(board, corner, 1, 17);
+  }
   const validMoves = getValidMoves(gameState);
   const countsAt = (pos: Position) =>
     validMoves
       .filter((m) => m.type === 'place_ring' && m.to.x === pos.x && m.to.y === pos.y)
       .map((m) => m.placementCount);
-  expect(countsAt(corner)).toEqual([1]);
-  expect(countsAt(first)).toEqual([1, 2, 3]);
+  if (reserve === undefined) {
+    expect(countsAt(corner)).toEqual([1]);
+    expect(countsAt(first)).toEqual([1, 2, 3]);
+  }
   const submitMove = jest.fn();
-  function Table() {
+  function Table({ state }: { state: typeof gameState }) {
+    const gameState = state;
+    const board = state.board;
+    const validMoves = getValidMoves(state);
     const placementGesture = usePlacementGesture(submitMove);
     const selection = useBackendBoardSelection(gameState, validMoves);
     const handlers = useBackendBoardHandlers({
@@ -64,7 +74,7 @@ function table(boardType: 'square8' | 'hex8') {
     );
   }
 
-  const { container } = render(<Table />);
+  const { container, rerender } = render(<Table state={gameState} />);
   const cell = (pos: Position) => {
     const button = container.querySelector<HTMLButtonElement>(
       `button[data-x="${pos.x}"][data-y="${pos.y}"]`
@@ -77,7 +87,15 @@ function table(boardType: 'square8' | 'hex8') {
     fireEvent.click(cell(pos), { detail: 2 });
     fireEvent.doubleClick(cell(pos), { detail: 2 });
   }
-  return { submitMove, cell, doubleClick, corner, first };
+  function acknowledgeSkip() {
+    const move = validMoves.find((m) => m.type === submitMove.mock.calls[0][0].type);
+    if (!move) throw new Error('No legal placement skip');
+    const next = processTurn(gameState, move).nextState;
+    expect(next.currentPhase).toBe('movement');
+    // The host publishes the accepted move in history alongside the new phase.
+    rerender(<Table state={{ ...next, moveHistory: [...gameState.moveHistory, move] }} />);
+  }
+  return { submitMove, cell, doubleClick, corner, first, acknowledgeSkip };
 }
 
 describe.each(['square8', 'hex8'] as const)('online %s placement gestures', (boardType) => {
@@ -137,6 +155,18 @@ describe.each(['square8', 'hex8'] as const)('online %s double tap', (boardType) 
     return fireEvent.touchEnd(button, { touches: [], cancelable: true });
   }
 
+  it('skips placement just once when a double tap chooses a landing for an existing stack', () => {
+    const { first, cell, submitMove, acknowledgeSkip } = table(boardType, 17);
+    const landing = boardType === 'square8' ? { x: 4, y: 4 } : { x: 2, y: 1, z: -3 };
+    fireEvent.click(cell(first), { detail: 1 });
+    tap(cell(landing));
+    fireEvent.click(cell(landing), { detail: 1 });
+    expect(tap(cell(landing))).toBe(false);
+    expect(submitMove.mock.calls.map(([m]) => m.type)).toEqual(['skip_placement']);
+    acknowledgeSkip();
+    expect(submitMove.mock.calls.map(([m]) => m.type)).toEqual(['skip_placement', 'move_stack']);
+  });
+
   it('does not replay the placement sent by the first tap’s compatibility click', () => {
     const { cell, corner, submitMove } = table(boardType);
     expect(tap(cell(corner))).toBe(true);
@@ -172,4 +202,28 @@ describe.each(['square8', 'hex8'] as const)('online %s double tap', (boardType) 
     expect(tap(cell(first))).toBe(false);
     expect(submitMove.mock.calls.map(([m]) => m.placementCount)).toEqual([1]);
   });
+});
+
+describe.each(['square8', 'hex8'] as const)('online %s selected stack', (boardType) => {
+  it.each([17, 0] as const)(
+    'skips once with %i rings in hand and plays the queued landing only after acknowledgement',
+    (reserve) => {
+      const { first, cell, doubleClick, submitMove, acknowledgeSkip } = table(boardType, reserve);
+      const landing = boardType === 'square8' ? { x: 4, y: 4 } : { x: 2, y: 1, z: -3 };
+      fireEvent.click(cell(first), { detail: 1 });
+      expect(submitMove).not.toHaveBeenCalled();
+      doubleClick(landing);
+      const expected = reserve ? 'skip_placement' : 'no_placement_action';
+      expect(submitMove.mock.calls.map(([m]) => m.type)).toEqual([expected]);
+      acknowledgeSkip();
+      expect(submitMove).toHaveBeenCalledTimes(2);
+      expect(submitMove).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'move_stack',
+          from: first,
+          to: landing,
+        })
+      );
+    }
+  );
 });

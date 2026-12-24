@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
-import { deletedAccountData, REPLACED_EMAIL } from '../utils/deletedUsers';
+import { deletedAccountData, rememberDeletedUser, REPLACED_EMAIL } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
 
 // ============================================================================
@@ -431,8 +431,9 @@ export class DataRetentionService {
       const { email, username, ...fields } = deletedAccountData(id);
       const update = (data: Prisma.UserUpdateManyMutationInput) =>
         this.prisma.user.updateMany({ where: { ...where, id }, data: { ...data, ...mark } });
+      let changed = 0;
       try {
-        count += (await update({ ...fields, email, username })).count;
+        changed = (await update({ ...fields, email, username })).count;
       } catch (error) {
         // P2002: another account already uses a placeholder. Mark this one anyway;
         // the next run tries again to free its names.
@@ -440,8 +441,10 @@ export class DataRetentionService {
         logger.error('Could not free the email address and username of an account', {
           userId: id,
         });
-        if (mark.deletedAt) count += (await update(fields)).count;
+        if (mark.deletedAt) changed = (await update(fields)).count;
       }
+      if (changed > 0) rememberDeletedUser(id);
+      count += changed;
     }
     return count;
   }

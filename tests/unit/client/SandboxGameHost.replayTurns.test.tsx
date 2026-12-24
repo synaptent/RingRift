@@ -60,6 +60,15 @@ async function open(choice: string) {
   return {
     engine,
     watch,
+    lookBack: async (index: number) => {
+      const controls = panel.mock.calls[panel.mock.calls.length - 1]?.[0];
+      if (!controls) throw new Error('Expected sandbox history controls');
+      const { onEnterHistoryView, onHistoryIndexChange } = controls;
+      await act(async () => {
+        onEnterHistoryView();
+        onHistoryIndexChange(index);
+      });
+    },
     state: () => state,
     playOnFrom: async (recorded: GameState) => {
       await watch(recorded);
@@ -109,6 +118,33 @@ describe('playing on from a replay', () => {
 });
 
 describe('watching a replay', () => {
+  it('leaves the computer reply pending while looking back, then resumes on return', async () => {
+    jest.useFakeTimers();
+    const turn = jest
+      .spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn')
+      .mockResolvedValue(undefined);
+    const game = await open('You and the computer');
+    await game.press(3, 4);
+    await game.press(3, 2);
+    const before = game.moves();
+    expect(before).toEqual(['place_ring', 'move_stack', 'no_line_action', 'no_territory_action']);
+    expect(turn).not.toHaveBeenCalled();
+
+    await game.lookBack(1);
+    expect(screen.getByText('Looking back')).toBeInTheDocument();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(500);
+    });
+    expect(turn).not.toHaveBeenCalled();
+    expect(game.moves()).toEqual(before);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the game' }));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+    expect(turn).toHaveBeenCalled();
+  });
+
   it('holds a game between two computers and carries on where it stopped', async () => {
     const turn = jest.spyOn(ClientSandboxEngine.prototype, 'maybeRunAITurn');
     jest.useFakeTimers();

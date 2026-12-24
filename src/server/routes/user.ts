@@ -17,7 +17,12 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
-import { deletedAccountData, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
+import {
+  deletedAccountData,
+  getDisplayUsername,
+  rememberDeletedUser,
+  withDisplayNames,
+} from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -34,6 +39,7 @@ import { RatingService } from '../services/RatingService';
 import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
+import { toGameReply } from './game/gameReply';
 
 export {
   DELETED_USER_DISPLAY_NAME,
@@ -625,7 +631,7 @@ router.get(
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data.map(withDisplayNames);
+    const games = gamesResult.data.map(toGameReply);
 
     const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
 
@@ -1362,6 +1368,9 @@ router.delete(
       // Best-effort cleanup of any persisted refresh tokens for this user.
       await tx.refreshToken.deleteMany({ where: { userId } });
     });
+
+    // Before the sockets close, because that sends the player's name to the opponents.
+    rememberDeletedUser(userId);
 
     // Terminate any active WebSocket connections for the deleted user.
     // This is done outside the transaction to ensure the DB changes are committed

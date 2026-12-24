@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Request } from 'express';
+import type { AITacticType } from '../types/game';
 
 // ====================================================================
 // CONSTANTS
@@ -287,6 +288,13 @@ export const MoveSchema = z.object({
 
 export type MoveInput = z.infer<typeof MoveSchema>;
 
+/**
+ * AI types that the AI service refuses to play. A new game cannot ask for them;
+ * games saved with one still open. A test compares this list with the service's
+ * own (_UNAVAILABLE_AI_TYPES in ai-service/app/main.py).
+ */
+export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
+
 // Game creation validation
 // NOTE: The shape of this schema is intentionally kept in sync with
 // the shared CreateGameRequest/AiOpponentsConfig types in
@@ -369,14 +377,26 @@ const createGameFields = z.object({
 
 // An explicit engine takes precedence over the ladder in the AI service.
 // A custom opponent must never be measured as a standard difficulty tier.
-export const CreateGameSchema = createGameFields.refine(
-  ({ isCalibrationGame, aiOpponents }) =>
-    !isCalibrationGame || (!aiOpponents?.aiType && !aiOpponents?.aiTypes?.length),
-  {
-    path: ['aiOpponents'],
-    message: 'Calibration requires ladder opponents. Omit aiType and aiTypes.',
-  }
-);
+export const CreateGameSchema = createGameFields
+  .refine(
+    ({ isCalibrationGame, aiOpponents }) =>
+      !isCalibrationGame || (!aiOpponents?.aiType && !aiOpponents?.aiTypes?.length),
+    {
+      path: ['aiOpponents'],
+      message: 'Calibration requires ladder opponents. Omit aiType and aiTypes.',
+    }
+  )
+  .superRefine(({ aiOpponents }, context) => {
+    const requested = [aiOpponents?.aiType, ...(aiOpponents?.aiTypes ?? [])];
+    const refused = requested.find((type) => type && UNAVAILABLE_AI_TYPES.has(type));
+    if (refused) {
+      context.addIssue({
+        code: 'custom',
+        path: ['aiOpponents'],
+        message: `AI type ${refused} is not available. Choose another type, or none to play the level's own AI.`,
+      });
+    }
+  });
 
 // Convenience alias so server code can use a single source of truth
 // for the parsed payload type.

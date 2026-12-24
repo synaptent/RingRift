@@ -409,7 +409,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       clearSandboxChoices();
       setSandboxStallWarning(null);
       setSandboxLastProgressAt(null);
-      setLastLoadedScenario(null);
+      clearScenarioContext();
 
       // Re-initialize with the same config
       const interactionHandler = createSandboxInteractionHandler(
@@ -447,7 +447,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
-    setLastLoadedScenario,
+    clearScenarioContext,
   ]);
 
   return {

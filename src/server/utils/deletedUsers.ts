@@ -62,14 +62,28 @@ export function getDisplayUsername(username: string | null | undefined): string 
   return username;
 }
 
-type Named = { username: string } | null;
+/**
+ * Accounts deleted since the server started. A game that was loaded before that
+ * still holds the name its player had then.
+ */
+const deletedSinceStart = new Set<string>();
+
+/** Call this once the deletion is stored in the database. */
+export function rememberDeletedUser(userId: string): void {
+  deletedSinceStart.add(userId);
+}
+
+type Named = { id?: string; username: string } | null;
 
 /**
  * A player as sent to clients: a deleted account is called "Deleted Player". The id
  * stays, so two deleted players in one game are still different players.
  */
 export function withDisplayName<P extends Named>(player: P): P {
-  return player?.username ? { ...player, username: getDisplayUsername(player.username) } : player;
+  if (!player?.username) return player;
+  const deleted = player.id !== undefined && deletedSinceStart.has(player.id);
+  const username = deleted ? DELETED_USER_DISPLAY_NAME : getDisplayUsername(player.username);
+  return { ...player, username };
 }
 
 /** The same for all four seats of a saved game. */
