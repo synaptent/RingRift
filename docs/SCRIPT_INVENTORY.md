@@ -488,7 +488,6 @@ Operational note:
 | `ai-service/scripts/audit_parity_compliance.py`               | training   | y   | 2025-12-20    |  199 |
 | `ai-service/scripts/audit_stale_elo.py`                       | training   | y   | 2026-01-12    |  441 |
 | `ai-service/scripts/auto_export_training_data.py`             | training   | y   | 2026-02-26    |  458 |
-| `ai-service/scripts/backfill_elo_ratings.py`                  | training   | y   | 2026-01-14    |  286 |
 | `ai-service/scripts/backfill_generation_tracking.py`          | training   | y   | 2026-03-03    |  238 |
 | `ai-service/scripts/backfill_heuristics.py`                   | training   | y   | 2026-01-12    |  452 |
 | `ai-service/scripts/backfill_snapshots.py`                    | training   | y   | 2025-12-20    |  320 |

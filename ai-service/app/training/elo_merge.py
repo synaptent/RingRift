@@ -174,17 +174,29 @@ class MatchRater:
         ])
         resolved: dict[str, tuple[str, bool]] = {}
         for player in players:
-            if player.startswith(CANDIDATE_PREFIX):
-                return f"{player} is a name that is reused for each candidate", [], {}
-            target, sync_alias, reason = resolve_merge_participant(
-                self.cursor, player, hashes, self.has_aliases, get_pinned_baseline_rating
-            )
-            if reason is None and not self.unchecked.isdisjoint((player, target)):
-                reason = f"could not check the model file for {player}"
-            if reason is not None or target is None:
-                return reason or f"unknown player {player}", [], {}
+            target, sync_alias, reason = self.resolve_player(player, hashes)
+            if target is None:
+                return reason, [], {}
             resolved[player] = target, sync_alias
         return None, pairings, resolved
+
+    def resolve_player(self, player: str, hashes: dict[str, str]) -> tuple[str | None, bool, str | None]:
+        """Find the rating row of a player.
+
+        Returns:
+            The name of the row, whether the player's own row is kept in step with it, and
+            the reason if there is no such row.
+        """
+        if player.startswith(CANDIDATE_PREFIX):
+            return None, False, f"{player} is a name that is reused for each candidate"
+        target, sync_alias, reason = resolve_merge_participant(
+            self.cursor, player, hashes, self.has_aliases, get_pinned_baseline_rating
+        )
+        if reason is None and not self.unchecked.isdisjoint((player, target)):
+            reason = f"could not check the model file for {player}"
+        if reason is not None or target is None:
+            return None, False, reason or f"unknown player {player}"
+        return target, sync_alias, None
 
     def _update(
         self,
@@ -253,7 +265,7 @@ class MatchRater:
 
 
 @contextlib.contextmanager
-def _writing(db_path: Path) -> Iterable[tuple[sqlite3.Cursor, set[str]]]:
+def write_transaction(db_path: Path) -> Iterable[tuple[sqlite3.Cursor, set[str]]]:
     """Open a database for one write transaction. Any error undoes all of it.
 
     Model files are checked before it starts, because hashing a large file takes a while.
@@ -291,14 +303,14 @@ def merge_matches(
     if not matches:
         return 0, 0
     inserted = unrated = 0
-    with _writing(db_path) as (cursor, unchecked):
+    with write_transaction(db_path) as (cursor, unchecked):
         columns = match_columns(cursor)
         known_ids = get_known_match_ids(cursor, columns)
         rater = MatchRater(cursor, unchecked)
         for match in matches:
             if match["game_id"] in known_ids:
                 continue
-            finished = rejected is None or _has_result(match)
+            finished = rejected is None or has_result(match)
             if not finished and has_text_id(columns):
                 rejected.append(match)
                 continue
@@ -334,13 +346,13 @@ def _normalize(rows: Iterable[dict[str, Any]], rejected: list[Any] | None) -> li
     return matches
 
 
-def _has_result(match: dict[str, Any]) -> bool:
+def has_result(match: dict[str, Any]) -> bool:
     return bool(match["winner"] or match.get("rankings"))
 
 
-def read_matches(conn: sqlite3.Connection) -> Iterable[dict[str, Any]]:
+def read_matches(conn: sqlite3.Connection, *, needs_match_id: bool = True) -> Iterable[dict[str, Any]]:
     """Read match_history as it is, oldest row first, with the number of each row."""
-    match_columns(conn)
+    match_columns(conn, needs_match_id=needs_match_id)
     cursor = conn.execute("SELECT rowid AS row_number, * FROM match_history ORDER BY rowid")
     names = [column[0] for column in cursor.description]
     for row in cursor:
@@ -401,7 +413,7 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
                 os.link(received_path, db_path)
                 return {"added": len(theirs), "only_here": 0, "unrated": 0}
             return take_in_database(db_path, received_path)
-        with _writing(db_path) as (cursor, unchecked):
+        with write_transaction(db_path) as (cursor, unchecked):
             result = _take_in(cursor, unchecked, received, theirs, rejected)
     if rejected:
         logger.warning("Left out %d match(es) with no result, players or time", len(rejected))
@@ -428,14 +440,14 @@ def _take_in(
             continue  # A damaged row was never rated
         their_match = theirs.get(match["game_id"])
         if their_match is None:
-            if _has_result(match):
+            if has_result(match):
                 only_here.append(match)
         elif "metadata" in columns:
             metadata = _with_mark_of(match.get("metadata"), their_match.get("metadata"))
-            _save_metadata(cursor, match, metadata)
+            save_metadata(cursor, match, metadata)
     for game_id, match in theirs.items():
         if game_id not in known_ids:
-            if has_text_id(columns) and not _has_result(match):
+            if has_text_id(columns) and not has_result(match):
                 rejected.append(match)
                 continue
             try:
@@ -452,7 +464,7 @@ def _take_in(
         rated = dict(match)
         unrated += not rater.rate(rated)
         if "metadata" in columns:
-            _save_metadata(cursor, match, rated["metadata"])
+            save_metadata(cursor, match, rated["metadata"])
     return {"added": added, "only_here": len(only_here), "unrated": unrated}
 
 
@@ -600,7 +612,7 @@ def _with_mark_of(ours: Any, theirs: Any) -> Any:
     return serialize_match_metadata(unreadable if our_metadata is None else our_metadata)
 
 
-def _save_metadata(cursor: sqlite3.Cursor, match: dict[str, Any], metadata: Any) -> None:
+def save_metadata(cursor: sqlite3.Cursor, match: dict[str, Any], metadata: Any) -> None:
     if metadata != match.get("metadata"):
         cursor.execute(
             "UPDATE match_history SET metadata = ? WHERE rowid = ?", (metadata, match["row_number"])

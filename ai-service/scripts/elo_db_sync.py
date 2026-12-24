@@ -8,7 +8,7 @@ Multi-transport support: Tailscale (preferred), aria2 (parallel), HTTP fallback.
 Architecture:
 - The coordinator (configured in distributed_hosts.yaml) is the authoritative Elo source
 - Each node runs this script as a daemon to push new matches
-- Coordinator merges and recalculates Elo ratings
+- Coordinator adds the new matches and rates each one
 - Updated database is distributed back to all nodes via multi-transport
 
 Transport Priority:

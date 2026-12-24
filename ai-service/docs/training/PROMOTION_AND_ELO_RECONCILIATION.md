@@ -249,6 +249,35 @@ python scripts/elo_reconciliation_cli.py reconcile-all
 python scripts/elo_reconciliation_cli.py reconcile-all --hosts "host1,host2"
 ```
 
+### Recalculating Ratings
+
+```bash
+# List the ratings that would change, without changing anything
+python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate --dry-run
+
+# Recalculate. Saves a copy of the database first.
+python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate
+```
+
+Syncing never needs this. It is for a database whose ratings are known to be wrong.
+
+It stops, and lists the ratings, if results would be lost that are not in the match history: imported ratings, ratings set by hand, and games that a program such as the distributed gauntlet counted without saving a match. `--drop-unexplained` accepts that loss. Check the list first.
+
+It notices this by the number of games, and by the rating before a player's first match, which only `EloService` saves. So a dry run lists these as ordinary changes:
+
+- a rating that was changed by hand while the number of games stayed the same
+- in a database that `EloDatabase` made, an imported rating that a player started with
+- games of a gauntlet, if as many matches that did not count before count now
+
+**Stop the programs that record matches first.** A program that has read two ratings just before the recalculation writes them back with its own result added. While the recalculation is writing, other programs wait, and fail with "database is locked" after 30 seconds.
+
+**If it refuses** because matches do not say which model played, nothing has changed, and the ratings that were there are still in use. No option overrides this. That information cannot be recovered from the database, so:
+
+1. Keep the ratings as they are. Do not add hashes or remove matches or links to get past the refusal: the result would mix the results of different models under one name.
+2. To get a rating that can be trusted, register the model under a name of its own and play new matches. They are saved with the hash of the model file. Names with a search method, such as `ringrift_best_hex8_2p:gumbel_mcts:d2`, and models that are not registered have no hash yet.
+3. To start over, use a new, empty database, and keep the old one for reference.
+4. If it says that two names are one model with separate ratings, their links contradict each other. Report it, with the names.
+
 ## Prometheus Metrics
 
 ### Promotion Metrics
