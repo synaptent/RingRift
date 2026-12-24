@@ -128,43 +128,53 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
     return writeWithUnknownArgs(chunk, ...args);
   } as typeof res.write;
 
+  const recordOnce = (): void => {
+    if (metricsRecorded) return;
+    metricsRecorded = true;
+
+    // Calculate duration
+    const endTime = process.hrtime.bigint();
+    const durationNs = Number(endTime - startTime);
+    const durationSeconds = durationNs / 1e9;
+
+    // Record metrics (fault-isolated so metrics failures never hang HTTP responses)
+    try {
+      metrics.recordHttpRequest(
+        req.method,
+        req.path,
+        res.statusCode,
+        durationSeconds,
+        requestSize,
+        responseSize > 0 ? responseSize : undefined
+      );
+    } catch {
+      // Best-effort metrics collection
+    }
+  };
+
   // Override end to track final response size and record metrics
 
   res.end = function (chunk?: unknown, ...args: unknown[]): Response {
-    if (!metricsRecorded) {
-      metricsRecorded = true;
-      // Track final chunk size if present
-      if (chunk && typeof chunk !== 'function') {
-        if (Buffer.isBuffer(chunk)) {
-          responseSize += chunk.length;
-        } else if (typeof chunk === 'string') {
-          responseSize += safeStringByteLength(chunk, args[0]);
-        }
-      }
-
-      // Calculate duration
-      const endTime = process.hrtime.bigint();
-      const durationNs = Number(endTime - startTime);
-      const durationSeconds = durationNs / 1e9;
-
-      // Record metrics (fault-isolated so metrics failures never hang HTTP responses)
-      try {
-        metrics.recordHttpRequest(
-          req.method,
-          req.path,
-          res.statusCode,
-          durationSeconds,
-          requestSize,
-          responseSize > 0 ? responseSize : undefined
-        );
-      } catch {
-        // Best-effort metrics collection
+    // Track final chunk size if present
+    if (!metricsRecorded && chunk && typeof chunk !== 'function') {
+      if (Buffer.isBuffer(chunk)) {
+        responseSize += chunk.length;
+      } else if (typeof chunk === 'string') {
+        responseSize += safeStringByteLength(chunk, args[0]);
       }
     }
+    recordOnce();
 
     // Call original end
     return endWithUnknownArgs(chunk, ...args);
   } as typeof res.end;
+
+  // A streamed response, such as a file, never calls end when the client leaves.
+  // Before the headers are sent the status is not known yet, so that case is left
+  // to the handler: its real result, for example a 500, must still be counted.
+  res.on('close', () => {
+    if (res.headersSent) recordOnce();
+  });
 
   next();
 }
