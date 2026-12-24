@@ -101,6 +101,7 @@ swim-p2p>=1.2.0
 
 # PySyncObj - Raft consensus for replicated state (work queue, job assignments)
 # Provides automatic leader election with sub-second failover, distributed locks
+cryptography>=42.0.0  # pysyncobj needs it to encrypt Raft traffic with the cluster token
 pysyncobj>=0.3.14
 
 # OpenTelemetry for distributed tracing (per Section 4.3)

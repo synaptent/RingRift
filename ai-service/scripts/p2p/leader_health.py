@@ -37,6 +37,7 @@ from enum import Enum
 from typing import Any, Callable, Coroutine
 
 from app.core.async_context import safe_create_task
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -552,7 +553,7 @@ class LeaderHealthProbe:
                 "timestamp": time.time(),
             }
 
-            async with self._http_session.post(url, json=payload) as resp:
+            async with self._http_session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
                 if resp.status == 200:
                     latency = (time.time() - start) * 1000
                     self._work_acceptance_failures = 0

@@ -6,6 +6,7 @@ import {
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
 import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { isBeatenSeat } from './seatStatus';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
@@ -1190,7 +1191,7 @@ export class GameSession {
     }
 
     const player = currentState.players.find((p) => p.id === userId && p.type === 'human');
-    if (!player) {
+    if (!player || isBeatenSeat(currentState, player.playerNumber)) {
       return null;
     }
 
@@ -1223,6 +1224,7 @@ export class GameSession {
     if (!currentState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')) {
       return null;
     }
+    if (isBeatenSeat(currentState, playerNumber)) return null;
     const engineResult = awardWinToOpponent
       ? this.gameEngine.abandonPlayer(playerNumber)
       : this.gameEngine.abandonGameAsDraw();
@@ -2566,6 +2568,9 @@ export class GameSession {
     // the Rules Correctness dashboard.
     getMetricsService().recordMoveRejected('decision_timeout_auto_rejected');
 
+    // Applying one decision may also resolve later choices. Only the first new
+    // move belongs to this deadline.
+    const decisionIndex = state.moveHistory.length;
     let result: RulesResult;
     try {
       result = await this.rulesFacade.applyMoveById(playerSnapshot, selected.id);
@@ -2590,7 +2595,7 @@ export class GameSession {
     }
 
     const updatedState = this.gameEngine.getGameState();
-    const lastMove = updatedState.moveHistory[updatedState.moveHistory.length - 1];
+    const decisionMove = updatedState.moveHistory[decisionIndex];
     const player = updatedState.players.find((p) => p.playerNumber === playerSnapshot);
 
     const decisionMeta: DecisionAutoResolvedMeta = {
@@ -2601,14 +2606,14 @@ export class GameSession {
       reason: 'timeout',
     };
 
-    if (lastMove) {
+    if (decisionMove) {
       // Attach decision auto-resolve metadata directly to the canonical Move
       // so that GamePersistenceService.serializeMoveData can persist it into
       // moveData.decisionAutoResolved for later history reconstruction.
-      (lastMove as MoveWithAutoResolveMeta).decisionAutoResolved = decisionMeta;
+      (decisionMove as MoveWithAutoResolveMeta).decisionAutoResolved = decisionMeta;
     }
 
-    if (lastMove && player) {
+    if (updatedState.moveHistory.length > 0 && player) {
       // Persist as a normal human move attributed to the player.
       await this.persistMove(player.id, result);
     }

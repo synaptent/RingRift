@@ -78,6 +78,7 @@ from app.coordination.protocols import (
 # January 2026: HandlerBase for unified lifecycle management
 from app.coordination.handler_base import HandlerBase
 from app.core.async_context import fire_and_forget
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -793,7 +794,7 @@ class UnifiedDataPlaneDaemon(HandlerBase, CoordinatorProtocol):
 
                 try:
                     async with session.post(
-                        f"http://{ip}:{P2P_DEFAULT_PORT}/data-plane/manifest",
+                        f"http://{ip}:{P2P_DEFAULT_PORT}/data-plane/manifest", headers=cluster_auth_headers(),
                         json=manifest,
                         timeout=aiohttp.ClientTimeout(total=10.0),
                     ) as resp:

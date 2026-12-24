@@ -297,6 +297,8 @@ export class PersistentMatchmakingService {
     for (const entry of [...this.localQueue.values()]) {
       if (this.localQueue.get(entry.userId) !== entry) continue;
       const connected = this.isCurrent(entry);
+      // A direct join can still be awaiting a committed match when the expiry timer fires.
+      if (connected && entry.matchCreationInProgress) continue;
       if (connected && Date.now() - entry.joinedAt.getTime() <= this.MAX_WAIT_TIME_MS * 2) continue;
       await this.removeFromQueue(
         entry.userId,

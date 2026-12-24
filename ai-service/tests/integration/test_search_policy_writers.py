@@ -145,7 +145,9 @@ def test_gumbel_runner_records_current_root_only(fallback, monkeypatch):
     ai = fake_ai(state)
     if fallback:
         ai.select_move.return_value = None
-    runner = GumbelMCTSSelfplayRunner(SelfplayConfig(board_type="square8", num_players=2, max_moves=1))
+    runner = GumbelMCTSSelfplayRunner(
+        SelfplayConfig(board_type="square8", num_players=2, max_moves=1, allow_early_cutoff=True)
+    )
     runner._mcts_instances = {1: ai}
     runner._base_budget = runner._current_budget = 32
     runner._promotion_difficulty_boost = runner._curriculum_difficulty = 1.0
