@@ -815,3 +815,30 @@ def test_receivers_own_file_was_replaced_without_registration(tmp_path: Path, kn
 
     after = _rating_summary(recv_dir / "recv.db")
     assert {name for name in after if after[name] != before.get(name)} == {"v13", "rival"}
+
+
+@pytest.mark.parametrize("player", ["v13", BEST])
+def test_receivers_changed_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, player: str
+) -> None:
+    """Nobody knows what BEST holds now, so a match that depends on it is saved and not rated."""
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir()
+    work_dir.mkdir()
+    recv, work = _svc(recv_dir / "recv.db"), _svc(work_dir / "work.db")
+    best, played = recv_dir / f"{BEST}.pth", work_dir / f"{player}.pth"
+    for path in (best, played):
+        path.write_bytes(b"v13" * 1000)
+    recv.register_model(BEST, "square8", 2, model_path=str(best))
+    work.register_model(player, "square8", 2, model_path=str(played))
+    work.record_match(player, "rival", player, "square8", 2)
+    best.write_bytes(b"v14" * 1000)
+    monkeypatch.setattr("app.training.elo_aliases._hash_resolved_file", lambda path: None)
+
+    before = _all_ratings_rows(recv_dir / "recv.db")
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+
+    assert _all_ratings_rows(recv_dir / "recv.db") == before
+    saved = elo_db_sync.get_new_matches(recv_dir / "recv.db", 0)[-1]
+    assert "could not check" in json.loads(saved["metadata"])["elo_unrated"]

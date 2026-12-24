@@ -585,7 +585,7 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
 
     try:
         # A name's file may have been replaced since it was registered here
-        refresh_known_content_hashes(conn)
+        unchecked = refresh_known_content_hashes(conn)
 
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
@@ -611,6 +611,8 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
                 target, sync_alias, reason = resolve_merge_participant(
                     cursor, pid, match_hashes, has_aliases, get_pinned_baseline_rating
                 )
+                if reason is None and not unchecked.isdisjoint((pid, target)):
+                    reason = f"could not check the model file for {pid}"
                 if reason is not None or target is None:
                     unknown_reason = reason or f"unknown player {pid}"
                     break
