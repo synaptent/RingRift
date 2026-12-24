@@ -14,6 +14,8 @@ const mockConnectDatabase = jest.fn();
 const mockConnectRedis = jest.fn();
 
 const mockEnforceAppTopology = jest.fn();
+const mockGetDatabaseClient = jest.fn((): object | null => null);
+const mockScheduleUnfinishedGames = jest.fn();
 
 // NOTE: src/server/index.ts reads many config fields at module-import time.
 // Keep this mock in sync with the canonical config shape.
@@ -92,7 +94,7 @@ jest.mock('http', () => {
 
 jest.mock('../../src/server/database/connection', () => ({
   connectDatabase: mockConnectDatabase,
-  getDatabaseClient: jest.fn(() => null),
+  getDatabaseClient: () => mockGetDatabaseClient(),
 }));
 
 jest.mock('../../src/server/cache/redis', () => ({
@@ -128,7 +130,9 @@ jest.mock('../../src/server/services/ServiceStatusManager', () => ({
 }));
 
 jest.mock('../../src/server/websocket/server', () => ({
-  WebSocketServer: jest.fn().mockImplementation(() => ({})),
+  WebSocketServer: jest.fn().mockImplementation(() => ({
+    scheduleUnfinishedGames: mockScheduleUnfinishedGames,
+  })),
 }));
 
 describe('server bootstrap failures', () => {
@@ -185,6 +189,33 @@ describe('server bootstrap failures', () => {
     expect(exitSpy).not.toHaveBeenCalled();
 
     exitSpy.mockRestore();
+  });
+
+  it('takes up unfinished games again once the database is connected', async () => {
+    const timers = jest.spyOn(global, 'setTimeout');
+    // The simulated browser's timers have no unref.
+    const intervals = jest
+      .spyOn(global, 'setInterval')
+      .mockReturnValue({ unref: jest.fn() } as never);
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+    mockGetDatabaseClient.mockReturnValue({});
+    mockConnectDatabase.mockResolvedValueOnce(undefined);
+    await new Promise<void>((resolve) => {
+      jest.isolateModules(() => {
+        require('../../src/server/index');
+      });
+      expect(mockScheduleUnfinishedGames).not.toHaveBeenCalled();
+      setImmediate(resolve);
+    });
+    expect(mockLogger.error).not.toHaveBeenCalledWith('Failed to start server:', expect.anything());
+    expect(mockScheduleUnfinishedGames).toHaveBeenCalledTimes(1);
+    expect(exitSpy).not.toHaveBeenCalled();
+    exitSpy.mockRestore();
+    mockGetDatabaseClient.mockReturnValue(null);
+    // The daily clean-up is scheduled hours ahead and would keep Jest open.
+    for (const { value } of timers.mock.results) clearTimeout(value as NodeJS.Timeout);
+    timers.mockRestore();
+    intervals.mockRestore();
   });
 
   it('logs error and exits when enforceAppTopology throws', async () => {

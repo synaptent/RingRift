@@ -12,7 +12,9 @@ Verifies:
    parity with BoardManager.find_all_lines across empty, sparse, blocked,
    exact-length, overlength, hex, square, and monkeypatched cases.
 4. Full get_evaluation_breakdown() IEEE-754 float64 SHA256 digests match
-   unmodified origin/main across all 7 board/player trajectories.
+   unmodified origin/main across all 7 board/player trajectories. The hex8 one
+   was recorded again on 24 Dec 2026, when hex8 threats, lines and mobility
+   stopped always scoring 0.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ _GOLDEN_TRAJECTORIES = [
     ("sq8_2p_mid", BoardType.SQUARE8, 2, 120, "fbf1a82ade34a602"),
     ("sq8_3p_mid", BoardType.SQUARE8, 3, 120, "2ad3acba64a99796"),
     ("sq8_4p_mid", BoardType.SQUARE8, 4, 120, "6ad86abd8c23e0c3"),
-    ("hex8_2p_mid", BoardType.HEX8, 2, 120, "09a9e34d65e7234c"),
+    ("hex8_2p_mid", BoardType.HEX8, 2, 120, "e28b068b439977d7"),
     ("sq19_2p_mid", BoardType.SQUARE19, 2, 120, "6441034792a366ed"),
     ("hex_2p_mid", BoardType.HEXAGONAL, 2, 120, "9a4482de748e6f9d"),
 ]
@@ -209,6 +211,50 @@ def test_mobility_evaluator_fallback_with_custom_fast_geo() -> None:
     proxied = MobilityEvaluator(fast_geo=_ProxyGeo(stock.fast_geo))
     assert proxied.evaluate_mobility(st, 1) == expected_m
     assert proxied.evaluate_stack_mobility(st, 1) == expected_sm
+
+
+def _open_steps(state: GameState, stack: RingStack) -> int:
+    """Count a stack's open steps on hex8 from the rules' own directions, without FastGeometry."""
+    count = 0
+    for direction in BoardManager._get_all_directions(BoardType.HEX8):
+        cell = BoardManager._add_direction(stack.position, direction, 1)
+        target = state.board.stacks.get(cell.to_key())
+        if not BoardManager.is_valid_position(cell, BoardType.HEX8, 9) or cell.to_key() in state.board.collapsed_spaces:
+            continue
+        count += target is None or (
+            target.controlling_player != stack.controlling_player and stack.cap_height >= target.cap_height
+        )
+    return count
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+def test_hex8_mobility_and_elimination_risk_use_real_neighbours(num_players: int) -> None:
+    """On hex8 mobility always scored 0 and every stack looked blocked: the neighbour table was empty."""
+    mobility, strategic = MobilityEvaluator(), StrategicEvaluator()
+    slow_mobility, slow_strategic = MobilityEvaluator(), StrategicEvaluator()
+    slow_mobility._get_adj_dict = slow_strategic._get_adj_dict = lambda _board_type: None
+    scores = []
+    for n_moves in range(10, 100, 10):
+        state = _play_seeded_trajectory(BoardType.HEX8, num_players, n_moves)
+        steps = dict.fromkeys(range(1, num_players + 1), 0)
+        for stack in state.board.stacks.values():
+            steps[stack.controlling_player] += _open_steps(state, stack)
+        for player in steps:
+            score = mobility.evaluate_mobility(state, player)
+            scores.append(score)
+            if num_players == 2:
+                assert score == (steps[player] - steps[3 - player]) * mobility.weights.mobility
+            assert score == slow_mobility.evaluate_mobility(state, player)
+            assert mobility.evaluate_stack_mobility(state, player) == slow_mobility.evaluate_stack_mobility(
+                state, player
+            )
+            assert strategic.evaluate_forced_elimination_risk(
+                state, player
+            ) == slow_strategic.evaluate_forced_elimination_risk(state, player)
+            assert strategic._approx_real_actions_for_player(
+                state, player
+            ) == slow_strategic._approx_real_actions_for_player(state, player)
+    assert sum(score != 0 for score in scores) > len(scores) * 0.8
 
 
 # =============================================================================
