@@ -45,7 +45,14 @@ export function bindSocketSession(
     const epoch = connectedEpoch;
     retry?.();
     const old = (socket.auth as { token?: string })?.token;
-    const token = old && previous !== old ? previous : await refreshAccessToken();
+    let token: string | null;
+    try {
+      token = old && previous !== old ? previous : await refreshAccessToken();
+    } catch {
+      // The sign-in is still good, but the server cannot renew it just now.
+      if (!closed && connectedEpoch === epoch) fail(new ServerUnreachableError(err));
+      return;
+    }
     if (closed || connectedEpoch !== epoch) return;
     if (!token || localStorage.getItem('token') !== token) {
       fail(err);
