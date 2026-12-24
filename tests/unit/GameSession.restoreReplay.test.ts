@@ -345,6 +345,41 @@ describe('GameSession restore after restart', () => {
     }
   });
 
+  describe('with a player whose account was removed for good', () => {
+    const names = (session: GameSession) =>
+      session.getGameState().players.map((p) => `${p.playerNumber} ${p.username}`);
+
+    it.each([1, 2])('reopens a timeout before any move without player %i', async (seat) => {
+      const row = timeoutRow();
+      Object.assign(row, { [`player${seat}`]: null, [`player${seat}Id`]: null });
+      // The database clears the winner together with the seat.
+      if (seat === 2) Object.assign(row, { winnerId: null });
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession('timeout', createMockIo(), {} as never, new Map());
+      try {
+        await session.initialize();
+        expect(names(session)).toEqual(
+          seat === 1 ? ['1 Deleted Player', '2 P2'] : ['1 P1', '2 Deleted Player']
+        );
+        expect(session.getGameState().players.map((p) => p.timeRemaining)).toEqual([0, 591000]);
+        expect(session.getFinalResult()).toMatchObject({ reason: 'timeout', winner: 2 });
+      } finally {
+        session.terminate();
+      }
+    });
+
+    it('still refuses an empty seat in a game that has not ended', async () => {
+      const row = { ...timeoutRow(), status: 'active', player1: null, player1Id: null };
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession('timeout', createMockIo(), {} as never, new Map());
+      try {
+        await expect(session.initialize()).rejects.toThrow();
+      } finally {
+        session.terminate();
+      }
+    });
+  });
+
   it.each([
     'winner',
     'outcome',
@@ -593,6 +628,20 @@ describe('GameSession restore after restart', () => {
       await expect(
         reopen(saved(game, state, result, { ...internal, hasPlacedThisTurn: true }))
       ).rejects.toThrow(/hasPlacedThisTurn/);
+    });
+
+    it('reopens a game left before the first move by a player removed since', async () => {
+      const { game, state, internal } = await play(7, (s) => s.moveHistory.length > 0);
+      expect(state.moveHistory.every((m) => m.player === 1)).toBe(true);
+      const result = { winner: 1, reason: 'resignation', finalScore: scorePosition(state) };
+      const row = { ...saved(game, state, result, internal), player2: null, player2Id: null };
+      const reopened = await reopen(row as never);
+      expect(boardKey(reopened)).toBe(boardKey(state));
+      expect(reopened).toMatchObject({
+        gameStatus: 'completed',
+        winner: 1,
+        players: [{ username: 'P1' }, { id: 'player-2', username: 'Deleted Player' }],
+      });
     });
 
     it('reopens a last-player win that an earlier host ended before three solo rounds', async () => {
