@@ -270,6 +270,17 @@ It stops, and lists the ratings, if results would be lost that are not in the ma
 3. To start over, use a new, empty database, and keep the old one for reference.
 4. If it says that two names are one model with separate ratings, their links contradict each other. Report it, with the names.
 
+### Removing Duplicate Matches
+
+```bash
+# List the copies and the matches that only look like copies, without changing anything
+python scripts/fix_elo_database.py --db data/unified_elo.db --deduplicate --dry-run
+```
+
+`--deduplicate` removes a row only if it is certainly a copy of another: the id and the result are the same, or every column is. It lists matches with the same players and result in the same second and keeps them, because they can be different games. Ratings do not change until they are recalculated.
+
+`--add-game-ids` gives matches without an id the one by which merges know them. It does not change ids.
+
 ## Prometheus Metrics
 
 ### Promotion Metrics

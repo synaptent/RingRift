@@ -560,5 +560,84 @@ def test_status_metrics_and_pull(network, tmp_path, worker, kind):
     assert b"\nringrift_elo_active_models 2\n" in body
 
     pulled = tmp_path / "pulled.db"
-    elo_db_sync.pull_from_coordinator(LOOPBACK, pulled, server.port, use_aria2=False)
+    elo_db_sync.pull_from_coordinator(LOOPBACK, pulled, server.port)
     assert _rows(pulled) == _rows(coordinator.path)
+
+
+# --- A pull keeps what is only here --------------------------------------------
+
+
+def _pull(server, node) -> None:
+    elo_db_sync.pull_from_coordinator(LOOPBACK, node.path, server.port)
+
+
+@pytest.mark.parametrize("to_kind", NODES)
+@pytest.mark.parametrize("from_kind", NODES)
+def test_a_pull_keeps_matches_that_the_coordinator_lacks(network, tmp_path, from_kind, to_kind):
+    coordinator, node = from_kind(tmp_path / "c.db"), to_kind(tmp_path / "n.db")
+    server = network(coordinator.path)
+    theirs = [coordinator.play("m1", "m2", "m1"), coordinator.play("m3", "m2", "m2")]
+    mine = node.play("m1", "m2", "m2")
+    before = _results(node.path)
+
+    _pull(server, node)
+    assert set(_results(node.path)) == {*theirs, mine}
+    assert _ratings(node.path)["m1"][:4] == (2, 1, 1, 0)
+    assert _results(Path(f"{node.path}.backup")) == before
+
+    # The coordinator then rates it the same way, and nothing counts twice
+    server.push(node)
+    assert _results(coordinator.path) == _results(node.path)
+    ratings = _ratings(coordinator.path)
+    assert _ratings(node.path) == ratings
+    _pull(server, node)
+    assert _ratings(node.path) == ratings
+
+
+def test_a_match_that_a_pull_found_only_here_is_pushed_later(network, worker, coordinator, capsys):
+    """The time of the last sync must not move past it."""
+    server = network(coordinator.path)
+    coordinator.play("m1", "m2", "m1")
+    match_id = "mine"
+    row = {**elo_db_sync.get_new_matches(coordinator.path, 0)[0], "game_id": match_id}
+    elo_db_sync.merge_matches_into_db(worker.path, [{**row, "timestamp": time.time() - 3600}])
+
+    _pull(server, worker)
+    assert "1 matches are only here" in capsys.readouterr().out
+    server.push(worker)
+    assert match_id in _results(coordinator.path)
+    _pull(server, worker)
+    capsys.readouterr()
+    assert elo_db_sync.get_last_sync_timestamp() == pytest.approx(
+        time.time() - elo_db_sync.SYNC_OVERLAP_SEC, abs=30
+    )
+
+
+def test_a_pull_does_not_disturb_programs_that_have_the_database_open(network, worker, coordinator):
+    server = network(coordinator.path)
+    coordinator.play("m1", "m2", "m1")
+    worker.play("m1", "m2", "m2")
+    _pull(server, worker)
+    worker.play("m1", "m2", "m1")  # With the connection from before
+    assert len(_rows(worker.path)) == 3
+    assert worker.db.get_rating("m1", *BOARD).games_played == 3
+
+
+@pytest.mark.parametrize("sent", [b"", b"not a database", "empty", "half"])
+def test_a_bad_download_changes_nothing(network, tmp_path, worker, coordinator, monkeypatch, capsys, sent):
+    server = network(coordinator.path)
+    worker.play("m1", "m2", "m1")
+    before = _rows(worker.path), _ratings(worker.path)
+    if sent != "empty":
+        for _ in range(200):
+            coordinator.play("m1", "m2", "m2")
+        if sent == "half":
+            sqlite3.connect(coordinator.path).execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            sent = coordinator.path.read_bytes()[: coordinator.path.stat().st_size // 2]
+        file = tmp_path / "sent.db"
+        file.write_bytes(sent)
+        monkeypatch.setattr(elo_db_sync, "cluster_request", lambda url: file.as_uri())
+    _pull(server, worker)
+    assert "Pull failed" in capsys.readouterr().out
+    assert (_rows(worker.path), _ratings(worker.path)) == before
+    assert list(tmp_path.glob("*incoming*")) == []
