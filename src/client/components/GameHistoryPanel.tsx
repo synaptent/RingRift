@@ -1,4 +1,4 @@
-import { useState, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
 import { readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
@@ -10,7 +10,7 @@ import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import type { GameState, Move } from '../../shared/types/game';
+import type { Move } from '../../shared/types/game';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -271,10 +271,18 @@ export function GameHistoryPanel({
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
-  const [loadedHistory, setHistory] = useState<GameHistoryResponse | null>(null);
-  // A room change renders before the reset effect runs.
-  const history = loadedHistory?.gameId === gameId ? loadedHistory : null;
-  const [error, setError] = useState<string | null>(null);
+  // A new turn or room renders before the previous request's effects are
+  // cleaned up. Neither its recording nor its error belongs to that render.
+  const [response, setResponse] = useState<{
+    gameId: string;
+    revision: string | undefined;
+    history: GameHistoryResponse | null;
+    error: string | null;
+  } | null>(null);
+  const current =
+    response?.gameId === gameId && response.revision === historyRevision ? response : null;
+  const history = current?.history ?? null;
+  const error = current?.error ?? null;
   const [reloadVersion, setReloadVersion] = useState(0);
 
   // Backend replay state (single-game, backend-history based).
@@ -282,9 +290,9 @@ export function GameHistoryPanel({
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayRecord, setReplayRecord] = useState<GameRecord | null>(null);
   const [replayMoves, setReplayMoves] = useState<Move[]>([]);
-  const [replayGameState, setReplayGameState] = useState<GameState | null>(null);
-  const [replayError, setReplayError] = useState<string | null>(null);
+  const [metadataError, setMetadataError] = useState<string | null>(null);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
+  const pausePlayback = useRef<(() => void) | null>(null);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
 
   // A new parent error handler should receive pending failures without
@@ -298,26 +306,24 @@ export function GameHistoryPanel({
   const resetReplay = useEffectEvent(() => {
     setReplayOpen(false);
     setReplayLoading(false);
-    setReplayError(null);
+    setMetadataError(null);
     setReplayRecord(null);
     setReplayMoves([]);
-    setReplayGameState(null);
     setCurrentMoveIndex(0);
     setIsViewingHistory(false);
   });
 
   useEffect(() => {
-    setHistory(null);
+    setResponse(null);
     resetReplay();
   }, [gameId, historyRevision, reloadVersion]);
 
-  const acceptHistory = useEffectEvent((data: GameHistoryResponse) => {
+  const reconcileReplay = useEffectEvent((data: GameHistoryResponse) => {
     // Reopening refetches the JSON even without a new live revision. Retain a
     // scrubbed replay only for an identical response, including rules and result.
-    if ((replayRecord || replayError) && JSON.stringify(history) !== JSON.stringify(data)) {
+    if ((replayRecord || metadataError) && JSON.stringify(history) !== JSON.stringify(data)) {
       resetReplay();
     }
-    setHistory(data);
   });
 
   // Refresh the expanded panel on a live update, game change or explicit retry.
@@ -330,7 +336,6 @@ export function GameHistoryPanel({
 
     async function fetchHistory() {
       setLoading(true);
-      setError(null);
 
       try {
         const data = await readWithDeadline(
@@ -345,11 +350,12 @@ export function GameHistoryPanel({
         if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
           throw new Error('The move history is incomplete or invalid.');
         }
-        acceptHistory(data);
+        reconcileReplay(data);
+        setResponse({ gameId, revision: historyRevision, history: data, error: null });
       } catch (err) {
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
-          setError(errorMessage);
+          setResponse({ gameId, revision: historyRevision, history: null, error: errorMessage });
           latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
       } finally {
@@ -370,31 +376,38 @@ export function GameHistoryPanel({
     };
   }, [gameId, collapsed, historyRevision, reloadVersion]);
 
-  // Recompute reconstructed GameState when replay record or index changes.
-  useEffect(() => {
-    if (!replayRecord || !replayOpen) {
-      setReplayGameState(null);
-      return;
-    }
-
-    const effectiveIndex = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
-
+  // Commit the selected step and its board together. A passive rebuild briefly
+  // pairs the new move with the previous position.
+  const position = useMemo(() => {
+    if (!replayRecord || !replayOpen) return null;
+    const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
     try {
-      const next = reconstructStateAtMove(replayRecord, effectiveIndex);
-      setReplayGameState(next);
-      setReplayError(null);
-    } catch (err) {
-      // Log for devs while surfacing a compact message in the UI.
-
-      console.error('Failed to reconstruct replay state from backend history', err);
-      setReplayGameState(null);
-      setReplayError(
-        err instanceof Error && err.message.startsWith('Cannot replay move')
-          ? err.message
-          : 'Failed to reconstruct game state for replay.'
-      );
+      return { state: reconstructStateAtMove(replayRecord, index) };
+    } catch (error) {
+      return {
+        error,
+        message:
+          error instanceof Error && error.message.startsWith('Cannot replay move')
+            ? error.message
+            : 'Failed to reconstruct game state for replay.',
+      };
     }
   }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
+
+  useEffect(() => {
+    if (position?.message) {
+      console.error('Failed to reconstruct replay state from backend history', position.error);
+    }
+  }, [position]);
+
+  const replayGameState = position?.state;
+  const replayError = metadataError ?? position?.message;
+  // Fetch the moves again when the cached list itself could not be replayed.
+  // Retrying metadata alone would keep rejecting the same recording.
+  const reloadHistory = () => {
+    setResponse(null);
+    setReloadVersion((v) => v + 1);
+  };
 
   const retryMetadata = replayOpen && !replayRecord && !!replayError;
   const handleToggleReplay = async () => {
@@ -419,7 +432,7 @@ export function GameHistoryPanel({
     replayRequest.current = request;
     setReplayOpen(false);
     setReplayLoading(true);
-    setReplayError(null);
+    setMetadataError(null);
 
     try {
       const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
@@ -437,7 +450,7 @@ export function GameHistoryPanel({
       setReplayOpen(true);
       const message =
         err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
-      setReplayError(message);
+      setMetadataError(message);
       latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
       if (request === replayRequest.current) {
@@ -466,6 +479,7 @@ export function GameHistoryPanel({
 
   const handleMoveClick = (index: number) => {
     if (!replayRecord || !Number.isFinite(index)) return;
+    pausePlayback.current?.();
     setIsViewingHistory(true);
     setCurrentMoveIndex(Math.max(0, Math.min(Math.round(index) + 1, replayRecord.moves.length)));
   };
@@ -548,12 +562,24 @@ export function GameHistoryPanel({
                   )}
 
                   {replayError && !replayLoading && (
-                    <div className="text-red-300">Replay unavailable: {replayError}</div>
+                    <div className="text-red-300">
+                      <p>Replay unavailable: {replayError}</p>
+                      <button
+                        type="button"
+                        className="min-h-11 font-bold underline underline-offset-4"
+                        onClick={reloadHistory}
+                      >
+                        Reload history
+                      </button>
+                    </div>
                   )}
 
                   {!replayLoading && !replayError && replayRecord && (
                     <>
                       <HistoryPlaybackPanel
+                        reviewOnly
+                        shortcutScope="sidebar"
+                        pauseRef={pausePlayback}
                         totalMoves={replayRecord.moves.length}
                         currentMoveIndex={currentMoveIndex}
                         isViewingHistory={isViewingHistory}
@@ -607,12 +633,7 @@ export function GameHistoryPanel({
               <p className="text-red-300">{error}</p>
               <button
                 className="min-h-11 font-bold underline underline-offset-4"
-                onClick={() => {
-                  // Clear previous history and error, then trigger a refetch.
-                  setHistory(null);
-                  setError(null);
-                  setReloadVersion((v) => v + 1);
-                }}
+                onClick={reloadHistory}
               >
                 Retry
               </button>
