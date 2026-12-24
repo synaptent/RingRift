@@ -39,6 +39,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import random
+import secrets
 import sys
 import time
 from datetime import datetime
@@ -116,6 +118,44 @@ TaskType = get_task_types()
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_gpu_selfplay")
+
+
+# =============================================================================
+# Random seeds
+# =============================================================================
+# The seed of a run decides all its games. The same command with the same seed repeats
+# them on the CPU. On a graphics card that isn't certain: PyTorch may add decimal numbers
+# there in another order each time, and in heuristic mode that changes some games.
+
+SEED_BITS = 53  # So that every JSON reader keeps the number exactly
+
+
+def fresh_seed() -> int:
+    """Draw a seed for a run that was given none."""
+    return secrets.randbits(SEED_BITS)
+
+
+def derive_seed(seed: int, index: int) -> int:
+    """Return the seed of one part of a run, such as a batch.
+
+    Not seed + index: then a run with a nearby seed would contain some of the same games.
+    """
+    sequence = np.random.SeedSequence(seed, spawn_key=(index,))
+    return int(sequence.generate_state(1, np.uint64)[0]) >> (64 - SEED_BITS)
+
+
+def seed_for_iteration(seed: int | None, iteration: int) -> int | None:
+    """Return the seed for one round of --continuous, counted from 1. None stays None."""
+    if seed is None or iteration == 1:
+        return seed
+    return derive_seed(seed, iteration)
+
+
+def _set_seed(seed: int) -> None:
+    """Seed every generator the simulator draws from: moves from torch, noise and mixing from random."""
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    torch.manual_seed(seed)
 
 
 def _emit_gpu_selfplay_complete(
@@ -590,7 +630,10 @@ class GPUSelfPlayGenerator:
         persona_pool: list[str] | None = None,
         per_player_personas: list[str] | None = None,
         temperature_schedule: TemperatureSchedule | None = None,
+        seed: int | None = None,
     ):
+        self.seed = fresh_seed() if seed is None else seed
+        self._batches_seeded = 0  # Counts on if generate_games() is called again
         self.board_size = board_size
         self.num_players = num_players
         self.persona_pool = persona_pool
@@ -744,8 +787,6 @@ class GPUSelfPlayGenerator:
             - 'weighted': biased toward optimal (lower) temps
             - 'random': random selection each batch
         """
-        import random as _random
-
         if self.temperature_mix == "uniform":
             # Cycle through temperatures
             temp = self.mix_temperatures[self._temp_cycle_idx]
@@ -756,11 +797,11 @@ class GPUSelfPlayGenerator:
             # Weighted toward lower (more optimal) temperatures
             # Weights: [0.4, 0.3, 0.2, 0.1] for [0.5, 1.0, 2.0, 4.0]
             weights = [0.4, 0.3, 0.2, 0.1]
-            return _random.choices(self.mix_temperatures, weights=weights)[0]
+            return random.choices(self.mix_temperatures, weights=weights)[0]
 
         elif self.temperature_mix == "random":
             # Uniform random selection
-            return _random.choice(self.mix_temperatures)
+            return random.choice(self.mix_temperatures)
 
         else:
             return self.base_temperature
@@ -778,7 +819,7 @@ class GPUSelfPlayGenerator:
             - elapsed_seconds: Wall time
         """
         if seed is not None:
-            torch.manual_seed(seed)
+            _set_seed(seed)
 
         # Apply temperature mixing if enabled
         if self.temperature_mix:
@@ -923,8 +964,10 @@ class GPUSelfPlayGenerator:
                 batch_filtered_start = self.filtered_short_games
 
                 # Generate batch
+                batch_seed = derive_seed(self.seed, self._batches_seeded)
+                self._batches_seeded += 1
                 try:
-                    results = self.generate_batch(seed=batch_idx * 1000)
+                    results = self.generate_batch(seed=batch_seed)
                 except Exception as exc:
                     logger.exception(
                         "GPU selfplay batch failed",
@@ -1094,6 +1137,8 @@ class GPUSelfPlayGenerator:
                         "opponent_type": "selfplay",
                         "player_types": ["gpu_batch"] * self.num_players,
                         "batch_id": batch_idx,
+                        "seed": self.seed,  # Of the run
+                        "batch_seed": batch_seed,
                         # === Training data (required for NPZ export) ===
                         "moves": moves_for_record,
                         "initial_state": self._initial_state_json,
@@ -1273,7 +1318,7 @@ def run_quality_tier_selfplay(
     hybrid_depth: int = 2,
     hybrid_top_k: int = 8,
     max_moves: int = 500,
-    seed: int = 42,
+    seed: int | None = None,
     output_db: str | None = None,
     canonical_export: bool = False,
 ) -> dict[str, Any]:
@@ -1292,14 +1337,14 @@ def run_quality_tier_selfplay(
         hybrid_depth: Search depth for hybrid tier
         hybrid_top_k: Number of top moves to search in hybrid tier
         max_moves: Maximum moves per game
-        seed: Random seed
+        seed: Random seed (None = a fresh one). It is stored, but both searches choose
+            their moves without chance, so another seed doesn't give other games.
         output_db: Optional SQLite database for game storage
         canonical_export: Export in canonical format
 
     Returns:
         Statistics dict
     """
-    import random
     from datetime import datetime
 
     from app.models import AIConfig, BoardType, GameStatus, GamePhase
@@ -1358,8 +1403,10 @@ def run_quality_tier_selfplay(
             return sorted_players[0][0]
         return None
 
-    np.random.seed(seed)
-    random.seed(seed)
+    if seed is None:
+        seed = fresh_seed()
+    _set_seed(seed)
+    logger.info(f"Seed: {seed}")
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -1414,6 +1461,7 @@ def run_quality_tier_selfplay(
         "total_moves": 0,
         "avg_game_length": 0,
         "quality_tier": quality_tier,
+        "seed": seed,
     }
 
     start_time = time.time()
@@ -1502,6 +1550,7 @@ def run_quality_tier_selfplay(
             "board_type": board_type,
             "num_players": num_players,
             "quality_tier": quality_tier,
+            "seed": seed,
             "winner": winner,
             "move_count": move_count,
             "game_over": game_over,
@@ -1578,7 +1627,7 @@ def run_gpu_selfplay(
     max_moves: int = 10000,
     weights: dict[str, float] | None = None,
     engine_mode: str = "heuristic-only",
-    seed: int = 42,
+    seed: int | None = None,
     shadow_validation: bool = False,
     shadow_sample_rate: float = 0.05,
     shadow_threshold: float = 0.001,
@@ -1612,7 +1661,7 @@ def run_gpu_selfplay(
         max_moves: Max moves per game
         weights: Heuristic weights (ignored in random-only mode)
         engine_mode: Engine mode (random-only or heuristic-only)
-        seed: Random seed
+        seed: Random seed (None = a fresh one). It is stored in stats.json and in every game
         shadow_validation: Enable shadow validation (GPU/CPU parity checking)
         shadow_sample_rate: Fraction of moves to validate (default 5%)
         shadow_threshold: Max divergence rate before error (default 0.1%)
@@ -1638,8 +1687,8 @@ def run_gpu_selfplay(
         logger.error(f"Failed to create output directory {output_dir}: {e}")
         raise
 
-    np.random.seed(seed)
-    torch.manual_seed(seed)
+    if seed is None:
+        seed = fresh_seed()
 
     board_size = {"square8": 8, "square19": 19, "hex": 25, "hexagonal": 25, "hex8": 9}.get(board_type.lower(), 8)
 
@@ -1675,6 +1724,7 @@ def run_gpu_selfplay(
     logger.info(f"Players: {num_players}")
     logger.info(f"Games: {num_games}")
     logger.info(f"Engine mode: {engine_mode}")
+    logger.info(f"Seed: {seed}")
     logger.info(f"Batch size: {batch_size}")
     logger.info(f"Max moves: {max_moves}")
     logger.info(f"LPS victory rounds: {lps_victory_rounds}")
@@ -1728,6 +1778,7 @@ def run_gpu_selfplay(
         persona_pool=persona_pool,
         per_player_personas=per_player_personas,
         temperature_schedule=temperature_schedule,
+        seed=seed,
     )
 
     if temperature_schedule is not None:
@@ -1988,6 +2039,8 @@ def main():
     )
 
     parsed = parser.parse_args()
+    if parsed.seed is not None and not 0 <= parsed.seed < 2**63:
+        parser.error("--seed must be from 0 to 2**63 - 1")
     engine_mode = parsed.engine_mode
 
     # Jan 2026: GPU-accelerated modes that use neural network policy guidance
@@ -2023,7 +2076,7 @@ def main():
         num_games=parsed.num_games,
         batch_size=_get_batch_size(parsed, parsed.board),
         output_dir=parsed.output_dir or "data/selfplay/gpu",
-        seed=parsed.seed or 42,
+        seed=parsed.seed,
         temperature=parsed.temperature,
         weights_file=parsed.weights_file,
         weights_profile=parsed.weights_profile,
@@ -2306,7 +2359,7 @@ def main():
 
         while True:
             iteration += 1
-            current_seed = args.seed + (iteration - 1) * 10000 if args.seed else None
+            current_seed = seed_for_iteration(args.seed, iteration)
 
             if continuous and iteration > 1:
                 logger.info("")
@@ -2325,7 +2378,7 @@ def main():
                     hybrid_depth=args.hybrid_depth,
                     hybrid_top_k=args.hybrid_top_k,
                     max_moves=args.max_moves,
-                    seed=current_seed or 42,
+                    seed=current_seed,
                     output_db=args.output_db,
                     canonical_export=args.canonical_export,
                 )
