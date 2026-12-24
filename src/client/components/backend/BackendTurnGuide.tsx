@@ -64,13 +64,21 @@ export interface BackendTurnGuideProps {
 }
 
 // Mounted once per AI decision. Ordinary socket updates keep the same timer.
-function ComputerProgress({ player }: { player: GameState['players'][number] }) {
+function ComputerProgress({
+  player,
+  gameState,
+}: {
+  player: GameState['players'][number];
+  gameState: GameState;
+}) {
   const [startedAt] = useState(Date.now);
   return (
     <AIThinkTimeProgress
       isAiThinking
       thinkingStartedAt={startedAt}
       aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
+      boardType={gameState.boardType}
+      playerCount={gameState.players.length}
     />
   );
 }
@@ -244,6 +252,7 @@ export function BackendTurnGuide({
               gameState.history?.length,
             ].join(':')}
             player={thinkingAI}
+            gameState={gameState}
           />
         )}
         {!result && autoResolved && (

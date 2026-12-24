@@ -1,9 +1,21 @@
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
+import type { BoardType } from '../../shared/types/game';
 import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeouts';
 
 /** Upper bound the server waits for one AI move (shared with the server). */
 const SERVICE_DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * Measured time for one level 6 answer with two players, in seconds. Only for
+ * the text: the server plans its retries with expectedAIThinkMs.
+ */
+const LEVEL_6_SECONDS: Readonly<Record<BoardType, number>> = {
+  hex8: 8,
+  square8: 6,
+  hexagonal: 10,
+  square19: 8,
+};
 
 interface AIThinkTimeProgressProps {
   /** Whether an AI is currently thinking */
@@ -12,6 +24,9 @@ interface AIThinkTimeProgressProps {
   thinkingStartedAt: number | null;
   /** AI difficulty level (1-10) */
   aiDifficulty: number;
+  boardType: BoardType;
+  /** Seats in the game, including players who have left. */
+  playerCount: number;
 }
 
 const seconds = (ms: number) => {
@@ -19,15 +34,33 @@ const seconds = (ms: number) => {
   return whole === 1 ? '1 second' : `${whole} seconds`;
 };
 
+/** The usual wait in words, and how long that text stays true. */
+function usualWait(level: number, boardType: BoardType, playerCount: number) {
+  const expectedMs = expectedAIThinkMs(level);
+  if (level !== 6) {
+    return { text: `Level ${level} usually takes about ${seconds(expectedMs)}.`, ms: expectedMs };
+  }
+  const steps = 'for each step, and a turn often has two or more steps.';
+  // Too few times were measured with three or four players to give a number.
+  if (playerCount > 2) {
+    return { text: `Level 6 needs some time ${steps}`, ms: expectedMs };
+  }
+  const ms = LEVEL_6_SECONDS[boardType] * 1000;
+  return { text: `Level 6 usually takes about ${seconds(ms)} ${steps}`, ms };
+}
+
 /** How long the computer usually takes, and how much of that has passed. */
 export function AIThinkTimeProgress({
   isAiThinking,
   thinkingStartedAt,
   aiDifficulty,
+  boardType,
+  playerCount,
 }: AIThinkTimeProgressProps) {
   const [elapsed, setElapsed] = useState(0);
 
   const expectedMs = expectedAIThinkMs(aiDifficulty);
+  const usual = usualWait(aiDifficulty, boardType, playerCount);
   const maxWaitMs = aiMoveTimeoutMs(aiDifficulty, SERVICE_DEFAULT_TIMEOUT_MS);
 
   // Update elapsed time while AI is thinking
@@ -69,9 +102,9 @@ export function AIThinkTimeProgress({
         />
       </div>
       <p className="text-base text-soft">
-        {overTypical
+        {elapsed > usual.ms
           ? `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`
-          : `Level ${aiDifficulty} usually takes about ${seconds(expectedMs)}.`}
+          : usual.text}
       </p>
     </div>
   );
