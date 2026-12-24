@@ -24,6 +24,8 @@ import ipaddress
 import os
 from typing import TYPE_CHECKING
 
+from app.config.cluster_listener import HEALTH_PATHS, LOOPBACK_HOST
+
 if TYPE_CHECKING:
     from aiohttp import web
 
@@ -31,10 +33,6 @@ ALLOW_PUBLIC_BIND_ENV = "RINGRIFT_P2P_ALLOW_PUBLIC_BIND"
 
 AUTO_HOST = "auto"
 WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})
-LOOPBACK_HOST = "127.0.0.1"
-
-# Liveness only. Open to anyone who can connect.
-HEALTH_PATHS = frozenset({"/health", "/ready"})
 
 # Read-only status that peers and monitors poll without the token. Never list a
 # route that changes state, claims work or returns file contents.
