@@ -12,7 +12,7 @@ export type CountdownSeverity = 'normal' | 'warning' | 'critical';
 export function getCountdownSeverity(
   timeRemainingMs: number | null | undefined
 ): CountdownSeverity | null {
-  if (typeof timeRemainingMs !== 'number' || Number.isNaN(timeRemainingMs)) {
+  if (typeof timeRemainingMs !== 'number' || !Number.isFinite(timeRemainingMs)) {
     return null;
   }
 
