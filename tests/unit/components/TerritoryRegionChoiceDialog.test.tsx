@@ -54,6 +54,23 @@ describe('TerritoryRegionChoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('says why each area can be claimed', () => {
+    render(
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={[small, big]}
+        reasonFor={(spaces) => (spaces?.length === 1 ? 'nobody has a stack inside' : null)}
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /^1 space/ })).toHaveTextContent(
+      'Claimable because nobody has a stack inside.'
+    );
+    expect(screen.getByRole('button', { name: /^3 spaces/ })).not.toHaveTextContent('Claimable');
+  });
+
   it('still offers the areas when their spaces are not known', () => {
     render(
       <TerritoryRegionChoiceDialog

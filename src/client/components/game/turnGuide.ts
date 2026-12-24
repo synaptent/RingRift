@@ -55,6 +55,8 @@ export interface TurnGuideInput {
   /** What the player has to give up rings for, while the choice itself has yet to arrive. */
   owesRingsFor?: RingEliminationChoice['eliminationContext'];
   optionalStep?: OptionalStep | null | undefined;
+  /** Why the marked areas can be claimed, from `whyClaimable`. */
+  claimReason?: string | null | undefined;
 }
 
 export interface TurnGuide {
@@ -121,7 +123,11 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
   }
 }
 
-function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
+function forChoice(
+  choice: PlayerChoice,
+  optional: boolean,
+  claimReason: string | null | undefined
+): TurnGuide {
   switch (choice.type) {
     case 'line_order':
       return {
@@ -140,7 +146,10 @@ function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
     case 'region_order':
       return {
         title: optional ? 'You can claim an area' : 'Claim an area',
-        text: 'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+        text: sentences(
+          claimReason,
+          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.'
+        ),
         topic: 'territory',
       };
     case 'capture_direction':
@@ -163,7 +172,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return { title: `Waiting for ${actor.name}`, text: '', topic: null };
   }
 
-  if (choice) return forChoice(choice, optionalStep === 'territory');
+  if (choice) return forChoice(choice, optionalStep === 'territory', input.claimReason);
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
   if (phase === 'chain_capture') {
@@ -271,6 +280,73 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     text: 'You can move any stack with your ring on top.',
     topic: 'stack_movement',
   };
+}
+
+const listNames = (names: string[]) =>
+  names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+/** "you have", "Robin has", "Robin and Sam have". */
+const namesHave = (names: string[]) =>
+  `${listNames(names).replace(/^You\b/, 'you')} ${names.length > 1 || names[0] === 'You' ? 'have' : 'has'}`;
+
+/**
+ * Who is missing from a walled-off area, which is what makes it claimable
+ * (RR-CANON-R142): somebody with rings on the board has no stack inside.
+ *
+ * That is easy to miss, above all when a player's rings are all buried,
+ * because then every walled-off area counts.
+ */
+export function whoIsMissing(
+  board: Pick<BoardState, 'stacks'>,
+  area: readonly Position[] | undefined,
+  nameOf: (player: number) => string
+): string | null {
+  if (!area?.length) return null;
+  const onBoard = new Set<number>();
+  const withStack = new Set<number>();
+  for (const stack of board.stacks.values()) {
+    stack.rings.forEach((player) => onBoard.add(player));
+    withStack.add(stack.controllingPlayer);
+  }
+  const inside = new Set(
+    area.flatMap((space) => board.stacks.get(positionToString(space))?.controllingPlayer ?? [])
+  );
+  const missing = [...onBoard].filter((player) => !inside.has(player)).sort((a, b) => a - b);
+  // Not claimable by these rules, so the board must have moved on.
+  if (missing.length === 0) return null;
+  if (inside.size === 0) return 'nobody has a stack inside';
+  const absent = missing.filter((player) => withStack.has(player)).map(nameOf);
+  const buried = missing.filter((player) => !withStack.has(player)).map(nameOf);
+  return [
+    absent.length > 0 && `${namesHave(absent)} no stack inside`,
+    buried.length > 0 && `${namesHave(buried)} only buried rings`,
+  ]
+    .filter(Boolean)
+    .join(' and ');
+}
+
+/** Why the marked areas can be claimed, in one sentence. */
+export function whyClaimable(
+  board: Pick<BoardState, 'stacks'>,
+  areas: ReadonlyArray<readonly Position[]>,
+  nameOf: (player: number) => string
+): string | null {
+  const reasons = new Set(areas.map((area) => whoIsMissing(board, area, nameOf)));
+  if (reasons.size === 0 || reasons.has(null)) return null;
+  if (reasons.size > 1) {
+    return 'A walled-off area can be claimed when somebody with rings on the board has no stack inside.';
+  }
+  const [reason] = reasons;
+  return areas.length === 1
+    ? `This area can be claimed: it is walled off and ${reason}.`
+    : `These areas can be claimed: they are walled off and ${reason}.`;
+}
+
+/** The areas a territory choice offers, without the way out. */
+export function areasOnOffer(choice: PlayerChoice | null | undefined): Position[][] {
+  if (choice?.type !== 'region_order') return [];
+  return choice.options
+    .filter((option) => option.regionId !== 'skip' && option.size > 0)
+    .map((option) => option.spaces ?? []);
 }
 
 /** What the landings on offer involve, so the guide only names costs that apply. */
