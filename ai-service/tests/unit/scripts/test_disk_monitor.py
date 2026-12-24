@@ -102,7 +102,7 @@ def test_cleanup_old_logs_keeps_jsonl_and_quarantine_deletes_plain_logs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Log cleanup deletes old *.log files but keeps *.jsonl, game-named logs, and quarantine."""
-    monkeypatch.setattr(disk_monitor, "SYSTEM_LOG_DIR", str(tmp_path / "no_var_log"), raising=False)
+    monkeypatch.setattr(disk_monitor, "SYSTEM_LOG_DIR", str(tmp_path / "no_var_log"))
     logs_dir = tmp_path / "ai-service" / "logs"
     selfplay_logs = logs_dir / "selfplay"
     quarantine_logs = logs_dir / "quarantine"
