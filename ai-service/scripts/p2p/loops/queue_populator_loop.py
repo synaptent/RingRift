@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.utils.disk_utils import is_enospc_error
 from scripts.p2p.loop_executors import LoopExecutors
 
 from .base import BackoffConfig, BaseLoop
@@ -104,6 +105,7 @@ class QueuePopulatorLoop(BaseLoop):
         # followers to take over during brief heartbeat gaps and add duplicate
         # items to their local (non-authoritative) work queues.
         self._leader_unreachable_threshold: float = 120.0  # seconds before follower takes over
+        self._disk_full_logged = False
 
     async def _on_start(self) -> None:
         """Initialize the QueuePopulator on loop start."""
@@ -113,9 +115,10 @@ class QueuePopulatorLoop(BaseLoop):
 
     async def _on_error(self, error: Exception) -> None:
         """Say once what to do when the disk is full. Nothing is deleted automatically."""
-        error_msg = str(error).lower()
-        is_disk_error = "disk i/o error" in error_msg or "no space left" in error_msg
-        if is_disk_error and self._stats.consecutive_errors == 3:
+        if self._stats.consecutive_errors == 1:  # The last run was fine
+            self._disk_full_logged = False
+        if is_enospc_error(error) and self._stats.consecutive_errors >= 3 and not self._disk_full_logged:
+            self._disk_full_logged = True
             logger.error(
                 f"[{self.name}] The disk seems to be full. The queue continues once there is space. "
                 f"See what takes it with: python scripts/owc_lifecycle_manager.py --status"

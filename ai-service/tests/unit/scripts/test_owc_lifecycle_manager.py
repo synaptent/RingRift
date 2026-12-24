@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,14 +91,21 @@ def test_the_report_keeps_every_file(
 
 
 @pytest.mark.asyncio
-async def test_a_full_disk_is_logged_once_and_starts_nothing(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_full_disk_is_logged_once_per_outage_and_starts_nothing(caplog: pytest.LogCaptureFixture) -> None:
     """only_inside() refuses every other program, so a start would fail this test."""
     loop = QueuePopulatorLoop(get_role=lambda: None, get_selfplay_scheduler=lambda: None)
+    full = sqlite3.OperationalError("database or disk is full")
+    other = ValueError("something else")
+
+    async def outage(*errors: Exception) -> int:
+        caplog.clear()
+        for number, error in enumerate(errors, start=1):
+            loop._stats.consecutive_errors = number
+            await loop._on_error(error)
+        return caplog.text.count("owc_lifecycle_manager.py --status")
 
     with caplog.at_level(logging.ERROR):
-        for attempt in range(1, 8):
-            loop._stats.consecutive_errors = attempt
-            await loop._on_error(OSError("No space left on device"))
-
-    assert [record.levelname for record in caplog.records] == ["ERROR"]
-    assert "owc_lifecycle_manager.py --status" in caplog.text
+        assert await outage(full, full) == 0
+        assert await outage(full, full, other, full, other, full) == 1
+        assert await outage(other, other, other) == 0
+        assert await outage(OSError("No space left on device"), full, full, full) == 1

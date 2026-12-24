@@ -119,9 +119,9 @@ except ImportError:
     MAX_DISK_USAGE_PERCENT = 90.0
 
 try:
-    from scripts.p2p.constants import DISK_CLEANUP_THRESHOLD as LOW_DISK_SOURCE_THRESHOLD
+    from scripts.p2p.constants import DISK_WARNING_THRESHOLD as LOW_DISK_SOURCE_THRESHOLD
 except ImportError:
-    LOW_DISK_SOURCE_THRESHOLD = 80.0
+    LOW_DISK_SOURCE_THRESHOLD = 70.0
 
 
 @dataclass
