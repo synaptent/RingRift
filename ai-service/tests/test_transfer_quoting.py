@@ -2465,3 +2465,67 @@ def test_cancelled_robust_pull_fallback_leaves_nothing_in_incoming_and_next_roun
     assert _run_pull_round(daemon, tmp_path) == 1
     assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",)]
     assert list(node_dir.glob("older-*")) == []
+
+
+# =============================================================================
+# Item 1 (Batch 23): Large file fetched once when the node has no checksum tool
+# =============================================================================
+
+
+def _make_remote_bin(tmp_path: Path, tools: tuple[str, ...]) -> Path:
+    """Build a bin folder containing only the named standard tools (plus python3)."""
+    remote_bin = tmp_path / "remote_bin"
+    remote_bin.mkdir(exist_ok=True)
+    for name in tools:
+        found = shutil.which(name)
+        if found and not (remote_bin / name).exists():
+            (remote_bin / name).symlink_to(found)
+    if not (remote_bin / "python3").exists():
+        (remote_bin / "python3").symlink_to(sys.executable)
+    return remote_bin
+
+
+@needs_rsync
+def test_large_file_without_remote_checksum_tool_is_fetched_once(
+    remote_home, tmp_path, monkeypatch, sample_played_game
+):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+
+    real_rsync = shutil.which("rsync")
+    assert real_rsync is not None
+    remote_bin = _make_remote_bin(
+        tmp_path,
+        ("sh", "find", "stat", "paste", "cut", "cat", "mkdir", "rm", "mv", "cp", "ls", "rsync"),
+    )
+
+    rsync_log = tmp_path / "rsync_calls.log"
+    rsync_wrapper = tmp_path / "tools" / "rsync"
+    rsync_wrapper.write_text(
+        f'#!/bin/sh\necho "$*" >> "{rsync_log}"\nexec "{real_rsync}" "$@"\n'
+    )
+    rsync_wrapper.chmod(0o755)
+
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace("exec /bin/sh", f'PATH="{remote_bin}" exec /bin/sh')
+    )
+
+    daemon = _make_sender(tmp_path)
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    monkeypatch.setattr(sync_pull_mixin, "LARGE_FILE_THRESHOLD_BYTES", 1)
+    monkeypatch.setattr(resilient_transfer, "LARGE_FILE_THRESHOLD", 1)
+
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node": node}),
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        pulled = asyncio.run(daemon._pull_from_node("node", base_dir=tmp_path))
+
+    assert pulled == 1
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",)]
+    assert len(rsync_log.read_text().splitlines()) == 1
+    assert daemon._sync_stats.databases_verified == 0
+    assert daemon._sync_stats.databases_verification_failed == 0
