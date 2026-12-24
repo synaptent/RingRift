@@ -60,6 +60,25 @@ def test_index_scope():
     assert all(len(bytes.fromhex(h)) == 32 for h in exclusions.EVALUATION_IDS)
 
 
+def test_trainer_screens_single_and_later_inputs(tmp_path, blocked):
+    clean = str(write(tmp_path / "clean.npz", ["fresh"]))
+    held = str(write(tmp_path / "held.npz", [blocked]))
+    exclusions.check_trainer_inputs(clean)
+    exclusions.check_trainer_inputs([clean])
+    for inputs in (held, [clean, held]):
+        with pytest.raises(TrainingExclusion):
+            exclusions.check_trainer_inputs(inputs)
+
+
+def test_human_quarantine_keeps_label_but_cannot_be_selected():
+    from app.training.export_source_policy import _categorize_game_source, source_is_eligible
+
+    human = {"source": "human_vs_ai_quarantine", "parity_status": "passed"}
+    assert _categorize_game_source(human["source"]) == "human"
+    for outer, inner in ((human, {}), ({"source": "selfplay"}, human)):
+        assert not source_is_eligible(outer, inner, {"all"}, None)
+
+
 def test_renamed_and_aliased_original(tmp_path, monkeypatch):
     p = tmp_path / "relabelled.npz"
     p.write_bytes(b"held")

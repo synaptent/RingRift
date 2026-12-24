@@ -35,10 +35,10 @@ def _categorize_game_source(source_raw: str) -> str:
         return "gauntlet"
     if "tournament" in source:
         return "tournament"
-    if source_is_reserved(source):
-        return "evaluation"
     if "human" in source:
         return "human"
+    if source_is_reserved(source):
+        return "evaluation"
     if "sandbox" in source:
         return "sandbox"
     return "selfplay"

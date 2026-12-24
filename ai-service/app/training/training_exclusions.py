@@ -210,6 +210,14 @@ def _check_hdf5(path: Path) -> None:
                 _reject_id(value)
 
 
+def check_trainer_inputs(data_path: str | list[str]) -> None:
+    """Screen each input before any optional freshness and quality checks."""
+    paths = data_path if isinstance(data_path, list) else [data_path]
+    for path in paths:
+        if path:
+            check_training_input(path)
+
+
 def check_training_input(path: str | Path, *, analysis_read: bool = False, hdf5: bool = False) -> None:
     """Apply exclusions before validation overrides, combination or loading."""
     target = Path(path)
