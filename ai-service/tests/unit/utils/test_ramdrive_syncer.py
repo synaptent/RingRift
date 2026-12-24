@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -550,38 +551,155 @@ def test_unreadable_marker_treats_disk_files_as_not_written_by_us(
     assert (dst / new_name).read_bytes() == b'{"game_id": "old"}\n{"game_id": "new"}\n'
 
 
-def test_non_game_files_are_replaced_via_temp_file_while_quarantine_is_protected(
-    tmp_path: Path,
-) -> None:
+def test_older_state_files_stay_and_own_copies_are_replaced(tmp_path: Path) -> None:
+    """After a restart the RAM disk may hold a small new export under an old file's name."""
     src = tmp_path / "ram"
     dst = tmp_path / "disk"
-    (src / "quarantine").mkdir(parents=True)
-    (dst / "quarantine").mkdir(parents=True)
+    names = ("state.json", "weights.pt", "training/batch.npz", "quarantine/meta.json")
+    for name in names:
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (dst / name).parent.mkdir(parents=True, exist_ok=True)
+        (dst / name).write_bytes(b"old and long")
 
-    (dst / "state.json").write_bytes(b'{"epoch": 1, "extra": "longer-old-content"}')
-    (dst / "weights.pt").write_bytes(b"old-weights-longer")
-    (dst / "batch.npz").write_bytes(b"old-npz-longer")
-    (dst / "quarantine" / "meta.json").write_bytes(b'{"keep": true}')
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.json", "*.pt", "*.npz"])
+    for content in (b"new 1", b"new", b"other"):
+        for name in names:
+            (src / name).write_bytes(content)
+        assert syncer.sync_now() is True
+        for name in names:
+            found = {p.read_bytes() for p in (dst / name).parent.glob(f"*{Path(name).suffix}")}
+            assert found == {b"old and long", content}
 
-    (src / "state.json").write_bytes(b'{"epoch": 2}')
-    (src / "weights.pt").write_bytes(b"v2")
-    (src / "batch.npz").write_bytes(b"n2")
-    (src / "quarantine" / "meta.json").write_bytes(b'{"new": true}')
 
-    syncer = RamdriveSyncer(
-        source_dir=src,
-        target_dir=dst,
-        patterns=["*.json", "*.pt", "*.npz"],
-    )
+def test_database_without_games_does_not_fill_the_disk(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.db"])
+    with sqlite3.connect(src / "work_queue.db") as conn:
+        conn.execute("CREATE TABLE work (id INTEGER)")
+        for number in range(4):
+            conn.execute("DELETE FROM work")
+            conn.execute("INSERT INTO work VALUES (?)", (number,))
+            conn.commit()
+            assert syncer.sync_now() is True
+    conn.close()
+
+    assert [p.name for p in dst.iterdir()] == ["work_queue.db"]
+
+
+def test_database_in_use_on_disk_is_not_replaced(tmp_path: Path) -> None:
+    """A new database next to the -wal file of the old one would be damaged."""
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    _create_games_db(src / "games.db", ["g1"])
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.db"])
     assert syncer.sync_now() is True
 
-    # Non-game files replaced directly.
-    assert (dst / "state.json").read_bytes() == b'{"epoch": 2}'
-    assert (dst / "weights.pt").read_bytes() == b"v2"
-    assert (dst / "batch.npz").read_bytes() == b"n2"
-    # Quarantine file protected because may_hold_games() returns True for quarantine/.
-    assert (dst / "quarantine" / "meta.json").read_bytes() == b'{"keep": true}'
-    assert len(list((dst / "quarantine").glob("*.json"))) == 2
+    reader = _create_games_db(dst / "games.db", [], wal_mode=True)
+    assert reader is not None and (dst / "games.db-wal").exists()
+    try:
+        _create_games_db(src / "games.db", ["g2"])
+        assert syncer.sync_now() is True
+        assert set(_read_game_rows(dst / "games.db")) == {"g1"}
+        other = next(p for p in dst.glob("*.db") if p.name != "games.db")
+        assert set(_read_game_rows(other)) == {"g1", "g2"}
+    finally:
+        reader.close()
+
+
+def test_left_over_wal_file_keeps_its_name(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    dst.mkdir()
+    (dst / "games.db-wal").write_bytes(b"newest games of a lost database")
+    _create_games_db(src / "games.db", ["g1"])
+
+    assert RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.db"]).sync_now() is True
+
+    assert not (dst / "games.db").exists()
+    assert (dst / "games.db-wal").read_bytes() == b"newest games of a lost database"
+    assert len(list(dst.glob("games.*.db"))) == 1
+
+
+def test_closed_wal_database_is_copied(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    writer = _create_games_db(src / "games.db", ["g1"], wal_mode=True)
+    assert writer is not None
+    writer.close()
+
+    assert RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.db"]).sync_now() is True
+    assert set(_read_game_rows(dst / "games.db")) == {"g1"}
+
+
+def test_two_ram_folders_share_a_target(tmp_path: Path) -> None:
+    dst = tmp_path / "disk"
+    syncers = []
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "games.jsonl").write_text(f"{name}1\n")
+        syncers.append(RamdriveSyncer(source_dir=tmp_path / name, target_dir=dst))
+    for syncer in syncers:
+        assert syncer.sync_now() is True
+    for name in ("a", "b", "c"):
+        (tmp_path / name / "games.jsonl").write_text(f"{name}1\n{name}2\n")
+    for syncer in syncers:
+        assert syncer.sync_now() is True
+
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["a1\na2\n", "b1\nb2\n", "c1\nc2\n"]
+
+
+def test_a_name_taken_meanwhile_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("ours\n")
+    real_copymode = shutil.copymode
+
+    def other_program_is_faster(*args, **kwargs) -> None:
+        real_copymode(*args, **kwargs)
+        (dst / "games.jsonl").write_text("theirs\n")
+
+    monkeypatch.setattr(shutil, "copymode", other_program_is_faster)
+    assert RamdriveSyncer(source_dir=src, target_dir=dst).sync_now() is True
+
+    assert (dst / "games.jsonl").read_text() == "theirs\n"
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["ours\n", "theirs\n"]
+
+
+def test_copies_keep_the_permissions_and_reach_the_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\n")
+    _create_games_db(src / "games.db", ["g1"])
+    for path in src.iterdir():
+        path.chmod(0o644)
+    events: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (events.append(Path(b).name), real_replace(a, b))[1])
+
+    assert RamdriveSyncer(source_dir=src, target_dir=dst).sync_now() is True
+
+    assert events.index("fsync") < events.index("games.jsonl")
+    assert {p.name: p.stat().st_mode & 0o777 for p in dst.iterdir()} == {"games.jsonl": 0o644, "games.db": 0o644}
+
+
+def test_growing_gz_file_keeps_one_copy(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    whole = gzip.compress(b"".join(b'{"game_id": "%d"}\n' % n for n in range(500)))
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.jsonl.gz"])
+    for size in (len(whole) // 3, len(whole) // 2, len(whole)):
+        (src / "games.jsonl.gz").write_bytes(whole[:size])
+        assert syncer.sync_now() is True
+
+    assert [p.name for p in dst.iterdir()] == ["games.jsonl.gz"]
+    assert (dst / "games.jsonl.gz").read_bytes() == whole
 
 
 def test_overlapping_source_and_target_never_copy_onto_self_or_copies_of_copies(

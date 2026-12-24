@@ -41,6 +41,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -252,6 +253,12 @@ _TMP_SUFFIX = ".part"
 _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _COPY_CHUNK_SIZE = 65536
+# Rewritten as a whole by their programs, so a newer version replaces the older one
+_STATE_SUFFIXES = (".json", ".npz", ".pt")
+
+
+def _has_sidecar(path: Path) -> bool:
+    return any(os.path.lexists(f"{path}{suffix}") for suffix in _SQLITE_SIDECAR_SUFFIXES)
 
 
 def _is_db_name(name: str) -> bool:
@@ -284,43 +291,39 @@ def _stream_continues(new_stream, old_stream) -> bool:
 
 
 def _read_db_game_ids(db_path: Path) -> set[object] | None:
-    conn: sqlite3.Connection | None = None
+    """The games in a database: an empty set if it has no games table, None if unreadable."""
     try:
-        conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=5.0)
-        rows = conn.execute("SELECT game_id FROM games").fetchall()
-        return {row[0] for row in rows}
+        with closing(sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=5.0)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='games'").fetchone():
+                return set()
+            return {row[0] for row in conn.execute("SELECT game_id FROM games")}
     except (sqlite3.Error, OSError):
         return None
-    finally:
-        if conn is not None:
-            conn.close()
+
+
+def _same_beginning(new_path: Path, old_path: Path, opener: Callable = open) -> bool:
+    try:
+        with opener(old_path, "rb") as old_f, opener(new_path, "rb") as new_f:
+            return _stream_continues(new_f, old_f)
+    except (OSError, EOFError, zlib.error):
+        return False
 
 
 def _file_continues(new_path: Path, old_path: Path, original_name: str) -> bool:
+    """Whether old_path, written from this RAM disk earlier, loses no game to new_path."""
     lower = original_name.lower()
     if _is_db_name(lower):
+        # A replaced database must not meet the -wal of the old one, nor a program using it
+        if _has_sidecar(old_path):
+            return False
         old_ids = _read_db_game_ids(old_path)
         new_ids = _read_db_game_ids(new_path)
         return old_ids is not None and new_ids is not None and old_ids.issubset(new_ids)
-    if lower.endswith(".jsonl.gz"):
-        try:
-            with gzip.open(old_path, "rb") as old_f, gzip.open(new_path, "rb") as new_f:
-                if not _stream_continues(new_f, old_f):
-                    return False
-                while new_f.read(_COPY_CHUNK_SIZE):
-                    pass
-                return True
-        except (OSError, EOFError, zlib.error):
-            return False
-    if lower.endswith(".jsonl"):
-        try:
-            if new_path.stat().st_size < old_path.stat().st_size:
-                return False
-            with open(old_path, "rb") as old_f, open(new_path, "rb") as new_f:
-                return _stream_continues(new_f, old_f)
-        except OSError:
-            return False
-    return False
+    if lower.endswith(_STATE_SUFFIXES) or not may_hold_games(Path(original_name)):
+        return True
+    return _same_beginning(new_path, old_path) or (
+        lower.endswith(".gz") and _same_beginning(new_path, old_path, gzip.open)
+    )
 
 
 def _split_name_and_ending(name: str) -> tuple[str, str]:
@@ -332,20 +335,26 @@ def _split_name_and_ending(name: str) -> tuple[str, str]:
     return p.stem, p.suffix
 
 
-def _free_dated_name(dst_parent: Path, name: str, reserved: set[str]) -> str:
+def _claim(path: Path) -> bool:
+    """Create path as an empty file, unless it exists: another program may use the same folder."""
+    if _has_sidecar(path):
+        return False
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
+    return True
+
+
+def _claim_dated_name(dst_parent: Path, name: str) -> str:
     stem, ending = _split_name_and_ending(name)
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    stamp = time.strftime("%Y%m%d-%H%M%S")
     candidate = f"{stem}.{stamp}{ending}"
-    cand_path = dst_parent / candidate
-    if not cand_path.exists() and not cand_path.is_symlink() and candidate not in reserved:
-        return candidate
-    idx = 1
-    while True:
-        candidate = f"{stem}.{stamp}-{idx}{ending}"
-        cand_path = dst_parent / candidate
-        if not cand_path.exists() and not cand_path.is_symlink() and candidate not in reserved:
-            return candidate
+    idx = 0
+    while not _claim(dst_parent / candidate):
         idx += 1
+        candidate = f"{stem}.{stamp}-{idx}{ending}"
+    return candidate
 
 
 def _is_inside_root(root: Path, path: Path) -> bool:
@@ -384,6 +393,7 @@ def _copy_file_bytes(src: Path, dst_fd: int) -> None:
                 break
             out_f.write(chunk)
         out_f.flush()
+        os.fsync(out_f.fileno())  # Before it replaces the older copy, also on a power cut
 
 
 def _file_signature(src: Path, is_db: bool) -> tuple:
@@ -674,21 +684,16 @@ class RamdriveSyncer:
         """Copy one file atomically. Returns (ok, copied)."""
         rel_posix = rel_path.as_posix()
         is_db = _is_db_name(rel_path.name)
-        is_game = may_hold_games(src_file)
         tmp_path: Path | None = None
+        claimed: Path | None = None
         replaced = False
         try:
             sig = _file_signature(src_file, is_db=is_db)
-            mapped_name = target_map.get(rel_posix) if is_game else None
-            check_name = mapped_name or rel_path.name
-            check_dst = self.target_dir / rel_path.parent / check_name
-            if (
-                self._synced_signatures.get(rel_posix) == sig
-                and (not is_game or mapped_name is not None)
-                and not check_dst.is_symlink()
-                and check_dst.exists()
-            ):
-                return True, False
+            mapped_name = target_map.get(rel_posix)
+            if mapped_name is not None and self._synced_signatures.get(rel_posix) == sig:
+                known_copy = self.target_dir / rel_path.parent / mapped_name
+                if known_copy.is_file() and not known_copy.is_symlink():
+                    return True, False
 
             dst_parent = self._prepare_target_dir(dst_root, rel_path.parent)
             if dst_parent is None:
@@ -714,51 +719,44 @@ class RamdriveSyncer:
                 _backup_sqlite(src_file, tmp_path)
             else:
                 _copy_file_bytes(src_file, fd)
+            shutil.copymode(src_file, tmp_path)
 
-            if not is_game:
-                final_name = rel_path.name
-            else:
-                reserved = {
-                    disk_name
-                    for key, disk_name in target_map.items()
-                    if PurePosixPath(key).parent == PurePosixPath(rel_path.parent.as_posix())
-                }
-                if mapped_name is not None:
-                    candidate = dst_parent / mapped_name
-                    if not _is_inside_root(dst_root, candidate):
-                        logger.error(f"Refusing to write outside target directory: {candidate}")
-                        return False, False
-                    if not candidate.exists() or _file_continues(
-                        tmp_path, candidate, rel_path.name
-                    ):
-                        final_name = mapped_name
-                    else:
-                        final_name = _free_dated_name(dst_parent, rel_path.name, reserved)
-                else:
-                    default_dst = dst_parent / rel_path.name
-                    if default_dst.exists() or default_dst.is_symlink():
-                        final_name = _free_dated_name(dst_parent, rel_path.name, reserved)
-                    else:
-                        final_name = rel_path.name
-
+            # Only a file that this RAM disk wrote may be replaced
+            final_name = mapped_name or rel_path.name
             final_dst = dst_parent / final_name
-            if not _is_inside_root(dst_root, final_dst):
+            if not _is_inside_root(dst_root, dst_parent / "x"):
                 logger.error(f"Refusing to write outside target directory: {final_dst}")
                 return False, False
             if final_dst.exists() and os.path.samefile(src_file, final_dst):
                 logger.warning(f"Skipping {rel_posix}: source and destination are the same file")
                 return True, False
 
-            if is_game and target_map.get(rel_posix) != final_name:
-                previous = target_map.get(rel_posix)
+            if _claim(final_dst):
+                claimed = final_dst
+            elif (
+                mapped_name is None
+                or final_dst.is_symlink()
+                or not final_dst.is_file()
+                or not _file_continues(tmp_path, final_dst, rel_path.name)
+            ):
+                final_name = _claim_dated_name(dst_parent, rel_path.name)
+                claimed = dst_parent / final_name
+                logger.warning(
+                    f"{final_dst} stays as it is, because it may hold other data. "
+                    f"{rel_posix} from the RAM disk goes to {claimed}. "
+                    "Programs that look for the usual file name will not find it there."
+                )
+                final_dst = claimed
+
+            if mapped_name != final_name:
                 target_map[rel_posix] = final_name
                 try:
                     self._save_target_map(target_key, target_map)
                 except OSError:
-                    if previous is None:
-                        target_map.pop(rel_posix, None)
+                    if mapped_name is None:
+                        del target_map[rel_posix]
                     else:
-                        target_map[rel_posix] = previous
+                        target_map[rel_posix] = mapped_name
                     raise
 
             os.replace(tmp_path, final_dst)
@@ -770,8 +768,10 @@ class RamdriveSyncer:
             logger.error(f"Failed to sync {rel_posix}: {e}")
             return False, False
         finally:
-            if not replaced and tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+            if not replaced:
+                for own_file in (tmp_path, claimed):
+                    if own_file is not None:
+                        own_file.unlink(missing_ok=True)
 
     @property
     def stats(self) -> dict:
