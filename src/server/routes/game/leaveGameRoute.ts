@@ -229,12 +229,20 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         (id): id is string => !!id && id !== userId
       );
       const empty = remaining.length === 0;
-      const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined;
-      const rawReserved = ai?.count;
-      const reserved =
-        typeof rawReserved === 'number' && Number.isInteger(rawReserved) && rawReserved > 0
-          ? rawReserved
-          : 0;
+      let reserved = 0;
+      try {
+        const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined;
+        const rawReserved = ai?.count;
+        if (typeof rawReserved === 'number' && Number.isInteger(rawReserved) && rawReserved > 0) {
+          reserved = rawReserved;
+        }
+      } catch (snapshotErr: unknown) {
+        logger.warn('Waiting game snapshot unavailable while leaving', {
+          gameId,
+          userId,
+          error: snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr),
+        });
+      }
       // Close gaps only before play begins. A leaving host must not strand
       // the lobby with an empty first seat or move a bot into a human seat.
       await prisma.game
