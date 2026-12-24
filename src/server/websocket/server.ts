@@ -49,6 +49,7 @@ import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { toClientState } from '../game/clientState';
+import { sendGameState } from '../game/sendGameState';
 import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
@@ -1256,7 +1257,7 @@ export class WebSocketServer {
       markConnected(gameId, userId, number, this.playerConnectionStates.get(key))
     );
     const intermediate = live.intermediateState ?? latest;
-    socket.emit('game_state', {
+    sendGameState(socket, {
       type: 'game_update',
       data: {
         gameId,
@@ -1453,7 +1454,7 @@ export class WebSocketServer {
         (!delivered.result &&
           (!delivered.state || !isDeepStrictEqual(delivered.state, transportState)))
       ) {
-        socket.emit('game_state', {
+        sendGameState(socket, {
           type: 'game_update' as const,
           data: {
             gameId,

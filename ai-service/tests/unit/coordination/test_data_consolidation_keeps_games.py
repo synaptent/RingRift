@@ -1,15 +1,18 @@
 """DataConsolidationDaemon must not lose games: made-up databases, real replays."""
 
 import asyncio
+import os
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from app.coordination.canonical_schema import _open_read_only, ensure_canonical_schema
 from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
+from app.coordination.disk_space_manager_daemon import DiskSpaceConfig, DiskSpaceManagerDaemon, DiskStatus
 from app.db import GameReplayDB
 from app.db.replay_serialization import _compress_json
 from app.game_engine import GameEngine
@@ -20,10 +23,10 @@ SQUARE8_2P = (BoardType.SQUARE8, 2)
 HEX8_3P = (BoardType.HEX8, 3)
 
 
-def _play(board_type, num_players):
+def _play(board_type, num_players, num_moves=8):
     initial = state = create_initial_state(board_type, num_players=num_players)
     moves = []
-    for _ in range(8):
+    for _ in range(num_moves):
         legal = GameEngine.get_valid_moves(state, state.current_player)
         if legal:
             move = legal[0]
@@ -35,7 +38,7 @@ def _play(board_type, num_players):
     return initial, state, moves
 
 
-def _make_db(path, games):
+def _make_db(path, games, history=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = GameReplayDB(str(path))
     for game_id, config in games.items():
@@ -46,7 +49,7 @@ def _make_db(path, games):
             final_state=final,
             moves=moves,
             metadata={"source": "test"},
-            store_history_entries=False,
+            store_history_entries=history,
         )
     db.close()
     _run_sql(path, "UPDATE games SET game_status = 'completed'")
@@ -254,6 +257,206 @@ def test_import_that_changes_during_the_check_stays(daemon, tmp_path):
     assert source.exists()
     assert _consolidate(daemon).games_merged == 1
     assert not source.exists()
+
+
+def _count_rows(path, game_id):
+    tables = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
+    return [_run_sql(path, f"SELECT COUNT(*) FROM {t} WHERE game_id = ?", game_id)[0][0] for t in tables]
+
+
+def test_rows_left_under_an_id_are_replaced(daemon, tmp_path):
+    """Those of a game that is at most as long as the new copy."""
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    _run_sql(canonical, "DELETE FROM games")
+    _run_sql(canonical, "UPDATE game_moves SET move_number = move_number + 20 WHERE move_number < 5")
+    _run_sql(canonical, "UPDATE game_state_snapshots SET move_number = 3")
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+
+    assert _consolidate(daemon).games_merged == 1
+
+    assert _moves_by_game(canonical) == {"a": _expected(SQUARE8_2P)}
+    assert _count_rows(canonical, "a") == [8, 1, 1, 2]
+    assert not source.exists()
+
+
+@pytest.mark.parametrize("left", ["game_moves", "game_state_snapshots", "game_history_entries"])
+def test_rows_left_of_a_longer_game_stay(daemon, tmp_path, caplog, left):
+    """Where its moves were lost, the last state still has the history."""
+    canonical = _make_db(
+        tmp_path / "canonical_square8_2p.db", {"a": (*SQUARE8_2P, 12)}, history=left == "game_history_entries"
+    )
+    _run_sql(canonical, "DELETE FROM games")
+    if left != "game_moves":
+        _run_sql(canonical, "DELETE FROM game_moves WHERE move_number > 4")
+    if left == "game_history_entries":
+        _run_sql(canonical, "DELETE FROM game_state_snapshots")
+    before = _count_rows(canonical, "a")
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P})
+
+    assert _consolidate(daemon).games_merged == 1
+
+    assert _moves_by_game(canonical) == {"b": _expected(SQUARE8_2P)}
+    assert _count_rows(canonical, "a") == before
+    assert source.exists()
+    assert "Error inserting game a: rows left under this id hold 12 moves, more than the 8" in caplog.text
+
+
+@pytest.fixture
+def disk_manager(tmp_path):
+    manager = DiskSpaceManagerDaemon(DiskSpaceConfig(emit_events=False))
+    manager._root_path = tmp_path
+    manager.config.games_dir = "."
+    return manager
+
+
+@pytest.mark.parametrize("damaged", [7, 12])
+def test_damaged_rows_left_of_a_longer_game_stay(daemon, tmp_path, damaged):
+    """Its readable moves can be fewer than those of the new copy, and still be later ones."""
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": (*SQUARE8_2P, 12)})
+    for table in ("games", "game_state_snapshots"):
+        _run_sql(canonical, f"DELETE FROM {table}")
+    _run_sql(canonical, "UPDATE game_moves SET move_json = 'cut off' WHERE move_number < ?", damaged)
+    query = "SELECT move_number, move_json FROM game_moves WHERE game_id = 'a' ORDER BY 1"
+    before = _run_sql(canonical, query)
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+
+    assert _consolidate(daemon).games_merged == 0
+
+    assert _run_sql(canonical, query) == before
+    assert source.exists()
+
+
+def _make_old(path):
+    os.utime(path, (time.time() - 5 * 86400,) * 2)
+
+
+def _fill_disk(manager, percent):
+    manager._current_status = DiskStatus(
+        path="", total_gb=100, used_gb=percent, free_gb=100 - percent, usage_percent=percent,
+        needs_cleanup=True, is_warning=True, is_critical=True, is_emergency=True,
+    )  # fmt: skip
+
+
+def test_disk_cleanup_deletes_only_imports_that_are_merged(daemon, disk_manager, tmp_path, caplog):
+    imports = tmp_path / "owc_imports"
+    _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    merged = _make_db(imports / "merged.db", {"a": SQUARE8_2P})
+    new = _make_db(imports / "new.db", {"a": SQUARE8_2P, "b": SQUARE8_2P})
+    broken = imports / "broken.db"
+    broken.write_bytes(b"not a database" * 100)
+    for path in (merged, new, broken):
+        _make_old(path)
+    recent = _make_db(imports / "recent.db", {"a": SQUARE8_2P})
+    _fill_disk(disk_manager, 97)
+
+    for _ in range(2):  # While the disk is full, each cycle names them again
+        caplog.clear()
+        disk_manager._cleanup_old_owc_imports()
+        assert "The disk is 97% full. Not deleting 2 owc_imports" in caplog.text
+        assert "new.db (0.0GB: game b isn't in full in its canonical database" in caplog.text
+        assert "broken.db (0.0GB: it can't be checked: file is not a database" in caplog.text
+    assert [path.exists() for path in (merged, new, broken, recent)] == [False, True, True, True]
+
+    # Once the games are merged, it goes
+    assert _consolidate(daemon).games_merged == 1
+    assert not new.exists()
+
+
+def test_disk_cleanup_looks_again_once_an_import_changed(disk_manager, tmp_path):
+    _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P})
+    with closing(sqlite3.connect(source)) as conn:
+        _make_old(source)
+        disk_manager._cleanup_old_owc_imports()
+        assert source.exists()
+        # This change is only in the WAL file
+        for table in ("game_moves", "game_initial_state", "game_state_snapshots", "game_players", "games"):
+            conn.execute(f"DELETE FROM {table} WHERE game_id = 'b'")
+        conn.commit()
+        disk_manager._cleanup_old_owc_imports()
+    assert not source.exists()
+
+
+def test_disk_cleanup_of_an_import_left_by_a_crash(disk_manager, tmp_path):
+    """The check writes its WAL file into it, which makes it a new file once."""
+    _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    source = tmp_path / "owc_imports" / "a.db"
+    writing = _make_db(tmp_path / "writing.db", {"a": SQUARE8_2P})
+    source.parent.mkdir()
+    with closing(sqlite3.connect(writing)) as conn:
+        conn.execute("UPDATE games SET source = 'late'")
+        conn.commit()
+        for suffix in ("", "-wal"):
+            path = source.with_name(source.name + suffix)
+            path.write_bytes(writing.with_name(writing.name + suffix).read_bytes())
+            _make_old(path)
+    disk_manager._cleanup_old_owc_imports()
+    assert source.exists()
+    _make_old(source)
+    disk_manager._cleanup_old_owc_imports()
+    assert not source.exists()
+
+
+def test_disk_cleanup_keeps_an_import_that_changes_during_the_check(disk_manager, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _make_old(source)
+
+    def change(*_):
+        source.touch()
+
+    with patch("app.coordination.disk_space_manager_daemon.find_game_not_in_canonical", side_effect=change):
+        disk_manager._cleanup_old_owc_imports()
+    assert source.exists()
+
+
+def test_disk_cleanup_over_the_size_limit_keeps_what_is_not_merged(disk_manager, tmp_path, monkeypatch, caplog):
+    imports = tmp_path / "owc_imports"
+    _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    new = [_make_db(imports / f"{name}.db", {name: SQUARE8_2P}) for name in ("b", "c")]
+    merged = _make_db(imports / "merged.db", {"a": SQUARE8_2P})
+    real_stat = Path.stat
+
+    def huge(path, **kwargs):
+        stat = real_stat(path, **kwargs)
+        if path.suffix != ".db":
+            return stat
+        return os.stat_result((*stat[:6], 40 * 1024**3, *stat[7:]))
+
+    monkeypatch.setattr(Path, "stat", huge)
+    disk_manager._cleanup_old_owc_imports()
+    monkeypatch.undo()
+
+    assert all(path.exists() for path in new)
+    assert "The folder has 80GB, over its limit of 50GB. Not deleting 2 owc_imports" in caplog.text
+    assert not merged.exists()
+
+
+def test_disk_cleanup_does_not_compare_a_kept_import_every_time(disk_manager, tmp_path, caplog):
+    new = _make_db(tmp_path / "owc_imports" / "new.db", {"b": SQUARE8_2P})
+    _make_old(new)
+    with patch("app.coordination.disk_space_manager_daemon.find_game_not_in_canonical", return_value="b") as find:
+        for _ in range(3):
+            disk_manager._cleanup_old_owc_imports()
+        assert find.call_count == 1
+        assert caplog.text.count("Not deleting") == 1
+
+        checked_at, version, reason = disk_manager._imports_kept[new]
+        disk_manager._imports_kept[new] = (checked_at - 86401, version, reason)
+        disk_manager._cleanup_old_owc_imports()
+        assert find.call_count == 2
+    assert new.exists()
+
+
+def test_other_disk_cleanups_leave_imports_alone(disk_manager, tmp_path):
+    left_rows = _make_db(tmp_path / "owc_imports" / "left_rows.db", {"b": SQUARE8_2P})
+    _run_sql(left_rows, "DELETE FROM games")
+    _run_sql(left_rows, "VACUUM")
+    _make_old(left_rows)
+    disk_manager._cleanup_empty_databases()
+    with patch.object(disk_manager, "_get_manifest") as manifest:
+        manifest.return_value.is_safe_to_delete.return_value = True
+        disk_manager._cleanup_synced_databases()
+    assert left_rows.exists()
 
 
 def test_import_with_an_unfinished_game_stays(daemon, tmp_path):

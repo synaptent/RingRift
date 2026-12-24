@@ -42,6 +42,7 @@ from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
+from ..utils.torch_utils import ModelCorruptionError
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
@@ -293,6 +294,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     f"MCTSAI(player={player_number}, difficulty={config.difficulty}): "
                     "neural evaluation enabled"
                 )
+            except ModelCorruptionError:
+                # Never play on as if the wrong file were only missing.
+                raise
             except Exception as e:
                 if self.require_neural_net:
                     raise
@@ -1857,58 +1861,22 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
     ) -> tuple[list[float], list[Any]]:
         """Evaluate a batch of hex board states.
 
-        Uses the correct encoder based on self._hex_encoder_channels to match
-        the loaded model's expected input format (Jan 2026 fix).
+        The network's own wrapper builds the inputs, so they always have the
+        feature version the checkpoint was trained with.
         """
         import torch  # Lazy import
 
         from .neural_net import HexNeuralNet_v2  # Lazy import for cast
-        from .neural_net.architecture_registry import get_encoder_class_for_channels
 
-        # Select encoder based on model's expected channels
-        expected_channels = getattr(self, '_hex_encoder_channels', 40)
-        encoder_class = get_encoder_class_for_channels(expected_channels)
-
+        nn = self.neural_net
+        assert nn is not None
         feature_batches = []
         globals_batches = []
-
-        if encoder_class is not None:
-            # Use the architecture-appropriate encoder
-            try:
-                # Get board parameters from first state
-                if states:
-                    first_state = states[0]
-                    board_size = first_state.board.size if hasattr(first_state.board, 'size') else 25
-                    num_players = infer_num_players(first_state)
-                    encoder = encoder_class(board_size=board_size, num_players=num_players)
-
-                    for s in states:
-                        # encode() should return (features, global_features)
-                        encoded = encoder.encode(s)
-                        if isinstance(encoded, tuple) and len(encoded) == 2:
-                            feats, globs = encoded
-                        else:
-                            # Single tensor output - need to extract global features separately
-                            feats = encoded
-                            globs = self._extract_global_features(s) if self.neural_net else np.zeros(20)
-                        feature_batches.append(feats)
-                        globals_batches.append(globs)
-            except Exception as e:
-                logger.debug(f"Encoder {encoder_class.__name__} failed: {e}, falling back")
-                # Retry every row with the same encoder. A partial batch
-                # would silently drop the remaining leaves during backup.
-                feature_batches.clear()
-                globals_batches.clear()
-
-        # Fallback to neural_net._extract_features if encoder failed or unavailable
-        if not feature_batches:
-            nn = self.neural_net
-            assert nn is not None
-            for s in states:
-                # with_frame_stacking=True to produce model-expected channel count
-                feats, globs = nn._extract_features(s, with_frame_stacking=True)
-                feature_batches.append(feats)
-                globals_batches.append(globs)
+        for s in states:
+            # with_frame_stacking=True to produce model-expected channel count
+            feats, globs = nn._extract_features(s, with_frame_stacking=True)
+            feature_batches.append(feats)
+            globals_batches.append(globs)
 
         # The encoder repeats the position now in the earlier frames.
         frames = getattr(self.neural_net, "history_length", 3) + 1

@@ -8,13 +8,12 @@ Tests cover:
 - Event emission
 """
 
-import asyncio
 import os
 import sqlite3
 import tempfile
-from datetime import datetime, timezone
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -26,7 +25,6 @@ from app.coordination.integrity_check_daemon import (
     get_integrity_check_daemon,
     reset_integrity_check_daemon,
 )
-
 
 # =============================================================================
 # Test Fixtures
@@ -477,9 +475,7 @@ class TestQuarantineOrphans:
 
         # Check that quarantine table exists
         conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='orphaned_games'"
-        )
+        cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='orphaned_games'")
         assert cursor.fetchone() is not None
         conn.close()
 
@@ -531,7 +527,7 @@ class TestQuarantineOrphans:
         quarantined2 = await daemon._quarantine_orphans(db_path, [orphan])
 
         # Second call should insert 0 (OR IGNORE)
-        # Actually it returns 1 because the loop counts inserts but OR IGNORE succeeds silently
+        assert quarantined2 == 0
         # Verify only one record in table
         conn = sqlite3.connect(str(db_path))
         cursor = conn.execute("SELECT COUNT(*) FROM orphaned_games")
@@ -795,3 +791,142 @@ class TestIntegration:
 
         orphan_ids = [row[0] for row in rows]
         assert "orphan_game" in orphan_ids
+
+
+class TestQuarantineRetention:
+    """Expiring an observation must never purge the underlying game."""
+
+    @pytest.fixture
+    def archive(self, temp_data_dir):
+        db = temp_data_dir / "test_games.db"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("""
+                CREATE TABLE orphaned_games (
+                    game_id TEXT PRIMARY KEY, detected_at TEXT NOT NULL,
+                    reason TEXT, original_status TEXT, board_type TEXT, num_players INTEGER
+                );
+                CREATE TABLE game_state_snapshots(game_id TEXT, state_json TEXT);
+                INSERT INTO game_state_snapshots VALUES ('orphan_game','only move list');
+                INSERT INTO games VALUES ('active','hex8',2,0,'2025-01-01','active');
+                INSERT INTO orphaned_games
+                    SELECT game_id, datetime('now','-30 days'), 'No moves', game_status, board_type, num_players
+                    FROM games;
+                INSERT INTO orphaned_games VALUES ('recent',datetime('now'),NULL,NULL,NULL,NULL);
+            """)
+            for table in (
+                "game_players",
+                "game_initial_state",
+                "game_history_entries",
+                "game_choices",
+                "game_nnue_features",
+            ):
+                conn.execute(f"CREATE TABLE {table}(game_id TEXT, payload TEXT)")
+                conn.execute(f"INSERT INTO {table} VALUES ('orphan_game', 'retain')")
+            conn.commit()
+        return db
+
+    @pytest.mark.asyncio
+    async def test_expiry_preserves_active_recovered_and_snapshot_only_games(self, daemon, archive):
+        def evidence():
+            with closing(sqlite3.connect(archive)) as conn:
+                return [line for line in conn.iterdump() if "orphaned_games" not in line]
+
+        before = evidence()
+        assert await daemon._cleanup_quarantine(archive) == 3
+        assert evidence() == before
+        with closing(sqlite3.connect(archive)) as conn:
+            assert conn.execute("SELECT game_id FROM orphaned_games").fetchall() == [("recent",)]
+        assert await daemon._cleanup_quarantine(archive) == 0
+
+    @pytest.mark.asyncio
+    async def test_failed_scan_does_not_clean_old_entries(self, daemon, archive):
+        before = archive.read_bytes()
+        with patch.object(daemon, "_check_database", side_effect=sqlite3.DatabaseError("scan failed")):
+            await daemon._run_cycle()
+        assert daemon._last_result.errors
+        assert daemon._last_result.orphan_games_cleaned == 0
+        assert archive.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_full_cycle_keeps_saved_position_and_recovered_moves(self, daemon, archive):
+        await daemon._run_cycle()
+        assert not daemon._last_result.errors
+        with closing(sqlite3.connect(archive)) as conn:
+            assert conn.execute("SELECT count(*) FROM games").fetchone() == (3,)
+            assert conn.execute("SELECT game_id FROM game_moves").fetchall() == [("game_with_moves",)]
+            assert conn.execute("SELECT * FROM game_state_snapshots").fetchall() == [("orphan_game", "only move list")]
+
+    @pytest.mark.asyncio
+    async def test_expiry_refuses_unknown_quarantine_payload(self, daemon, archive):
+        with closing(sqlite3.connect(archive)) as conn:
+            conn.execute("ALTER TABLE orphaned_games ADD COLUMN saved_position TEXT")
+        before = archive.read_bytes()
+        with pytest.raises(sqlite3.Error):
+            await daemon._cleanup_quarantine(archive)
+        assert archive.read_bytes() == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("event", ["INSERT", "DELETE"])
+    async def test_marker_trigger_cannot_mutate_replay(self, daemon, archive, event):
+        with closing(sqlite3.connect(archive)) as conn:
+            conn.execute(f"""CREATE TRIGGER unexpected AFTER {event} ON orphaned_games
+                             BEGIN DELETE FROM game_state_snapshots; END""")
+        before = archive.read_bytes()
+        with pytest.raises(sqlite3.Error):
+            if event == "DELETE":
+                await daemon._cleanup_quarantine(archive)
+            else:
+                game = OrphanGame("new", str(archive), "hex8", 2, 0, "now", "active")
+                await daemon._quarantine_orphans(archive, [game])
+        assert archive.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_removed_archive_is_never_recreated(self, daemon, temp_data_dir):
+        vanished = temp_data_dir / "experimental_vanished.db"
+        with pytest.raises(sqlite3.Error):
+            await daemon._cleanup_quarantine(vanished)
+        assert not vanished.exists()
+
+    @pytest.mark.asyncio
+    async def test_expiry_cannot_cascade_into_a_saved_game(self, daemon, archive):
+        with closing(sqlite3.connect(archive)) as conn:
+            conn.executescript("""
+                CREATE TABLE saved_positions (
+                    game_id TEXT REFERENCES orphaned_games(game_id) ON DELETE CASCADE,
+                    state TEXT
+                );
+                INSERT INTO saved_positions VALUES ('orphan_game','only copy');
+            """)
+        before = archive.read_bytes()
+        with pytest.raises(sqlite3.Error):
+            await daemon._cleanup_quarantine(archive)
+        assert archive.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_unreadable_dates_are_retained(self, daemon, archive):
+        with closing(sqlite3.connect(archive)) as conn:
+            conn.executescript("""
+                UPDATE orphaned_games SET detected_at='bad-date';
+                INSERT INTO orphaned_games(game_id, detected_at)
+                VALUES ('old',strftime('%Y-%m-%dT%H:%M:%S+00:00','now','-10 days'));
+            """)
+        assert await daemon._cleanup_quarantine(archive) == 1
+        with closing(sqlite3.connect(archive)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM orphaned_games WHERE detected_at='bad-date'").fetchone() == (4,)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["moves_arrived", "now_active", "row_gone"])
+    async def test_recheck_before_tagging_a_game(self, daemon, temp_data_dir, change):
+        archive = temp_data_dir / "test_games.db"
+        findings = await daemon._check_database(archive)
+        assert [row.game_id for row in findings] == ["orphan_game"]
+        with closing(sqlite3.connect(archive)) as conn, conn:
+            if change == "moves_arrived":
+                conn.execute("INSERT INTO game_moves(game_id, move_number) VALUES ('orphan_game',0)")
+            elif change == "now_active":
+                conn.execute("UPDATE games SET game_status='active' WHERE game_id='orphan_game'")
+            else:
+                conn.execute("DELETE FROM games WHERE game_id='orphan_game'")
+        assert await daemon._quarantine_orphans(archive, findings) == 0
+        with closing(sqlite3.connect(archive)) as conn:
+            assert not conn.execute("SELECT 1 FROM orphaned_games").fetchone()

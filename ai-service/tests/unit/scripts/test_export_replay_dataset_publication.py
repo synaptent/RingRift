@@ -855,6 +855,8 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
     fail = False
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             self.key = Path(path).stem
             opened.append(self.key)
@@ -1417,6 +1419,8 @@ def test_read_error_after_first_row_never_certifies_partial_sources(
     emitted = []
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             self.path = path
 
@@ -1632,6 +1636,8 @@ def test_search_policy_cannot_become_one_hot(dispatch, parallel, tmp_path):
     from app.training.export_source_policy import RequiresSerialPolicy
 
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             pass
 

@@ -689,17 +689,10 @@ class UnifiedModelLoader:
                 ModelCorruptionError,
             )
 
-            # Dec 2025: Enable checksum verification if sidecar exists
-            sidecar_path = Path(str(path) + ".sha256")
-            has_sidecar = sidecar_path.exists()
-            if has_sidecar:
-                logger.debug(f"Checksum sidecar found for {path.name}, enabling verification")
-
             checkpoint = safe_load_checkpoint(
                 str(path),
                 map_location=self.device,
                 warn_on_unsafe=False,
-                verify_checksum=has_sidecar,  # Dec 2025: Opportunistic verification
             )
 
             # Track successful loads

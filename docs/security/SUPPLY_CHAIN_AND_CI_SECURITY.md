@@ -95,6 +95,7 @@ The CI workflow currently defines the following human‑readable job display nam
 - Orchestrator Parity (TS orchestrator + Python contracts)
 - Python Rules Parity (fixture-based)
 - Python Core Tests (non-parity)
+- Python Unit Tests (five parts)
 - Python AI Self-Play Healthcheck
 - Python Dependency Audit
 - Playwright E2E Tests (three functional parts plus the move latency contract)

@@ -1615,6 +1615,13 @@ def export_replay_dataset_multi(
                 break
 
         _db_elapsed = _time_module.time() - _progress_start
+        if db.unreadable_games:
+            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
+            if fail_on_orphans:
+                raise MoveDataValidationError(list(db.unreadable_games), message)
+            print(f"    WARNING: {message}")
+            games_skipped += len(db.unreadable_games)
+
         print(f"    -> {db_games} games, {db_samples} samples, {db_dedup} deduplicated ({_db_elapsed:.1f}s)")
 
         if max_games is not None and games_processed >= max_games:
