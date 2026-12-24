@@ -6,6 +6,7 @@ import { GameSession } from '../../src/server/game/GameSession';
 import { GameRecordRepository } from '../../src/server/services/GameRecordRepository';
 import { departedSeats, departureRulesForNewGame } from '../../src/shared/engine/departures';
 import { hashGameStateSHA256 } from '../../src/shared/engine/core';
+import { PlayerMovePayloadSchema } from '../../src/shared/validation/websocketSchemas';
 
 jest.mock('../../src/server/database/connection', () => ({ getDatabaseClient: jest.fn() }));
 
@@ -326,5 +327,62 @@ describe('someone leaves an online game of three', () => {
     await settle();
     expect(summary(session)).toEqual([2, 'ring_placement', 'active', [1]]);
     expect(session.maybePerformAITurn).toHaveBeenCalled();
+  });
+});
+
+describe('passing a step the way the page does, by type', () => {
+  let game: ReturnType<typeof setUp>;
+  afterEach(() => game.close());
+
+  const pass = async (session: Session, moveType: string) => {
+    const { currentPlayer, moveHistory, players } = session.getGameState();
+    const position = JSON.stringify({ to: { x: 0, y: 0 } });
+    const moveNumber = moveHistory.length + 1;
+    const payload = { gameId: 'play-on', move: { moveNumber, position, moveType } };
+    const { move } = PlayerMovePayloadSchema.parse(payload);
+    const user = players.find((p) => p.playerNumber === currentPlayer)!.id;
+    return session.handlePlayerMoveFromHttp(user, move);
+  };
+
+  it('lets a player with no rings left to place go on to move', async () => {
+    game = setUp();
+    const session = await game.open();
+    for (const seat of [1, 2, 3]) {
+      expect(session.getGameState().currentPlayer).toBe(seat);
+      await act(session);
+    }
+    for (const player of (session as any).gameEngine.gameState.players) player.ringsInHand = 0;
+    expect(summary(session)).toEqual([1, 'ring_placement', 'active', []]);
+    expect(session.getValidMoves(1).map((m) => m.type)).toEqual(['no_placement_action']);
+
+    await pass(session, 'no_placement_action');
+    expect(summary(session)).toEqual([1, 'movement', 'active', []]);
+    expect(game.rows[game.rows.length - 1].moveType).toBe('no_placement_action');
+    expect(session.getValidMoves(1).some((m) => m.type === 'move_stack')).toBe(true);
+  });
+
+  it('lets a player decline a jump', async () => {
+    game = setUp();
+    const session = await game.open();
+    const seat = () => session.getGameState().currentPlayer;
+    const inCapture = () => session.getGameState().currentPhase === 'capture';
+    for (let i = 0; i < 60 && !inCapture(); i++) await act(session, 1);
+    expect(inCapture()).toBe(true);
+    const player = seat();
+    const before = game.rows.length;
+    await pass(session, 'skip_capture');
+    expect(game.rows[before].moveType).toBe('skip_capture');
+    expect(seat()).not.toBe(player);
+  });
+
+  it('does not let a player pass a step they must play', async () => {
+    game = setUp();
+    const session = await game.open();
+    await expect(pass(session, 'no_placement_action')).rejects.toThrow('cannot be passed');
+    await act(session, 1);
+    await expect(pass(session, 'no_movement_action')).rejects.toThrow('cannot be passed');
+    await expect(pass(session, 'no_line_action')).rejects.toThrow('cannot be passed');
+    expect(summary(session)).toEqual([1, 'movement', 'active', []]);
+    expect(game.rows).toHaveLength(1);
   });
 });

@@ -240,6 +240,20 @@ export const PositionSchema = z.object({
   z: z.number().int().min(0).optional(),
 });
 
+/**
+ * Moves that only record "nothing to do here" or "no, thanks". The page sends
+ * them by type, so the server must accept them, but only while they are in the
+ * list of legal moves: the rules check trusts some of them in recorded games.
+ */
+export const PASS_MOVE_TYPES = [
+  'no_placement_action',
+  'no_movement_action',
+  'no_line_action',
+  'no_territory_action',
+  'skip_capture',
+  'skip_territory_processing',
+] as const;
+
 // Move validation
 // NOTE:
 // - This is the simplified wire-level move payload used by WebSockets/HTTP
@@ -259,6 +273,7 @@ export const MoveSchema = z.object({
     'swap_sides',
     'recovery_slide', // RR-CANON-R110–R115: marker recovery action
     'skip_recovery', // RR-CANON-R115: explicit recovery skip
+    ...PASS_MOVE_TYPES,
   ]),
   position: z.union([
     z.string(),
