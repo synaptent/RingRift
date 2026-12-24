@@ -276,36 +276,33 @@ async function inTurn<T>(patience: number, work: () => Promise<T>): Promise<T> {
 let refreshOwner: number | undefined;
 let pendingRefresh: Promise<string | null> | undefined;
 let refreshRequest: Promise<unknown> | undefined;
+// The last session that a failed renewal ended.
+let endedSession: number | undefined;
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
     const owner = readSession();
     const old = owner.token;
     // The cookie can outlive a sign-out. It must not sign that account back in.
     if (!old) return Promise.resolve(null);
-    const account = tokenAccount(old);
     refreshOwner = owner.id;
-    pendingRefresh = inTurn(RENEWAL_PATIENCE_MS, async () => {
-      // While this tab waited, another one may have ended or renewed the session.
+    // Another tab may end or renew the session while this one waits.
+    const settled = () => {
       if (readSession() !== owner) return null;
-      if (owner.token !== old) return owner.token;
-      const request = axios.post(
-        `${API_BASE_URL}/auth/refresh`,
-        {},
-        { withCredentials: true, timeout: 10000 }
-      );
-      refreshRequest = request.catch(() => undefined);
-      const response = await request;
-      const next = response.data?.data?.accessToken;
-      if (typeof next !== 'string' || !next || readSession() !== owner) return null;
-      // A sign-in that lost a race can leave its cookie behind. Never go on
-      // as another account than the one this session belongs to.
-      const renewed = tokenAccount(next);
-      if (account && renewed && account !== renewed) return null;
-      safeSetToken(next);
-      if (safeGetToken() !== next) return null;
-      // Only a renewal of the same sign-in preserves the request's owner.
-      owner.token = next;
-      return next;
+      return owner.token === old ? undefined : owner.token;
+    };
+    pendingRefresh = inTurn(RENEWAL_PATIENCE_MS, async () => {
+      let next = settled();
+      if (next !== undefined) return next;
+      next = await sendRenewal(owner, old).catch(() => null);
+      if (next) return next;
+      next = settled();
+      if (next !== undefined) return next;
+      // The server may have used up the cookie, even if no answer came. End the
+      // sign-in before another tab gets its turn, so that nothing sends it again.
+      endedSession = owner.id;
+      safeRemoveToken();
+      announceSignOut();
+      return null;
     })
       .catch(() => null)
       .finally(() => {
@@ -315,6 +312,38 @@ export function refreshAccessToken(): Promise<string | null> {
       });
   }
   return pendingRefresh;
+}
+
+async function sendRenewal(owner: typeof session, old: string): Promise<string | null> {
+  const request = axios.post(
+    `${API_BASE_URL}/auth/refresh`,
+    {},
+    { withCredentials: true, timeout: 10000 }
+  );
+  refreshRequest = request.catch(() => undefined);
+  const response = await request;
+  const next = response.data?.data?.accessToken;
+  if (typeof next !== 'string' || !next || readSession() !== owner) return null;
+  // A sign-in that lost a race can leave its cookie behind. Never go on
+  // as another account than the one this session belongs to.
+  const account = tokenAccount(old);
+  const renewed = tokenAccount(next);
+  if (account && renewed && account !== renewed) return null;
+  safeSetToken(next);
+  if (safeGetToken() !== next) return null;
+  // Only a renewal of the same sign-in preserves the request's owner.
+  owner.token = next;
+  return next;
+}
+
+/** Tells the page that its sign-in is over. */
+function announceSignOut(url?: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT, { detail: { url } }));
+  } catch {
+    window.location.href = '/login';
+  }
 }
 
 // The sign-out reply clears the refresh cookie by name. A new sign-in waits for
@@ -379,6 +408,8 @@ api.interceptors.response.use(
           throw new axios.CanceledError('Refresh belongs to another session');
         }
         const next = rotated ? owner.token : await refreshAccessToken();
+        // The page knows by now. The caller still gets the refusal itself.
+        if (endedSession === owner.id && !readSession().token) throw error;
         const current = checkOwner(owner.id);
         if (next && current.token === next) return api(originalRequest);
       }
@@ -405,22 +436,7 @@ api.interceptors.response.use(
       const isGameEndpoint = url.startsWith('/games');
       const isRulesUxTelemetryEndpoint = url.startsWith('/telemetry/rules-ux');
 
-      if (
-        !isGameEndpoint &&
-        !isAuthEndpoint &&
-        !isRulesUxTelemetryEndpoint &&
-        typeof window !== 'undefined'
-      ) {
-        try {
-          window.dispatchEvent(
-            new CustomEvent(AUTH_UNAUTHORIZED_EVENT, {
-              detail: { url },
-            })
-          );
-        } catch {
-          window.location.href = '/login';
-        }
-      }
+      if (!isGameEndpoint && !isAuthEndpoint && !isRulesUxTelemetryEndpoint) announceSignOut(url);
     }
     return Promise.reject(error);
   }

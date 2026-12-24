@@ -2,6 +2,7 @@ import axios, { type AxiosResponse, type InternalAxiosRequestConfig } from 'axio
 import { act, renderHook } from '@testing-library/react';
 import { AuthProvider, useAuth } from '../../../src/client/contexts/AuthContext';
 import api, { authApi, refreshAccessToken } from '../../../src/client/services/api';
+import { bindSocketSession } from '../../../src/client/services/socketSession';
 
 type Config = InternalAxiosRequestConfig;
 const reply = (config: Config, data: unknown): AxiosResponse => ({
@@ -34,6 +35,8 @@ describe('signing out', () => {
   // Replies held back until the test lets them through.
   let held: Map<string, Promise<void>>;
   let offline: boolean;
+  // The server renews the session, but its reply never arrives.
+  let loseRenewal: boolean;
 
   function hold(path: string) {
     let release = () => {};
@@ -68,6 +71,9 @@ describe('signing out', () => {
     if (path === '/auth/refresh') sessions.delete(sent ?? '');
     const next = open(user);
     await held.get(path);
+    if (loseRenewal && path === '/auth/refresh') {
+      throw Object.assign(new Error('Network Error'), { config });
+    }
     cookie = next;
     return reply(config, { user: { id: user }, accessToken: accessToken(user) });
   }
@@ -81,6 +87,7 @@ describe('signing out', () => {
     calls = [];
     held = new Map();
     offline = false;
+    loseRenewal = false;
     axios.defaults.adapter = (config) =>
       auth(String(config.url).replace(/^.*\/api(?=\/auth)/, ''), config);
     api.defaults.adapter = async (config) => {
@@ -287,6 +294,68 @@ describe('signing out', () => {
       expect(two).toBe(one);
       expect(calls).toEqual(['/auth/login', '/auth/refresh']);
       expect(alarms).toBe(0);
+    });
+
+    // The server may have used up the cookie. Sent again, it would look stolen.
+    describe('when a renewal gets no answer', () => {
+      function openGame() {
+        const on = new Map<string, (error: Error) => void>();
+        const socket = {
+          auth: { token: localStorage.getItem('token') },
+          connect: jest.fn(),
+          io: { on: jest.fn() },
+          on: (name: string, listener: (error: Error) => void) => on.set(name, listener),
+        };
+        const fail = jest.fn();
+        bindSocketSession(socket as never, fail);
+        on.get('connect_error')?.(new Error('Authentication error'));
+        return fail;
+      }
+
+      it.each([
+        ['a page request', () => void api.get('/users/profile').catch(() => undefined)],
+        ['a game request', () => void api.get('/games').catch(() => undefined)],
+        ['a live game', () => void openGame()],
+      ])('for %s, no tab sends the cookie again', async (_name, start) => {
+        const first = openTab();
+        await signIn(first, 'ann');
+        const second = openSecondTab();
+        expireToken();
+        loseRenewal = true;
+        const release = hold('/auth/refresh');
+        start();
+        await settle();
+        const waiting = second.refreshAccessToken();
+        release();
+        await settle();
+        loseRenewal = false;
+
+        await expect(waiting).resolves.toBeNull();
+        expect(first.current.user).toBeNull();
+        expect(localStorage.getItem('token')).toBeNull();
+        await expect(api.get('/users/profile')).rejects.toThrow();
+        openGame();
+        await settle();
+        expect(calls).toEqual(['/auth/login', '/auth/refresh']);
+        expect(alarms).toBe(0);
+
+        await signIn(first, 'ann');
+        expect(first.current.user?.id).toBe('ann');
+      });
+
+      it('gives its request the refusal that it was sent for', async () => {
+        const tab = openTab();
+        await signIn(tab, 'ann');
+        openSecondTab();
+        expireToken();
+        loseRenewal = true;
+        const requests = ['/games', '/users/profile'].map((path) => api.get(path));
+        const results = act(() => Promise.allSettled(requests));
+        for (const result of await results) {
+          expect(result).toMatchObject({ reason: { response: { status: 401 } } });
+        }
+        expect(calls).toEqual(['/auth/login', '/auth/refresh']);
+      });
     });
 
     it('sends no renewal once another tab has begun to sign out', async () => {

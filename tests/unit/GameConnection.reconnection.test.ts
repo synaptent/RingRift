@@ -262,6 +262,10 @@ describe('GameConnection - Reconnection', () => {
       expect(post).toHaveBeenCalledTimes(1);
       expect(handlers.onError).toHaveBeenCalledTimes(1);
       expect(mockSocket.connect).not.toHaveBeenCalled();
+      // The failed renewal may have used up the cookie. Only a new sign-in brings another.
+      await expect(refreshAccessToken()).resolves.toBeNull();
+      expect(post).toHaveBeenCalledTimes(1);
+      localStorage.setItem('token', 'next sign-in');
       await expect(refreshAccessToken()).resolves.toEqual('second');
       expect(post).toHaveBeenCalledTimes(2);
     });
