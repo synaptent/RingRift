@@ -224,6 +224,17 @@ interface ClientSandboxEngineTestAugmented {
   assertBoardInvariants(context: string): void;
 }
 
+/** The steps a person can take back to. Everything else follows from one of these. */
+const UNDO_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
+  'swap_sides',
+  'place_ring',
+  'move_stack',
+  'overtaking_capture',
+  'continue_capture_segment',
+  'skip_capture',
+  'recovery_slide',
+]);
+
 export class ClientSandboxEngine {
   private gameState: GameState;
   private interactionHandler: SandboxInteractionHandler;
@@ -998,6 +1009,69 @@ export class ClientSandboxEngine {
       }
     }
     return getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex);
+  }
+
+  /**
+   * How many moves remain when a person takes back their last step: what the
+   * computers did since goes too. Null when no person has done anything yet.
+   *
+   * It never stops halfway through a line or territory choice. Those questions
+   * are asked while the move that raised them is being played, so the player
+   * makes that move again.
+   */
+  public getUndoIndex(): number | null {
+    const { moveHistory, players } = this.gameState;
+    let people = players.filter((p) => p.type === 'human').map((p) => p.playerNumber);
+    for (let i = moveHistory.length - 1; i >= 0; i--) {
+      const { type, player } = moveHistory[i];
+      // Seats before a swap are the other way round.
+      if (type === 'swap_sides') people = people.map((seat) => 3 - seat);
+      if (!people.includes(player) || !UNDO_STEPS.has(type)) continue;
+      const before = moveHistory[i - 1];
+      return before?.type === 'skip_placement' && before.player === player ? i - 1 : i;
+    }
+    return null;
+  }
+
+  /** This game up to a move, ready for resumeFrom on a fresh engine. */
+  public getPlaybackUntil(moveIndex: number, gameId = this.gameState.id): RecordedPlayback | null {
+    const { moveHistory, history } = this.gameState;
+    const states: GameState[] = [];
+    for (let n = 0; n <= moveIndex; n++) {
+      const state = this.getStateAtMoveIndex(n);
+      if (!state) return null;
+      states.push({
+        ...state,
+        id: gameId,
+        // A state saved with its move can predate the move's own record.
+        moveHistory: moveHistory.slice(0, n),
+        history:
+          history.length === moveHistory.length
+            ? history.slice(0, n)
+            : state.history.slice(0, Math.min(n, state.history.length)),
+      });
+    }
+    return { initial: states[0], snapshots: states.slice(1), final: states[moveIndex] };
+  }
+
+  /** Go on from an earlier point of another engine's game, against the same opponents. */
+  public resumeFrom(
+    source: ClientSandboxEngine,
+    playback: RecordedPlayback,
+    interactionHandler: SandboxInteractionHandler
+  ): void {
+    const { players } = playback.final;
+    this.initFromSerializedState(
+      getSerializedState(playback.final),
+      players.map((p) => (p.type === 'ai' ? 'ai' : 'human')),
+      interactionHandler,
+      players.map((p) => p.aiDifficulty ?? source.getAIDifficulty(p.playerNumber) ?? 4),
+      playback
+    );
+    this.opponents = source.opponents?.continueOn(
+      () => this.gameState.moveHistory.length,
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+    );
   }
 
   /**

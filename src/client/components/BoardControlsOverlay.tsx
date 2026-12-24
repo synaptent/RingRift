@@ -29,11 +29,12 @@ const PLACING: Record<BoardControlsOverlayMode, string | null> = {
 const KEYS: ReadonlyArray<{
   keys: readonly string[];
   does: string;
-  only?: 'play' | 'backend';
+  only?: 'play' | 'backend' | 'sandbox';
 }> = [
   { keys: ['Arrow keys'], does: 'Move around the board' },
   { keys: ['Enter', 'Space'], does: 'Press the outlined space', only: 'play' },
   { keys: ['Esc'], does: 'Let go of the stack you picked', only: 'play' },
+  { keys: ['Ctrl+Z', '⌘Z'], does: 'Take back your last move', only: 'sandbox' },
   { keys: ['Home', 'End'], does: 'Go to the first or last space' },
   { keys: ['M'], does: 'Turn sound on or off' },
   { keys: ['F'], does: 'Fill the screen' },

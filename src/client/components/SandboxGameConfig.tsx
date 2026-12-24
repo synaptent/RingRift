@@ -7,6 +7,7 @@ import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
 import { GuestReplays } from './GuestReplays';
 import { Button } from './ui/Button';
+import { ThemeButton } from './game/ThemeButton';
 import { InlineAlert } from './ui/InlineAlert';
 import { Select } from './ui/Select';
 
@@ -42,12 +43,20 @@ export interface SandboxGameConfigProps {
 
 const SEAT_LABELS: Record<LocalPlayerType, string> = { human: 'Person', ai: 'Computer' };
 
-function LevelPicker({ value, onChange }: { value: number; onChange: (level: number) => void }) {
+function LevelPicker({
+  label = 'Computer’s level',
+  value,
+  onChange,
+}: {
+  label?: string;
+  value: number;
+  onChange: (level: number) => void;
+}) {
   const name = useId();
   const level = getDifficultyDescriptor(value);
   return (
     <fieldset className="min-w-0">
-      <legend className="mb-3 font-display text-xl font-bold">Computer’s level</legend>
+      <legend className="mb-3 font-display text-xl font-bold">{label}</legend>
       <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
         {DIFFICULTY_DESCRIPTORS.map(({ id, name: title }) => (
           <label
@@ -106,8 +115,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   const seats = config.playerTypes.slice(0, config.numPlayers);
   const aiSeats = seats.flatMap((type, i) => (type === 'ai' ? [i] : []));
-  const twoPlayers = config.numPlayers === 2 && seats[0] === 'human';
-  const opponent = twoPlayers ? (seats[1] === 'ai' ? 'computer' : 'friend') : null;
+  const opponent = ({ 'human,ai': 'computer', 'human,human': 'friend', 'ai,ai': 'watch' } as const)[
+    seats.join()
+  ];
+  const watching = aiSeats.length === seats.length;
 
   const setSeats = (numPlayers: number, types: LocalPlayerType[]) =>
     onConfigChange({
@@ -128,13 +139,20 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
       ? 'two people'
       : opponent === 'computer'
         ? `level ${config.aiDifficulties[1]}`
-        : `${config.numPlayers} players`,
-    clockEnabled ? `${minutes} minutes each` : 'no clock',
-  ].join(', ');
+        : opponent === 'watch'
+          ? `level ${config.aiDifficulties[0]} against level ${config.aiDifficulties[1]}`
+          : `${config.numPlayers} players`,
+    watching ? null : clockEnabled ? `${minutes} minutes each` : 'no clock',
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
-      <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
+        <ThemeButton />
+      </div>
 
       {backendSandboxError && <InlineAlert variant="error">{backendSandboxError}</InlineAlert>}
 
@@ -161,21 +179,27 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
       </section>
 
       <fieldset className="min-w-0">
-        <legend className="mb-3 font-display text-xl font-bold">Who are you playing?</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <legend className="mb-3 font-display text-xl font-bold">Who is playing?</legend>
+        <div className="grid gap-3 sm:grid-cols-3">
           {(
             [
-              ['computer', 'The computer', 'Pick a level from 1 to 10.', 'ai'],
-              ['friend', 'A friend on this device', 'Pass it across after each turn.', 'human'],
-            ] as const
-          ).map(([value, title, note, seat]) => (
+              ['computer', 'You and the computer', 'Pick a level from 1 to 10.', ['human', 'ai']],
+              [
+                'friend',
+                'You and a friend',
+                'Pass this device across after each turn.',
+                ['human', 'human'],
+              ],
+              ['watch', 'Two computers', 'Watch them play each other.', ['ai', 'ai']],
+            ] as [string, string, string, LocalPlayerType[]][]
+          ).map(([value, title, note, types]) => (
             <label key={value} className="choice block px-4 py-3">
               <input
                 type="radio"
                 name={opponentName}
                 value={value}
                 checked={opponent === value}
-                onChange={() => setSeats(2, ['human', seat])}
+                onChange={() => setSeats(2, types)}
                 className="sr-only"
               />
               <span className="block text-lg font-bold">{title}</span>
@@ -196,31 +220,43 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           onChange={(level) => onAIDifficultyChange(1, level)}
         />
       )}
+      {opponent === 'watch' &&
+        ['First computer’s level', 'Second computer’s level'].map((label, seat) => (
+          <LevelPicker
+            key={label}
+            label={label}
+            value={config.aiDifficulties[seat]}
+            onChange={(level) => onAIDifficultyChange(seat, level)}
+          />
+        ))}
 
       <BoardPicker
         value={config.boardType}
         onChange={(boardType) => onConfigChange({ boardType })}
       />
 
-      <label className="flex min-h-11 cursor-pointer items-start gap-3">
-        <input
-          type="checkbox"
-          aria-label="Use a clock"
-          checked={clockEnabled}
-          onChange={(e) => {
-            onClockEnabledChange(e.target.checked);
-            if (e.target.checked) onResetPlayerTimes();
-          }}
-          className="mt-0.5 h-6 w-6 shrink-0"
-        />
-        <span>
-          <span className="block font-display text-xl leading-7 font-bold">Use a clock</span>
-          <span className="text-soft">
-            {minutes} minutes for each person, and {seconds} seconds back after every turn. The
-            computer isn’t timed.
+      {/* The computers are never timed. */}
+      {!watching && (
+        <label className="flex min-h-11 cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            aria-label="Use a clock"
+            checked={clockEnabled}
+            onChange={(e) => {
+              onClockEnabledChange(e.target.checked);
+              if (e.target.checked) onResetPlayerTimes();
+            }}
+            className="mt-0.5 h-6 w-6 shrink-0"
+          />
+          <span>
+            <span className="block font-display text-xl leading-7 font-bold">Use a clock</span>
+            <span className="text-soft">
+              {minutes} minutes for each person, and {seconds} seconds back after every turn. The
+              computer isn’t timed.
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+      )}
 
       <div>
         <button

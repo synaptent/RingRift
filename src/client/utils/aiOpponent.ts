@@ -182,6 +182,16 @@ export class SandboxOpponents {
     private readonly seatFor?: (id: string) => number | undefined
   ) {}
 
+  /** The same consent for a game that was taken back to an earlier move. */
+  continueOn(
+    movesPlayed: () => number,
+    seatFor: (id: string) => number | undefined
+  ): SandboxOpponents {
+    const next = new SandboxOpponents(this.localOnly, movesPlayed, seatFor);
+    this.local.forEach((move, id) => next.local.set(id, Math.min(move, movesPlayed())));
+    return next;
+  }
+
   localAfterMove(id: string): number | undefined {
     return this.localOnly ? 0 : this.local.get(id);
   }
