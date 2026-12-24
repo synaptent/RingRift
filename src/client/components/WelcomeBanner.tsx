@@ -42,7 +42,7 @@ export function WelcomeBanner() {
         </svg>
       </button>
 
-      <h2 className="text-xl font-bold text-white mb-2">Welcome to RingRift!</h2>
+      <h2 className="text-xl font-bold text-ink mb-2">Welcome to RingRift!</h2>
       <p className="text-slate-300 text-sm mb-5 max-w-lg">
         New here? Start with a quick sandbox game to learn the basics, then jump into online play
         when you're ready.
@@ -104,7 +104,7 @@ function Step({
           {number}
         </span>
         <div>
-          <p className="text-sm font-semibold text-white">{title}</p>
+          <p className="text-sm font-semibold text-ink">{title}</p>
           <p className="text-xs text-slate-400 mt-0.5">{description}</p>
         </div>
       </div>

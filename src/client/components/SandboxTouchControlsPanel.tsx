@@ -117,7 +117,7 @@ export const SandboxTouchControlsPanel: FC<SandboxTouchControlsPanelProps> = ({
 
         {hasSelection ? (
           <div className="space-y-1">
-            <div className="font-mono text-sm text-white">{selectionLabel}</div>
+            <div className="font-mono text-sm text-ink">{selectionLabel}</div>
             {stackSummary ? (
               <div className="text-[11px] text-slate-300">{stackSummary}</div>
             ) : (

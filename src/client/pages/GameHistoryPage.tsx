@@ -234,7 +234,7 @@ function AccountHistory({ userId }: { userId: string }) {
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 className="text-2xl font-bold text-white">Game History</h1>
+        <h1 className="text-2xl font-bold text-ink">Game History</h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
             <HistoryDownloads
@@ -368,7 +368,7 @@ function AccountHistory({ userId }: { userId: string }) {
                   </div>
                   <Link
                     to={`/game/${game.id}`}
-                    className="ml-3 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium rounded transition-colors flex-shrink-0"
+                    className="ml-3 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors flex-shrink-0"
                   >
                     View
                   </Link>

@@ -14,7 +14,7 @@ const VARIANT_CLASSES: Record<InlineAlertVariant, string> = {
   error: 'bg-red-900/40 border-red-700 text-red-300',
   warning: 'bg-amber-900/40 border-amber-500/60 text-amber-200',
   info: 'bg-slate-900/60 border-slate-600 text-slate-200',
-  success: 'bg-emerald-900/30 border-emerald-500/60 text-emerald-200',
+  success: 'bg-green-900/30 border-green-500/60 text-green-200',
 };
 
 export function InlineAlert({

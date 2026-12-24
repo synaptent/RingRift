@@ -31,7 +31,7 @@ export const AIDebugView: React.FC<AIDebugViewProps> = ({
             <span
               className={`font-mono font-bold ${
                 aiEvaluation.score > 0
-                  ? 'text-emerald-400'
+                  ? 'text-green-400'
                   : aiEvaluation.score < 0
                     ? 'text-red-400'
                     : 'text-slate-200'

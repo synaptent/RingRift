@@ -25,8 +25,8 @@ export function PlaceRingsIllustration() {
               width={size}
               height={size}
               rx={3}
-              fill={isTarget ? 'rgba(52, 211, 153, 0.25)' : 'rgba(51, 65, 85, 0.5)'}
-              stroke={isTarget ? '#34d399' : 'rgb(71, 85, 105)'}
+              fill={isTarget ? 'var(--color-wood-light)' : 'var(--color-cell)'}
+              stroke={isTarget ? 'var(--color-p1)' : 'var(--color-cell-edge)'}
               strokeWidth="1.5"
             />
           );
@@ -38,7 +38,7 @@ export function PlaceRingsIllustration() {
         cy={2 + 1 * step + size / 2}
         r={9}
         fill="none"
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="3.5"
       />
       {/* Arrow indicator from above */}
@@ -47,7 +47,7 @@ export function PlaceRingsIllustration() {
         y1={2}
         x2={2 + 1 * step + size / 2}
         y2={2 + 1 * step - 2}
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="1.5"
         strokeDasharray="3 2"
         opacity={0.6}
@@ -73,8 +73,8 @@ export function FormLinesIllustration() {
           width={cellSize}
           height={cellSize}
           rx={3}
-          fill="rgba(51, 65, 85, 0.5)"
-          stroke="rgb(71, 85, 105)"
+          fill="var(--color-cell)"
+          stroke="var(--color-cell-edge)"
           strokeWidth="1.5"
         />
       ))}
@@ -84,7 +84,7 @@ export function FormLinesIllustration() {
         y1={2 + cellSize / 2}
         x2={2 + 3 * step + cellSize / 2}
         y2={2 + cellSize / 2}
-        stroke="#fbbf24"
+        stroke="var(--color-p3)"
         strokeWidth="2"
         opacity={0.4}
       />
@@ -96,7 +96,7 @@ export function FormLinesIllustration() {
           cy={2 + cellSize / 2}
           r={8}
           fill="none"
-          stroke="#0284c7"
+          stroke="var(--color-p2)"
           strokeWidth="3"
         />
       ))}
@@ -127,8 +127,8 @@ export function ClaimTerritoryIllustration() {
             width={size}
             height={size}
             rx={3}
-            fill={owned ? 'rgba(4, 120, 87, 0.55)' : 'rgba(51, 65, 85, 0.5)'}
-            stroke={owned ? '#059669' : 'rgb(71, 85, 105)'}
+            fill={owned ? 'var(--color-p1-shine)' : 'var(--color-cell)'}
+            stroke={owned ? 'var(--color-p1-side)' : 'var(--color-cell-edge)'}
             strokeWidth="1.5"
           />
         ))
@@ -139,7 +139,7 @@ export function ClaimTerritoryIllustration() {
         cy={2 + 1 * step + size / 2}
         r={8}
         fill="none"
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="3"
       />
     </svg>
@@ -159,8 +159,8 @@ export function MiniSquareGridIcon() {
             width={8}
             height={8}
             rx={1}
-            fill="rgba(52, 211, 153, 0.3)"
-            stroke="#34d399"
+            fill="var(--color-wood)"
+            stroke="var(--color-p1)"
             strokeWidth="0.8"
           />
         ))
@@ -182,20 +182,20 @@ export function MiniHexClusterIcon() {
     <svg viewBox="0 0 28 28" className="w-6 h-6" aria-hidden="true">
       <polygon
         points={hexPoints(14, 8)}
-        fill="rgba(52, 211, 153, 0.3)"
-        stroke="#34d399"
+        fill="var(--color-wood)"
+        stroke="var(--color-p1)"
         strokeWidth="0.8"
       />
       <polygon
         points={hexPoints(9, 18)}
-        fill="rgba(52, 211, 153, 0.3)"
-        stroke="#34d399"
+        fill="var(--color-wood)"
+        stroke="var(--color-p1)"
         strokeWidth="0.8"
       />
       <polygon
         points={hexPoints(19, 18)}
-        fill="rgba(52, 211, 153, 0.3)"
-        stroke="#34d399"
+        fill="var(--color-wood)"
+        stroke="var(--color-p1)"
         strokeWidth="0.8"
       />
     </svg>

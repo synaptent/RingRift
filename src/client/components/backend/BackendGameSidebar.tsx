@@ -358,7 +358,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
         <div className="p-3 rounded-2xl border border-slate-700 bg-slate-900/70 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] uppercase tracking-wide text-slate-500">Phase</span>
-            <span className="font-semibold text-white">{hudViewModel.phase.label}</span>
+            <span className="font-semibold text-ink">{hudViewModel.phase.label}</span>
           </div>
           {hudViewModel.phase.description && (
             <p className="text-slate-300 text-[11px] leading-relaxed">
@@ -419,7 +419,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
         <h2 className="font-semibold mb-1.5 text-sm">Selection</h2>
         {selectedPosition ? (
           <div className="space-y-1.5">
-            <div className="text-base font-mono font-semibold text-white">
+            <div className="text-base font-mono font-semibold text-ink">
               {formatPosition(selectedPosition, { boardType })}
             </div>
             {selectedStackDetails ? (
@@ -715,7 +715,7 @@ export const BackendGameSidebar: React.FC<BackendGameSidebarProps> = ({
             onChange={(e) => onChatInputChange(e.target.value)}
             placeholder="Type a message..."
             aria-label="Chat message"
-            className="flex-1 bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+            className="flex-1 bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-ink focus:outline-none focus:border-emerald-500"
           />
           <Button type="submit" size="sm">
             Send

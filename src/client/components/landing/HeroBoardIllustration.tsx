@@ -3,11 +3,7 @@
  * Shows a small cluster of ~7 hex cells with colored ring stacks,
  * giving visitors an instant visual taste of the game.
  *
- * Uses exact player colors from BoardView.tsx:
- *   Player 1: emerald-400 (#34d399)
- *   Player 2: sky-600    (#0284c7)
- *   Player 3: amber-400  (#fbbf24)
- *   Player 4: fuchsia-400(#e879f9)
+ * Colours come from the current look (styles/looks.css).
  */
 export function HeroBoardIllustration() {
   // Hex cell positions for a small flower cluster (center + 6 around)
@@ -18,16 +14,16 @@ export function HeroBoardIllustration() {
     rings?: Array<{ color: string; className?: string }>;
   }> = [
     { cx: 130, cy: 120 }, // center
-    { cx: 130, cy: 72, rings: [{ color: '#34d399' }] }, // top
+    { cx: 130, cy: 72, rings: [{ color: 'var(--color-p1)' }] }, // top
     {
       cx: 175,
       cy: 96,
-      rings: [{ color: '#0284c7' }, { color: '#34d399', className: 'hero-pulse' }],
+      rings: [{ color: 'var(--color-p2)' }, { color: 'var(--color-p1)', className: 'hero-pulse' }],
     }, // top-right
-    { cx: 175, cy: 144, rings: [{ color: '#fbbf24' }] }, // bottom-right
+    { cx: 175, cy: 144, rings: [{ color: 'var(--color-p3)' }] }, // bottom-right
     { cx: 130, cy: 168 }, // bottom
-    { cx: 85, cy: 144, rings: [{ color: '#34d399' }, { color: '#e879f9' }] }, // bottom-left
-    { cx: 85, cy: 96, rings: [{ color: '#0284c7', className: 'hero-pulse-delayed' }] }, // top-left
+    { cx: 85, cy: 144, rings: [{ color: 'var(--color-p1)' }, { color: 'var(--color-p4-shine)' }] }, // bottom-left
+    { cx: 85, cy: 96, rings: [{ color: 'var(--color-p2)', className: 'hero-pulse-delayed' }] }, // top-left
   ];
 
   const hexR = 24; // hex radius
@@ -60,8 +56,8 @@ export function HeroBoardIllustration() {
         <g key={i}>
           <polygon
             points={hexPoints(cell.cx, cell.cy)}
-            fill="rgba(51, 65, 85, 0.5)"
-            stroke="rgb(71, 85, 105)"
+            fill="var(--color-cell)"
+            stroke="var(--color-cell-edge)"
             strokeWidth="1.5"
           />
           {/* Ring stacks */}

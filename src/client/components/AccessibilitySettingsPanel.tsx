@@ -109,7 +109,7 @@ function ColorPreview({ mode }: ColorPreviewProps) {
           style={{ backgroundColor: getPlayerColor(playerIndex) }}
           title={`Player ${playerIndex + 1}`}
         >
-          <span className="text-white">{playerIndex + 1}</span>
+          <span className="text-ink">{playerIndex + 1}</span>
         </div>
       ))}
     </div>

@@ -138,7 +138,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
         {/* Board header with title, phase, and help */}
         <div className="p-2 sm:p-2.5 rounded-xl border border-slate-700 bg-slate-900/70 shadow-lg overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-            <h1 className="text-sm sm:text-base font-bold text-white">
+            <h1 className="text-sm sm:text-base font-bold text-ink">
               <span className="text-[8px] sm:text-[9px] text-slate-400 font-medium">Game</span>
               <span className="mx-1.5 text-slate-600">–</span>
               {boardDisplayLabel}
@@ -239,15 +239,15 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
                 primarySubtitleText =
                   '⚠️ SELF-ELIMINATION REQUIRED – Select stack cap to eliminate';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
               } else if (!isSpectator && isRegionOrderChoice) {
                 primarySubtitleText = 'Territory claimed – choose region to process';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
               } else if (!isSpectator && isChainCaptureContinuationStep) {
                 primarySubtitleText = 'Continue Chain Capture';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
               }
 
               return <span className={primarySubtitleClass}>{primarySubtitleText}</span>;
@@ -280,7 +280,7 @@ export const BackendBoardSection: React.FC<BackendBoardSectionProps> = ({
                 <span
                   key={player.playerNumber}
                   className={`min-w-0 break-words px-3 py-1 rounded-full border transition ${
-                    isCurrent ? 'border-white text-white bg-white/15 font-medium' : typeStyle
+                    isCurrent ? 'border-white text-ink bg-white/15 font-medium' : typeStyle
                   }`}
                 >
                   P{player.playerNumber} • {nameLabel} ({typeLabel})

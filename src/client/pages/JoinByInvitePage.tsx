@@ -197,7 +197,7 @@ function InviteAttempt({
           <div className="text-5xl">
             {error.includes('full') ? '🚫' : error.includes('progress') ? '🎮' : '⚠️'}
           </div>
-          <h2 className="text-xl font-semibold text-white">Cannot Join Game</h2>
+          <h2 className="text-xl font-semibold text-ink">Cannot Join Game</h2>
           <p className="text-slate-300">{error}</p>
           {gameInfo && (
             <div className="text-sm text-slate-400 space-y-1">

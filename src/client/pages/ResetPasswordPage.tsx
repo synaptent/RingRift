@@ -4,6 +4,7 @@ import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
+import { BrandMark } from '../components/ui/BrandMark';
 
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
@@ -120,16 +121,12 @@ export default function ResetPasswordPage() {
 
   if (!token) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
+      <div className="min-h-screen bg-slate-950 text-slate-100">
         <div className="container mx-auto px-2 sm:px-4 py-4 sm:py-8 space-y-4 sm:space-y-6">
           <header className="flex flex-col gap-2 sm:gap-3">
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold mb-1 flex items-center gap-2">
-              <img
-                src="/ringrift-icon.png"
-                alt="RingRift"
-                className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0"
-              />
-              <span>RingRift – Reset Password</span>
+              <BrandMark className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0" />
+              <span>Reset your password</span>
             </h1>
           </header>
 
@@ -154,16 +151,12 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
+    <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="container mx-auto px-2 sm:px-4 py-4 sm:py-8 space-y-4 sm:space-y-6">
         <header className="flex flex-col gap-2 sm:gap-3">
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold mb-1 flex items-center gap-2">
-            <img
-              src="/ringrift-icon.png"
-              alt="RingRift"
-              className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0"
-            />
-            <span>RingRift – Reset Password</span>
+            <BrandMark className="w-6 h-6 sm:w-8 sm:h-8 flex-shrink-0" />
+            <span>Reset your password</span>
           </h1>
           <p className="text-sm text-slate-400">Enter your new password below.</p>
         </header>

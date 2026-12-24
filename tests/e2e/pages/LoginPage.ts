@@ -24,7 +24,7 @@ export class LoginPage {
     this.page = page;
 
     // Initialize locators
-    this.heading = page.getByRole('heading', { name: /login/i });
+    this.heading = page.getByRole('heading', { name: 'Sign in', exact: true });
     this.emailInput = page.getByLabel('Email');
     this.passwordInput = page.getByLabel('Password', { exact: true });
     this.loginButton = page.getByRole('button', { name: /login/i });

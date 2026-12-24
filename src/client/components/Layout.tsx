@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { Button } from './ui/Button';
 import { ButtonLink } from './ui/ButtonLink';
 import { SettingsModal } from './SettingsModal';
+import { BrandMark } from './ui/BrandMark';
 
 const navLinkBaseClasses =
   'inline-flex items-center px-3 py-2 text-sm font-medium border-b-2 border-transparent';
@@ -13,7 +14,7 @@ function navLinkClasses({ isActive }: { isActive: boolean }) {
     navLinkBaseClasses,
     isActive
       ? 'border-emerald-500 text-emerald-300'
-      : 'text-slate-300 hover:text-white hover:border-slate-500',
+      : 'text-slate-300 hover:text-ink hover:border-slate-500',
   ].join(' ');
 }
 
@@ -22,7 +23,7 @@ const mobileNavLinkClasses = ({ isActive }: { isActive: boolean }) =>
     'block px-4 py-3 text-base font-medium rounded-lg transition-colors',
     isActive
       ? 'bg-emerald-500/20 text-emerald-300'
-      : 'text-slate-300 hover:bg-slate-800 hover:text-white',
+      : 'text-slate-300 hover:bg-slate-800 hover:text-ink',
   ].join(' ');
 
 export default function Layout() {
@@ -52,10 +53,10 @@ export default function Layout() {
   }, [mobileMenuOpen, settingsOpen]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 app-bg">
+    <div className="min-h-screen bg-slate-950 text-slate-100">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-3 focus:py-2 focus:text-sm focus:text-white"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-3 focus:py-2 focus:text-sm focus:text-ink"
       >
         Skip to main content
       </a>
@@ -64,8 +65,8 @@ export default function Layout() {
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2">
-              <img src="/ringrift-icon.png" alt="" className="h-8 w-8" aria-hidden="true" />
-              <span className="text-lg font-bold tracking-tight text-white">RingRift</span>
+              <BrandMark className="h-8 w-8" />
+              <span className="text-lg font-bold tracking-tight text-ink">RingRift</span>
             </Link>
 
             <div className="hidden gap-2 lg:flex">
@@ -152,7 +153,7 @@ export default function Layout() {
             {/* Mobile hamburger button */}
             <button
               type="button"
-              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500 lg:hidden"
+              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-800 hover:text-ink focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500 lg:hidden"
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-menu"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
