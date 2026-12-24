@@ -32,7 +32,9 @@ def full(monkeypatch):
     monkeypatch.setattr(move_capacity, "full_collections", counter)
     gc.callbacks.append(note)
     yield counter, times
-    wait_for(lambda: not counter._waiting)  # its timer would change the next test's thresholds
+    wait_for(lambda: not counter._waiting)  # its timers would change the next test's thresholds
+    if counter._quiet is not None:
+        counter._quiet.cancel()
     gc.callbacks.remove(note)
     gc.set_threshold(*usual)
 
@@ -53,8 +55,7 @@ def test_python_collects_in_the_middle_of_such_work_without_it(full):
 
 
 def test_none_during_a_search_and_one_after_it(full):
-    _, times = full
-    usual = gc.get_threshold()
+    counter, times = full
     capacity, keep = MoveCapacity(2), []
     gc.collect()
     times.clear()
@@ -63,23 +64,61 @@ def test_none_during_a_search_and_one_after_it(full):
         grow(keep)
     assert not times
     slot.close()
-    wait_for(lambda: gc.get_threshold() == usual)
+    wait_for(lambda: counter._quiet is not None)
     assert len(times) == 1
+
+
+def test_python_does_not_start_one_when_the_next_request_arrives(full):
+    counter, times = full
+    keep = []
+    counter.search_started()
+    counter.search_finished()
+    wait_for(lambda: counter._quiet is not None)
+    times.clear()
+    for _ in range(4):  # objects that come and go; Python counts each of them
+        grow(keep)
+        keep.clear()
+    assert not times
+
+
+def test_python_takes_over_after_a_quiet_spell(full, monkeypatch):
+    counter, times = full
+    monkeypatch.setattr(search_gc, "QUIET_SECONDS", 0.05)
+    usual = gc.get_threshold()
+    counter.search_started()
+    assert gc.get_threshold() == (*usual[:2], NEVER)
+    times.clear()
+    counter.search_finished()
+    wait_for(lambda: gc.get_threshold() == usual)
+    assert times
+
+
+def test_a_new_search_ends_the_quiet_spell(full, monkeypatch):
+    counter, _ = full
+    monkeypatch.setattr(search_gc, "QUIET_SECONDS", 0.1)
+    usual = gc.get_threshold()
+    counter.search_started()
+    counter.search_finished()
+    wait_for(lambda: counter._quiet is not None)
+    counter.search_started()
+    time.sleep(0.2)
+    assert gc.get_threshold()[2] == NEVER
+    counter.search_finished()
+    wait_for(lambda: gc.get_threshold() == usual)
 
 
 def test_waits_for_the_last_of_two_searches(full):
     counter, times = full
     counter._after_last = len(gc.get_objects())  # not doubled below
-    usual = gc.get_threshold()
     capacity, keep = MoveCapacity(2), []
     first, second = capacity.reserve("one", 1), capacity.reserve_many([("two", 1), ("three", 1)])
     grow(keep, counter._after_last // 2)
     times.clear()
     first.close()
     wait_for(lambda: not counter._waiting)
-    assert not times and gc.get_threshold()[2] == NEVER
+    assert not times
     second.close()
-    wait_for(lambda: gc.get_threshold() == usual)
+    wait_for(lambda: counter._quiet is not None)
     assert len(times) == 1
 
 
@@ -108,17 +147,6 @@ def test_runs_during_searches_once_objects_have_doubled(full):
     assert gc.get_threshold()[2] == NEVER
 
 
-def test_a_search_that_starts_before_the_timer_keeps_the_usual_thresholds(full):
-    counter, _ = full
-    usual = gc.get_threshold()
-    for _ in range(3):
-        counter.search_started()
-        counter.search_finished()
-    wait_for(lambda: gc.get_threshold() == usual)
-    counter.collect_if_due()
-    assert gc.get_threshold() == usual
-
-
 def test_no_collection_when_little_has_changed(full):
     counter, times = full
     gc.collect()
@@ -126,7 +154,7 @@ def test_no_collection_when_little_has_changed(full):
     times.clear()
     counter.search_started()
     counter.search_finished()
-    wait_for(lambda: not counter._waiting)
+    wait_for(lambda: counter._quiet is not None)
     assert not times
 
 
@@ -145,7 +173,9 @@ def test_a_finalizer_that_ends_a_search_does_not_block(full):
         def __del__(self):
             counter.search_finished()
 
+    keep = []
     counter.search_started()
+    grow(keep)  # so that a collection is due
     loop = Ends()
     loop.itself = loop
     del loop
@@ -153,4 +183,4 @@ def test_a_finalizer_that_ends_a_search_does_not_block(full):
     done.start()
     done.join(10)
     assert not done.is_alive()
-    wait_for(lambda: not counter._waiting)
+    wait_for(lambda: counter._searches == 0)
