@@ -37,8 +37,8 @@ from typing import TYPE_CHECKING, Any
 from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
-from ..rules.core import count_rings_in_play_for_player
 from ..rules.mutable_state import MutableGameState
+from ..rules.recorded_departure import departed_seats
 from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import HeuristicAI
@@ -131,10 +131,12 @@ class _SeatValues:
         Its outputs are not "seat 1, seat 2, ...": training gave them all the same
         target, so each says how good the position is for the seat it was encoded
         for. Minimax averages them as well (nnue._collapse_multiplayer_output).
-        A seat without any ring left has lost.
+        A player who left the game has lost (R185). One without rings has not: they
+        can still win, for example by territory.
         """
         scores = dict.fromkeys(seats, -100000.0)
-        playing = [seat for seat in scores if count_rings_in_play_for_player(state, seat) > 0]
+        gone = departed_seats(state)
+        playing = [seat for seat in scores if seat not in gone]
         if playing:
             values = self._multi_player_nnue.evaluate_batch([state] * len(playing), playing)
             scores.update(zip(playing, (values.mean(dim=1) * 100.0).tolist(), strict=True))

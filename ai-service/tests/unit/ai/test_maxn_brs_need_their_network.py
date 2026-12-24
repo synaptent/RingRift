@@ -266,18 +266,31 @@ class TestTheNNUEIsAskedFromEverySeat:
         assert maxn._evaluate_all_players(mutable) == pytest.approx(own, abs=1e-3)
         assert brs._evaluate_for_me(mutable) == pytest.approx(own[1], abs=1e-3)  # seat 2 is to move
 
-    def test_a_seat_without_rings_has_lost(self, seats, tmp_path):
+    @pytest.mark.parametrize("left", [False, True])
+    def test_only_a_player_who_left_has_lost(self, seats, left, tmp_path):
+        """A player without rings can still win, for example by territory."""
+        from datetime import datetime
+
+        from app.models import Move, MoveType
         from app.rules.mutable_state import MutableGameState
+        from app.rules.recorded_departure import apply_recorded_departure
 
         model, maxn, brs = _pair(_save(tmp_path / "nnue.pt", seats), seats)
         state = create_initial_state(SQ8, num_players=seats)
-        state.players[0].rings_in_hand = 0
+        if left:
+            state.rules_options = {"departureProtocol": "play-on-v1"}
+            state = apply_recorded_departure(
+                state, Move(id="r", type=MoveType.RESIGN, player=1, timestamp=datetime(2026, 12, 24), move_number=1)
+            )
+        else:
+            state.players[0].rings_in_hand = 0
+        assert state.game_status == "active" and state.players[0].rings_in_hand == 0
+        expected = {seat: float(_asked_from(model, state, seat).mean()) for seat in range(1, seats + 1)}
+        if left:
+            expected[1] = -100000.0
         mutable = MutableGameState.from_immutable(state)
-        scores = maxn._evaluate_all_players(mutable)
-        assert scores.pop(1) == brs._evaluate_for_me(mutable) == -100000.0
-        assert scores == pytest.approx(
-            {seat: float(_asked_from(model, state, seat).mean()) for seat in range(2, seats + 1)}, abs=1e-3
-        )
+        assert maxn._evaluate_all_players(mutable) == pytest.approx(expected, abs=1e-3)
+        assert brs._evaluate_for_me(mutable) == pytest.approx(expected[1], abs=1e-3)
 
     def test_live_service_still_asks_once(self, seats, tmp_path):
         """Changing this needs the owner's decision (23 December 2026)."""
