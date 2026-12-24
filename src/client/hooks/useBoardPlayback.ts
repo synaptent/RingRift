@@ -123,14 +123,23 @@ export function useBoardPlayback(
   const waiting = useRef(new Map<() => void, number>());
   const shownMoves = playing ? -1 : (latest?.moveHistory.length ?? 0);
   const shownMovesRef = useRef(shownMoves);
+  const latestId = latest?.id ?? null;
+  const latestMoves = latest?.moveHistory.length ?? 0;
+  const timelineRef = useRef<{ id: string | null; moves: number }>({
+    id: latestId,
+    moves: latestMoves,
+  });
   useEffect(() => {
     shownMovesRef.current = shownMoves;
+    const prev = timelineRef.current;
+    const timelineReset = latestId !== prev.id || latestMoves < prev.moves;
+    timelineRef.current = { id: latestId, moves: latestMoves };
     for (const [resolve, moves] of waiting.current) {
-      if (shownMoves < moves) continue;
+      if (!timelineReset && shownMoves < moves) continue;
       waiting.current.delete(resolve);
       resolve();
     }
-  }, [shownMoves]);
+  }, [shownMoves, latestId, latestMoves]);
   useEffect(() => {
     const waiters = waiting.current;
     return () => {
