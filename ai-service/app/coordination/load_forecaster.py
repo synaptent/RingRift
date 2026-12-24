@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import statistics
 import threading
@@ -189,7 +190,9 @@ class LoadForecaster:
         self._scheduler = duration_scheduler or (
             get_duration_scheduler() if get_duration_scheduler else None
         )
-        self._db_path = db_path or Path("/tmp/ringrift_coordination/load_forecaster.db")
+        self._db_path = db_path or (
+            Path(os.environ.get("RINGRIFT_COORDINATION_DIR") or "/tmp/ringrift_coordination") / "load_forecaster.db"
+        )
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._init_db()
