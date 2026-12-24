@@ -7,6 +7,7 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { isDeparture } from '../../../shared/engine/departures';
 import { formatPosition } from '../../../shared/engine/notation';
 import type { TeachingTopic } from '../TeachingOverlay';
 
@@ -55,6 +56,8 @@ export interface TurnGuideInput {
   /** What the player has to give up rings for, while the choice itself has yet to arrive. */
   owesRingsFor?: RingEliminationChoice['eliminationContext'];
   optionalStep?: OptionalStep | null | undefined;
+  /** Why the marked areas can be claimed, from `whyClaimable`. */
+  claimReason?: string | null | undefined;
 }
 
 export interface TurnGuide {
@@ -121,7 +124,11 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
   }
 }
 
-function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
+function forChoice(
+  choice: PlayerChoice,
+  optional: boolean,
+  claimReason: string | null | undefined
+): TurnGuide {
   switch (choice.type) {
     case 'line_order':
       return {
@@ -140,7 +147,10 @@ function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
     case 'region_order':
       return {
         title: optional ? 'You can claim an area' : 'Claim an area',
-        text: 'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+        text: sentences(
+          claimReason,
+          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.'
+        ),
         topic: 'territory',
       };
     case 'capture_direction':
@@ -163,7 +173,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return { title: `Waiting for ${actor.name}`, text: '', topic: null };
   }
 
-  if (choice) return forChoice(choice, optionalStep === 'territory');
+  if (choice) return forChoice(choice, optionalStep === 'territory', input.claimReason);
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
   if (phase === 'chain_capture') {
@@ -273,6 +283,73 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   };
 }
 
+const listNames = (names: string[]) =>
+  names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+/** "you have", "Robin has", "Robin and Sam have". */
+const namesHave = (names: string[]) =>
+  `${listNames(names).replace(/^You\b/, 'you')} ${names.length > 1 || names[0] === 'You' ? 'have' : 'has'}`;
+
+/**
+ * Who is missing from a walled-off area, which is what makes it claimable
+ * (RR-CANON-R142): somebody with rings on the board has no stack inside.
+ *
+ * That is easy to miss, above all when a player's rings are all buried,
+ * because then every walled-off area counts.
+ */
+export function whoIsMissing(
+  board: Pick<BoardState, 'stacks'>,
+  area: readonly Position[] | undefined,
+  nameOf: (player: number) => string
+): string | null {
+  if (!area?.length) return null;
+  const onBoard = new Set<number>();
+  const withStack = new Set<number>();
+  for (const stack of board.stacks.values()) {
+    stack.rings.forEach((player) => onBoard.add(player));
+    withStack.add(stack.controllingPlayer);
+  }
+  const inside = new Set(
+    area.flatMap((space) => board.stacks.get(positionToString(space))?.controllingPlayer ?? [])
+  );
+  const missing = [...onBoard].filter((player) => !inside.has(player)).sort((a, b) => a - b);
+  // Not claimable by these rules, so the board must have moved on.
+  if (missing.length === 0) return null;
+  if (inside.size === 0) return 'nobody has a stack inside';
+  const absent = missing.filter((player) => withStack.has(player)).map(nameOf);
+  const buried = missing.filter((player) => !withStack.has(player)).map(nameOf);
+  return [
+    absent.length > 0 && `${namesHave(absent)} no stack inside`,
+    buried.length > 0 && `${namesHave(buried)} only buried rings`,
+  ]
+    .filter(Boolean)
+    .join(' and ');
+}
+
+/** Why the marked areas can be claimed, in one sentence. */
+export function whyClaimable(
+  board: Pick<BoardState, 'stacks'>,
+  areas: ReadonlyArray<readonly Position[]>,
+  nameOf: (player: number) => string
+): string | null {
+  const reasons = new Set(areas.map((area) => whoIsMissing(board, area, nameOf)));
+  if (reasons.size === 0 || reasons.has(null)) return null;
+  if (reasons.size > 1) {
+    return 'A walled-off area can be claimed when somebody with rings on the board has no stack inside.';
+  }
+  const [reason] = reasons;
+  return areas.length === 1
+    ? `This area can be claimed: it is walled off and ${reason}.`
+    : `These areas can be claimed: they are walled off and ${reason}.`;
+}
+
+/** The areas a territory choice offers, without the way out. */
+export function areasOnOffer(choice: PlayerChoice | null | undefined): Position[][] {
+  if (choice?.type !== 'region_order') return [];
+  return choice.options
+    .filter((option) => option.regionId !== 'skip' && option.size > 0)
+    .map((option) => option.spaces ?? []);
+}
+
 /** What the landings on offer involve, so the guide only names costs that apply. */
 export function describeLandings(
   board: Pick<BoardState, 'stacks' | 'markers'>,
@@ -305,7 +382,8 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * What the previous player did on their last turn, in one sentence.
  *
  * On a crowded board it is easy to miss what the computer just did, and a turn
- * can hold a placement, a move, several jumps, a line and a claim.
+ * can hold a placement, a move, several jumps, a line and a claim. Anyone who
+ * has left since then is named as well.
  */
 export function describeLastTurn(
   moves: readonly Move[],
@@ -317,8 +395,22 @@ export function describeLastTurn(
   while (end >= 0 && moves[end].player === actingPlayer && moves[end].type.startsWith('no_')) {
     end -= 1;
   }
+  const gone: string[] = [];
+  const left = new Set<number>();
+  while (end >= 0 && (isDeparture(moves[end].type) || left.has(moves[end].player))) {
+    const { player, type } = moves[end];
+    if (isDeparture(type)) {
+      left.add(player);
+      gone.unshift(
+        `${nameOf(player)} ${type === 'timeout' ? 'ran out of time' : 'left the game'}.`
+      );
+    }
+    // The rest of an unfinished turn went with the player.
+    end -= 1;
+  }
+  const say = (turn?: string) => [...(turn ? [turn] : []), ...gone].join(' ') || null;
   // Once the player has begun their own turn, the last one is old news.
-  if (end < 0 || moves[end].player === actingPlayer) return null;
+  if (end < 0 || moves[end].player === actingPlayer) return say();
   const player = moves[end].player;
   let start = end;
   while (start > 0 && moves[start - 1].player === player) start -= 1;
@@ -327,7 +419,7 @@ export function describeLastTurn(
   const count = (...types: Move['type'][]) =>
     turn.filter((move) => types.includes(move.type)).length;
 
-  if (has('swap_sides')) return `${nameOf(player)} swapped colours.`;
+  if (has('swap_sides')) return say(`${nameOf(player)} swapped colours.`);
 
   const placed = turn
     .filter((move) => move.type === 'place_ring')
@@ -344,7 +436,7 @@ export function describeLastTurn(
     has('forced_elimination') && 'was stuck and lost rings',
   ].filter((part): part is string => !!part);
 
-  if (did.length === 0) return `${nameOf(player)} could not move.`;
+  if (did.length === 0) return say(`${nameOf(player)} could not move.`);
   const last = did.pop();
-  return `${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`;
+  return say(`${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`);
 }

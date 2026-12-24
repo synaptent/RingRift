@@ -259,9 +259,11 @@ function checkTurnEvidence(state: GameState | SerializedGameState): void {
   const invalid = () => {
     throw new Error('Invalid turn evidence in saved game');
   };
+  const departures = options?.departureProtocol;
   if (
-    options?.departureProtocol !== undefined &&
-    (options.departureProtocol !== 'r185-v1' || protocol !== 'explicit-v2')
+    departures !== undefined &&
+    !(departures === 'r185-v1' && protocol === 'explicit-v2') &&
+    !(departures === 'play-on-v1' && protocol === undefined && players.length > 2)
   )
     invalid();
   if (protocol === undefined) {

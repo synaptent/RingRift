@@ -5,6 +5,7 @@ import { summarizeBoard } from '../../shared/engine/core';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import {
   replaySandboxActions,
   reconstructStateAtMoveWithOptions,
@@ -290,6 +291,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     final.winner !== end.winner ||
     final.gameStatus !== 'completed' ||
     (outcome === 'timeout' &&
+      !playsOnAfterDeparture(final) &&
       (final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
         winnerAfterDeparture(final, final.currentPlayer) !== end.winner))
   ) {

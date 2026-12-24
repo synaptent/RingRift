@@ -48,7 +48,10 @@ import {
   describeChain,
   describeLandings,
   describeLastTurn,
+  areasOnOffer,
   getTurnGuide,
+  whoIsMissing,
+  whyClaimable,
   type OptionalStep,
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
@@ -527,6 +530,12 @@ export const SandboxGameHost: React.FC = () => {
     if (sandboxFlaggedPlayer == null || !sandboxEngine) return;
     if (sandboxEngine.forfeitOnTime(sandboxFlaggedPlayer)) {
       resetGameUIState();
+      const { gameStatus, players } = sandboxEngine.getGameState();
+      if (gameStatus === 'active') {
+        const player = players.find((p) => p.playerNumber === sandboxFlaggedPlayer);
+        const name = player?.username ?? `Player ${sandboxFlaggedPlayer}`;
+        toast(`${name} ran out of time. The others play on.`);
+      }
       setSandboxStateVersion((v) => v + 1);
     }
   }, [sandboxFlaggedPlayer, sandboxEngine, resetGameUIState, setSandboxStateVersion]);
@@ -2253,6 +2262,7 @@ export const SandboxGameHost: React.FC = () => {
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
+      claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
     });
 
     return (
@@ -2753,6 +2763,9 @@ export const SandboxGameHost: React.FC = () => {
         isOpen={!!sandboxTerritoryRegionPrompt}
         options={sandboxTerritoryRegionPrompt?.options ?? []}
         boardType={boardTypeValue}
+        reasonFor={(spaces) =>
+          sandboxGameState && whoIsMissing(sandboxGameState.board, spaces, nameOf)
+        }
         onClose={closeTerritoryRegionPrompt}
         onConfirm={confirmTerritoryRegionPrompt}
       />

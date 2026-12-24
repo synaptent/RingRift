@@ -21,6 +21,7 @@ from app.training.generate_data import (
     generate_dataset,
     generate_dataset_gpu_parallel,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 def _make_mock_state(
@@ -132,7 +133,7 @@ class TestCalculateMultiPlayerOutcomeParity:
 
     def test_graded_tied_non_winners_receive_equal_values(self) -> None:
         # Player 1 won; Players 2 and 3 have identical board metrics (0 territory/markers/elim).
-        state = _make_mock_state(winner=1)
+        state = build_position(1, [(0, 0), (0, 0), (0, 0)])
 
         result = calculate_multi_player_outcome(
             state, num_players=3, depth=5, max_players=4, graded=True

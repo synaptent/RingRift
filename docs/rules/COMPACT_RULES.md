@@ -545,6 +545,21 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
+### 7.5 Players who leave
+
+A player leaves by resigning, running out of time or being removed. A permanently eliminated player has nothing left to give up, so closing the game then is not a departure.
+
+- **Two players:** the other player wins at once.
+- **Three or four players:** the others play on.
+  1. On the leaver's own turn the departure takes effect at once, even mid-turn. On another player's turn it takes effect when that turn is complete, or at once if that player has not acted yet.
+  2. Remove every ring of the leaver's colour, in hand and in every stack. Remaining rings keep their order. A stack belongs to the owner of its new top ring; an emptied stack is gone.
+  3. The removed rings are **not** eliminated rings. They are credited to nobody.
+  4. The leaver's markers and collapsed spaces stay, and the spaces still count in `opponentTerritory`. Victory thresholds do not change.
+  5. The leaver takes no more turns and cannot win, not even a stalemate.
+  6. After a departure on the leaver's own turn, the next player in seat order who has any rings starts a new turn.
+  7. The three rounds of Section 7.3 are counted afresh from the next turn.
+- When only one player has not left, that player wins at once. A player without rings who did not leave still counts as having stayed.
+
 ---
 
 ## 8. Final Player Rankings (Game End Standings)
@@ -555,7 +570,7 @@ When the game ends (by any victory condition), all players receive a **final ran
 - AI training targets (win/loss/rank rewards)
 - Multiplayer tournament scoring
 
-**Key principle:** The ranking algorithm is **victory-type independent**. The same tiebreaker cascade applies regardless of whether the game ended by ring-elimination, territory-control, last-player-standing, or stalemate. Only the winner determination differs by victory type; all other players are ranked identically.
+**Key principle:** The ranking algorithm is **victory-type independent**. The same tiebreaker cascade applies regardless of whether the game ended by ring-elimination, territory-control, last-player-standing, stalemate, or because everyone else left. Only the winner determination differs by victory type; all other players are ranked identically.
 
 ### 8.1 Definitions
 
@@ -608,10 +623,13 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 2. **Territory-control victory (Section 7.2):** The player who satisfied both territory conditions (minimum threshold AND dominance) is 1st.
 3. **Last-player-standing victory (Section 7.3):** The sole player with real actions for 3 consecutive rounds is 1st.
 4. **Stalemate (Section 7.4):** The winner under the Section 7.4 tie-breakers is 1st.
+5. **Everyone else left (Section 7.5):** The only player who has not left is 1st.
 
 ### 8.3 Ranking remaining players (2nd through Nth)
 
-For all players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
+**Players who left come last.** A player who resigned, ran out of time or was removed from the game (Section 7.5) ranks below every player who did not, including players with no rings left. Among several such players, the one who left later ranks higher; players who left at the same moment share a rank.
+
+For all other players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
 
 | Priority | Criterion                 | Description                                                                    | Comparison                             |
 | -------- | ------------------------- | ------------------------------------------------------------------------------ | -------------------------------------- |
@@ -636,6 +654,7 @@ interface PlayerRankingData {
   eliminatedRingsTotal: number; // Rings credited as eliminated
   markersOnBoard: number; // Markers of this player's colour on board
   eliminationTurn: number; // Turn **permanently** eliminated, or NEVER_ELIMINATED
+  leftAt: number; // When the player left the game, or Infinity if they did not
 }
 
 /**
@@ -645,6 +664,10 @@ interface PlayerRankingData {
  *   0 if tied on all criteria
  */
 function compareRankingScore(a: PlayerRankingData, b: PlayerRankingData): number {
+  // Players who left come last, the first to leave at the very bottom
+  if (a.leftAt !== b.leftAt) return a.leftAt > b.leftAt ? 1 : -1;
+  if (a.leftAt !== Infinity) return 0; // left at the same moment
+
   // Priority 1: Territory (more is better)
   if (a.territorySpaces !== b.territorySpaces) return a.territorySpaces - b.territorySpaces;
 

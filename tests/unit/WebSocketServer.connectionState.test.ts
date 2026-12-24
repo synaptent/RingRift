@@ -1301,6 +1301,19 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     it.each([
       ['connected', true],
       ['disconnected_expired', false],
+    ])('lets the others play on in a casual game too (rival %s)', async (kind, playOn) => {
+      const state = setUp('human');
+      state.isRated = false;
+      state.rulesOptions = { departureProtocol: 'play-on-v1' };
+      disconnect('second');
+      wsServer['playerConnectionStates'].set(gameId + ':third', { kind } as never);
+      await expire('second', 2);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer.mock.calls).toEqual([[2, playOn]]);
+    });
+
+    it.each([
+      ['connected', true],
+      ['disconnected_expired', false],
     ])('awards the win only for a rival still in the game (rival %s)', async (kind, awardWin) => {
       setUp('human');
       disconnect('second');

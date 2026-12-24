@@ -550,17 +550,43 @@ game ends.
 
 1. **Winner**: The player who triggered the victory condition (ring
    elimination, territory, or LPS) is ranked 1st. In stalemate, the
-   tiebreaker winner is 1st.
+   tiebreaker winner is 1st. If everyone else left, the player who stayed
+   is 1st.
 
-2. **Remaining players**: All non‑winners are ranked by the following
-   tiebreakers (in order):
+2. **Remaining players**: All other players who did not leave the game are
+   ranked by the following tiebreakers (in order):
    1. More collapsed spaces (territory).
    2. More eliminated rings credited.
    3. More markers on the board.
    4. Later permanent elimination turn (never eliminated beats any turn).
 
+3. **Players who left**: Anyone who resigned, ran out of time or was removed
+   comes below everyone else, whatever they had on the board. If several
+   players left, the first to leave is last.
+
 Players with identical values across all four share the same rank
 (for example 1‑2‑2‑4). Only first place is never shared.
+
+### 5.6 When a player leaves
+
+A player leaves by resigning, by running out of time, or by being removed, for
+example after staying disconnected.
+
+- **Two players:** the other player wins at once.
+- **Three or four players:** the others play on.
+  1. If it is the leaver's turn, they leave at once. If it is someone else's
+     turn, that turn is finished first.
+  2. All the leaver's rings come off the board and out of their hand, also the
+     ones buried in other stacks. Nobody scores them. Whoever now has the top
+     ring of a stack controls it.
+  3. The leaver's markers and territory stay where they are. The targets for
+     winning do not change.
+  4. The leaver cannot win any more, and ends below everyone who stayed
+     (Section 5.5.2).
+  5. The three rounds for last player standing (Section 5.3) start again.
+
+If only one player has not left, that player wins at once. A player who lost
+all their rings but did not leave still counts as having stayed.
 
 ---
 

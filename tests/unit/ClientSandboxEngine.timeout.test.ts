@@ -1,6 +1,6 @@
 /**
- * A sandbox clock reaching zero ends the game as a timeout, with the same
- * winner rule as online games.
+ * A sandbox clock reaching zero ends a game for two as a timeout. With three or
+ * four the others play on, as online (RR-CANON-R185).
  */
 import { ClientSandboxEngine } from '../../src/client/sandbox/ClientSandboxEngine';
 import type {
@@ -41,11 +41,12 @@ describe('ClientSandboxEngine.forfeitOnTime', () => {
     expect(engine.forfeitOnTime(2)).toBe(false);
   });
 
-  it('three players: the winner follows the shared departure rule', () => {
+  it('three players: the others play on', () => {
     const engine = createEngine(3);
-    const expected = 2; // preserve the server's existing first remaining seat
     expect(engine.forfeitOnTime(1)).toBe(true);
-    expect(engine.getGameState().winner).toBe(expected);
+    expect(engine.getGameState()).toMatchObject({ gameStatus: 'active', currentPlayer: 2 });
+    expect(engine.getGameState().players[0].ringsInHand).toBe(0);
+    expect(engine.getVictoryResult()).toBeNull();
   });
 
   it('ignores an old timer for a different player', () => {

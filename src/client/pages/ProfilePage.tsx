@@ -44,7 +44,7 @@ interface BoardStats {
 
 function resultForPlayer(game: GameSummary, userId: string) {
   const result = historyResult(game, userId);
-  return result === 'Win' ? 'Victory' : result === 'Draw' ? 'Draw' : 'Defeat';
+  return result === 'Win' ? 'Victory' : result === 'Loss' ? 'Defeat' : result;
 }
 
 const PROFILE_GAME_LIMIT = 100;
@@ -144,9 +144,11 @@ function AccountProfile({ userId }: { userId: string }) {
         // Compute per-board stats
         const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
         for (const g of completedGames) {
+          const result = resultForPlayer(g, userData.id);
+          // Nobody won or lost an abandoned game.
+          if (result === 'Abandoned') continue;
           const bt = g.boardType;
           const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
-          const result = resultForPlayer(g, userData.id);
           entry.played++;
           if (result === 'Victory') entry.won++;
           if (result === 'Draw') entry.drawn++;
@@ -459,22 +461,22 @@ function AccountProfile({ userId }: { userId: string }) {
           {/* Locked achievements preview */}
           {!gamesLoadFailed && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
-              <p className="text-xs text-slate-500 mb-2">Locked</p>
+              <p className="text-sm text-soft mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
                 {locked.slice(0, 6).map((def) => (
                   <div
                     key={def.id}
-                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
+                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span className="text-base grayscale">{def.icon}</span>
-                      <span className="text-xs text-slate-500">{def.name}</span>
+                      <span className="text-base grayscale opacity-50">{def.icon}</span>
+                      <span className="text-sm text-soft">{def.name}</span>
                     </div>
                   </div>
                 ))}
                 {locked.length > 6 && (
                   <div className="px-3 py-2 flex items-center">
-                    <span className="text-xs text-slate-600">+{locked.length - 6} more</span>
+                    <span className="text-sm text-soft">+{locked.length - 6} more</span>
                   </div>
                 )}
               </div>
@@ -513,7 +515,7 @@ function AccountProfile({ userId }: { userId: string }) {
             // Draw already describes the result. A structural tiebreak still
             // has a separate game_completed reason, even for a draw category.
             const reasonLabel =
-              game.resultReason && game.resultReason !== 'draw'
+              game.resultReason && game.resultReason !== 'draw' && result !== 'Abandoned'
                 ? formatVictoryReason(game.resultReason as GameResult['reason'])
                 : null;
 
@@ -528,9 +530,9 @@ function AccountProfile({ userId }: { userId: string }) {
                       className={`text-sm font-bold ${
                         result === 'Victory'
                           ? 'text-emerald-400'
-                          : result === 'Draw'
-                            ? 'text-slate-400'
-                            : 'text-red-400'
+                          : result === 'Defeat'
+                            ? 'text-red-400'
+                            : 'text-slate-400'
                       }`}
                     >
                       {result}

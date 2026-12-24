@@ -27,6 +27,7 @@ from typing import Any, TypeVar
 
 from ..models import AIConfig, GameState, Move, MoveType
 from ..rules.interfaces import RulesEngine
+from .inference_evidence import record_no_search
 from .swap_evaluation import SwapEvaluator
 
 # Centralized seeding utilities (Lane 3 Consolidation 2025-12)
@@ -201,9 +202,10 @@ class BaseAI(ABC):
         randomness = self.config.randomness
         if randomness is None or math.isnan(randomness) or randomness <= 0:
             return False
-        if randomness >= 1.0:
-            return True
-        return self.rng.random() < randomness
+        if randomness < 1.0 and self.rng.random() >= randomness:
+            return False
+        record_no_search("random move")
+        return True
 
     def get_random_element(self, items: Sequence[T]) -> T | None:
         """Return a random element from ``items`` using the per‑instance RNG.
@@ -281,6 +283,7 @@ class BaseAI(ABC):
         raw_threshold = getattr(self.config, "swap_threshold", 0.0)
         threshold = 0.0 if raw_threshold is None else float(raw_threshold)
         if score > threshold:
+            record_no_search("swap")
             return swap_moves[0]
 
         return None

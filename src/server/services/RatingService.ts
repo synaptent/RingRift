@@ -1,7 +1,7 @@
 import { serializableWrite } from '../database/serializableWrite';
 import type { GameResult } from '../../shared/types/game';
 import { readGameSnapshot } from './replayMetadata';
-import { ratedParticipants, ratingSeats } from './ratingEligibility';
+import { ratedParticipants, ratingSeats, seatPlaces } from './ratingEligibility';
 import { RATING_CONSTANTS } from '../../shared/types/user';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
@@ -307,6 +307,11 @@ export class RatingService {
           logger.error('Invalid rating roster or outcome', { gameId });
           return [];
         }
+        const places = seatPlaces(ids, winnerId, snapshot.result as GameResult | undefined);
+        if (places === null) {
+          logger.error('Saved places disagree with the roster or winner', { gameId });
+          return [];
+        }
         if (await tx.ratingHistory.count({ where: { gameId } })) {
           logger.error('Unexpected pre-existing history on pending rating', { gameId });
           return [];
@@ -332,7 +337,11 @@ export class RatingService {
         // With two players the pairwise Elo sum contains one opponent
         // and divides K by one, exactly the direct formula.
         const next = this.calculateMultiplayerRatings(
-          players.map((player) => ({ ...player, rank: player.id === winnerId ? 1 : 2 }))
+          players.map((player) => ({
+            ...player,
+            // Without saved places, everyone but the winner shares second.
+            rank: places?.get(player.id) ?? (player.id === winnerId ? 1 : 2),
+          }))
         );
         const results: RatingUpdateResult[] = [];
         for (const player of players) {

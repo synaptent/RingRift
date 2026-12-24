@@ -25,8 +25,11 @@ import { refreshSeatsBestEffort } from './seatRefresh';
  *
  *       If the game is **active**:
  *       - This counts as a resignation
- *       - The game ends immediately
- *       - Rating changes are applied (if rated)
+ *       - With two players the game ends immediately
+ *       - With three or four players the others play on, and the game ends at once
+ *         only when one player has not left. A resignation during another player's
+ *         turn takes effect when that turn ends
+ *       - Rating changes are applied when the game ends (if rated)
  *
  *       Leaving an ended game is a no-op. A paused game keeps its seats.
  *     tags: [Games]
@@ -173,12 +176,14 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         if (!accepted)
           throw createError('Game changed. Refresh to see the result.', 409, 'GAME_NOT_ACTIVE');
         let winnerId: string | null = null;
+        let playsOn = false;
         try {
           const updated = await prisma.game.findUnique({
             where: { id: gameId },
-            select: { winnerId: true },
+            select: { winnerId: true, status: true },
           });
           winnerId = updated?.winnerId ?? null;
+          playsOn = updated?.status === PrismaGameStatus.active;
         } catch (lookupErr: unknown) {
           logger.warn('Failed to fetch winnerId after committed resignation', {
             gameId,
@@ -186,7 +191,7 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
             error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr),
           });
         }
-        if (game.allowSpectators) {
+        if (game.allowSpectators && !playsOn) {
           try {
             wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
           } catch (wsErr: unknown) {
@@ -197,8 +202,12 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
             });
           }
         }
-        httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId });
-        res.json({ success: true, message: 'Resigned from game', data: { winnerId } });
+        httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId, playsOn });
+        res.json({
+          success: true,
+          message: 'Resigned from game',
+          data: { winnerId, ...(playsOn && { playsOn }) },
+        });
         return;
       }
 

@@ -70,6 +70,7 @@ from app.training.parallel_encoding import (
 )
 from app.utils.numpy_utils import safe_load_npz
 from scripts.export_replay_dataset import main as export_main
+from scripts.generate_final_ranking_cases import build_position
 
 
 def _play_real_bounded_game(
@@ -157,11 +158,8 @@ class TestExporterRankingParity:
     def test_two_eliminated_players_get_last_place_in_both_exporters(self) -> None:
         """Eliminated players missing from final_state.players receive -1.0 in both exporters."""
         # 4p game: P3 wins, P1 active runner-up, P2 and P4 eliminated (absent from players)
-        players = [
-            SimpleNamespace(player_number=1, eliminated_rings=10, territory_spaces=8),
-            SimpleNamespace(player_number=3, eliminated_rings=2, territory_spaces=15),
-        ]
-        state = SimpleNamespace(winner=3, players=players)
+        state = build_position(3, [(8, 10), (0, 0), (15, 2), (0, 0)])
+        state = state.model_copy(update={"players": [state.players[0], state.players[2]]})
 
         core_mp = compute_multi_player_values(state, num_players=4)
         par_mp = _compute_multi_player_values(state, num_players=4)

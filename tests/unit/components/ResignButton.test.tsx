@@ -247,4 +247,15 @@ describe('ResignButton', () => {
     await user.keyboard('{Enter}');
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
+
+  it('says what resigning means when the others play on', () => {
+    const { rerender } = render(<ResignButton onResign={jest.fn()} />);
+    fireEvent.click(screen.getByTestId('resign-button'));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('The game ends now');
+    rerender(<ResignButton onResign={jest.fn()} othersPlayOn />);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      'Your rings come off the board and the others play on.'
+    );
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('The game ends now');
+  });
 });

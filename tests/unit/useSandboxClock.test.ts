@@ -355,4 +355,20 @@ describe('useSandboxClock', () => {
     rerender({ s: { ...state(1, 0), gameStatus: 'completed' } });
     expect(result.current.flaggedPlayer).toBeNull();
   });
+
+  it('stops a clock at zero without an increment when the others play on', () => {
+    const { result, rerender } = renderHook(({ s }) => useSandboxClock(s), {
+      initialProps: { s: state(1, 4) },
+    });
+    const { initialTimeMs } = result.current.timeControl;
+    act(() => jest.advanceTimersByTime(initialTimeMs + 500));
+    expect(result.current.flaggedPlayer).toBe(1);
+    const after = state(2, 5);
+    after.moveHistory[4] = { player: 1, type: 'timeout' };
+    rerender({ s: after });
+    expect(result.current.playerTimes[1]).toBe(0);
+    expect(result.current.flaggedPlayer).toBeNull();
+    act(() => jest.advanceTimersByTime(1000));
+    expect(result.current.playerTimes[2]).toBe(initialTimeMs - 1000);
+  });
 });

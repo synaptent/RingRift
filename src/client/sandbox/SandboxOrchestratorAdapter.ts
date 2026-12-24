@@ -658,6 +658,7 @@ export class SandboxOrchestratorAdapter {
       // RR-FIX-2026-01-12: Invalidate valid moves cache after state change
       this.cachedValidMoves = null;
       this.cachedValidMovesKey = null;
+      this.chainCaptureOptions = undefined;
 
       const hashAfter = hashGameState(result.nextState);
       const durationMs = Date.now() - startTime;

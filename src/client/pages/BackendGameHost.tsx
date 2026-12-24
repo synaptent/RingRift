@@ -25,11 +25,12 @@ import { BoardView } from '../components/BoardView';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import Layout from '../components/Layout';
 import { ResignButton } from '../components/ResignButton';
+import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { ChatPanel } from '../components/game/ChatPanel';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { namePlayers } from '../components/game/playerNames';
-import type { OptionalStep } from '../components/game/turnGuide';
+import { whoIsMissing, type OptionalStep } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
 import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
@@ -186,6 +187,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     dismissVictoryModal,
     showVictoryModal,
     isResigning,
+    hasResigned,
     isResignConfirmOpen,
     setIsResignConfirmOpen,
     handleResign,
@@ -259,6 +261,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
+  // Resigning during someone else's turn takes effect when that turn ends.
+  const hasLeft =
+    !!gameState &&
+    !!myPlayer &&
+    ((hasResigned && playsOnAfterDeparture(gameState)) ||
+      departedSeats(gameState).includes(myPlayer.playerNumber));
+  // Nobody waits for a player who has left the game.
+  const left = gameState ? departedSeats(gameState) : [];
+  const awaitedOpponents = gameState
+    ? disconnectedOpponents.filter(
+        ({ id }) => !gameState.players.some((p) => p.id === id && left.includes(p.playerNumber))
+      )
+    : [];
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
   // Hide the search timer while someone answers a choice or fallback offer.
@@ -286,7 +301,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       setShowBoardControls((prev) => !prev);
     },
     onResign: () => {
-      if (!isPlayer || !gameState || gameState.gameStatus !== 'active') {
+      if (!isPlayer || hasLeft || !gameState || gameState.gameStatus !== 'active') {
         return;
       }
       setIsResignConfirmOpen(true);
@@ -935,8 +950,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
             Back to lobby
           </Button>
         )}
-        {isPlayer && gameState.gameStatus === 'active' && (
+        {isPlayer && gameState.gameStatus === 'active' && !hasLeft && (
           <ResignButton
+            othersPlayOn={playsOnAfterDeparture(gameState)}
             onResign={handleResign}
             disabled={!isConnectionActive}
             isResigning={isResigning}
@@ -971,11 +987,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         )}
 
         {/* Opponents have disconnected but the game continues */}
-        {disconnectedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
+        {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
           <StatusBanner variant="warning">
-            {disconnectedOpponents.length === 1
-              ? `${disconnectedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
-              : `${disconnectedOpponents.length} players have lost their connection. Waiting for them to come back…`}
+            {awaitedOpponents.length === 1
+              ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+              : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
           </StatusBanner>
         )}
 
@@ -1206,6 +1222,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         isOpen={!!territoryRegionPrompt}
         options={territoryRegionPrompt?.options ?? []}
         boardType={boardType}
+        reasonFor={(spaces) =>
+          whoIsMissing(
+            gameState.board,
+            spaces,
+            (seat) =>
+              hudViewModel.players.find((p) => p.playerNumber === seat)?.username ??
+              `Player ${seat}`
+          )
+        }
         onClose={closeTerritoryRegionPrompt}
         onConfirm={handleConfirmTerritoryRegion}
       />

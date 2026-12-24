@@ -96,7 +96,8 @@ export function recordedReason(game: GameSummary) {
 
 export function historyResult(game: GameSummary, userId: string) {
   if (game.winnerId === userId) return 'Win';
-  return game.winnerId || game.winnerSeat != null ? 'Loss' : 'Draw';
+  if (game.winnerId || game.winnerSeat != null) return 'Loss';
+  return recordedReason(game) === 'abandonment' ? 'Abandoned' : 'Draw';
 }
 
 export function historyDate(value: unknown) {

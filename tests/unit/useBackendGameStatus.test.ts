@@ -265,6 +265,26 @@ describe('useBackendGameStatus', () => {
       expect(mockToast.success).toHaveBeenCalledWith('You have resigned from the game.');
     });
 
+    it('knows that a player has resigned while the others play on', async () => {
+      const gameState = createGameState({
+        players: [1, 2, 3].map((playerNumber) => ({ playerNumber, type: 'human' })),
+        rulesOptions: { departureProtocol: 'play-on-v1' },
+      } as Partial<GameState>);
+      const { result } = renderHook(() => useBackendGameStatus(createDeps({ gameState })));
+
+      mockLeaveGame.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => {
+        await result.current.handleResign();
+      });
+      expect(result.current.hasResigned).toBe(false);
+
+      await act(async () => {
+        await result.current.handleResign();
+      });
+      expect(result.current.hasResigned).toBe(true);
+      expect(mockToast.success).toHaveBeenCalledWith('You have left the game. The others play on.');
+    });
+
     it('should show error toast on failed resign', async () => {
       mockLeaveGame.mockRejectedValueOnce(new Error('Network error'));
       const deps = createDeps();

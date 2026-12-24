@@ -168,7 +168,9 @@ function WinnersStack({
   );
 }
 
-/** The two scores that can win a game, one row per player. */
+const PLACE_NAMES = ['', '1st', '2nd', '3rd', '4th'];
+
+/** The two scores that can win a game, one row per player, with the places when there are any. */
 function FinalScores({
   stats,
   decidedBy,
@@ -181,7 +183,12 @@ function FinalScores({
   territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
-  const rows = [...stats].sort((a, b) => Number(b.isWinner) - Number(a.isWinner));
+  const rows = [...stats].sort((a, b) =>
+    a.place !== undefined && b.place !== undefined
+      ? a.place - b.place
+      : Number(b.isWinner) - Number(a.isWinner)
+  );
+  const showPlaces = stats.length > 0 && stats.every((stat) => stat.place !== undefined);
   const number = (deciding: boolean) =>
     `py-2 text-right font-display text-xl tabular-nums ${
       deciding ? 'font-bold text-slate-100' : 'text-slate-300'
@@ -196,6 +203,11 @@ function FinalScores({
       <caption className="sr-only">Final scores</caption>
       <thead>
         <tr className="border-b border-slate-600 align-bottom text-slate-300">
+          {showPlaces && (
+            <th scope="col" className="w-14 py-2 text-left font-medium">
+              Place
+            </th>
+          )}
           <th scope="col" className="py-2 text-left font-medium">
             Player
           </th>
@@ -212,6 +224,7 @@ function FinalScores({
       <tbody>
         {rows.map((stat) => (
           <tr key={stat.player.playerNumber} className="border-b border-slate-700 last:border-0">
+            {showPlaces && <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>}
             <th scope="row" className="py-2 text-left font-medium text-slate-100">
               <span className="flex items-center gap-2">
                 <svg viewBox="-18 -18 36 36" className="w-6 shrink-0" aria-hidden="true">
@@ -220,6 +233,11 @@ function FinalScores({
                 <span className="min-w-0 break-words">
                   {stat.player.username || `Player ${stat.player.playerNumber}`}
                   {stat.isWinner && <span className="sr-only"> (winner)</span>}
+                  {showPlaces && stat.placeNote && (
+                    <span className="block text-sm font-normal text-slate-400">
+                      {stat.placeNote}
+                    </span>
+                  )}
                 </span>
               </span>
             </th>

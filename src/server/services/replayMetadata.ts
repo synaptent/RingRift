@@ -29,6 +29,8 @@ export function replayMetadata(game: {
   if (source?.turnProtocol === 'explicit-v2') rulesOptions.turnProtocol = source.turnProtocol;
   if (source?.departureProtocol === 'r185-v1' && source.turnProtocol === 'explicit-v2')
     rulesOptions.departureProtocol = source.departureProtocol;
+  if (source?.departureProtocol === 'play-on-v1' && !source.turnProtocol && game.maxPlayers !== 2)
+    rulesOptions.departureProtocol = source.departureProtocol;
   if (typeof source?.swapRuleEnabled === 'boolean')
     rulesOptions.swapRuleEnabled = source.swapRuleEnabled;
   if (source?.ringsPerPlayer !== undefined && Number.isInteger(source.ringsPerPlayer))

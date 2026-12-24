@@ -16,10 +16,12 @@ import { TeachingOverlay } from '../TeachingOverlay';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
+  areasOnOffer,
   describeChain,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
+  whyClaimable,
   type OptionalStep,
   type TurnGuide,
 } from '../game/turnGuide';
@@ -160,6 +162,7 @@ export function BackendTurnGuide({
       chain: describeChain(validMoves, board),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
+      claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
     });
   })();
 

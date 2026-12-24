@@ -1644,10 +1644,13 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 2. **Territory-control victory (Section 13.2):** The player who reached the territory threshold is 1st.
 3. **Last-player-standing victory (Section 13.3):** The sole player with real actions for 3 consecutive rounds is 1st.
 4. **Stalemate (Section 13.4):** The winner under the Section 13.4 tie-breakers is 1st.
+5. **Everyone else left (Section 13.7):** The only player who has not left is 1st.
 
 #### 13.6.3 Ranking Remaining Players (2nd through Nth)
 
-For all players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
+**Players who left come last.** A player who resigned, ran out of time or was removed from the game (Section 13.7) ranks below every player who did not, including players with no rings left. Among several such players, the one who left later ranks higher; players who left at the same moment share a rank.
+
+For all other players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
 
 | Priority | Criterion                  | Description                                                        | Comparison                             |
 | -------- | -------------------------- | ------------------------------------------------------------------ | -------------------------------------- |
@@ -1683,6 +1686,24 @@ For all players except the winner, compute a **ranking score** using the followi
 - On turn 45, P2's capture eliminates a ring from that stack, revealing P1's ring on top → P1 regains turn-material and is no longer eliminated.
 - P1 later loses all rings (none controlled, none buried, none in hand) on turn 60 → **permanently eliminated**.
 - `eliminationTurn[P1] = 60` (the permanent elimination turn, not the temporary one).
+
+### 13.7 Players Who Leave
+
+A player leaves by resigning, by running out of time, or by being removed (for example after staying disconnected). Leaving is final. A permanently eliminated player has nothing left to give up, so closing the game then is not a departure.
+
+**Two players:** the game ends at once and the other player wins.
+
+**Three or four players:** the others play on.
+
+1. **When it takes effect.** On the leaver's own turn, at once, even in the middle of the turn. What was already completed in that turn stands, and nothing further is processed for it. On another player's turn, when that turn is complete, or at once if that player has not acted yet.
+2. **Rings.** Every ring of the leaver's color comes off: from hand and from every stack, including buried rings. The remaining rings keep their order. A stack that still has rings belongs to the owner of its new top ring. An emptied stack is gone.
+3. **No credit.** These rings are not Eliminated rings. They count toward no player's victory or score.
+4. **What stays.** The leaver's markers and collapsed spaces stay on the board in their color. The spaces still count as an opponent's territory (Section 13.2). The victory thresholds do not change.
+5. **No win.** The leaver takes no more turns and cannot win under any condition, including the stalemate tie-breakers (Section 13.4).
+6. **Next turn.** After a departure on the leaver's own turn, the next player in seat order who has any rings in the game starts a new turn.
+7. **Last Player Standing.** The three rounds of Section 13.3 are counted afresh from the next turn, because removing rings can free or block the players who remain.
+
+When only one player has not left, that player wins at once. This is the only case in which leaving ends the game by itself. A player who has no rings but did not leave still counts as having stayed. Players who left are ranked last (Section 13.6.3).
 
 ## 14. Strategy Guide (All Versions)
 

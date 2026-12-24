@@ -6,7 +6,11 @@ import {
 } from '../../shared/engine/turnStartLps';
 import { isDeepStrictEqual } from 'node:util';
 import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
+import { rankingForResult } from '../../shared/engine/finalRanking';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { departedSeats, isDeparture, playsOnAfterDeparture } from '../../shared/engine/departures';
+import { atTurnBoundary } from '../../shared/engine/recordedDeparture';
+import { countRingsInPlayForPlayer } from '../../shared/engine/core';
 import type {
   GameState,
   Move,
@@ -117,6 +121,9 @@ type DepartureResult =
   | { success: false; gameResult?: never }
   | { success: true; gameResult: GameResult };
 
+/** No gameResult: the game goes on without the player who left. */
+export type PlayOnResult = { success: boolean; gameResult?: GameResult };
+
 export class GameEngine {
   private gameState: GameState;
   private boardManager: BoardManager;
@@ -202,6 +209,8 @@ export class GameEngine {
   private recovering = false;
   /** Recorded moves still to come during recovery. */
   private recordedMovesLeft = 0;
+  /** Seats that resigned or were removed during another player's turn (RR-CANON-R185). */
+  private pendingLeavers: number[] = [];
   private resolvingBlockedMoves = false;
 
   /**
@@ -237,14 +246,16 @@ export class GameEngine {
     // Initialize clock manager with forfeit callback
     this.clockManager = new ClockManager({
       ...(withClockLock && { withLock: withClockLock }),
-      onTimeout: (playerNumber) => {
+      onTimeout: async (playerNumber) => {
         if (
           this.gameState.currentPlayer !== playerNumber ||
           !this.gameState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
         )
           return;
-        const result = this.forfeitGame(playerNumber.toString());
-        if (result.success) return this.onTimeoutCallback?.(result);
+        const result = playsOnAfterDeparture(this.gameState)
+          ? await this.playOnWithout(playerNumber, 'timeout')
+          : this.forfeitGame(playerNumber.toString());
+        if (result.success) await this.onTimeoutCallback?.(result);
       },
     });
 
@@ -979,6 +990,10 @@ export class GameEngine {
       // The adapter has already updated this.gameState via stateAccessor.
       // Now handle post-processing that GameEngine is responsible for:
 
+      // A player may leave in the middle of their own turn.
+      const departure = isDeparture(fullMove.type);
+      if (departure) this.clearTurnInProgress();
+
       // Add move to history
       this.gameState.moveHistory.push(fullMove);
       this.gameState.lastMoveAt = new Date();
@@ -1029,7 +1044,7 @@ export class GameEngine {
         return {
           success: true,
           gameState: this.getGameState(),
-          gameResult: result.victoryResult,
+          gameResult: this.withRanking(result.victoryResult),
         };
       }
 
@@ -1139,7 +1154,11 @@ export class GameEngine {
 
       // Transition timer: stop previous player's timer (updating their time with increment),
       // then start the next player's timer
-      if (!this.recovering)
+      // When someone leaves off turn, the running clock is another player's.
+      if (
+        !this.recovering &&
+        !(departure && beforeStateForHistory.currentPlayer === this.gameState.currentPlayer)
+      )
         this.transitionPlayerTimer(fullMove.player, this.gameState.currentPlayer);
 
       return {
@@ -1265,7 +1284,24 @@ export class GameEngine {
       pendingTerritorySelfElimination: this.pendingTerritorySelfElimination,
       pendingLineRewardElimination: this.pendingLineRewardElimination,
       swapSidesApplied: this._swapSidesApplied,
+      pendingLeavers: this.pendingLeavers.length ? [...this.pendingLeavers] : undefined,
     };
+  }
+
+  public getPendingLeavers(): readonly number[] {
+    return this.pendingLeavers;
+  }
+
+  /** The moves do not show who is waiting to leave, so replay cannot rebuild it. */
+  public restorePendingLeavers(saved: unknown): void {
+    if (saved === undefined) return;
+    if (
+      !Array.isArray(saved) ||
+      new Set(saved).size !== saved.length ||
+      !saved.every((seat) => this.canStillLeave(seat))
+    )
+      throw new Error('Invalid saved departures');
+    this.pendingLeavers = [...saved];
   }
 
   /** Older checkpoints omit some checks and include lossy JSON caches.
@@ -1320,7 +1356,8 @@ export class GameEngine {
         if (
           this.gameState.gameStatus !== 'active' ||
           move.moveNumber !== index + 1 ||
-          move.player !== this.gameState.currentPlayer
+          (move.player !== this.gameState.currentPlayer &&
+            !(isDeparture(move.type) && playsOnAfterDeparture(this.gameState)))
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
         this.recordedMovesLeft = moves.length - index - 1;
@@ -1676,6 +1713,13 @@ export class GameEngine {
       return this.applySwapSidesMove(move.player);
     }
 
+    // Nobody can leave by submitting a move: see playOnWithout.
+    if (isDeparture(move.type)) {
+      return this.recovering
+        ? this.processMoveViaAdapter(move)
+        : { success: false, error: 'Leaving a game is not a move' };
+    }
+
     // When a chain capture is in progress, only follow-up capture segments
     // chosen as explicit continue_capture_segment moves from the current
     // chain position are legal until no options remain.
@@ -1738,7 +1782,10 @@ export class GameEngine {
     // canonical shared orchestrator (processTurnAsync). The legacy
     // RuleEngine-based pipeline has been removed.
     // ═══════════════════════════════════════════════════════════════════════
-    return this.processMoveViaAdapter(move);
+    const result = await this.processMoveViaAdapter(move);
+    return result.success && this.pendingLeavers.length > 0
+      ? { ...result, ...(await this.applyPendingLeavers(result)), gameState: this.getGameState() }
+      : result;
   }
 
   /**
@@ -2029,7 +2076,8 @@ export class GameEngine {
 
   private endGame(
     winner?: number,
-    reason?: string
+    reason?: string,
+    leaver?: number
   ): {
     success: true;
     gameResult: GameResult;
@@ -2053,8 +2101,14 @@ export class GameEngine {
 
     return {
       success: true,
-      gameResult,
+      gameResult: this.withRanking(gameResult, leaver),
     };
+  }
+
+  /** Places are fixed once, when the game ends, and saved with the result. */
+  private withRanking(result: GameResult, leaver?: number): GameResult {
+    const finalRanking = rankingForResult(this.gameState, result, leaver);
+    return finalRanking ? { ...result, finalRanking } : result;
   }
 
   private updatePlayerRatings(gameResult: GameResult): void {
@@ -2132,7 +2186,7 @@ export class GameEngine {
     // resignation. This keeps GameResult.reason semantics aligned with
     // P18.3-1 decision/timeout spec while allowing rating logic to treat
     // timeouts and resignations equivalently if desired.
-    return this.endGame(winner, 'timeout');
+    return this.endGame(winner, 'timeout', loser.playerNumber);
   }
 
   /**
@@ -2141,6 +2195,95 @@ export class GameEngine {
    */
   public resignPlayer(playerNumber: number): DepartureResult {
     return this.endAfterDeparture(playerNumber, 'resignation');
+  }
+
+  private canStillLeave(playerNumber: number): boolean {
+    const state = this.gameState;
+    return (
+      state.gameStatus === 'active' &&
+      playsOnAfterDeparture(state) &&
+      state.players.some((p) => p.playerNumber === playerNumber) &&
+      !departedSeats(state).includes(playerNumber) &&
+      countRingsInPlayForPlayer(state, playerNumber) > 0
+    );
+  }
+
+  /**
+   * RR-CANON-R185, three or four players: this player's rings come off and the
+   * others play on. During another player's turn the departure waits for that
+   * turn to end. Ends the game only when one player has not left.
+   */
+  public async playOnWithout(
+    playerNumber: number,
+    type: 'resign' | 'timeout' = 'resign'
+  ): Promise<PlayOnResult> {
+    if (!this.canStillLeave(playerNumber) || this.pendingLeavers.includes(playerNumber))
+      return { success: false };
+    if (this.gameState.currentPlayer !== playerNumber && !this.betweenTurns()) {
+      this.pendingLeavers.push(playerNumber);
+      return { success: true };
+    }
+    const result = await this.recordDeparture(playerNumber, type);
+    return result.success ? this.applyPendingLeavers(result) : result;
+  }
+
+  private betweenTurns(): boolean {
+    return (
+      atTurnBoundary(this.gameState) &&
+      !this.chainCaptureState &&
+      !this.mustMoveFromStackKey &&
+      !this.pendingTerritorySelfElimination &&
+      !this.pendingLineRewardElimination
+    );
+  }
+
+  private clearTurnInProgress(): void {
+    this.hasPlacedThisTurn = false;
+    this.mustMoveFromStackKey = undefined;
+    this.chainCaptureState = undefined;
+    this.pendingTerritorySelfElimination = false;
+    this.pendingLineRewardElimination = false;
+  }
+
+  /** The last recorded result stands unless a departure ends the game. */
+  private async applyPendingLeavers(result: PlayOnResult): Promise<PlayOnResult> {
+    let latest = result;
+    while (this.pendingLeavers.length > 0) {
+      // The game ended in that turn: nobody has to leave it any more.
+      if (this.gameState.gameStatus !== 'active') {
+        this.pendingLeavers = [];
+        break;
+      }
+      if (!this.betweenTurns()) break;
+      const seat = this.pendingLeavers.shift() as number;
+      // They lost their last ring in that turn and only watch now.
+      if (!this.canStillLeave(seat)) continue;
+      const departure = await this.recordDeparture(seat, 'resign');
+      if (!departure.success) throw new Error('Could not record the departure of seat ' + seat);
+      latest = departure;
+    }
+    return latest;
+  }
+
+  private async recordDeparture(
+    playerNumber: number,
+    type: 'resign' | 'timeout'
+  ): Promise<PlayOnResult> {
+    // This clock stops for good, without an increment.
+    const elapsed = this.clockManager.stopTimerAndGetElapsed(playerNumber);
+    const leaver = this.gameState.players.find((p) => p.playerNumber === playerNumber);
+    if (leaver) {
+      leaver.timeRemaining =
+        type === 'timeout' ? 0 : Math.max(0, leaver.timeRemaining - Math.max(0, elapsed));
+    }
+    const hex = this.gameState.boardType === 'hex8' || this.gameState.boardType === 'hexagonal';
+    const { success, gameResult } = await this.processMoveViaAdapter({
+      player: playerNumber,
+      type,
+      to: hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 },
+      thinkTime: 0,
+    });
+    return { success, ...(gameResult && { gameResult }) };
   }
 
   private endAfterDeparture(
@@ -2152,7 +2295,7 @@ export class GameEngine {
       !this.gameState.players.some((seat) => seat.playerNumber === playerNumber)
     )
       return { success: false };
-    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason);
+    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason, playerNumber);
   }
 
   /**

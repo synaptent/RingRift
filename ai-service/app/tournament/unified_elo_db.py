@@ -67,6 +67,14 @@ warnings.warn(
     stacklevel=2,
 )
 
+from app.training.elo_match_layout import (
+    epoch_seconds,
+    has_text_id,
+    insert_match,
+    match_columns,
+    table_columns,
+)
+
 from .elo import EloCalculator
 
 logger = logging.getLogger(__name__)
@@ -494,6 +502,8 @@ class EloDatabase:
         elo_cols = get_columns("elo_ratings")
         if "peak_rating" not in elo_cols:
             conn.execute("ALTER TABLE elo_ratings ADD COLUMN peak_rating REAL DEFAULT 1500.0")
+        if "rating_deviation" not in elo_cols:
+            conn.execute("ALTER TABLE elo_ratings ADD COLUMN rating_deviation REAL DEFAULT 350.0")
         if "archived_at" not in elo_cols:
             conn.execute("ALTER TABLE elo_ratings ADD COLUMN archived_at REAL")
         if "archive_reason" not in elo_cols:
@@ -996,29 +1006,23 @@ class EloDatabase:
                 tournament_id,
             ))
         else:
-            cursor = conn.execute(f"""
-                INSERT INTO match_history
-                ({col_a}, {col_b}, participant_ids, rankings, winner, winner_id,
-                 board_type, num_players, game_length, duration_sec, timestamp,
-                 tournament_id, game_id, worker, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                model_a,
-                model_b,
-                json.dumps(participant_ids),
-                json.dumps(rankings),
-                winner_id,
-                winner_id,
-                board_type,
-                num_players,
-                game_length,
-                duration_sec,
-                timestamp,
-                tournament_id,
-                game_id,
-                worker,
-                json.dumps(metadata) if metadata else None,
-            ))
+            cursor = insert_match(conn, match_columns(conn), {
+                "game_id": game_id,
+                "participant_ids": json.dumps(participant_ids),
+                "participant_a": participant_ids[0],
+                "participant_b": participant_ids[1],
+                "rankings": json.dumps(rankings),
+                "winner": winner_id,
+                "winner_id": winner_id,
+                "board_type": board_type,
+                "num_players": num_players,
+                "game_length": game_length,
+                "duration_sec": duration_sec,
+                "timestamp": timestamp,
+                "tournament_id": tournament_id,
+                "worker": worker,
+                "metadata": json.dumps(metadata) if metadata else None,
+            })
         match_id = cursor.lastrowid
         conn.commit()
         return match_id
@@ -1150,33 +1154,24 @@ class EloDatabase:
             winner_id = _determine_unique_winner(participant_ids, rankings)
 
             # Insert match record
-            col_a, col_b = self.match_columns
-            model_a = participant_ids[0] if len(participant_ids) > 0 else None
-            model_b = participant_ids[1] if len(participant_ids) > 1 else None
-
-            cursor = conn.execute(f"""
-                INSERT INTO match_history
-                ({col_a}, {col_b}, participant_ids, rankings, winner, winner_id,
-                 board_type, num_players, game_length, duration_sec, timestamp,
-                 tournament_id, game_id, worker, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                model_a,
-                model_b,
-                json.dumps(participant_ids),
-                json.dumps(rankings),
-                winner_id,
-                winner_id,
-                board_type,
-                num_players,
-                game_length,
-                duration_sec,
-                now,
-                tournament_id,
-                game_id,
-                worker,
-                json.dumps(metadata) if metadata else None,
-            ))
+            columns = match_columns(conn)
+            cursor = insert_match(conn, columns, {
+                "game_id": game_id,
+                "participant_ids": json.dumps(participant_ids),
+                "participant_a": participant_ids[0],
+                "participant_b": participant_ids[1],
+                "rankings": json.dumps(rankings),
+                "winner": winner_id,
+                "winner_id": winner_id,
+                "board_type": board_type,
+                "num_players": num_players,
+                "game_length": game_length,
+                "duration_sec": duration_sec,
+                "timestamp": now,
+                "tournament_id": tournament_id,
+                "worker": worker,
+                "metadata": json.dumps(metadata) if metadata else None,
+            })
             match_id = cursor.lastrowid
 
             # Update ratings and record history
@@ -1224,7 +1219,10 @@ class EloDatabase:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     pid, board_type, num_players, new_rating, new_rating - old_rating,
-                    elo_rating.games_played, now, match_id, tournament_id,
+                    elo_rating.games_played, now,
+                    # In an EloService file the row number is not a lasting id
+                    game_id if has_text_id(columns) else match_id,
+                    tournament_id,
                 ))
 
             conn.execute("COMMIT")
@@ -1419,8 +1417,12 @@ class EloDatabase:
 
         if participant_id:
             escaped = _escape_sql_like(json.dumps(participant_id))
-            query += " AND (participant_ids LIKE ? ESCAPE '\\' OR participant_a = ? OR participant_b = ?)"
-            params.extend([f"%{escaped}%", participant_id, participant_id])
+            if "participant_a" in table_columns(conn, "match_history"):
+                query += " AND (participant_ids LIKE ? ESCAPE '\\' OR participant_a = ? OR participant_b = ?)"
+                params.extend([f"%{escaped}%", participant_id, participant_id])
+            else:
+                query += " AND participant_ids LIKE ? ESCAPE '\\'"
+                params.append(f"%{escaped}%")
         if tournament_id:
             query += " AND tournament_id = ?"
             params.append(tournament_id)
@@ -1444,6 +1446,12 @@ class EloDatabase:
             if participant_id and participant_id not in r["participant_ids"]:
                 continue
             r["rankings"] = self._parse_row_rankings(r)
+            # An EloService file has no such columns, and its times are ISO text
+            for name, value in zip(("participant_a", "participant_b"), r["participant_ids"], strict=False):
+                r.setdefault(name, value)
+            r["winner"] = r.get("winner") or r.get("winner_id")
+            with contextlib.suppress(TypeError, ValueError):
+                r["timestamp"] = epoch_seconds(r["timestamp"])
             if isinstance(r.get("metadata"), str) and r["metadata"].strip():
                 with contextlib.suppress(json.JSONDecodeError, TypeError):
                     r["metadata"] = json.loads(r["metadata"])
@@ -1485,22 +1493,15 @@ class EloDatabase:
         # Build query to find candidate matches with both participants (escaped LIKE)
         esc_a = _escape_sql_like(json.dumps(participant_a))
         esc_b = _escape_sql_like(json.dumps(participant_b))
-        query = """
-            SELECT * FROM match_history
-            WHERE (
-                (participant_ids LIKE ? ESCAPE '\\' AND participant_ids LIKE ? ESCAPE '\\')
+        named = "(participant_ids LIKE ? ESCAPE '\\' AND participant_ids LIKE ? ESCAPE '\\')"
+        params: list[Any] = [f"%{esc_a}%", f"%{esc_b}%"]
+        if "participant_a" in table_columns(conn, "match_history"):
+            named += """
                 OR (participant_a = ? AND participant_b = ?)
                 OR (participant_a = ? AND participant_b = ?)
-            )
-        """
-        params: list[Any] = [
-            f"%{esc_a}%",
-            f"%{esc_b}%",
-            participant_a,
-            participant_b,
-            participant_b,
-            participant_a,
-        ]
+            """
+            params.extend([participant_a, participant_b, participant_b, participant_a])
+        query = f"SELECT * FROM match_history WHERE ({named})"
 
         if board_type:
             query += " AND board_type = ?"
@@ -1532,7 +1533,7 @@ class EloDatabase:
                 else:
                     draws += 1
             else:
-                winner = row_dict.get("winner")
+                winner = row_dict.get("winner") or row_dict.get("winner_id")
                 if winner == participant_a:
                     a_wins += 1
                 elif winner == participant_b:
@@ -1660,12 +1661,13 @@ class EloDatabase:
         known_participants = {
             row[0] for row in conn.execute("SELECT participant_id FROM participants").fetchall()
         }
-        rows = conn.execute("""
-            SELECT id, winner AS winner_id, participant_ids, participant_a, participant_b
+        winner = "winner" if "winner" in table_columns(conn, "match_history") else "winner_id"
+        rows = conn.execute(f"""
+            SELECT id, {winner} AS winner_id, participant_ids
             FROM match_history
-            WHERE winner IS NOT NULL
-              AND winner != ''
-              AND winner != 'draw'
+            WHERE {winner} IS NOT NULL
+              AND {winner} != ''
+              AND {winner} != 'draw'
               AND participant_ids IS NOT NULL
               AND participant_ids != ''
         """).fetchall()

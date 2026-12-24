@@ -259,7 +259,14 @@ export class GamePersistenceService {
     await serializableWrite(prisma, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
-        select: { status: true, player1Id: true, gameState: true },
+        select: {
+          status: true,
+          player1Id: true,
+          player2Id: true,
+          player3Id: true,
+          player4Id: true,
+          gameState: true,
+        },
       });
       const metadata =
         typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
@@ -271,8 +278,9 @@ export class GamePersistenceService {
       const calibration = metadata.calibration?.isCalibrationGame === true;
       if (
         game.status !== 'active' ||
-        !game.player1Id ||
-        game.player1Id !== offer.hostId ||
+        !offer.hostId ||
+        // Usually seat 1. Another player answers once that player has left.
+        ![game.player1Id, game.player2Id, game.player3Id, game.player4Id].includes(offer.hostId) ||
         (last?.moveNumber ?? 0) !== checkpoint ||
         (metadata._checkpoint !== undefined && metadata._checkpoint !== checkpoint) ||
         metadata._localOpponents?.includes(playerId) ||
@@ -303,6 +311,33 @@ export class GamePersistenceService {
       await tx.game.update({
         where: { id: gameId, status: 'active' },
         data: { gameState: JSON.stringify(updated) },
+      });
+    });
+  }
+
+  /**
+   * Save what the engine keeps outside the moves, between two turns' commits.
+   * Used when a player leaves during someone else's turn (RR-CANON-R185).
+   */
+  static async saveInternalState(
+    gameId: string,
+    checkpoint: number,
+    internalState: unknown
+  ): Promise<void> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    await serializableWrite(prisma, async (tx) => {
+      const game = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { status: true, gameState: true },
+      });
+      const metadata =
+        typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
+      if (game.status !== 'active' || metadata._checkpoint !== checkpoint)
+        throw new Error('Stale internal state');
+      await tx.game.update({
+        where: { id: gameId, status: 'active' },
+        data: { gameState: JSON.stringify({ ...metadata, _internalState: internalState }) },
       });
     });
   }

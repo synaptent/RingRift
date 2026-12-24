@@ -4,7 +4,10 @@ import { GameReviewDialog } from '../../../src/client/components/GameReviewDialo
 import type { GameReview } from '../../../src/client/services/gameReview';
 import { createTestBoard, createTestMove } from '../../utils/fixtures';
 
-jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+jest.mock('../../../src/client/components/BoardView', () => ({
+  BoardView: (props: { decisionHighlights?: { highlights: { positionKey: string }[] } }) =>
+    `Marked: ${props.decisionHighlights?.highlights.map((h) => h.positionKey).join(' ') ?? 'none'}`,
+}));
 
 describe('recording review recovery', () => {
   const board = createTestBoard('square8');
@@ -38,6 +41,22 @@ describe('recording review recovery', () => {
     expect(screen.getByText('The board before the first move.')).toBeVisible();
     expect(back).not.toHaveBeenCalled();
   }
+
+  it('marks where a step happened, but nothing when a player left', async () => {
+    const step = (type: 'place_ring' | 'timeout', x: number) => ({
+      ...createTestMove(1, { id: type, to: { x, y: x } }),
+      type,
+    });
+    const load = async () => ({ ...review, moves: [step('place_ring', 3), step('timeout', 0)] });
+    await act(async () => {
+      render(<GameReviewDialog load={load} onBack={back} />);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Marked: 3,3');
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    expect(screen.getByText('Player 1 ran out of time.')).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Marked: none');
+  });
 
   it.each([true, false])(
     'recovers from a synchronous loader error, offline=%s',

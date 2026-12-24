@@ -1,11 +1,19 @@
 import {
+  areasOnOffer,
   describeChain,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
+  whyClaimable,
   type TurnGuideInput,
 } from '../../../src/client/components/game/turnGuide';
-import type { BoardState, Move, PlayerChoice } from '../../../src/shared/types/game';
+import type {
+  BoardState,
+  Move,
+  PlayerChoice,
+  Position,
+  RingStack,
+} from '../../../src/shared/types/game';
 
 const base: TurnGuideInput = {
   phase: 'ring_placement',
@@ -194,5 +202,117 @@ describe('describeLastTurn', () => {
     expect(describeLastTurn([move(2, 'no_movement_action')], 1, nameOf)).toBe(
       'Computer could not move.'
     );
+  });
+
+  it('names a player who left, next to the turn before', () => {
+    const name = (player: number) => `P${player}`;
+    const turn = [move(1, 'place_ring'), move(1, 'move_stack')];
+    // In their own turn, half done.
+    const own = [...turn, move(2, 'place_ring'), move(2, 'timeout')];
+    expect(describeLastTurn(own, 3, name)).toBe(
+      'P1 placed 1 ring and moved a stack. P2 ran out of time.'
+    );
+    // During the turn of player 1, who is not to move next.
+    const two = [...turn, move(3, 'resign'), move(2, 'resign')];
+    expect(describeLastTurn(two, 4, name)).toBe(
+      'P1 placed 1 ring and moved a stack. P3 left the game. P2 left the game.'
+    );
+    expect(describeLastTurn([...turn, move(2, 'resign')], 1, name)).toBe('P2 left the game.');
+    expect(describeLastTurn([...own, move(3, 'place_ring')], 3, name)).toBeNull();
+  });
+});
+
+describe('whyClaimable', () => {
+  const names: Record<number, string> = { 1: 'You', 2: 'Computer 2', 3: 'Computer 3' };
+  const nameOf = (player: number) => names[player];
+  // Rings are listed from the top down.
+  const boardWith = (stacks: Array<[string, number[]]>) => ({
+    stacks: new Map(
+      stacks.map(([key, rings]) => {
+        const [x, y] = key.split(',').map(Number);
+        const stack: RingStack = {
+          position: { x, y },
+          rings,
+          stackHeight: rings.length,
+          capHeight: 1,
+          controllingPlayer: rings[0],
+        };
+        return [key, stack];
+      })
+    ),
+  });
+  const corner: Position[] = [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+  ];
+  const far: Position[] = [{ x: 7, y: 7 }];
+
+  it('names the player with no stack inside', () => {
+    const board = boardWith([
+      ['0,0', [2]],
+      ['5,5', [1]],
+    ]);
+    expect(whyClaimable(board, [corner], nameOf)).toBe(
+      'This area can be claimed: it is walled off and you have no stack inside.'
+    );
+  });
+
+  it('says so when nobody is inside', () => {
+    const board = boardWith([
+      ['5,5', [1]],
+      ['4,4', [2]],
+    ]);
+    expect(whyClaimable(board, [corner, far], nameOf)).toBe(
+      'These areas can be claimed: they are walled off and nobody has a stack inside.'
+    );
+  });
+
+  it('explains a player whose rings are all buried', () => {
+    // Players 1 and 2 are both inside, so only the buried player 3 makes this claimable.
+    const board = boardWith([
+      ['0,0', [2]],
+      ['1,0', [1, 3]],
+      ['5,5', [1]],
+    ]);
+    expect(whyClaimable(board, [corner], nameOf)).toBe(
+      'This area can be claimed: it is walled off and Computer 3 has only buried rings.'
+    );
+  });
+
+  it('states the rule when areas qualify for different reasons', () => {
+    const board = boardWith([
+      ['0,0', [2]],
+      ['7,7', [1]],
+    ]);
+    expect(whyClaimable(board, [corner, far], nameOf)).toMatch(/somebody with rings on the board/);
+  });
+
+  it('gives no reason it cannot back up', () => {
+    const everyoneInside = boardWith([
+      ['0,0', [2]],
+      ['1,0', [1]],
+    ]);
+    expect(whyClaimable(everyoneInside, [corner], nameOf)).toBeNull();
+    expect(whyClaimable(everyoneInside, [], nameOf)).toBeNull();
+    expect(whyClaimable(everyoneInside, [[]], nameOf)).toBeNull();
+  });
+
+  it('reaches the guide, and leaves the way out aside', () => {
+    const choice = {
+      type: 'region_order',
+      options: [
+        { regionId: 'a', size: 2, representativePosition: corner[0], moveId: 'a', spaces: corner },
+        { regionId: 'skip', size: 0, representativePosition: corner[0], moveId: 'skip' },
+      ],
+    } as unknown as PlayerChoice;
+    expect(areasOnOffer(choice)).toEqual([corner]);
+    const guide = getTurnGuide({
+      ...base,
+      choice,
+      optionalStep: 'territory',
+      claimReason: 'Because.',
+    });
+    expect(guide.title).toBe('You can claim an area');
+    expect(guide.text).toMatch(/^Because\. Press a marked area/);
   });
 });

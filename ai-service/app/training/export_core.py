@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from app.rules.final_ranking import final_ranking
 from app.utils.numpy_utils import safe_load_npz
 
 if TYPE_CHECKING:
@@ -80,42 +81,40 @@ def value_from_final_winner(final_state: GameState, perspective: int) -> float:
     return compute_value(winner, perspective)
 
 
+def final_places(final_state: GameState) -> dict[int, int]:
+    """Place of every seat in a decided game, 1 = winner, ties shared (1, 2, 2, 4).
+
+    Follows the written ranking (RR-CANON-R175 to R179). Without a winner there
+    is none, so eliminated rings and then territory decide.
+    """
+    ranking = final_ranking(final_state)
+    if ranking is not None:
+        return ranking.ranks
+    keys = {
+        p.player_number: (
+            p.player_number == final_state.winner,
+            p.eliminated_rings,
+            p.territory_spaces,
+        )
+        for p in final_state.players
+    }
+    return {seat: 1 + sum(k > key for k in keys.values()) for seat, key in keys.items()}
+
+
 def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int, float]:
     """Map every seat to a rank value in [-1, +1] for a decided game.
 
-    The canonical winner is always first; everyone else is ordered by
-    eliminated_rings, then territory_spaces. Players with identical scores share
-    the average of the ranks they span, so seat order never decides a tie (this
-    matches scripts/jsonl_to_npz.py and parallel_encoding.py). Players missing
-    from ``final_state.players`` were eliminated and get last place (-1.0).
+    Players who share a place get the average of the places they span, so seat
+    order never decides a tie. Players missing from ``final_state.players`` were
+    eliminated and get last place (-1.0).
     """
-    winner = final_state.winner
-    ranked = sorted(
-        (
-            (
-                (
-                    player.player_number == winner,
-                    player.eliminated_rings,
-                    player.territory_spaces,
-                ),
-                player.player_number,
-            )
-            for player in final_state.players
-        ),
-        key=lambda item: item[0],
-        reverse=True,
-    )
-
+    if num_players == 2:
+        return {seat: compute_value(final_state.winner, seat) for seat in (1, 2)}
+    places = final_places(final_state)
     values = dict.fromkeys(range(1, num_players + 1), -1.0)
-    start = 0
-    while start < len(ranked):
-        end = start + 1
-        while end < len(ranked) and ranked[end][0] == ranked[start][0]:
-            end += 1
-        average_rank = (start + 1 + end) / 2.0
-        for _, player_num in ranked[start:end]:
-            values[player_num] = 1.0 - 2.0 * (average_rank - 1.0) / (num_players - 1)
-        start = end
+    for seat, place in places.items():
+        average = place + (sum(other == place for other in places.values()) - 1) / 2.0
+        values[seat] = 1.0 - 2.0 * (average - 1.0) / (num_players - 1)
     return values
 
 
@@ -136,8 +135,8 @@ def value_from_final_ranking(
       - 3-player: 1st=+1, 2nd=0, 3rd=-1
       - 4-player: 1st=+1, 2nd=+0.333, 3rd=-0.333, 4th=-1
 
-    The winner is always ranked first. The rest are ranked by eliminated_rings
-    (more = better), then territory_spaces; exact ties share an averaged rank.
+    Places follow RR-CANON-R175 to R179 (see ``final_places``). Players who share
+    a place get the average of the places they span.
 
     IMPORTANT: Handles eliminated players correctly - if the perspective player
     is not in final_state.players, they were eliminated and get worst rank (-1.0).

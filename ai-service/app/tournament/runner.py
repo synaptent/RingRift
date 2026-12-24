@@ -171,6 +171,13 @@ class MatchResult:
     termination_reason: str
     duration_seconds: float
     metadata: dict = field(default_factory=dict)
+    # Place of each entry of ``rankings``, ties shared (1, 2, 2, 4). None in
+    # results saved before places were recorded: every entry has its own place.
+    places: list[int] | None = None
+
+    @property
+    def finish_places(self) -> list[int]:
+        return self.places or list(range(1, len(self.rankings) + 1))
 
     @property
     def is_draw(self) -> bool:
@@ -181,6 +188,7 @@ class MatchResult:
             "match_id": self.match_id,
             "agent_ids": self.agent_ids,
             "rankings": self.rankings,
+            "places": self.finish_places,
             "winner": self.winner,
             "game_length": self.game_length,
             "termination_reason": self.termination_reason,
@@ -208,7 +216,8 @@ class TournamentResults:
         self.agent_stats = {}
 
         for result in self.match_results:
-            for idx, agent_id in enumerate(result.rankings):
+            places = result.finish_places
+            for agent_id, place in zip(result.rankings, places, strict=True):
                 if agent_id not in self.agent_stats:
                     self.agent_stats[agent_id] = {
                         "games_played": 0,
@@ -222,14 +231,13 @@ class TournamentResults:
                 stats = self.agent_stats[agent_id]
                 stats["games_played"] += 1
                 stats["total_game_length"] += result.game_length
-                stats["positions"].append(idx + 1)
+                stats["positions"].append(place)
 
-                num_players = len(result.rankings)
                 if result.is_draw:
                     stats["draws"] += 1
-                elif idx == 0:
+                elif place == 1:
                     stats["wins"] += 1
-                elif idx == num_players - 1:
+                elif place == max(places):
                     stats["losses"] += 1
 
         # Compute derived stats
@@ -502,7 +510,9 @@ class TournamentRunner:
             )
         else:
             # Multiplayer: use ranking-based update
-            self.elo_calculator.update_multiplayer_ratings(result.rankings)
+            self.elo_calculator.update_multiplayer_with_ties(
+                list(zip(result.rankings, result.finish_places, strict=True))
+            )
 
         # Persist to Elo service (preferred) or legacy unified_elo_db fallback.
         if self._elo_service is not None:
@@ -527,6 +537,7 @@ class TournamentRunner:
                 else:
                     self._record_multiplayer_elo(
                         ordered_agent_ids=result.rankings,
+                        places=result.finish_places,
                         board_type=board_type,
                         num_players=match.num_players,
                         tournament_id=tournament_id,
@@ -538,10 +549,8 @@ class TournamentRunner:
                 logger.warning(f"Failed to persist match to Elo service: {e}")
         elif self._unified_elo_db is not None:
             try:
-                rankings = [
-                    result.rankings.index(pid) if pid in result.rankings else 0
-                    for pid in result.agent_ids
-                ]
+                place_of = dict(zip(result.rankings, result.finish_places, strict=True))
+                rankings = [place_of.get(pid, 1) - 1 for pid in result.agent_ids]
                 self._unified_elo_db.record_match_and_update(
                     participant_ids=result.agent_ids,
                     rankings=rankings,
@@ -561,6 +570,7 @@ class TournamentRunner:
     def _record_multiplayer_elo(
         self,
         ordered_agent_ids: list[str],
+        places: list[int],
         board_type: str,
         num_players: int,
         tournament_id: str,
@@ -571,8 +581,8 @@ class TournamentRunner:
         """Record a multiplayer result into EloService via pairwise matches.
 
         This decomposes the ranking into pairwise wins (higher-ranked beats
-        lower-ranked). It is a pragmatic approximation until EloService has a
-        native multiplayer update API.
+        lower-ranked, a shared place is a draw). It is a pragmatic approximation
+        until EloService has a native multiplayer update API.
         """
         if self._elo_service is None:
             return
@@ -584,7 +594,7 @@ class TournamentRunner:
                 self._elo_service.record_match(
                     winner_id,
                     loser_id,
-                    winner=winner_id,
+                    winner=winner_id if places[i] < places[j] else None,
                     board_type=board_type,
                     num_players=num_players,
                     game_length=game_length,
@@ -987,7 +997,7 @@ class TournamentRunner:
                 move_count += bookkeeping_moves
 
             # Determine rankings based on elimination order or ring counts
-            rankings = self._compute_rankings(state, match.agent_ids)
+            rankings, places = self._finishing_order(state, match.agent_ids)
 
             # Determine termination reason
             if state.game_status == GameStatus.COMPLETED:
@@ -1090,14 +1100,34 @@ class TournamentRunner:
             termination_reason=termination_reason,
             duration_seconds=duration,
             metadata=match_metadata,
+            places=places,
         )
+
+    def _finishing_order(self, state: Any, agent_ids: list[str]) -> tuple[list[str], list[int]]:
+        """Agents in finishing order and the place of each, ties shared.
+
+        A decided game with three or more players follows the written ranking
+        (RR-CANON-R175 to R179). The rules place nobody in a game without a
+        winner, so those keep the older order.
+        """
+        ranking = None
+        if len(agent_ids) > 2 and state.winner is not None:
+            from app.rules.final_ranking import final_ranking
+
+            ranking = final_ranking(state)
+        if ranking is None:
+            order = self._compute_rankings(state, agent_ids)
+            return order, list(range(1, len(order) + 1))
+        # Game uses 1-based player numbers but agent_ids is 0-indexed
+        placed = sorted((ranking.ranks[i + 1], i) for i in range(len(agent_ids)))
+        return [agent_ids[i] for _, i in placed], [place for place, _ in placed]
 
     def _compute_rankings(
         self,
         state: Any,  # GameState
         agent_ids: list[str],
     ) -> list[str]:
-        """Compute player rankings from final game state.
+        """Order players the written ranking does not cover (see _finishing_order).
 
         Note: Game uses 1-based player numbers but agent_ids is 0-indexed.
         """
@@ -1294,6 +1324,7 @@ class TournamentRunner:
                     termination_reason=mr_data["termination_reason"],
                     duration_seconds=mr_data["duration_seconds"],
                     metadata=mr_data.get("metadata", {}),
+                    places=mr_data.get("places"),
                 )
             )
 
