@@ -306,6 +306,74 @@ describe('PlayerProfilePage stale replies', () => {
       }
     );
 
+    describe('recent game ownership', () => {
+      const owner = { id: 'A', username: 'Alpha' };
+      const other = { id: 'B', username: 'Bravo' };
+      const suspect = { ...game, id: 'ambiguous', player1: other, boardType: 'hexagonal' };
+      const foreign = { ...suspect, player2: null };
+      const valid = { ...game, winnerId: null };
+
+      it.each([
+        ['unrelated win', [foreign]],
+        ['unrelated loss', [{ ...foreign, winnerId: 'B' }]],
+        ['unrelated draw', [{ ...foreign, winnerId: null }]],
+        ['owner outside seat count', [{ ...foreign, maxPlayers: 2, player3: owner }]],
+        [
+          'opponent outside seat count',
+          [{ ...game, id: 'extra', boardType: 'hexagonal', maxPlayers: 2, player3: other }],
+        ],
+        ['duplicate owner', [{ ...suspect, player3: owner }]],
+        ['duplicate opponent', [{ ...suspect, player4: other }]],
+        ['conflicting copies', [suspect, { ...suspect, winnerId: 'B' }]],
+        ['different players under one game id', [foreign, suspect]],
+      ] as const)('hides %s and keeps the other results in order', async (_, rows) => {
+        jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+          ...profile,
+          recentGames: [valid, ...rows, { ...valid, id: 'last', boardType: 'hex8', winnerId: 'A' }],
+        });
+        renderAt('A');
+        expect(await screen.findByText('Square 8x8')).toBeInTheDocument();
+        expect(screen.queryByText('Hex Large')).toBeNull();
+        expect(screen.queryByText(/Bravo/)).toBeNull();
+        expect(screen.getAllByText(/^[WLD]$/).map((badge) => badge.textContent)).toEqual([
+          'D',
+          'W',
+        ]);
+        expect(screen.getByText('Some recent games are unavailable.')).toBeVisible();
+        expect(document.title).toBe("Alpha's Profile - RingRift");
+        expect(consoleError).not.toHaveBeenCalled();
+      });
+
+      it('keeps profile stats when no result can be attributed safely', async () => {
+        jest
+          .mocked(userApi.getPublicProfile)
+          .mockResolvedValueOnce({ ...profile, recentGames: [foreign] });
+        renderAt('A');
+        expect(await screen.findByText('Alpha')).toBeInTheDocument();
+        expect(screen.getByText('1500')).toBeVisible();
+        expect(screen.queryByText(/Bravo|Hex Large|^[WLD]$/)).toBeNull();
+        expect(screen.getByText('Recent games are unavailable.')).toBeVisible();
+        expect(screen.queryByText('No public games to show.')).toBeNull();
+      });
+
+      it('keeps valid later seats with empty bot slots and honors account wins after swaps', async () => {
+        jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
+          ...profile,
+          recentGames: [
+            { ...game, player2: null, player3: owner, maxPlayers: 3, winnerSeat: 1 },
+            { ...game, id: 'four', player2: null, player4: owner, winnerSeat: 4, winnerId: null },
+          ],
+        });
+        renderAt('A');
+        expect(await screen.findByText('Alpha')).toBeInTheDocument();
+        expect(screen.getAllByText(/^[WLD]$/).map((badge) => badge.textContent)).toEqual([
+          'W',
+          'L',
+        ]);
+        expect(screen.queryByText(/unavailable/i)).toBeNull();
+      });
+    });
+
     it('shows an unavailable result without awarding a win, loss or draw', async () => {
       jest.mocked(userApi.getPublicProfile).mockResolvedValueOnce({
         ...profile,
