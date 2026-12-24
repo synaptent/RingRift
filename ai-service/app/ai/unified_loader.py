@@ -887,7 +887,8 @@ class UnifiedModelLoader:
         )
 
         # Cache if enabled and capacity allows
-        if self.cache_enabled and self.max_cache_size > 0 and not missing:
+        fits = not missing and not incompatible.unexpected_keys
+        if self.cache_enabled and self.max_cache_size > 0 and fits:
             with self._cache_lock:
                 while len(self._cache) >= self.max_cache_size and self._cache:
                     oldest_key = next(iter(self._cache))

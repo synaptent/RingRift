@@ -732,7 +732,7 @@ class TestPostTrainingGauntlet:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "broken, passes",
-        [("median", True), ("new", None), ("new cannot move", None), ("game", None), ("most games", None)],
+        [("median", True), ("new", None), ("new cannot move", None), ("game", None), ("most games", None), ("one seat", None)],
     )
     async def test_a_gauntlet_without_games_archives_nothing(self, broken, passes, tmp_path):
         """A broken network used to play with random weights, and the games were rated."""
@@ -748,8 +748,8 @@ class TestPostTrainingGauntlet:
                 player.select_move.side_effect = RuntimeError("wrong input")
             return player
 
-        # 15 of 32 games are lost (seat 1 plays them), the others fail: too few to call the model weak
-        lost = [MagicMock(winner=2)] * 15 if broken == "most games" else []
+        # Seat 1 plays first. All its games are lost and too few of seat 2 finish: not enough to call the model weak
+        lost = [MagicMock(winner=2)] * {"most games": 15, "one seat": 16 + 7}.get(broken, 0)
         games = lost + [RuntimeError("network failed")] * (32 - len(lost))
 
         coord = TrainingCoordinator(
@@ -775,7 +775,7 @@ class TestPostTrainingGauntlet:
             patch.object(coord, "_schedule_model_comparison_tournament") as tournament,
         ):
             assert await coord._run_post_training_gauntlet(job) is passes
-            assert play.called is (broken in ("game", "most games"))
+            assert play.called is (broken in ("game", "most games", "one seat"))
             coord.improvement_cycle_manager = MagicMock()
             await coord.handle_training_job_completion(job)
         assert paths["new"].exists()

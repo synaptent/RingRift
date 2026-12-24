@@ -172,8 +172,10 @@ def test_a_replaced_file_is_read_again(nnue):
 def test_weights_that_the_network_does_not_use_are_an_error(nnue):
     weights = RingRiftNNUE(board_type=SQ8).state_dict()
     torch.save({"model_state_dict": weights | {"norm.running_mean": torch.zeros(4)}}, nnue)
+    loader = UnifiedModelLoader()
+    loader.load(nnue, board_type=SQ8, allow_fresh=True)  # must not stay in the cache
     with pytest.raises(RuntimeError, match=r"does not use: norm\.running_mean$"):
-        _universal(nnue)
+        loader.load(nnue, board_type=SQ8)
 
 
 def test_an_incomplete_network_is_not_kept_for_the_next_player(nnue):

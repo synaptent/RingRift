@@ -1411,7 +1411,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             # Run games in executor to not block event loop
             loop = asyncio.get_event_loop()
             wins = 0
-            total_games = 0
+            finished = {1: 0, 2: 0}  # games per seat of the new model
 
             for candidate_player in [1, 2]:
                 for game_num in range(games_per_side):
@@ -1444,7 +1444,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         )
                         result = await loop.run_in_executor(None, game_func)
 
-                        total_games += 1
+                        finished[candidate_player] += 1
                         if result.winner == candidate_player:
                             wins += 1
                         elif result.winner == 0:
@@ -1475,11 +1475,12 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         logger.warning(f"Game {game_num} failed: {e}")
                         continue
 
-            if total_games < games_per_side:  # less than half of the games
+            total_games = sum(finished.values())
+            if min(finished.values()) < games_per_side / 2:
                 # Mar 30, 2026: 0-game gauntlet MUST NOT pass.
                 # Previously returned True, silently promoting broken models
                 # that couldn't complete a single evaluation game.
-                logger.error(f"Only {total_games} of {2 * games_per_side} gauntlet games completed")
+                logger.error(f"Too few of the {games_per_side} gauntlet games per seat completed: {finished}")
                 return None
 
             win_rate = wins / total_games
