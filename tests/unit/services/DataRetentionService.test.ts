@@ -365,34 +365,34 @@ describe('createDataRetentionService', () => {
     expect(config.deletedUserRetentionDays).toBe(45);
   });
 
-  it('should ignore invalid (NaN) deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on invalid (NaN) deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = 'invalid';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
-  it('should ignore negative deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on negative deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = '-5';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
-  it('should ignore zero deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on zero deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = '0';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
   it('should parse valid inactiveUserThresholdDays from env', () => {
@@ -405,14 +405,14 @@ describe('createDataRetentionService', () => {
     expect(config.inactiveUserThresholdDays).toBe(180);
   });
 
-  it('should ignore invalid inactiveUserThresholdDays', () => {
+  it('should disable inactive-user threshold on invalid inactiveUserThresholdDays', () => {
     process.env.DATA_RETENTION_INACTIVE_USERS_DAYS = 'abc';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.inactiveUserThresholdDays).toBe(DEFAULT_RETENTION.inactiveUserThresholdDays);
+    expect(config.inactiveUserThresholdDays).toBeNull();
   });
 
   it('should parse valid unverifiedAccountRetentionDays from env', () => {
