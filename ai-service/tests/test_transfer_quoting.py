@@ -1671,3 +1671,189 @@ def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path
     assert result.verification_passed
     assert result.transport_used == transport
     assert target.read_bytes() == source.read_bytes()
+
+
+# =============================================================================
+# Item 2 (Batch 21): Skip completely merged remote databases until they change
+# =============================================================================
+
+
+@pytest.fixture(scope="module")
+def sample_played_game():
+    """One real 20-move game so GameReplayDB, completeness check, and merge_pulled run without mocks."""
+    from app.game_engine import GameEngine
+    from app.models import BoardType
+    from app.training.initial_state import create_initial_state
+
+    initial = state = create_initial_state(BoardType.HEX8, num_players=2)
+    moves, states = [], [initial]
+    for _ in range(20):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        move = legal[0] if legal else GameEngine.synthesize_bookkeeping_move(
+            GameEngine.get_phase_requirement(state, state.current_player), state
+        )
+        moves.append(move)
+        state = GameEngine.apply_move(state, move)
+        states.append(state)
+    return moves, states
+
+
+def _write_replay_db(path: Path, sample_played_game, games: dict[str, str], *, keep_wal: bool = False) -> Path:
+    """Create or append real GameReplayDB games ({game_id: game_status})."""
+    from app.db import GameReplayDB
+
+    moves, states = sample_played_game
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = GameReplayDB(str(path))
+    for game_id in games:
+        db.store_game(
+            game_id=game_id,
+            initial_state=states[0],
+            final_state=states[-1],
+            moves=moves,
+            metadata={"source": "test"},
+        )
+    db.close()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for game_id, status in games.items():
+            conn.execute("UPDATE games SET game_status = ? WHERE game_id = ?", (status, game_id))
+    if not keep_wal:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        for suffix in ("-wal", "-shm"):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
+    return path
+
+
+def _run_pull_round(daemon, tmp_path):
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node": node}),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        return asyncio.run(daemon._pull_from_node("node", base_dir=tmp_path))
+
+
+@needs_rsync
+def test_pull_skips_unchanged_and_fetches_new_db_game(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 1
+
+        # Unchanged remote DB and unchanged canonical -> skipped without rsync
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 1
+
+        # New game written to remote DB -> fetched and merged
+        _write_replay_db(remote_db, sample_played_game, {"g2": "completed"})
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 2
+
+        # Unchanged again -> skipped
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 2
+
+    canonical = tmp_path / "data" / "games" / "canonical_hex8_2p.db"
+    assert rows_in(canonical) == [("g1",), ("g2",)]
+
+
+@needs_rsync
+def test_pull_fetches_when_new_game_is_only_in_wal(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 1
+
+        # Hold a WAL snapshot so writing g2 modifies ONLY -wal while leaving .db size/mtime unchanged
+        before_stat = remote_db.stat()
+        reader = sqlite3.connect(remote_db, isolation_level=None)
+        try:
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM games").fetchall()
+            _write_replay_db(remote_db, sample_played_game, {"g2": "completed"}, keep_wal=True)
+            os.utime(remote_db, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
+            assert remote_db.stat().st_size == before_stat.st_size
+            assert remote_db.stat().st_mtime_ns == before_stat.st_mtime_ns
+            assert remote_db.with_name(remote_db.name + "-wal").stat().st_size > 0
+
+            _run_pull_round(daemon, tmp_path)
+            assert pull_spy.await_count == 2
+        finally:
+            reader.close()
+
+
+@needs_rsync
+def test_pull_fetches_when_listing_has_no_size_or_time(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    replace_md5(tmp_path, ["stat"], "exit 127")
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 2
+
+
+@needs_rsync
+def test_pull_fetches_again_when_merge_was_incomplete(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"unfinished": "active"})
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 2
+
+
+@needs_rsync
+def test_pull_forgets_when_canonical_changes_or_is_replaced(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    canonical = tmp_path / "data" / "games" / "canonical_hex8_2p.db"
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 1
+
+        # Replace canonical with a copy missing g1 -> cache forgotten, g1 recovered
+        canonical.unlink()
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 2
+        assert rows_in(canonical) == [("g1",)]
+
+
+@needs_rsync
+def test_pull_does_not_miss_game_saved_during_download(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    daemon = _make_sender(tmp_path)
+    orig_pull = daemon._rsync_pull
+    saved_during_first = []
+
+    async def pull_while_writing(*args, **kwargs):
+        pulled = await orig_pull(*args, **kwargs)
+        if not saved_during_first:
+            saved_during_first.append(True)
+            _write_replay_db(remote_db, sample_played_game, {"g2": "completed"})
+        return pulled
+
+    with patch.object(daemon, "_rsync_pull", side_effect=pull_while_writing) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 1
+        # The stamp was read before the first download, so g2 is fetched in the next round
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert pull_spy.await_count == 2
+
+    canonical = tmp_path / "data" / "games" / "canonical_hex8_2p.db"
+    assert rows_in(canonical) == [("g1",), ("g2",)]
