@@ -381,12 +381,13 @@ class AdaptiveResourceManager:
             self.stats["errors"] += 1
 
         result.duration_seconds = time.time() - start_time
+        # Also when nothing could go, or a full disk is searched on every check
+        self.last_cleanup_time = time.time()
 
         if result.files_deleted > 0:
             self.stats["cleanups_triggered"] += 1
             self.stats["files_deleted_total"] += result.files_deleted
             self.stats["bytes_freed_total"] += result.bytes_freed
-            self.last_cleanup_time = time.time()
 
             action = "Would delete" if dry_run else "Deleted"
             logger.info(

@@ -11,6 +11,12 @@ from unittest.mock import patch
 import pytest
 
 from app.coordination.adaptive_resource_manager import AdaptiveResourceManager
+from tests.fixtures.only_inside import only_inside
+
+
+@pytest.fixture(autouse=True)
+def stay_in_the_test_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    only_inside(tmp_path, monkeypatch)
 
 
 def _age(path: Path, hours: float = 48.0) -> None:
@@ -222,3 +228,16 @@ async def test_full_disk_still_warns_marks_unhealthy_and_preserves_games(
     assert not log_file.exists()
     assert jsonl_file.read_bytes() == b'{"moves": ["a1"]}\n'
     assert gz_file.read_bytes() == b"gz-bytes"
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_that_could_delete_nothing_still_starts_the_waiting_time(
+    manager: AdaptiveResourceManager,
+) -> None:
+    """Otherwise a disk full of games is searched on every check."""
+    before = time.time()
+
+    result = await manager.cleanup_old_files(manager.data_path)
+
+    assert result.files_deleted == 0
+    assert manager.last_cleanup_time >= before

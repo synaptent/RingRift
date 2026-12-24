@@ -340,6 +340,30 @@ def test_report_game_data_lists_the_largest_first(tmp_path: Path, capsys: pytest
         "  and 1 smaller entries",
     ]
 
+    disk_monitor.report_game_data(str(tmp_path), max_seconds=-1)
+
+    assert capsys.readouterr().out.startswith("Game data, left in place: at least 0")
+
+
+def test_report_game_data_survives_a_folder_that_vanishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    games_dir = tmp_path / "ai-service" / "data" / "games"
+    (games_dir / "node" / "vanishing").mkdir(parents=True)
+    (games_dir / "node" / "kept.db").write_bytes(b"x" * 1024)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path).endswith("vanishing"):
+            raise FileNotFoundError(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    disk_monitor.report_game_data(str(tmp_path))
+
+    assert capsys.readouterr().out.startswith("Game data, left in place: 1.0KB\n")
+
 
 @pytest.mark.parametrize("extra_args", [["--aggressive"], ["--aggressive", "--force"]])
 def test_main_cli_memory_disk_manager_flags_keep_game_files(

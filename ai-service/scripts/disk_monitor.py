@@ -240,31 +240,42 @@ def cleanup_old_logs(ringrift_path: str, max_age_days: int = 3, dry_run: bool = 
     return results
 
 
-def report_game_data(ringrift_path: str, limit: int = 20) -> None:
-    """Print the largest files and folders with game data. They are never deleted here."""
+def report_game_data(ringrift_path: str, limit: int = 20, max_seconds: float = 60) -> None:
+    """Print the largest files and folders with game data. They are never deleted here.
+
+    Counting stops after max_seconds, because the callers stop the whole script after five minutes.
+    """
+    deadline = time.monotonic() + max_seconds
     root = Path(ringrift_path)
     data = root / "ai-service" / "data"
     entries = [*data.glob("games/*"), *data.glob("selfplay/*"), *data.glob("deprecated*"), *data.glob("selfplay_old*")]
     if (root / "data").is_dir():  # Old location
         entries.append(root / "data")
 
-    sizes = sorted(((_size_bytes(path), path) for path in entries), key=lambda entry: entry[0], reverse=True)
+    sizes = sorted(((_size_bytes(path, deadline), path) for path in entries), key=lambda entry: entry[0], reverse=True)
     if not sizes:
         return
-    print(f"Game data, left in place: {format_size(sum(size for size, _ in sizes))}")
+    at_least = "at least " if time.monotonic() > deadline else ""
+    print(f"Game data, left in place: {at_least}{format_size(sum(size for size, _ in sizes))}")
     for size, path in sizes[:limit]:
         print(f"  {format_size(size)}  {path}")
     if len(sizes) > limit:
         print(f"  and {len(sizes) - limit} smaller entries")
 
 
-def _size_bytes(path: Path) -> int:
-    """Size of a file, or of all files in a folder."""
+def _size_bytes(path: Path, deadline: float) -> int:
+    """Size of a file, or of the files in a folder counted before the deadline."""
+    if not path.is_dir():
+        files = iter([path])
+    else:  # os.walk skips folders that vanish meanwhile
+        files = (Path(folder) / name for folder, _, names in os.walk(path) for name in names)
+
     total = 0
-    for item in (path, *path.rglob("*")) if path.is_dir() else (path,):
+    for file in files:
+        if time.monotonic() > deadline:
+            break
         try:
-            if item.is_file():
-                total += item.stat().st_size
+            total += file.stat().st_size
         except OSError:
             continue
     return total
