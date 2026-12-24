@@ -85,6 +85,8 @@ function check(states: readonly GameState[], label: string) {
     const out = sum(after, 0) - sum(before, 0);
     if (left.length !== out) problems.push(`${where}: ${left.length} of ${out} rings left`);
     steps.forEach((step, i) => {
+      for (const key of step.state.board.stacks.keys())
+        if (step.state.board.markers.has(key)) problems.push(`${where}: a marker under a stack`);
       // Totals never run ahead of the board and never fall back.
       const earlier = i === 0 ? before : steps[i - 1].state;
       for (const kind of [0, 1] as const) {
@@ -106,6 +108,63 @@ function check(states: readonly GameState[], label: string) {
   }
   return { claims, departures };
 }
+
+describe('a recovery that strikes a stack', () => {
+  // The ring on top is struck out, and the lowest one pays for the recovery.
+  it.each([
+    ['the whole stack goes', [2, 1], undefined],
+    ['part of the stack stays', [2, 2, 1], [2]],
+  ])('draws no marker there when %s', async (_case, struck, left) => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    const start = engine.getGameState();
+    const markers = new Map(
+      Object.entries({ '2,6': 1, '3,5': 1, '1,1': 1, '6,7': 1, '4,1': 2, '4,4': 2 }).map(
+        ([key, player]) => {
+          const [x, y] = key.split(',').map(Number);
+          return [key, { player, position: { x, y }, type: 'regular' as const }];
+        }
+      )
+    );
+    const stacks = new Map(
+      [
+        { position: { x: 5, y: 6 }, rings: struck },
+        { position: { x: 7, y: 3 }, rings: [2, 2] },
+      ].map(({ position, rings }) => [
+        `${position.x},${position.y}`,
+        {
+          position,
+          rings,
+          stackHeight: rings.length,
+          capHeight: rings.filter((ring) => ring === 2).length,
+          controllingPlayer: 2,
+        },
+      ])
+    );
+    engine['gameState'] = {
+      ...start,
+      players: start.players.map((player) => ({ ...player, ringsInHand: 0 })),
+      board: { ...start.board, markers, stacks },
+      currentPlayer: 1,
+      currentPhase: 'movement',
+    };
+    const before = engine.getGameState();
+    const move = engine
+      .getValidMoves(1)
+      .find(({ type, from, to }) => type === 'recovery_slide' && from?.x === 6 && to?.y === 6);
+    expect(move?.to).toEqual({ x: 5, y: 6 });
+    await engine.applyCanonicalMove(move!);
+    const after = engine.getGameState();
+    expect(after.board.stacks.get('5,6')?.rings).toEqual(left);
+
+    const [{ steps }] = watch([before, after]);
+    expect(steps.map((step) => step.kind)).toEqual(expect.arrayContaining(['slide', 'leave']));
+    expect(steps.filter((step) => step.state.board.markers.has('5,6'))).toEqual([]);
+    expect(steps[steps.length - 1].state.board.stacks.get('5,6')?.rings).toEqual(left);
+  });
+});
 
 describe('a whole game on the board', () => {
   const boards: [BoardType, number][] = [

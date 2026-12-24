@@ -241,7 +241,7 @@ function stepsForMove(
       const marker = a.markers.get(key);
       if (marker && !(isRecovery && key === fromKey)) markers.set(key, marker);
     }
-    if (isRecovery && !stacks.has(toKey)) {
+    if (isRecovery && !a.stacks.has(toKey)) {
       markers.set(toKey, { player: move.player, position: to, type: 'regular' });
     }
     if (outCount > 0 && isRecovery) {
