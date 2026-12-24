@@ -370,6 +370,17 @@ def test_a_merge_leaves_other_stored_ratings_alone(tmp_path, worker, coordinator
 def test_a_renamed_model_starts_from_the_rating_of_the_original(tmp_path, worker, coordinator):
     """EloService knows two ids of one model file by participant_aliases."""
     reference = ServiceNode(tmp_path / "reference.db")
+    for node in (coordinator, reference, worker):
+        with node.db._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
+                "VALUES ('/models/renamed.pth', 'hash', 100, 1.0)"
+            )
+            for name in ("original", "copy", "copy-of-copy"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, '/models/renamed.pth', 1.0)",
+                    (name,),
+                )
     for node in (coordinator, reference):
         for _ in range(3):
             node.play("original", "m2", "original")

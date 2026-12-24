@@ -57,7 +57,12 @@ from app.training.elo_algorithms import (
     is_random_participant,
     pairwise_base_k,
 )
-from app.training.elo_aliases import resolve_participant_alias
+from app.training.elo_aliases import (
+    attach_match_content_hashes,
+    find_participant_by_hash,
+    resolve_participant_alias,
+    serialize_match_metadata,
+)
 from app.training.elo_api import (
     get_database_stats,  # noqa: F401
     get_elo_trend,  # noqa: F401
@@ -724,22 +729,7 @@ class EloService(EloReportingMixin):
         Returns:
             Participant ID if found, None otherwise
         """
-        conn = self._get_connection()
-        cursor = conn.execute("""
-            SELECT DISTINCT p.participant_id
-            FROM model_identities mi
-            JOIN participants p ON mi.model_path = p.model_path
-            WHERE mi.content_sha256 = ?
-              AND NOT EXISTS (
-                SELECT 1 FROM model_identities newer
-                WHERE newer.model_path = mi.model_path
-                  AND (newer.last_verified_at, newer.id) > (mi.last_verified_at, mi.id)
-              )
-            ORDER BY p.created_at ASC
-            LIMIT 1
-        """, (content_sha256,))
-        row = cursor.fetchone()
-        return row[0] if row else None
+        return find_participant_by_hash(self._get_connection(), content_sha256)
 
     def _drop_stale_aliases_for_hash(self, participant_id: str, content_sha256: str) -> None:
         with self._transaction() as conn:
@@ -1410,13 +1400,20 @@ class EloService(EloReportingMixin):
         match_id = str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat()
 
-        # December 30, 2025: Merge harness info into metadata
+        # December 30, 2025: Merge harness info into metadata without mutating caller's dict
+        if isinstance(metadata, dict):
+            base_metadata: Any = dict(metadata)
+        elif metadata is None and (harness_type or is_multi_harness):
+            base_metadata = {}
+        elif metadata is not None and (harness_type or is_multi_harness):
+            base_metadata = {"unreadable_metadata": metadata}
+        else:
+            base_metadata = metadata
         if harness_type or is_multi_harness:
-            metadata = metadata.copy() if metadata else {}
             if harness_type:
-                metadata["harness_type"] = harness_type
+                base_metadata["harness_type"] = harness_type
             if is_multi_harness:
-                metadata["is_multi_harness"] = is_multi_harness
+                base_metadata["is_multi_harness"] = is_multi_harness
 
         # January 17, 2026: Ensure participants are registered so they appear in leaderboard
         self._ensure_participant_exists(participant_a)
@@ -1440,6 +1437,9 @@ class EloService(EloReportingMixin):
                 # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
                 # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
                 with self._transaction() as conn:
+                    stored_metadata = attach_match_content_hashes(
+                        conn, (participant_a, participant_b), base_metadata
+                    )
                     insert_match(conn, match_columns(conn), normalize_match({
                         "id": match_id,
                         "participant_ids": [participant_a, participant_b],
@@ -1452,7 +1452,7 @@ class EloService(EloReportingMixin):
                         "elo_before": json.dumps(elo_before),
                         "elo_after": json.dumps(elo_after),
                         "tournament_id": tournament_id,
-                        "metadata": json.dumps(metadata) if metadata else None,
+                        "metadata": serialize_match_metadata(stored_metadata),
                         "harness_type": harness_type,
                     }))
 
@@ -1561,6 +1561,9 @@ class EloService(EloReportingMixin):
             # Record match with optional metadata (e.g., weight profiles used)
             # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
             # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
+            stored_metadata = attach_match_content_hashes(
+                conn, (participant_a, participant_b), base_metadata
+            )
             insert_match(conn, match_columns(conn), normalize_match({
                 "id": match_id,
                 "participant_ids": [participant_a, participant_b],
@@ -1573,7 +1576,7 @@ class EloService(EloReportingMixin):
                 "elo_before": json.dumps(elo_before),
                 "elo_after": json.dumps(elo_after),
                 "tournament_id": tournament_id,
-                "metadata": json.dumps(metadata) if metadata else None,
+                "metadata": serialize_match_metadata(stored_metadata),
                 "harness_type": harness_type,
             }))
 

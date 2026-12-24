@@ -41,7 +41,12 @@ class League:
             return
         self.merges += 1
         other = self.folder / f"other{self.merges}.db"
-        EloService(db_path=other, enforce_single_writer=False, use_raft=False).record_match(a, b, winner, "square8", 2)
+        other_svc = EloService(db_path=other, enforce_single_writer=False, use_raft=False)
+        for name in (a, b):
+            path = self.folder / f"{name}.pth"
+            if path.exists():
+                other_svc.register_model(name, "square8", 2, model_path=str(path))
+        other_svc.record_match(a, b, winner, "square8", 2)
         elo_db_sync.merge_matches_into_db(self.db, elo_db_sync.get_new_matches(other, 0))
 
     def record(self, name):

@@ -67,6 +67,7 @@ warnings.warn(
     stacklevel=2,
 )
 
+from app.training.elo_aliases import attach_match_content_hashes, serialize_match_metadata
 from app.training.elo_match_layout import (
     epoch_seconds,
     has_text_id,
@@ -1021,7 +1022,7 @@ class EloDatabase:
                 "timestamp": timestamp,
                 "tournament_id": tournament_id,
                 "worker": worker,
-                "metadata": json.dumps(metadata) if metadata else None,
+                "metadata": serialize_match_metadata(attach_match_content_hashes(conn, participant_ids, metadata)),
             })
         match_id = cursor.lastrowid
         conn.commit()
@@ -1170,7 +1171,7 @@ class EloDatabase:
                 "timestamp": now,
                 "tournament_id": tournament_id,
                 "worker": worker,
-                "metadata": json.dumps(metadata) if metadata else None,
+                "metadata": serialize_match_metadata(attach_match_content_hashes(conn, participant_ids, metadata)),
             })
             match_id = cursor.lastrowid
 

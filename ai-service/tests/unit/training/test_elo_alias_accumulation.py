@@ -62,6 +62,17 @@ def test_elo_db_sync_matches_elo_service_for_accumulated_alias_chain(tmp_path: P
     ref = EloService(db_path=ref_path, enforce_single_writer=False, use_raft=False)
     worker = EloService(db_path=worker_path, enforce_single_writer=False, use_raft=False)
 
+    for svc in (coord, ref, worker):
+        with svc._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
+                "VALUES ('/models/shared.pth', 'hash', 100, 1.0)"
+            )
+            for name in ("original", "copy", "copy-of-copy"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, '/models/shared.pth', 1.0)",
+                    (name,),
+                )
     for svc in (coord, ref):
         svc.record_match("original", "m2", "original", "square8", 2)
         svc._create_participant_alias("original", "copy", "hash")
@@ -202,6 +213,17 @@ def test_preexisting_alias_cycle_resolves_identically_in_service_and_db_sync(tmp
     target = EloService(db_path=sync_db, enforce_single_writer=False, use_raft=False)
     src = EloService(db_path=src_db, enforce_single_writer=False, use_raft=False)
 
+    for inst in (svc, target, src):
+        with inst._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO model_identities (model_path, content_sha256, file_size, last_verified_at) "
+                "VALUES ('/models/cycle.pth', 'cycle_hash', 100, 1.0)"
+            )
+            for name in ("alpha", "beta", "0_tail"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO participants (participant_id, model_path, created_at) VALUES (?, '/models/cycle.pth', 1.0)",
+                    (name,),
+                )
     for inst in (svc, target):
         for _ in range(2):
             inst.record_match("alpha", "seed_opp", "alpha", "square8", 2)
