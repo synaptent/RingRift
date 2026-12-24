@@ -2,6 +2,7 @@ import {
   positionToString,
   type BoardState,
   type GamePhase,
+  type GameState,
   type Move,
   type PlayerChoice,
   type Position,
@@ -9,6 +10,7 @@ import {
 } from '../../../shared/types/game';
 import { isDeparture } from '../../../shared/engine/departures';
 import { formatPosition } from '../../../shared/engine/notation';
+import { claimCostsLastStack } from '../../utils/lastStack';
 import type { TeachingTopic } from '../TeachingOverlay';
 
 /** An optional step a player may turn down, in the order they can come up. */
@@ -58,6 +60,8 @@ export interface TurnGuideInput {
   optionalStep?: OptionalStep | null | undefined;
   /** Why the marked areas can be claimed, from `whyClaimable`. */
   claimReason?: string | null | undefined;
+  /** How many of the marked areas would cost the player their last stack. */
+  lastStackClaims?: 'all' | 'some' | null | undefined;
 }
 
 export interface TurnGuide {
@@ -127,7 +131,7 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  claimReason: string | null | undefined
+  { claimReason, lastStackClaims }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -149,7 +153,9 @@ function forChoice(
         title: optional ? 'You can claim an area' : 'Claim an area',
         text: sentences(
           claimReason,
-          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.'
+          'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+          lastStackClaims === 'all' && 'Careful: paying takes your last stack.',
+          lastStackClaims === 'some' && 'Careful: some of these areas cost you your last stack.'
         ),
         topic: 'territory',
       };
@@ -173,7 +179,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return { title: `Waiting for ${actor.name}`, text: '', topic: null };
   }
 
-  if (choice) return forChoice(choice, optionalStep === 'territory', input.claimReason);
+  if (choice) return forChoice(choice, optionalStep === 'territory', input);
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
   if (phase === 'chain_capture') {
@@ -348,6 +354,16 @@ export function areasOnOffer(choice: PlayerChoice | null | undefined): Position[
   return choice.options
     .filter((option) => option.regionId !== 'skip' && option.size > 0)
     .map((option) => option.spaces ?? []);
+}
+
+/** Whether paying for the areas on offer takes the player's last stack. */
+export function describeClaimCost(
+  state: GameState,
+  areas: ReadonlyArray<readonly Position[]>
+): TurnGuideInput['lastStackClaims'] {
+  const costly = areas.filter((area) => claimCostsLastStack(state, area)).length;
+  if (costly === 0) return null;
+  return costly === areas.length ? 'all' : 'some';
 }
 
 /** What the landings on offer involve, so the guide only names costs that apply. */
