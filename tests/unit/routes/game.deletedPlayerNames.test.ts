@@ -67,7 +67,6 @@ const finished = {
   player2: firstDeleted,
   player3: null,
   player4: secondDeleted,
-  winner: firstDeleted,
   gameState: '{}',
 };
 const waiting = {
@@ -80,7 +79,6 @@ const waiting = {
   player1: firstDeleted,
   player2: null,
   player4: null,
-  winner: null,
 };
 const move = (moveNumber: number, player: typeof alice) => ({
   id: `move-${moveNumber}`,
@@ -122,7 +120,7 @@ describe('Names of deleted players in games', () => {
   };
 
   it('one game: the seats, the winner and each move, with the ids unchanged', async () => {
-    mockFindUnique.mockResolvedValue({ ...finished, moves });
+    mockFindUnique.mockResolvedValue({ ...finished, winner: firstDeleted, moves });
 
     const { game } = await data(request(server()).get(`/api/games/${gameId}`));
 
