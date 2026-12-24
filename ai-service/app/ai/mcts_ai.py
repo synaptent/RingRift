@@ -43,7 +43,7 @@ from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
 from ..utils.torch_utils import ModelCorruptionError
-from .bounded_transposition_table import BoundedTranspositionTable
+from .bounded_transposition_table import MCTS_TABLES, SharedLimitTable
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
@@ -412,11 +412,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Transposition table to cache neural network evaluations
         # Key: state_hash, Value: (value, policy)
-        # Entry size estimate: ~400 bytes (MCTS stores larger policies)
-        tt_limit = self.memory_config.get_transposition_table_limit_bytes()
-        self.transposition_table = BoundedTranspositionTable.from_memory_limit(
-            tt_limit,
-            entry_size_estimate=400,
+        # A policy covers every move the board can have (27 KB on square8 with
+        # 4 players), so the limits count what the entries really take: one for
+        # this player and one for all MCTS players of the process.
+        self.transposition_table = SharedLimitTable(
+            self.memory_config.get_transposition_table_limit_bytes(), MCTS_TABLES,
         )
 
         # Dynamic batch sizing (optional)
