@@ -19,6 +19,28 @@ from app.rules.core import (
 )
 
 
+def _is_positive_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val > 0
+
+
+def _parse_board_type(raw: Any) -> BoardType | None:
+    if isinstance(raw, BoardType):
+        return raw
+    text = str(getattr(raw, "value", raw)).strip().lower()
+    if not text:
+        return None
+    if text == "hex":
+        return BoardType.HEXAGONAL
+    try:
+        return BoardType(text)
+    except ValueError:
+        pass
+    try:
+        return BoardType[text.upper()]
+    except KeyError:
+        return None
+
+
 def infer_num_players(game_state: GameState) -> int:
     """Infer the number of players for a game state.
 
@@ -30,7 +52,7 @@ def infer_num_players(game_state: GameState) -> int:
         return len(players)
 
     max_players: int | None = getattr(game_state, "max_players", None)
-    if isinstance(max_players, int) and max_players > 0:
+    if _is_positive_int(max_players):
         return max_players
 
     # Defensive default: treat unknown as 2p so legacy unit tests and small
@@ -41,12 +63,7 @@ def infer_num_players(game_state: GameState) -> int:
 def _infer_board_type(state: Any) -> BoardType | None:
     raw = getattr(state, "board_type", getattr(state, "_board_type", None))
     if raw is not None:
-        if isinstance(raw, BoardType):
-            return raw
-        try:
-            return BoardType(str(getattr(raw, "value", raw)))
-        except (ValueError, TypeError):
-            return None
+        return _parse_board_type(raw)
 
     board = getattr(state, "board", getattr(state, "_board", None))
     if board is None:
@@ -55,12 +72,7 @@ def _infer_board_type(state: Any) -> BoardType | None:
     raw = getattr(board, "type", None)
     if raw is None:
         return None
-    if isinstance(raw, BoardType):
-        return raw
-    try:
-        return BoardType(str(getattr(raw, "value", raw)))
-    except (ValueError, TypeError):
-        return None
+    return _parse_board_type(raw)
 
 
 def _get_player_counts(state: Any, player_number: int) -> tuple[int, int]:
@@ -107,14 +119,12 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     rings_override: int | None = None
     if isinstance(rules_options, dict):
         raw_rings_override = rules_options.get("ringsPerPlayer")
-        try:
-            rings_override = (
-                int(raw_rings_override)
-                if raw_rings_override is not None
-                else None
-            )
-        except (ValueError, TypeError):
-            rings_override = None
+        if raw_rings_override is not None and not isinstance(raw_rings_override, bool):
+            try:
+                parsed = int(raw_rings_override)
+                rings_override = parsed if parsed > 0 else None
+            except (ValueError, TypeError):
+                rings_override = None
 
     victory_threshold = getattr(
         state, "victory_threshold", getattr(state, "_victory_threshold", None)
@@ -129,7 +139,7 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     player_numbers = list(_iter_player_numbers(state))
     num_players = len(player_numbers) if player_numbers else 2
 
-    if not isinstance(victory_threshold, int) or victory_threshold <= 0:
+    if not _is_positive_int(victory_threshold):
         if board_type is not None:
             victory_threshold = get_victory_threshold(
                 board_type, num_players, rings_per_player_override=rings_override
@@ -137,7 +147,7 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
         else:
             victory_threshold = 1
 
-    if not isinstance(territory_threshold, int) or territory_threshold <= 0:
+    if not _is_positive_int(territory_threshold):
         if board_type is not None:
             territory_threshold = get_territory_victory_threshold(board_type)
         else:
@@ -162,13 +172,13 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     )
 
     lps_progress = 0.0
-    if lps_player == player_number and isinstance(lps_rounds, int) and lps_rounds > 0:
+    if lps_player == player_number and _is_positive_int(lps_rounds):
         required_rounds = getattr(
             state,
             "lps_rounds_required",
             getattr(state, "_lps_rounds_required", getattr(state, "lpsRoundsRequired", 3)),
         )
-        if not isinstance(required_rounds, int) or required_rounds <= 0:
+        if not _is_positive_int(required_rounds):
             required_rounds = 3
 
         # LPS can convert quickly once a player has any exclusive-round momentum.
@@ -202,10 +212,12 @@ def infer_rings_per_player(state: Any) -> int:
     override: int | None = None
     if isinstance(rules_options, dict):
         raw = rules_options.get("ringsPerPlayer")
-        try:
-            override = int(raw) if raw is not None else None
-        except (ValueError, TypeError):
-            override = None
+        if raw is not None and not isinstance(raw, bool):
+            try:
+                parsed = int(raw)
+                override = parsed if parsed > 0 else None
+            except (ValueError, TypeError):
+                override = None
 
     return get_rings_per_player(board_type, override=override)
 
