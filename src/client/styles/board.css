@@ -57,10 +57,24 @@
   }
 }
 
+/* A stack in the player's hand. It must never lie between the pointer and a space. */
+.dragged-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.dragging-stack .board-space {
+  cursor: grabbing;
+}
+
 /* A mark drawn just inside the edge of a space, under its pieces. */
 .decision-highlight-primary::before,
 .decision-highlight-secondary::before,
-.decision-pulse-elimination::before {
+.decision-pulse-elimination::before,
+.landing-space::before {
   content: '';
   position: absolute;
   inset: 5%;
@@ -82,6 +96,12 @@
   }
 }
 
+/* Where the picked stack can land. The board is calm here: nothing has to be answered. */
+.landing-space::before {
+  --fill: 50%;
+  animation: none;
+}
+
 /* Where a jump lands, and the stack it takes from. */
 .decision-pulse-capture::before {
   --fill: 60%;
@@ -90,7 +110,6 @@
 .capture-target-pulse::before {
   --tone: var(--color-on-wood);
   --fill: 0%;
-  border-style: solid;
 }
 
 /* Stacks a player may pay a cap from. */

@@ -1705,3 +1705,10 @@ def test_git_revision_unavailable_is_explicit(monkeypatch, returncode, output):
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
         returncode=returncode, stdout=output))
     assert loop._git_revision() == "unknown"
+
+
+def test_truncated_promotion_is_never_published(monkeypatch, tmp_path):
+    monkeypatch.setattr(loop.shutil, "copyfileobj", lambda src, dst: dst.write(b"truncated"))
+    with pytest.raises(ValueError, match="changed during promotion"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=[], staged_eval_result={"decision": "promote"})
+    assert (tmp_path / "work" / "models" / "best.pth").read_bytes() == b"seed-model"

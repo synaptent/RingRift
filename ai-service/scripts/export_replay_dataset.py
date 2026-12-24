@@ -233,7 +233,7 @@ def _open_db_with_retry(
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.db import GameReplayDB
-from app.models import AIConfig, BoardType, GameState, GameStatus, Move, Position
+from app.models import AIConfig, BoardState, BoardType, GameState, GameStatus, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.data_quality import embed_checksums_in_save_kwargs
 from app.training.export_source_policy import (
@@ -299,8 +299,6 @@ def _normalize_hex_board_size(board: "BoardState") -> "BoardState":
     Note: This modifies only the size attribute. Position data in board.stacks
     should already be in cube coordinates [-12, 12].
     """
-    from app.models import BoardState, BoardType
-
     if board.type != BoardType.HEXAGONAL:
         return board
 
@@ -879,6 +877,12 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    from app.training.training_exclusions import analysis_output, check_export_path, reserved_in_sources
+
+    check_export_path(output_path, noncanonical=False)
+    if not analysis_output(output_path):
+        include_sources = {"selfplay"} if include_sources is None else include_sources & {"selfplay"}
+    reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
     encoder = build_encoder(
         board_type,
         encoder_version=encoder_version,
@@ -901,6 +905,7 @@ def export_replay_dataset_multi(
     num_players_list: list[int] = []
     policy_indices_list: list[np.ndarray] = []
     policy_values_list: list[np.ndarray] = []
+    game_ids_list: list[str] = []
     move_numbers_list: list[int] = []
     total_game_moves_list: list[int] = []
     phases_list: list[str] = []
@@ -1078,7 +1083,7 @@ def export_replay_dataset_multi(
             # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
             # Filter games by source type (selfplay, gauntlet, tournament, etc.)
             metadata_dict = _metadata_dict_from_game_meta(meta)
-            if not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
+            if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
                 games_skipped += 1
                 continue
 
@@ -1555,6 +1560,7 @@ def export_replay_dataset_multi(
 
                 values_mp_list.append(values_vec)
                 num_players_list.append(num_players_in_game)
+                game_ids_list.append(str(game_id))
                 move_numbers_list.append(move_index)
                 total_game_moves_list.append(total_moves)
                 phases_list.append(phase_str)
@@ -1648,6 +1654,10 @@ def export_replay_dataset_multi(
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
     existing_output = os.path.exists(output_path)
+    if append and existing_output:
+        from app.training.training_exclusions import screen_existing
+
+        screen_existing(output_path)
     expected_output = None
 
     # Phase 5: Compute additional metadata for validation
@@ -1696,6 +1706,7 @@ def export_replay_dataset_multi(
         "history_length": np.asarray(int(history_length)),
         "feature_version": np.asarray(int(feature_version)),
         "policy_encoding": np.asarray("board_aware" if use_board_aware_encoding else "legacy_max_n"),
+        "game_ids": np.asarray(game_ids_list, dtype=str),
         "move_numbers": move_numbers_arr,
         "total_game_moves": total_game_moves_arr,
         "phases": phases_arr,
@@ -1788,10 +1799,15 @@ def export_replay_dataset_multi(
         "sample_count": len(features_arr),
     })
 
+    if analysis_output(output_path):
+        save_kwargs["analysis_only"] = np.asarray(True)
+
     if append and existing_output:
         from app.utils.npz_publication import join_replay_rows
 
         save_kwargs, expected_output = join_replay_rows(output_path, save_kwargs)
+        if not reserved.isdisjoint(map(str, save_kwargs["game_ids"])):
+            raise ValueError("Append would retain games now excluded from training")
         features_arr = save_kwargs["features"]
 
     # Add data checksums for integrity verification (December 2025)
@@ -2534,9 +2550,10 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
     args = _parse_args(argv)
 
     # Automation, cluster topology and environment variables cannot promote data.
-    if args.allow_noncanonical and not args.provenance_report:
-        if not Path(args.output).name.startswith(("experimental_", "legacy_")):
-            raise SystemExit("Ungated data requires an experimental_ or legacy_ analysis output")
+    from app.training.training_exclusions import check_export_path
+
+    if not args.provenance_report:
+        check_export_path(args.output, noncanonical=args.allow_noncanonical)
 
     include_sources, exclude_sources = _build_source_filters_from_args(args)
 
@@ -2883,6 +2900,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             **options,
             "exporter": "serial",
             "publication_identity_version": 5,
+            "evaluation_exclusions_version": 2,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }
@@ -2904,6 +2922,9 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             include_heuristics=args.include_heuristics,
             full_heuristics=args.full_heuristics,
         ):
+            from app.training.training_exclusions import screen_existing
+
+            screen_existing(args.output)
             cache_info = cache.get_cache_info(
                 args.output,
                 args.board_type,

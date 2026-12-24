@@ -77,7 +77,7 @@ class GameRunnerConfig:
 
     # Board configuration
     batch_size: int = 64
-    board_size: int = 8
+    board_size: int | None = None  # None: taken from board_type (8 if that is unset too)
     num_players: int = 2
     board_type: str | None = None
     device: torch.device | None = None
@@ -113,7 +113,9 @@ class GameRunnerConfig:
     per_player_personas: list[str] | None = None
 
     def __post_init__(self) -> None:
-        """Validate configuration after initialization."""
+        """Fill in the board size and validate the configuration."""
+        if self.board_size is None:
+            self.board_size = BOARD_SIZES.get(self.board_type or "square8", 8)
         if self.per_player_personas is not None:
             if len(self.per_player_personas) != self.num_players:
                 raise ValueError(
@@ -248,6 +250,7 @@ from .gpu_persona_mixin import GPUPersonaMixin
 from .gpu_runner_reporting import GPURunnerReportingMixin
 from .gpu_selection import (
     PolicyData,
+    _sample_from_segment_probs,
     select_moves_heuristic,
     select_moves_heuristic_with_policy,
     select_moves_vectorized,
@@ -268,6 +271,14 @@ if TYPE_CHECKING:
     from app.models import BoardType
 
 logger = logging.getLogger(__name__)
+
+# Canvas size per board type
+BOARD_SIZES: dict[str, int] = {
+    "hex8": 9,
+    "square8": 8,
+    "square19": 19,
+    "hexagonal": 25,
+}
 
 # Board cell counts for batch size calculation
 BOARD_CELLS: dict[str, int] = {
@@ -405,7 +416,7 @@ class ParallelGameRunner(
         config: GameRunnerConfig | None = None,
         # Legacy individual parameters (for backward compatibility)
         batch_size: int = 64,
-        board_size: int = 8,
+        board_size: int | None = None,
         num_players: int = 2,
         device: torch.device | None = None,
         shadow_validation: bool = False,
@@ -439,7 +450,7 @@ class ParallelGameRunner(
 
             # Legacy parameters (used if config is None):
             batch_size: Number of games to run in parallel
-            board_size: Board dimension
+            board_size: Board dimension (default: the size of board_type, or 8)
             num_players: Number of players per game
             device: GPU device (auto-detected if None)
             shadow_validation: Enable shadow validation against CPU rules (move generation)
@@ -541,6 +552,8 @@ class ParallelGameRunner(
                 persona_pool=persona_pool,
                 per_player_personas=per_player_personas,
             )
+
+        board_size = self.config.board_size
 
         # Store commonly accessed attributes directly for performance
         self.batch_size = batch_size
@@ -665,6 +678,7 @@ class ParallelGameRunner(
             rings_per_player=self.rings_per_player,
             board_type=self.board_type,
             max_history_moves=max_history_moves,
+            lps_rounds_required=self.lps_victory_rounds,
         )
         # Clear policy recording buffer
         self._pending_policy.clear()
@@ -1101,61 +1115,7 @@ class ParallelGameRunner(
             # Compute probabilities
             probs = exp_scores / (sum_per_game[move_game_idx] + 1e-10)
 
-            # Segment-wise multinomial sampling using cumsum trick
-            game_idx = move_game_idx
-            is_sorted = (game_idx[1:] >= game_idx[:-1]).all() if moves.total_moves > 1 else True
-
-            if is_sorted:
-                sorted_indices = torch.arange(moves.total_moves, device=device)
-                sorted_game_idx = game_idx
-                sorted_probs = probs
-            else:
-                sorted_indices = torch.argsort(game_idx)
-                sorted_game_idx = game_idx[sorted_indices]
-                sorted_probs = probs[sorted_indices]
-
-            cumsum_probs = torch.cumsum(sorted_probs, dim=0)
-
-            game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
-            game_starts[1:] = torch.searchsorted(sorted_game_idx, torch.arange(1, batch_size, device=device))
-
-            cumsum_at_start = torch.zeros(batch_size, device=device)
-            # Moves of a game that starts at index 0 have nothing before them. Indexing
-            # with -1 would wrap to the last element, so that game could never select
-            # a move and would stall (seen when game 0 of a batch has finished).
-            prev_end = game_starts[1:] - 1
-            cumsum_at_start[1:] = torch.where(
-                prev_end >= 0,
-                cumsum_probs[prev_end.clamp(min=0)],
-                torch.zeros_like(cumsum_at_start[1:]),
-            )
-
-            per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
-
-            # Generate one random value per game
-            rand_vals = torch.rand(batch_size, device=device)
-            exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
-
-            # Find first exceeding index per game
-            large_val = moves.total_moves + 1
-            indices_or_large = torch.where(
-                exceeds_rand,
-                torch.arange(moves.total_moves, device=device, dtype=torch.float32),
-                torch.full((moves.total_moves,), float(large_val), device=device)
-            )
-
-            first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
-            first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
-            first_exceed = first_exceed_f.long()
-
-            # Map back to local indices
-            has_moves = moves.moves_per_game > 0
-            valid_selection = has_moves & active_mask & (first_exceed < large_val)
-
-            original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-            local_idx = original_indices - moves.move_offsets
-
-            selected[valid_selection] = local_idx[valid_selection]
+            selected = _sample_from_segment_probs(probs, move_game_idx, moves, active_mask, selected)
 
         except Exception as e:
             logger.debug(f"Policy selection failed, falling back to center-bias: {e}")
@@ -1762,7 +1722,10 @@ class ParallelGameRunner(
                 games_placed = games_with_rings & (moves.moves_per_game > 0)
                 mark_real_action_batch(self.state, games_placed)
 
-        # Games with no rings: no_placement_action
+            # Rings in hand but nowhere legal to put one still needs a record (RR-CANON-R075)
+            games_no_placement = games_no_placement | (games_with_rings & (moves.moves_per_game == 0))
+
+        # Games with no rings or no legal placement: no_placement_action
         if games_no_placement.any():
             apply_no_action_moves_batch(self.state, games_no_placement)
 
@@ -3207,20 +3170,24 @@ def evaluate_candidate_fitness_gpu(
     Returns:
         Win rate (0.0 to 1.0) for candidate
     """
+    if num_games <= 0:
+        raise ValueError(f"num_games must be positive, got {num_games}")
+
     runner = ParallelGameRunner(
         batch_size=num_games,
         board_size=board_size,
         num_players=num_players,
         device=device,
+        use_heuristic_selection=True,  # The default selection ignores weights
     )
 
-    # Alternate who plays first
+    # One weight set per player: the candidate alternates between seats 1 and 2,
+    # and the opponent plays every other seat.
     weights_list = []
     for i in range(num_games):
-        if i % 2 == 0:
-            weights_list.append(candidate_weights)  # Candidate is P1
-        else:
-            weights_list.append(opponent_weights)   # Opponent is P1
+        game_weights = [opponent_weights] * num_players
+        game_weights[i % 2] = candidate_weights
+        weights_list.append(game_weights)
 
     results = runner.run_games(weights_list=weights_list, max_moves=max_moves)
 

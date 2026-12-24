@@ -76,8 +76,9 @@ class RingRiftAECEnv:
       engine enumeration order and valid only for the current state.
       Only indices where ``action_mask`` is ``True`` are legal.
     * **Rewards**: emitted only at episode end. The winner receives
-      ``+1.0`` and every other agent ``-1.0``; draws/stalemates/
-      truncations give everyone ``0.0``. (Rank-aware multiplayer
+      ``+1.0`` and every other agent ``-1.0``, stalemates included
+      (the tie-break ladder always names a winner); truncations give
+      everyone ``0.0``. (Rank-aware multiplayer
       rewards are a planned extension.)
     * **Determinism**: the rules engine is fully deterministic; the only
       randomness is whatever policy selects actions. ``reset(seed=...)``

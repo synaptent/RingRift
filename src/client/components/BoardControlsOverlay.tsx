@@ -84,7 +84,8 @@ export function BoardControlsOverlay({ mode, onClose }: BoardControlsOverlayProp
           ) : (
             <>
               <p className="text-soft">
-                Press a marked space to use it. To let go of a stack you picked, press it again.
+                Press a marked space to use it, or drag a stack there. To let go of a stack you
+                picked, press it again.
               </p>
               <p className="text-soft">{PLACING[mode]}</p>
             </>

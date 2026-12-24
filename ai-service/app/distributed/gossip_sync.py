@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 # Constants (GOSSIP_PORT imported from app.config.ports)
 SYNC_INTERVAL = 60  # Seconds between sync cycles
+MAX_RETRY_DELAY = 1800  # Longest wait before trying a failed peer again
 MAX_GAMES_PER_PUSH = 100  # Max games to push per cycle
 BLOOM_FILTER_SIZE = 100000  # Bloom filter bits
 BLOOM_HASH_COUNT = 7  # Number of hash functions
@@ -69,6 +70,8 @@ class GossipPeer:
     last_sync: float = 0.0
     games_synced: int = 0
     is_healthy: bool = True
+    failures: int = 0  # In a row
+    retry_at: float = 0.0  # When an unhealthy peer may be tried again
 
 
 @dataclass
@@ -287,8 +290,12 @@ class GossipSyncDaemon:
 
     async def _sync_cycle(self):
         """Execute one sync cycle with peers."""
-        # Select random subset of peers to sync with
-        active_peers = [p for p in self.state.peers.values() if p.is_healthy]
+        # Select random subset of peers to sync with. A peer that failed waits
+        # longer after each failure, so dead peers do not crowd out live ones.
+        now = time.time()
+        active_peers = [
+            p for p in self.state.peers.values() if p.is_healthy or now >= p.retry_at
+        ]
         if not active_peers:
             return
 
@@ -299,9 +306,14 @@ class GossipSyncDaemon:
             try:
                 await self._sync_with_peer(peer)
                 peer.last_sync = time.time()
+                peer.is_healthy = True
+                peer.failures = 0
             except Exception as e:
                 logger.warning(f"Failed to sync with {peer.name}: {e}")
                 peer.is_healthy = False
+                peer.failures += 1
+                delay = min(SYNC_INTERVAL * 2 ** min(peer.failures, 10), MAX_RETRY_DELAY)
+                peer.retry_at = time.time() + delay
 
         self.state.last_sync_time = time.time()
 
@@ -335,7 +347,6 @@ class GossipSyncDaemon:
 
             peer_bloom = BloomFilter.from_bytes(bytes.fromhex(response["bloom"]))
             peer.last_seen = time.time()
-            peer.is_healthy = True
 
             # Phase 2: Find games peer doesn't have
             games_to_push = []
@@ -671,7 +682,7 @@ def _load_peers_from_distributed_hosts(data: dict) -> dict[str, dict]:
             "ssh_user": config.get("ssh_user", "ubuntu"),
             "ssh_port": config.get("ssh_port", 22),
             "gossip_host": ssh_host,
-            "gossip_port": GOSSIP_PORT,
+            "gossip_port": config.get("gossip_port", GOSSIP_PORT),
         }
     return peers
 
@@ -693,8 +704,16 @@ def _load_peers_from_remote_hosts(data: dict) -> dict[str, dict]:
     return peers
 
 
-def load_peer_config(config_path: Path) -> dict[str, dict]:
-    """Load peer configuration from distributed_hosts.yaml (legacy: remote_hosts.yaml)."""
+def default_peer_config_path() -> Path:
+    """Return this checkout's distributed_hosts.yaml, or the legacy remote_hosts.yaml."""
+    config_dir = Path(__file__).resolve().parent.parent.parent / "config"
+    path = config_dir / "distributed_hosts.yaml"
+    return path if path.exists() else config_dir / "remote_hosts.yaml"
+
+
+def load_peer_config(config_path: Path | None = None) -> dict[str, dict]:
+    """Load the ``peers_config`` for GossipSyncDaemon from the cluster's host file."""
+    config_path = config_path or default_peer_config_path()
     if not config_path.exists():
         return {}
     with open(config_path) as f:
@@ -721,16 +740,12 @@ async def main():
     # Determine node ID
     node_id = args.node_id or socket.gethostname()
 
-    # Find config
     script_dir = Path(__file__).resolve().parent.parent.parent
-    config_path = script_dir / "config" / "distributed_hosts.yaml"
-    if not config_path.exists():
-        config_path = script_dir / "config" / "remote_hosts.yaml"
     data_dir = script_dir / args.data_dir
 
     if args.status:
         # Just show what would be synced
-        peers = load_peer_config(config_path)
+        peers = load_peer_config()
         print(f"Node: {node_id}")
         print(f"Data dir: {data_dir}")
         print(f"Configured peers: {len(peers)}")
@@ -741,7 +756,7 @@ async def main():
         return
 
     if args.start:
-        peers = load_peer_config(config_path)
+        peers = load_peer_config()
         daemon = GossipSyncDaemon(
             node_id=node_id,
             data_dir=data_dir,

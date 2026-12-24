@@ -1169,7 +1169,7 @@ def test_serial_cache_belongs_to_publisher(publication, tmp_path, monkeypatch, c
 @pytest.mark.parametrize(
     "case",
     ["missing_globals", "missing_features", "truncated", "shape", "shape_without_mp", "create", "rebuild", "match",
-     "late", "dangling"],
+     "late", "dangling", "missing_game_ids", "newly_reserved"],
 )
 def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
     """Isolate the existing-file join before staging, without encoding games."""
@@ -1187,6 +1187,7 @@ def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
         rows = np.asarray(markers)
         return {
             "features": np.zeros((len(rows), channels, 8, 8), dtype=np.float32),
+            "game_ids": np.asarray([f"game-{row}" for row in markers]),
             "globals": rows[:, None],
             "values": rows,
             "policy_indices": rows[:, None],
@@ -1209,6 +1210,12 @@ def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
 
     scope = {"np": np, "os": os, "output_path": str(path), "append": case != "rebuild"}
     scope["save_kwargs"] = arrays([3, 4, 5], 40)
+    scope["reserved"] = {"game-1"} if case == "newly_reserved" else set()
+    if case == "newly_reserved":
+        with pytest.raises(ValueError, match="now excluded"):
+            exec(code, scope)
+        assert (path.read_bytes(), path.stat().st_ino) == before
+        return
     if case == "dangling":
         path.symlink_to("missing.npz")
         prior_link = path.lstat()
