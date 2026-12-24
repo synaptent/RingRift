@@ -737,6 +737,20 @@ describe('players who lose their connection for good', () => {
       expect(t.outcome()).toMatchObject({ winner: 2, reason: 'timeout' });
     });
 
+    it('nor because the server stopped while they had it open', async () => {
+      t = setUp({ seats: 2, rated: true });
+      t.saved.updatedAt = new Date(Date.now() - 49 * 60 * 60 * 1000);
+      await t.join(1);
+      await t.wait(60_000);
+      await t.restart('cleanly');
+      expect(t.notices(await t.join(1))).toEqual([]);
+      await t.wait(GRACE * 3);
+      expect(t.outcome()).toEqual(OPEN);
+      // The minute already used still counts.
+      await t.wait(CLOCK - 60_000);
+      expect(t.outcome()).toMatchObject({ winner: 2, reason: 'timeout' });
+    });
+
     it('a new game started after the restart does not count', async () => {
       t = setUp({ seats: 2, rated: true });
       await t.restart('cleanly');
