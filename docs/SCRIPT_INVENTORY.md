@@ -536,7 +536,6 @@ Operational note:
 | `ai-service/scripts/distill_cnn_to_nnue.py`                   | training   | y   | 2026-01-12    |  514 |
 | `ai-service/scripts/distill_to_nnue.py`                       | training   | y   | 2025-12-26    |  733 |
 | `ai-service/scripts/elo_metrics_exporter.py`                  | training   | y   | 2025-12-26    |  463 |
-| `ai-service/scripts/ensemble_gauntlet.py`                     | training   | y   | 2026-01-18    |  216 |
 | `ai-service/scripts/ensemble_models.py`                       | training   | y   | 2025-12-24    |  276 |
 | `ai-service/scripts/estimate_elo.py`                          | training   | y   | 2025-12-21    |  366 |
 | `ai-service/scripts/eval_canonical_models.py`                 | training   | y   | 2026-01-04    |  145 |
