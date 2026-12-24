@@ -34,6 +34,8 @@ export class SelfPlayRecordDamagedError extends Error {
   }
 }
 
+const MAX_DECOMPRESSED_RECORDING_BYTES = 16 * 1024 * 1024;
+
 function parseRecordingJson(
   gameId: string,
   part: RecordingPart,
@@ -45,7 +47,10 @@ function parseRecordingJson(
     throw new SelfPlayRecordDamagedError(gameId, part);
   }
   try {
-    const json = compressed && isBinary ? gunzipSync(data) : data;
+    const json =
+      compressed && isBinary
+        ? gunzipSync(data, { maxOutputLength: MAX_DECOMPRESSED_RECORDING_BYTES })
+        : data;
     return JSON.parse(typeof json === 'string' ? json : Buffer.from(json).toString('utf8'));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -53,7 +58,9 @@ function parseRecordingJson(
       error instanceof SyntaxError ||
       code === 'Z_DATA_ERROR' ||
       code === 'Z_BUF_ERROR' ||
-      code === 'Z_NEED_DICT'
+      code === 'Z_NEED_DICT' ||
+      code === 'ERR_BUFFER_TOO_LARGE' ||
+      code === 'ERR_BUFFER_OUT_OF_RANGE'
     ) {
       throw new SelfPlayRecordDamagedError(gameId, part);
     }
