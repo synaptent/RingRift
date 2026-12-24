@@ -217,6 +217,26 @@ class TestAggregate:
         assert self._aggregate(monkeypatch, nodes, output, "--include-excluded") == ["drawn", "excluded", "won"]
         assert [_run_sql(p, "SELECT COUNT(*) FROM games") for p in tmp_path.glob("out.backup_*")] == [[(2,)]]
 
+    def test_games_can_be_replayed_from_the_output(self, nodes, tmp_path, monkeypatch):
+        """Also after another round, and from an output of the version that wrote state_json."""
+        first, second, third = tmp_path / "1" / "out.db", tmp_path / "2" / "out.db", tmp_path / "3.db"
+        self._aggregate(monkeypatch, nodes, first)
+        assert self._starting_positions(first) == [(True, 8)] * 2
+        self._aggregate(monkeypatch, first.parent, second)
+        assert self._starting_positions(second) == [(True, 8)] * 2
+        _run_sql(second, "ALTER TABLE game_initial_state RENAME COLUMN initial_state_json TO state_json")
+        _run_sql(second, "ALTER TABLE game_initial_state DROP COLUMN compressed")
+        self._aggregate(monkeypatch, second.parent, third)
+        assert self._starting_positions(third) == [(True, 8)] * 2
+
+    @staticmethod
+    def _starting_positions(path):
+        db = GameReplayDB(str(path))
+        start = create_initial_state(BoardType.SQUARE8, num_players=2)
+        games = [(state.board.stacks == start.board.stacks, len(moves)) for _, state, moves in db.iterate_games()]
+        db.close()
+        return games
+
     def test_failure_leaves_the_old_output(self, nodes, tmp_path, monkeypatch):
         output = tmp_path / "out.db"
         self._aggregate(monkeypatch, nodes, output)
