@@ -48,9 +48,12 @@ function getContentLength(
   if (headerLength) {
     const value = Array.isArray(headerLength) ? headerLength[0] : headerLength;
     if (value) {
-      const parsed = parseInt(value, 10);
-      if (!isNaN(parsed)) {
-        return parsed;
+      const trimmed = value.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isSafeInteger(parsed)) {
+          return parsed;
+        }
       }
     }
   }
@@ -171,9 +174,17 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
  * Ensures metrics collection failures don't break request processing.
  */
 export function safeMetricsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  let nextCalled = false;
+  const guardedNext: NextFunction = (...args: unknown[]) => {
+    nextCalled = true;
+    return (next as (...nextArgs: unknown[]) => void)(...args);
+  };
   try {
-    metricsMiddleware(req, res, next);
+    metricsMiddleware(req, res, guardedNext);
   } catch (error) {
+    if (nextCalled) {
+      throw error;
+    }
     // Log error but don't fail the request
     console.error('Metrics middleware error:', error);
     next();
