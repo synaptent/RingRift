@@ -79,6 +79,7 @@ os.environ.setdefault("RINGRIFT_FORCE_CPU", "1")
 
 from scripts.lib.cli import BOARD_TYPE_MAP
 from scripts.lib.logging_config import setup_script_logging
+from scripts.lib.simulator_games import SIMULATOR_ROUTE, SIMULATOR_SOURCES
 
 logger = setup_script_logging("jsonl_to_npz")
 
@@ -1297,12 +1298,6 @@ class ConversionError(ValueError):
     """Input or output integrity failed. No final dataset was published."""
 
 
-# "source" of games written by the GPU simulator.
-SIMULATOR_SOURCES = frozenset({"run_gpu_selfplay.py", "gpu_canonical_export.py"})
-SIMULATOR_ROUTE = (
-    "This is a GPU simulator game. Its records need the importer's translation: run "
-    "scripts/import_gpu_selfplay_to_db.py, then scripts/export_replay_dataset.py"
-)
 
 
 def _publish(output: Path, columns: dict[str, Any]) -> None:

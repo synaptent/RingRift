@@ -28,12 +28,12 @@ Usage:
     run_training_loop(config=config)
 
 Integration:
-    - Called by scripts/run_training_loop.py CLI
+    - Started with ``python -m app.training.train_loop`` (docker/Dockerfile.training).
+      scripts/run_training_loop.py is a separate loop and does not call this module
     - Emits training events for feedback loop
     - Supports GPU-parallel selfplay via generate_dataset_gpu_parallel
 
 See Also:
-    - scripts/run_training_loop.py for CLI wrapper
     - app.training.optimized_pipeline for enhanced pipeline features
     - app.training.train for core training logic
 """

@@ -18,6 +18,17 @@ transport. Keep the dependency audit exception ledger empty.
 
 Updated all dependencies to be compatible with **NumPy 2.2.1** and **Python 3.13**.
 
+### Dependabot refresh (2026-12-24)
+
+FastAPI, Starlette, Uvicorn, Pydantic and most other pins move to their current minor versions.
+`docker/Dockerfile.inference`, `docker/Dockerfile.cmaes-worker` and the pin contract test repeat
+some of these versions, so update them together. NumPy, SciPy, Torch and TorchVision do not move.
+
+Two updates are held back:
+
+- `safety` 3.2.4 and later need filelock 3, which conflicts with our filelock 4.
+- `mutmut` 3 is a rewrite, and our mutation testing setup is for 2.x.
+
 ### Tooling refresh (2026-12-24)
 
 mypy moves from `1.13.0` to `1.19.1` in both requirements files. The `test` extra in

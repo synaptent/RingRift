@@ -308,6 +308,44 @@ describe('GameContext', () => {
       });
     });
 
+    it('counts the server’s own checks as signs of life once a board is shown', async () => {
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <GameProvider>{children}</GameProvider>
+      );
+      const { result } = renderHook(() => useGame(), { wrapper });
+      await act(async () => {
+        await result.current.connectToGame('game-123');
+      });
+      const now = jest.spyOn(Date, 'now');
+      try {
+        now.mockReturnValue(1_000);
+        act(() => capturedHandlers?.onHeartbeat?.());
+        expect(result.current.lastHeartbeatAt).toBeNull();
+
+        act(() =>
+          capturedHandlers?.onGameState({
+            type: 'game_update',
+            data: {
+              gameId: 'game-123',
+              gameState: createMockGameState({ id: 'game-123' }),
+              validMoves: [],
+            },
+            timestamp: new Date(0).toISOString(),
+          } as unknown as GameStateUpdateMessage)
+        );
+        expect(result.current.lastHeartbeatAt).toBe(1_000);
+
+        now.mockReturnValue(26_000);
+        act(() => capturedHandlers?.onHeartbeat?.());
+        expect(result.current.lastHeartbeatAt).toBe(26_000);
+
+        act(() => capturedHandlers?.onDisconnect('ping timeout'));
+        expect(result.current.lastHeartbeatAt).toBeNull();
+      } finally {
+        now.mockRestore();
+      }
+    });
+
     it('should handle null game state updates', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <GameProvider>{children}</GameProvider>

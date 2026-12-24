@@ -80,6 +80,20 @@ describe('GameConnection - Reconnection', () => {
     connection = new SocketGameConnection(handlers);
   });
 
+  it('listens for the server’s checks only while it is in a game', async () => {
+    const beat = jest.fn();
+    const quiet = new SocketGameConnection({ ...handlers, onHeartbeat: beat });
+    await quiet.connect('game-1');
+
+    const pings = mockManager.on.mock.calls.filter(([event]) => event === 'ping');
+    expect(pings).toHaveLength(1);
+    pings[0][1]();
+    expect(beat).toHaveBeenCalledTimes(1);
+
+    quiet.disconnect();
+    expect(mockManager.off).toHaveBeenCalledWith('ping', pings[0][1]);
+  });
+
   describe('Connection Status Tracking', () => {
     it('should start with disconnected status', () => {
       expect(connection.status).toBe('disconnected');

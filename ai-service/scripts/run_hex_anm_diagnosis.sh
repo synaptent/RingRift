@@ -16,13 +16,12 @@ echo ""
 
 mkdir -p "${OUTPUT_DIR}"
 
-# Step 1: Generate fresh hex games with parity validation
-echo "Step 1: Generating 10 hex games with parity validation..."
+# Step 1: Generate fresh hex games (step 2 compares them with the TypeScript engine)
+echo "Step 1: Generating 10 hex games..."
 PYTHONPATH="${PROJECT_ROOT}" python "${SCRIPT_DIR}/generate_gumbel_selfplay.py" \
     --board hexagonal \
     --num-players 2 \
     --num-games 10 \
-    --validate-parity \
     --db "${OUTPUT_DIR}/games.db" \
     --output "${OUTPUT_DIR}/games.jsonl" \
     --verbose \

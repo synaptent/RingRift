@@ -25,8 +25,13 @@ import {
   type ConnectionHealth,
   type GameConnectionState,
 } from '../../../../src/client/hooks/useGameConnection';
+import { SERVER_QUIET_AFTER_MS } from '../../../../src/client/utils/serverQuiet';
+import { SOCKET_PING_INTERVAL_MS } from '../../../../src/shared/utils/socketTimings';
 import { GameProvider, useGame } from '../../../../src/client/contexts/GameContext';
-import type { ConnectionStatus, DisconnectedPlayer } from '../../../../src/client/contexts/GameContext';
+import type {
+  ConnectionStatus,
+  DisconnectedPlayer,
+} from '../../../../src/client/contexts/GameContext';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Mocks
@@ -94,13 +99,15 @@ function resetMockGameContext() {
 /**
  * Configure mock for a connected state
  */
-function setConnectedState(options: {
-  gameId?: string;
-  lastHeartbeatAt?: number | null;
-  error?: string | null;
-  disconnectedOpponents?: DisconnectedPlayer[];
-  gameEndedByAbandonment?: boolean;
-} = {}) {
+function setConnectedState(
+  options: {
+    gameId?: string;
+    lastHeartbeatAt?: number | null;
+    error?: string | null;
+    disconnectedOpponents?: DisconnectedPlayer[];
+    gameEndedByAbandonment?: boolean;
+  } = {}
+) {
   mockGameContextValue.gameId = options.gameId ?? 'game-123';
   mockGameContextValue.connectionStatus = 'connected';
   mockGameContextValue.lastHeartbeatAt = options.lastHeartbeatAt ?? Date.now();
@@ -200,8 +207,7 @@ describe('useGameConnection', () => {
     });
 
     it('returns isHealthy=false and isStale=true when heartbeat exceeds threshold', () => {
-      // Set heartbeat to 10 seconds ago (threshold is 8 seconds)
-      const staleHeartbeat = Date.now() - 10000;
+      const staleHeartbeat = Date.now() - 40_000;
       setConnectedState({ lastHeartbeatAt: staleHeartbeat });
 
       const { result } = renderHook(() => useGameConnection());
@@ -214,7 +220,7 @@ describe('useGameConnection', () => {
 
     it('returns isStale=false when disconnected even with old heartbeat', () => {
       // Even if we have an old heartbeat, if status is disconnected, isStale should be false
-      mockGameContextValue.lastHeartbeatAt = Date.now() - 20000;
+      mockGameContextValue.lastHeartbeatAt = Date.now() - 40_000;
       mockGameContextValue.connectionStatus = 'disconnected';
 
       const { result } = renderHook(() => useGameConnection());
@@ -403,37 +409,53 @@ describe('useGameConnection', () => {
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('Heartbeat Staleness Threshold', () => {
-    it('is not stale at exactly 8 seconds (threshold boundary)', () => {
-      // At exactly 8000ms, should NOT be stale (staleness is strictly greater than threshold)
-      const exactly8Seconds = Date.now() - 8000;
-      setConnectedState({ lastHeartbeatAt: exactly8Seconds });
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.setSystemTime(1_000_000);
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
 
+    it('stays healthy up to the moment a check is clearly late', () => {
+      setConnectedState({ lastHeartbeatAt: Date.now() - SERVER_QUIET_AFTER_MS });
       const { result } = renderHook(() => useGameConnection());
-
-      // 8000ms is not greater than 8000ms threshold, so not stale
       expect(result.current.isStale).toBe(false);
       expect(result.current.isHealthy).toBe(true);
     });
 
-    it('becomes stale after 8 seconds', () => {
-      // At 8001ms, should be stale
-      const over8Seconds = Date.now() - 8001;
-      setConnectedState({ lastHeartbeatAt: over8Seconds });
-
+    it('is stale after that', () => {
+      setConnectedState({ lastHeartbeatAt: Date.now() - SERVER_QUIET_AFTER_MS - 1 });
       const { result } = renderHook(() => useGameConnection());
-
       expect(result.current.isStale).toBe(true);
       expect(result.current.isHealthy).toBe(false);
     });
 
-    it('is healthy at 7 seconds', () => {
-      const sevenSeconds = Date.now() - 7000;
-      setConnectedState({ lastHeartbeatAt: sevenSeconds });
+    it('leaves room for the checks the server really makes', () => {
+      expect(SERVER_QUIET_AFTER_MS).toBeGreaterThan(SOCKET_PING_INTERVAL_MS + 5_000);
+    });
 
-      const { result } = renderHook(() => useGameConnection());
+    it('raises and clears the doubt by itself, without a click', () => {
+      setConnectedState({ lastHeartbeatAt: Date.now() });
+      const { result, rerender } = renderHook(() => [
+        useGameConnection().isStale,
+        useConnectionStatus().isStale,
+        !useIsConnected(),
+      ]);
 
-      expect(result.current.isStale).toBe(false);
-      expect(result.current.isHealthy).toBe(true);
+      act(() => jest.advanceTimersByTime(SERVER_QUIET_AFTER_MS - 100));
+      expect(result.current).toEqual([false, false, false]);
+
+      act(() => jest.advanceTimersByTime(300));
+      expect(result.current).toEqual([true, true, true]);
+
+      mockGameContextValue.lastHeartbeatAt = Date.now();
+      rerender();
+      expect(result.current).toEqual([false, false, false]);
+
+      // The next silence is noticed as well.
+      act(() => jest.advanceTimersByTime(SERVER_QUIET_AFTER_MS + 100));
+      expect(result.current).toEqual([true, true, true]);
     });
   });
 
@@ -475,7 +497,7 @@ describe('useGameConnection', () => {
       const { result } = renderHook(() => useGameConnection());
 
       expect(result.current.disconnectedOpponents).toHaveLength(3);
-      expect(result.current.disconnectedOpponents.map(p => p.id)).toEqual(['p2', 'p3', 'p4']);
+      expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['p2', 'p3', 'p4']);
     });
 
     it('maintains health info when error is present but connected', () => {
@@ -540,7 +562,7 @@ describe('useConnectionStatus', () => {
   });
 
   it('derives correct status for stale connection', () => {
-    setConnectedState({ lastHeartbeatAt: Date.now() - 10000 });
+    setConnectedState({ lastHeartbeatAt: Date.now() - 40_000 });
 
     const { result } = renderHook(() => useConnectionStatus());
 
@@ -609,7 +631,7 @@ describe('useIsConnected', () => {
   });
 
   it('returns false when heartbeat is stale', () => {
-    setConnectedState({ lastHeartbeatAt: Date.now() - 10000 });
+    setConnectedState({ lastHeartbeatAt: Date.now() - 40_000 });
 
     const { result } = renderHook(() => useIsConnected());
 
@@ -639,7 +661,7 @@ describe('useIsConnected', () => {
     expect(result.current).toBe(true);
 
     // Become stale
-    mockGameContextValue.lastHeartbeatAt = Date.now() - 10000;
+    mockGameContextValue.lastHeartbeatAt = Date.now() - 40_000;
     rerender();
     expect(result.current).toBe(false);
 
@@ -666,7 +688,7 @@ describe('Time-Based Staleness Detection', () => {
 
   it('detects staleness based on heartbeat age', () => {
     // Set heartbeat that is 10 seconds old (past the 8-second threshold)
-    const staleHeartbeat = Date.now() - 10000;
+    const staleHeartbeat = Date.now() - 40_000;
     setConnectedState({ lastHeartbeatAt: staleHeartbeat });
 
     const { result } = renderHook(() => useGameConnection());
@@ -702,7 +724,7 @@ describe('Time-Based Staleness Detection', () => {
 
   it('reacts to heartbeat change from stale to fresh', () => {
     // Start with stale heartbeat
-    const staleHeartbeat = Date.now() - 15000;
+    const staleHeartbeat = Date.now() - 40_000;
     setConnectedState({ lastHeartbeatAt: staleHeartbeat });
 
     const { result, rerender } = renderHook(() => useGameConnection());
