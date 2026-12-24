@@ -29,6 +29,7 @@ from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
 from .mcts_tree import _move_key as _semantic_move_key
+from .position_history import begin_search, search_key
 from .tt_key import tt_key
 from .turn_budget import check_search_cancelled
 from .bounded_transposition_table import BoundedTranspositionTable
@@ -737,6 +738,7 @@ class DescentAI(BaseAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
+        begin_search(self.neural_net, game_state)
         if num_players <= 2 or not self.neural_net:
             return
         ref = mover_value_reference(self.neural_net.evaluate_batch, game_state)
@@ -924,7 +926,7 @@ class DescentAI(BaseAI):
         # Create mutable state once for the entire search
         mutable_state = MutableGameState.from_immutable(game_state)
 
-        self._limit_kept_root(tt_key(mutable_state, mutable_state.zobrist_hash))
+        self._limit_kept_root(self._search_key(mutable_state, mutable_state.zobrist_hash))
 
         # Run Descent iterations until the deadline or until the root is
         # proven solved.
@@ -938,7 +940,7 @@ class DescentAI(BaseAI):
             iterations += 1
 
             # Completion: Stop if root is solved
-            state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
+            state_key = self._search_key(mutable_state, mutable_state.zobrist_hash)
             entry = self.transposition_table.get(state_key)
             if entry is not None:
                 _, _, status, _, _ = self._unpack_tt_entry(entry)
@@ -951,7 +953,7 @@ class DescentAI(BaseAI):
         self.last_search_stats["iterations"] = iterations
 
         # Select best move from root
-        state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
+        state_key = self._search_key(mutable_state, mutable_state.zobrist_hash)
         # Store root key for visit distribution extraction
         self._last_root_state_key = state_key
         entry = self.transposition_table.get(state_key)
@@ -1393,7 +1395,7 @@ class DescentAI(BaseAI):
         if depth >= MAX_SEARCH_DEPTH:
             return self._evaluate_mutable(state)
 
-        state_key = tt_key(state, state.zobrist_hash)
+        state_key = self._search_key(state, state.zobrist_hash)
 
         # Check if state is in transposition table
         entry = self.transposition_table.get(state_key)
@@ -1626,7 +1628,7 @@ class DescentAI(BaseAI):
                         reused_val: float | None = None
                         child_key: Any = None
                         if self.use_tt_leaf_reuse:
-                            child_key = tt_key(state, state.zobrist_hash)
+                            child_key = self._search_key(state, state.zobrist_hash)
                             tt_child = self.transposition_table.get(child_key)
                             if tt_child is not None:
                                 reused_val = float(self._unpack_tt_entry(tt_child)[0])
@@ -1992,7 +1994,11 @@ class DescentAI(BaseAI):
             # Fallback if hash is missing (shouldn't happen with updated engine)
             from ..core.zobrist import ZobristHash
             h = ZobristHash().compute_initial_hash(state)
-        return tt_key(state, h)
+        return self._search_key(state, h)
+
+    def _search_key(self, state: Any, zobrist_hash: int) -> int:
+        """``tt_key``, plus the earlier positions when the network is given them."""
+        return search_key(self.neural_net, state, tt_key(state, zobrist_hash))
 
     def _calculate_terminal_value(self, state: GameState, depth: int) -> float:
         """Calculate terminal value with bonuses and discount"""

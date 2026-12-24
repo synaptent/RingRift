@@ -59,6 +59,7 @@ from .base import BaseAI
 from .heuristic_ai import HeuristicAI
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .neural_net import NeuralNetAI
+from .position_history import begin_search, earlier_frames
 from .turn_budget import active_deadline, check_search_cancelled, selection_deadline
 
 
@@ -398,6 +399,7 @@ class GumbelMCTSAI(BaseAI):
     def _begin_mp_search(self, game_state: GameState) -> None:
         """Set the 3-4 player value reference (multiplayer_value.py)."""
         self._mp_value_ref = 0.0
+        begin_search(self.neural_net, game_state)
         if (
             self.neural_net is None
             or _infer_num_players(game_state) <= 2
@@ -728,8 +730,8 @@ class GumbelMCTSAI(BaseAI):
         import torch
 
         features, globals_vec = nn._extract_features(state)
-        history: list[np.ndarray] = []
-        if state.id in nn.game_history:
+        history: list[np.ndarray] = earlier_frames(nn, state, features) or []
+        if not history and state.id in nn.game_history:
             history = nn.game_history[state.id][::-1][: nn.history_length]
         while len(history) < nn.history_length:
             history.append(np.zeros_like(features))

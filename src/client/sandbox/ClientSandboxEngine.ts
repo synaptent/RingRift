@@ -231,6 +231,14 @@ interface ClientSandboxEngineTestAugmented {
   assertBoardInvariants(context: string): void;
 }
 
+/** Steps in which the player has nothing to do, taken without asking. */
+const EMPTY_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
+  'no_placement_action',
+  'no_movement_action',
+  'no_line_action',
+  'no_territory_action',
+]);
+
 /** The steps a person can take back to. Everything else follows from one of these. */
 const UNDO_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
   'swap_sides',
@@ -2009,6 +2017,22 @@ export class ClientSandboxEngine {
           console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
         });
     }, 50);
+  }
+
+  /**
+   * A loaded position can be waiting for a step in which the player has nothing to
+   * do, since a recording keeps each of those as a move. Live play takes them at
+   * once, so a person who plays on should not have to press for them.
+   */
+  public async takeEmptySteps(): Promise<void> {
+    for (;;) {
+      const { players, currentPlayer, moveHistory } = this.gameState;
+      if (players.find((p) => p.playerNumber === currentPlayer)?.type !== 'human') return;
+      const moves = this.getValidMoves(currentPlayer);
+      if (moves.length !== 1 || !EMPTY_STEPS.has(moves[0].type)) return;
+      await this.applyCanonicalMove(moves[0]);
+      if (this.gameState.moveHistory.length === moveHistory.length) return;
+    }
   }
 
   private async recordEmptyHandPlacement(playerNumber: number): Promise<void> {

@@ -822,6 +822,52 @@ describe('BackendGameHost (React host behaviour)', () => {
   // 2. Multi-phase flow + victory modal
   // ───────────────────────────────────────────────────────────────────────────
 
+  it('lets the stack arrive before asking which line comes first', () => {
+    const before = createGameState('movement');
+    const stack = {
+      position: { x: 0, y: 0 },
+      rings: [1],
+      stackHeight: 1,
+      capHeight: 1,
+      controllingPlayer: 1,
+    };
+    before.board.stacks = new Map([['0,0', stack]]);
+    mockGameState = before;
+    mockPlayers = before.players;
+    mockCurrentPlayer = mockPlayers[0];
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+
+    // The server asks with the move made but not yet recorded.
+    mockGameState = {
+      ...before,
+      currentPhase: 'line_processing',
+      board: {
+        ...before.board,
+        stacks: new Map([['2,0', { ...stack, position: { x: 2, y: 0 } }]]),
+        markers: new Map([['0,0', { player: 1, position: { x: 0, y: 0 }, type: 'regular' }]]),
+      },
+    };
+    mockPendingChoice = {
+      id: 'choice-1',
+      gameId: before.id,
+      playerNumber: 1,
+      type: 'line_order',
+      prompt: 'Which line first?',
+      options: [0, 1].map((y) => ({
+        lineId: `line-${y}`,
+        moveId: `line-${y}`,
+        markerPositions: [0, 1, 2, 3].map((x) => ({ x, y: y + 4 })),
+      })),
+    };
+    mockChoiceDeadline = Date.now() + 30_000;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.getByTestId('moving-stack')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByTestId('board-view'));
+    expect(screen.queryByTestId('moving-stack')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
   it('updates instruction copy across phases and shows victory modal then banner', () => {
     const baseState = createGameState('ring_placement');
 
@@ -879,6 +925,11 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockVictoryState = victory;
     rerender(<BackendGameHost gameId="game-123" />);
     expect(guide()).not.toHaveTextContent(claim);
+    // The final position stays up first. A press anywhere skips to the result.
+    expect(guide()).toHaveTextContent('The last move');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
     const why = 'You claimed 40 spaces of territory';
     expect(screen.getByRole('dialog')).toHaveTextContent(`You won${why}`);
 

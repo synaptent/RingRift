@@ -23,6 +23,21 @@ export const DECLINE_LABEL: Record<OptionalStep, string> = {
   recovery: "Don't slide",
 };
 
+/** While the moves that ended the game are still being shown. */
+export const LAST_MOVE_GUIDE = {
+  title: 'The last move',
+  text: 'The result follows. Click the board or press a key to skip ahead.',
+  topic: null,
+  onShow: undefined,
+};
+
+/** The same pause when the game ended without a move. */
+export const GAME_ENDED_GUIDE = { ...LAST_MOVE_GUIDE, title: 'The game has ended' };
+
+/** Whether someone won or drew by moving, not because a player left or ran out of time. */
+export const endedByMove = (reason: string | undefined) =>
+  !['resignation', 'timeout', 'abandonment'].includes(reason ?? '');
+
 export interface TurnGuideInput {
   phase: GamePhase;
   actor: {

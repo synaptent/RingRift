@@ -46,6 +46,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -69,13 +70,30 @@ from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING, get_pinned_baseline_rating
 from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
-from app.training.elo_algorithms import compute_elo_update, pairwise_base_k, pairwise_results
+from app.training.elo_aliases import (
+    mark_unrated_metadata,
+    parse_match_metadata,
+    refresh_known_content_hashes,
+    resolve_merge_participant,
+    resolve_participant_alias,
+    serialize_match_metadata,
+)
+from app.training.elo_algorithms import (
+    build_resolved_elo_updates,
+    compute_elo_update,
+    pairwise_base_k,
+    pairwise_results,
+)
 from app.training.elo_match_layout import (
-    insert_new_matches,
+    get_known_match_ids,
+    insert_match,
     iso_timestamp,
+    match_columns,
     normalize_match,
     table_columns,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = ROOT / "data" / "unified_elo.db"
 SYNC_STATE_FILE = ROOT / "data" / "elo_sync_state.json"
@@ -506,39 +524,41 @@ def get_pairings(match: dict[str, Any]) -> list[tuple[str, str, str | None]]:
 
 def resolve_alias(cursor: sqlite3.Cursor, participant_id: str) -> str:
     """Follow EloService's participant_aliases to the primary id of the same model."""
-    seen = {participant_id}
-    while True:
-        row = cursor.execute(
-            "SELECT primary_participant_id FROM participant_aliases"
-            " WHERE alias_participant_id = ? LIMIT 1", (participant_id,)
-        ).fetchone()
-        if not row or row[0] in seen:
-            return participant_id
-        participant_id = row[0]
-        seen.add(participant_id)
+    return resolve_participant_alias(cursor, participant_id)
 
 
 def start_rating(
-    cursor: sqlite3.Cursor, participant_id: str, board_type: str, num_players: int, has_aliases: bool
+    cursor: sqlite3.Cursor,
+    participant_id: str,
+    board_type: str,
+    num_players: int,
+    has_aliases: bool,
+    *,
+    resolved_id: str | None = None,
+    sync_alias: bool | None = None,
 ) -> tuple[float, int]:
     """Get the rating and game count a player starts a match with, as EloService.get_rating() does.
 
-    Adds the player to elo_ratings if needed.
+    Adds the resolved player (and active alias row, if syncing it) to elo_ratings if needed.
     """
     pinned = get_pinned_baseline_rating(participant_id)
-    source = participant_id
-    if has_aliases and pinned is None:
-        source = resolve_alias(cursor, participant_id)
+    if resolved_id is not None:
+        source = resolved_id
+    else:
+        source = resolve_alias(cursor, participant_id) if has_aliases and pinned is None else participant_id
+    seed_alias = (source != participant_id) if sync_alias is None else sync_alias
     stats = cursor.execute("""
         SELECT rating, games_played, wins, losses, draws FROM elo_ratings
         WHERE participant_id = ? AND board_type = ? AND num_players = ?
     """, (source, board_type, num_players)).fetchone() or (INITIAL_ELO_RATING, 0, 0, 0, 0)
     rating = stats[0] if pinned is None else float(pinned)
-    cursor.execute("""
-        INSERT OR IGNORE INTO elo_ratings
-        (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (participant_id, board_type, num_players, rating, *stats[1:]))
+    seed_ids = (source, participant_id) if seed_alias else (source,)
+    for pid in dict.fromkeys(seed_ids):
+        cursor.execute("""
+            INSERT OR IGNORE INTO elo_ratings
+            (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (pid, board_type, num_players, rating, *stats[1:]))
     return rating, stats[1]
 
 
@@ -561,20 +581,71 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     conn.isolation_level = None  # Manual transaction control
     cursor = conn.cursor()
     inserted = 0
+    unrated = 0
 
     try:
+        # A name's file may have been replaced since it was registered here
+        refresh_known_content_hashes(conn)
+
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
+        columns = match_columns(cursor)
+        known_ids = get_known_match_ids(cursor, columns)
         rating_columns = table_columns(cursor, 'elo_ratings')
         has_aliases = bool(table_columns(cursor, 'participant_aliases'))
 
-        for match in insert_new_matches(cursor, new_matches):
+        for row in new_matches:
+            match = normalize_match(row)
+            if match['game_id'] in known_ids:
+                continue
+
+            meta_dict, match_hashes, unreadable_raw = parse_match_metadata(match.get('metadata'))
+            pairings = get_pairings(match)
+            all_players = list(dict.fromkeys([
+                *json.loads(match['participant_ids']),
+                *(p for a, b, _ in pairings for p in (a, b)),
+            ]))
+            resolved_players: dict[str, tuple[str, bool]] = {}
+            unknown_reason: str | None = None
+            for pid in all_players:
+                target, sync_alias, reason = resolve_merge_participant(
+                    cursor, pid, match_hashes, has_aliases, get_pinned_baseline_rating
+                )
+                if reason is not None or target is None:
+                    unknown_reason = reason or f"unknown player {pid}"
+                    break
+                resolved_players[pid] = (target, sync_alias)
+
+            if unknown_reason is not None:
+                match['metadata'] = mark_unrated_metadata(meta_dict, unreadable_raw, unknown_reason)
+                insert_match(cursor, columns, match)
+                known_ids.add(match['game_id'])
+                inserted += 1
+                unrated += 1
+                continue
+
+            match['metadata'] = (
+                serialize_match_metadata(meta_dict)
+                if meta_dict is not None
+                else serialize_match_metadata(unreadable_raw)
+            )
+            insert_match(cursor, columns, match)
+            known_ids.add(match['game_id'])
+
             # Update Elo ratings with the same arithmetic as EloService.record_match()
             board_type = match['board_type']
             num_players = match['num_players']
-            for p_a, p_b, winner in get_pairings(match):
-                rating_a, games_a = start_rating(cursor, p_a, board_type, num_players, has_aliases)
-                rating_b, games_b = start_rating(cursor, p_b, board_type, num_players, has_aliases)
+            for p_a, p_b, winner in pairings:
+                resolved_a, sync_a = resolved_players[p_a]
+                resolved_b, sync_b = resolved_players[p_b]
+                rating_a, games_a = start_rating(
+                    cursor, p_a, board_type, num_players, has_aliases,
+                    resolved_id=resolved_a, sync_alias=sync_a,
+                )
+                rating_b, games_b = start_rating(
+                    cursor, p_b, board_type, num_players, has_aliases,
+                    resolved_id=resolved_b, sync_alias=sync_b,
+                )
                 update = compute_elo_update(
                     participant_a=p_a,
                     participant_b=p_b,
@@ -586,28 +657,71 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
                     base_k=pairwise_base_k(float(ELO_K_FACTOR), num_players),
                     get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
                 )
-                for pid, new_elo, score in [(p_a, update.new_rating_a, update.score_a),
-                                            (p_b, update.new_rating_b, update.score_b)]:
-                    key = (pid, board_type, num_players)
+                updates, _, _ = build_resolved_elo_updates(
+                    participant_a=p_a if sync_a else resolved_a,
+                    participant_b=p_b if sync_b else resolved_b,
+                    resolved_a=resolved_a,
+                    resolved_b=resolved_b,
+                    rating_a=rating_a,
+                    rating_b=rating_b,
+                    computation=update,
+                    get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
+                )
+                now = time.time()
+                for upd in updates:
+                    key = (upd.target_id, board_type, num_players)
                     cursor.execute("""
                         UPDATE elo_ratings SET
                             rating = ?,
-                            games_played = games_played + 1,
+                            games_played = games_played + ?,
                             wins = wins + ?,
                             losses = losses + ?,
                             draws = draws + ?,
                             last_update = ?
                         WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                    """, (new_elo, score == 1.0, score == 0.0, score == 0.5, time.time(), *key))
+                    """, (upd.new_rating, upd.games_inc, upd.win_inc, upd.loss_inc, upd.draw_inc, now, *key))
                     if 'peak_rating' in rating_columns:
                         cursor.execute("""
                             UPDATE elo_ratings SET peak_rating = MAX(COALESCE(peak_rating, rating), rating)
                             WHERE participant_id = ? AND board_type = ? AND num_players = ?
                         """, key)
+                    if upd.alias_ids:
+                        if 'peak_rating' in rating_columns:
+                            target_row = cursor.execute(
+                                "SELECT rating, games_played, wins, losses, draws, peak_rating FROM elo_ratings "
+                                "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                key,
+                            ).fetchone()
+                        else:
+                            target_row = cursor.execute(
+                                "SELECT rating, games_played, wins, losses, draws FROM elo_ratings "
+                                "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                key,
+                            ).fetchone()
+                        if target_row:
+                            for alias_id in upd.alias_ids:
+                                alias_key = (alias_id, board_type, num_players)
+                                if 'peak_rating' in rating_columns:
+                                    peak = target_row[5] if target_row[5] is not None else target_row[0]
+                                    cursor.execute(
+                                        "UPDATE elo_ratings SET rating = ?, games_played = ?, wins = ?, losses = ?, "
+                                        "draws = ?, peak_rating = ?, last_update = ? "
+                                        "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                        (*target_row[:5], peak, now, *alias_key),
+                                    )
+                                else:
+                                    cursor.execute(
+                                        "UPDATE elo_ratings SET rating = ?, games_played = ?, wins = ?, losses = ?, "
+                                        "draws = ?, last_update = ? "
+                                        "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                        (*target_row[:5], now, *alias_key),
+                                    )
 
             inserted += 1
 
         cursor.execute("COMMIT")
+        log_fn = logger.warning if unrated else logger.info
+        log_fn("Merged %d matches into %s (%d left unrated)", inserted, db_path, unrated)
     except Exception as e:
         cursor.execute("ROLLBACK")
         print(f"Error merging matches, rolled back: {e}")
