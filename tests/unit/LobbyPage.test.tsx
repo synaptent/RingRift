@@ -254,6 +254,89 @@ describe('LobbyPage', () => {
     expect(valid.getByRole('button', { name: 'Copy the invite link' })).toBeEnabled();
   });
 
+  it.each(['waiting', 'active', 'rejected', 'departed', 'new failure', 'new timeout'])(
+    'rechecks only a confirmed late seat while its lobby is still open (%s)',
+    async (outcome) => {
+      jest.useFakeTimers();
+      try {
+        const room = createMockGame({ id: 'late', maxPlayers: outcome === 'waiting' ? 3 : 2 });
+        const other = createMockGame({ id: 'other' });
+        (gameApi.getAvailableGames as jest.Mock)
+          .mockResolvedValueOnce({ games: [room, other] })
+          .mockResolvedValueOnce({ games: [room, other] })
+          .mockResolvedValue({ games: [other] });
+        let confirm!: () => void;
+        (gameApi.joinGame as jest.Mock).mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            confirm = () => (outcome === 'rejected' ? reject(new Error('Closed')) : resolve(room));
+          })
+        );
+        const seated = { ...room, player2Id: 'test-user', playerCount: 2 };
+        const view = render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+        await act(async () => {});
+        const join = (id: string) =>
+          within(screen.getByTestId('lobby-game-' + id)).getByRole('button', { name: 'Join Game' });
+        fireEvent.click(join('late'));
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent(/confirm your seat/i);
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(2);
+        expect(join('late')).toBeEnabled();
+
+        if (outcome === 'departed') view.unmount();
+        if (outcome === 'new failure') {
+          (gameApi.joinGame as jest.Mock).mockRejectedValueOnce(new Error('Other room full'));
+          await act(async () => {
+            fireEvent.click(join('other'));
+          });
+          expect(screen.getByRole('alert')).toHaveTextContent('Other room full');
+        }
+        if (outcome === 'new timeout') {
+          (gameApi.joinGame as jest.Mock).mockReturnValueOnce(new Promise(() => {}));
+          fireEvent.click(join('other'));
+          await act(async () => {
+            jest.advanceTimersByTime(30_000);
+          });
+          expect(screen.getByRole('alert')).toHaveTextContent(/confirm your seat/i);
+        }
+        const before = (gameApi.getUserGames as jest.Mock).mock.calls.length;
+        if (outcome === 'waiting') {
+          (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [seated] });
+        } else {
+          (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+            games: [{ ...seated, status: 'active', moveCount: 0 }],
+          });
+        }
+        // No socket event. The earlier timeout refresh completed before the seat committed.
+        await act(async () => confirm());
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual(
+          outcome.startsWith('new ') ? [['late'], ['other']] : [['late']]
+        );
+        const recovered = outcome !== 'rejected' && outcome !== 'departed';
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(before + Number(recovered));
+        if (!recovered) return;
+        if (outcome === 'new failure') {
+          expect(screen.getByRole('alert')).toHaveTextContent('Other room full');
+        } else if (outcome === 'new timeout') {
+          expect(screen.getByRole('alert')).toHaveTextContent(/confirm your seat/i);
+        } else {
+          expect(screen.queryByText(/confirm your seat/i)).toBeNull();
+        }
+        const name = outcome === 'waiting' ? 'Return to game' : 'Resume game';
+        fireEvent.click(screen.getByRole('button', { name }));
+        expect(mockNavigate.mock.calls).toEqual([['/game/late']]);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it('rechecks personal seats without a public broadcast and resumes an active game without joining', async () => {
     const waiting = createMockGame({
       allowSpectators: false,
