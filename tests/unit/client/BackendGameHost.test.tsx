@@ -665,6 +665,45 @@ describe('BackendGameHost (React host behaviour)', () => {
     );
   });
 
+  it('asks before a move that costs the last stack, and sends it only once confirmed', () => {
+    const gameState = createGameState('movement');
+    const source: Position = { x: 0, y: 0 };
+    const marker: Position = { x: 0, y: 2 };
+    gameState.board.stacks.get('0,0')!.position = source;
+    gameState.board.markers.set('0,2', { position: marker, player: 2, type: 'regular' });
+    mockGameState = gameState;
+    mockPlayers = gameState.players;
+    mockCurrentPlayer = mockPlayers[0];
+    mockValidMoves = [marker, { x: 0, y: 1 }].map((to, index) => ({
+      id: `m${index}`,
+      type: 'move_stack',
+      player: 1,
+      from: source,
+      to,
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    }));
+
+    render(<BackendGameHost gameId="game-123" />);
+    const question = () => screen.queryByRole('alertdialog', { name: /costs you your last stack/ });
+
+    fireEvent.click(getSquareCell(marker.x, marker.y));
+    expect(question()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another move' }));
+    expect(question()).not.toBeInTheDocument();
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+
+    // The stack is still picked, so the same space asks again.
+    fireEvent.click(getSquareCell(marker.x, marker.y));
+    fireEvent.click(screen.getByRole('button', { name: 'Move anyway' }));
+    expect(question()).not.toBeInTheDocument();
+    expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+    expect(mockSubmitMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'move_stack', from: source, to: marker })
+    );
+  });
+
   it('treats non-player connections as spectators, blocks move submission, and shows spectator UX and evaluation panel', () => {
     const source: Position = { x: 0, y: 0 };
     const target: Position = { x: 0, y: 1 };

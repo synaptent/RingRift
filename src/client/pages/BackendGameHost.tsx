@@ -7,7 +7,9 @@ import { VictoryModal, type RematchStatus } from '../components/VictoryModal';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
+import { useLastStackWarning } from '../hooks/useLastStackWarning';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
+import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { Button } from '../components/ui/Button';
@@ -569,6 +571,17 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     choosePlacementCount,
   } = boardHandlers;
 
+  const lastStack = useLastStackWarning({
+    state: gameState,
+    canAct: isPlayer && isMyTurn && isConnectionActive,
+    pendingChoice,
+    from: selected,
+    ringsAdded: pendingRingPlacement?.currentCount,
+    landings: validTargets,
+    validMoves,
+    play: (to) => gameState && handleBackendCellClick(to, gameState.board),
+  });
+
   // Ring placement keyboard shortcuts (Enter to confirm, Escape to cancel)
   // This effect is placed after boardHandlers destructuring to avoid temporal dead zone issues.
   useEffect(() => {
@@ -1082,7 +1095,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 viewModel={boardViewModel}
                 selectedPosition={selected || backendMustMoveFrom}
                 validTargets={showValidTargets ? boardTargets : []}
-                onCellClick={(pos) => handleBackendCellClick(pos, board)}
+                onCellClick={lastStack.press}
                 stackDrag={stackDrag}
                 onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
                 onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
@@ -1210,6 +1223,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         isStackPlacement={ringPlacementCountPrompt?.hasStack ?? false}
         onClose={closeRingPlacementPrompt}
         onConfirm={handleConfirmRingPlacementCount}
+      />
+
+      <LastStackDialog
+        state={gameState}
+        loss={lastStack.loss}
+        onCancel={lastStack.cancel}
+        onConfirm={lastStack.confirm}
       />
 
       <RecoveryLineChoiceDialog
