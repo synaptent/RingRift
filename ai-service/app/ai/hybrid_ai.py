@@ -212,7 +212,7 @@ class HybridAI(BaseAI):
         Returns:
             Selected move or None if no legal moves
         """
-        legal_moves = GameEngine.get_valid_moves(state, self.player_number)
+        legal_moves = self.get_valid_moves(state)
 
         if not legal_moves:
             req = GameEngine.get_phase_requirement(state, self.player_number)
