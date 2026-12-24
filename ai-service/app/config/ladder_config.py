@@ -49,6 +49,7 @@ class LadderTierConfig:
     # Whole-turn checks in front of the method (AIConfig.turn_guard).
     turn_guard: Literal["win", "full"] | None = None
     # Limit for a whole turn, in times think_time_ms (app/ai/turn_clock.py). None: each step has think_time_ms.
+    # A vote of several networks (RINGRIFT_ENSEMBLE_ENABLED, levels 9 and 10) does not use it.
     turn_limit: float | None = None
     notes: str = ""
 
