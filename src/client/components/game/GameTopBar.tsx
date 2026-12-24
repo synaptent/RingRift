@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { BrandMark } from '../ui/BrandMark';
 import { Button } from '../ui/Button';
+import { ThemeButton } from './ThemeButton';
 
 export interface GameTopBarProps {
   title: string;
@@ -13,7 +14,7 @@ export interface GameTopBarProps {
 /** A slim bar in place of the full site menu, so that the board keeps the room. */
 export function GameTopBar({ title, children, onShowControls }: GameTopBarProps) {
   return (
-    <header className="flex min-h-14 items-center gap-2 px-3 lg:min-h-16 lg:px-[max(1rem,4vw)]">
+    <header className="flex min-h-14 items-center gap-1 px-3 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]">
       <Link
         to="/"
         aria-label="RingRift home"
@@ -26,6 +27,7 @@ export function GameTopBar({ title, children, onShowControls }: GameTopBarProps)
         {title}
       </h1>
       {children}
+      <ThemeButton compact />
       <Button
         variant="ghost"
         size="sm"

@@ -134,6 +134,27 @@ interface Recording {
 // Without an account identity, never resume an unstarted server write.
 const recordings = new WeakMap<ClientSandboxEngine, Recording>();
 
+/**
+ * Keep recording a game that went on from an earlier move on a new engine. A
+ * game that had already ended keeps its own copy, so the new one has its own id.
+ */
+export function continueRecording(
+  from: ClientSandboxEngine,
+  to: ClientSandboxEngine,
+  gameId: string
+) {
+  const recording = recordings.get(from);
+  if (!recording) return;
+  const { opening, localOnly, accountId } = recording;
+  recordings.set(to, {
+    opening: { ...opening, id: gameId },
+    status: 'idle',
+    localOnly,
+    ...(accountId !== undefined && { accountId }),
+    listeners: new Set(),
+  });
+}
+
 function setRecordingStatus(recording: Recording, status: GameSaveStatus) {
   recording.status = status;
   for (const listener of recording.listeners) listener(status);
