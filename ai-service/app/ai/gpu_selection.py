@@ -210,6 +210,20 @@ _FULL_PROFILE_KEY_MAP = {
     "noise": None,  # No equivalent in full profiles
 }
 
+_DEFAULT_WEIGHTS = {
+    "center": 3.0,
+    "capture_value": 5.0,
+    "adjacency": 2.0,
+    "line_potential": 1.5,
+    "noise": 1.0,
+}
+
+# The strategy weights that select_moves_heuristic reads, with their defaults.
+# Scripts that tune weights on the GPU tune these: other names have no effect.
+GPU_TUNABLE_WEIGHTS: dict[str, float] = {
+    full_key: _DEFAULT_WEIGHTS[key] for key, full_key in _FULL_PROFILE_KEY_MAP.items() if full_key
+}
+
 
 def _get_weight(weights: dict[str, float] | None, key: str, default: float) -> float:
     """Get finite weight from dict supporting both simplified and full profile formats."""
@@ -241,37 +255,29 @@ def _compute_heuristic_base_scores(
     device = moves.device
     board_size = state.board_size
 
-    default_weights = {
-        "center": 3.0,
-        "capture_value": 5.0,
-        "adjacency": 2.0,
-        "line_potential": 1.5,
-        "noise": 1.0,
-    }
-
     if weights_list is not None:
         center_weights = torch.tensor(
-            [_get_weight(weights_list[g], "center", 3.0) for g in range(batch_size)],
+            [_get_weight(weights_list[g], "center", _DEFAULT_WEIGHTS["center"]) for g in range(batch_size)],
             dtype=torch.float32,
             device=device,
         )
         capture_weights = torch.tensor(
-            [_get_weight(weights_list[g], "capture_value", 5.0) for g in range(batch_size)],
+            [_get_weight(weights_list[g], "capture_value", _DEFAULT_WEIGHTS["capture_value"]) for g in range(batch_size)],
             dtype=torch.float32,
             device=device,
         )
         adjacency_weights = torch.tensor(
-            [_get_weight(weights_list[g], "adjacency", 2.0) for g in range(batch_size)],
+            [_get_weight(weights_list[g], "adjacency", _DEFAULT_WEIGHTS["adjacency"]) for g in range(batch_size)],
             dtype=torch.float32,
             device=device,
         )
         line_weights = torch.tensor(
-            [_get_weight(weights_list[g], "line_potential", 1.5) for g in range(batch_size)],
+            [_get_weight(weights_list[g], "line_potential", _DEFAULT_WEIGHTS["line_potential"]) for g in range(batch_size)],
             dtype=torch.float32,
             device=device,
         )
         noise_weights = torch.tensor(
-            [_get_weight(weights_list[g], "noise", 1.0) for g in range(batch_size)],
+            [_get_weight(weights_list[g], "noise", _DEFAULT_WEIGHTS["noise"]) for g in range(batch_size)],
             dtype=torch.float32,
             device=device,
         )
@@ -281,11 +287,11 @@ def _compute_heuristic_base_scores(
         line_weight_per_move: float | torch.Tensor = line_weights[game_idx]
         noise_weight_per_move: float | torch.Tensor = noise_weights[game_idx]
     else:
-        center_weight_per_move = default_weights["center"]
-        capture_weight_per_move = default_weights["capture_value"]
-        adjacency_weight_per_move = default_weights["adjacency"]
-        line_weight_per_move = default_weights["line_potential"]
-        noise_weight_per_move = default_weights["noise"]
+        center_weight_per_move = _DEFAULT_WEIGHTS["center"]
+        capture_weight_per_move = _DEFAULT_WEIGHTS["capture_value"]
+        adjacency_weight_per_move = _DEFAULT_WEIGHTS["adjacency"]
+        line_weight_per_move = _DEFAULT_WEIGHTS["line_potential"]
+        noise_weight_per_move = _DEFAULT_WEIGHTS["noise"]
 
     center = board_size // 2
     max_dist = center * 2.0
