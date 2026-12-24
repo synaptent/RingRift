@@ -887,7 +887,9 @@ export class AIServiceClient {
   /**
    * Ask for a move, and ask again while the service says it is busy: with an
    * earlier search for this seat that is still finishing, or with other games.
-   * All attempts share the time that one move is allowed. The last one starts
+   * Under heavy load a search can also run out of time before it has looked at
+   * one move properly. The stand-in move it then sends is not of this level, so
+   * ask once more; if that happens again the caller refuses it. All attempts share the time that one move is allowed. The last one starts
    * early enough to leave time for a search of this level.
    */
   private async postMove(request: MoveRequest, options?: AIServiceRequestOptions) {
@@ -897,14 +899,27 @@ export class AIServiceClient {
     const deadline = performance.now() + allowed;
     const searchTime = Math.min(expectedAIThinkMs(difficulty), allowed / 2);
     let timeout = difficulty >= 7 ? allowed : undefined;
+    let mayRepeatSearch = true;
     for (;;) {
       try {
-        return timeout || signal
-          ? await this.client.post<MoveResponse>('/ai/move', request, {
+        const response = await (timeout || signal
+          ? this.client.post<MoveResponse>('/ai/move', request, {
               ...(signal && { signal }),
               ...(timeout && { timeout }),
             })
-          : await this.client.post<MoveResponse>('/ai/move', request);
+          : this.client.post<MoveResponse>('/ai/move', request));
+        const left = deadline - performance.now();
+        if (
+          response.data?.fallback_reason !== 'search_incomplete' ||
+          !mayRepeatSearch ||
+          left < searchTime
+        )
+          return response;
+        mayRepeatSearch = false;
+        throwIfAborted(signal);
+        options?.token?.throwIfCanceled('after an incomplete search');
+        logger.info('AI search ran out of time, asking once more', { difficulty });
+        timeout = Math.round(left);
       } catch (error) {
         const wait = busyWaitMs(error);
         const left = deadline - performance.now() - (wait ?? 0);

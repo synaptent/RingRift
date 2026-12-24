@@ -14,7 +14,7 @@ import { CanonicalReplayEngine } from '../../../src/shared/replay/CanonicalRepla
 import { createCancellationSource } from '../../../src/shared/utils/cancellation';
 import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../../src/shared/utils/aiTimeouts';
 
-type Reply = { status: number; data: unknown; headers?: Record<string, string> };
+type Reply = { status: number; data: unknown; headers?: Record<string, string>; takes?: number };
 
 const busy = (detail = 'ai_turn_in_progress', retryAfter: string | undefined = '1'): Reply => ({
   status: 503,
@@ -38,12 +38,14 @@ function service(...replies: Reply[]) {
   const start = performance.now();
   const requests: { at: number; body: string; timeout: number }[] = [];
   (client as any).client.defaults.adapter = async (sent: InternalAxiosRequestConfig) => {
-    const { status, data, headers } = replies[Math.min(requests.length, replies.length - 1)];
+    const reply = replies[Math.min(requests.length, replies.length - 1)];
+    const { status, data, headers, takes } = reply;
     requests.push({
       at: Math.round(performance.now() - start),
       body: sent.data,
       timeout: sent.timeout ?? 0,
     });
+    if (takes) await new Promise((done) => setTimeout(done, takes));
     const response = {
       status,
       data,
@@ -193,6 +195,65 @@ describe('a busy AI service', () => {
     await jest.advanceTimersByTimeAsync(10_000);
     expect(requests).toHaveLength(1);
     expect(client.getCircuitBreakerStatus().failureCount).toBe(0);
+  });
+});
+
+describe('a search that ran out of time', () => {
+  const incomplete = (takes = 5000): Reply => ({
+    status: 200,
+    data: { ...(move.data as object), fallback_reason: 'search_incomplete' },
+    takes,
+  });
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('is repeated once', async () => {
+    const { client, requests } = service(incomplete(), move);
+    const result = outcome(client.getAIMove(state, 1, 5));
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(result.value).toEqual(move.data);
+    expect(requests.map(({ at, timeout }) => [at, timeout])).toEqual([
+      [0, 30_000],
+      [5000, 25_000],
+    ]);
+  });
+
+  it('shows as a failure the second time, also with busy replies in between', async () => {
+    const { client, requests } = service(incomplete(), busy(), incomplete(), move);
+    const result = outcome(client.getAIMove(state, 1, 5));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(result.value.fallback_reason).toBe('search_incomplete');
+    expect(requests).toHaveLength(3);
+  });
+
+  it('is not repeated without time for another search', async () => {
+    const { client, requests } = service(incomplete(26_000), move);
+    const result = outcome(client.getAIMove(state, 1, 5));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(result.value.fallback_reason).toBe('search_incomplete');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('is not repeated when the turn is over', async () => {
+    const { client, requests } = service(incomplete(), move);
+    const turn = new AbortController();
+    const result = outcome(
+      client.getAIMove(state, 1, 5, undefined, undefined, { signal: turn.signal })
+    );
+    await jest.advanceTimersByTimeAsync(1000);
+    turn.abort(new Error('over'));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(result.error).toMatchObject({ message: 'over' });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('is the only stand-in move that is repeated', async () => {
+    const other = { ...incomplete(0), data: { fallback_reason: 'nnue_model_missing' } };
+    const { client, requests } = service(other, move);
+    const result = outcome(client.getAIMove(state, 1, 5));
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(result.value).toEqual(other.data);
+    expect(requests).toHaveLength(1);
   });
 });
 
