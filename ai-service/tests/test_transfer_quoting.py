@@ -5,6 +5,7 @@ command in a local shell whose home folder stands in for the remote node.
 """
 
 import asyncio
+import errno
 import fcntl
 import hashlib
 import os
@@ -591,16 +592,22 @@ def test_push_leaves_a_database_in_use_alone_if_it_is_the_same(remote_home, clos
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
-def test_push_deletes_old_copies_that_were_never_finished(remote_home, closed_database, config):
+@pytest.mark.parametrize("arrived", ["just now", "long ago"])
+def test_push_deletes_old_copies_that_were_never_finished(remote_home, tmp_path, closed_database, config, arrived):
     old = remote_home / f".x.db.{'0' * 12}.push"
     recent = remote_home / f".x.db.{'1' * 12}.push"
     other = remote_home / f".y.db.{'0' * 12}.push"
     for path in (old, recent, other):
         path.write_bytes(b"half")
-    for path in (old, other):
-        os.utime(path, (0, 0))
+    os.utime(old, (0, 0))  # As rsync does if the source is old. That doesn't count
+    if arrived == "long ago":
+        # The arrival time can't be changed, so find looks for the opposite
+        find = tmp_path / "tools" / "find"
+        find.write_text(f'#!/bin/bash\nexec {shutil.which("find")} "${{@/#+60/-60}}"\n')
+        find.chmod(0o755)
     assert scp_push(closed_database, "node", 22, "x.db", config)
-    assert names_in(remote_home) == sorted([recent.name, other.name, "x.db"])
+    kept = [old.name, recent.name] if arrived == "just now" else []
+    assert names_in(remote_home) == sorted([*kept, other.name, "x.db"])
 
 
 class Broadcast(SyncPushMixin):
@@ -2157,9 +2164,103 @@ def test_copy_that_vanishes_during_the_wait_leaves_the_old_database(remote_home,
             time.sleep(0.5)
             staged.unlink()
             fcntl.flock(held.fileno(), fcntl.LOCK_UN)
-            with pytest.raises(DatabaseReplacementRefusedError, match=CANNOT_CHECK_PREFIX):
+            with pytest.raises(FileNotFoundError):
                 waiting.result()
     assert target.read_bytes() == before
+
+
+@pytest.fixture
+def pushed(remote_home):
+    """An old database on the node, and a complete copy for it that looks two hours old."""
+    target = _make_games_db(remote_home / "x.db", {"a": 10})
+    source = _make_games_db(remote_home / "source.db", {"a": 10, "b": 10})
+    digest = file_md5(source)
+    staged = source.rename(staged_path(str(target), digest))
+    os.utime(staged, (time.time() - 7200,) * 2)
+    return target, staged, digest
+
+
+def _start_again(staged: Path) -> None:
+    """Do what "curl -o" does if the same database is sent again and the connection drops."""
+    content = staged.read_bytes() if staged.exists() else b"x" * 9000
+    staged.write_bytes(content[: len(content) // 2])
+
+
+@pytest.mark.parametrize("other_push", ["prepares", "sends the same"])
+def test_other_push_during_the_check_does_no_harm(pushed, other_push):
+    target, staged, digest = pushed
+
+    def check(copy, database):
+        refusal = check_database_replacement(copy, database)
+        if other_push == "prepares":
+            subprocess.run(["sh", "-c", remote_database.prepare_command(str(target), "f" * 32)], check=True)
+        else:
+            _start_again(staged)
+        return refusal
+
+    with patch.object(remote_database, "check_database_replacement", new=check):
+        assert remote_database._replace_locked(str(staged), str(target), digest) is None
+    assert file_md5(target) == digest
+    assert rows_in(target) == [("a",), ("b",)]
+
+
+def test_copy_that_is_being_written_again_is_not_used(pushed):
+    """The other push opened the file before it got its new name."""
+    target, staged, digest = pushed
+    before = target.read_bytes()
+    content = staged.read_bytes()
+    with open(staged, "wb") as other:
+        other.write(content[:5000])
+        other.flush()
+        # The shell looked at the digest before that
+        assert remote_database._replace_locked(str(staged), str(target), digest) == remote_database.INCOMPLETE_COPY
+        assert target.read_bytes() == before
+        other.write(content[5000:])
+    assert remote_database._replace_locked(str(staged), str(target), digest) is None
+    assert rows_in(target) == [("a",), ("b",)]
+
+
+def test_refused_copy_gets_its_name_back(pushed):
+    target, staged, digest = pushed
+    before = target.read_bytes()
+    with patch.object(remote_database, "check_database_replacement", return_value=f"{CANNOT_CHECK_PREFIX} busy"):
+        assert remote_database._replace_locked(str(staged), str(target), digest) == f"{CANNOT_CHECK_PREFIX} busy"
+    assert set(files_in(target.parent)) == {target, staged}
+    assert file_md5(staged) == digest
+    assert target.read_bytes() == before
+
+
+def test_old_database_stays_if_the_switch_fails(pushed):
+    target, staged, digest = pushed
+    before = target.read_bytes()
+    real_replace = os.replace
+
+    def replace(source, destination):
+        if str(destination) == str(target):
+            raise OSError(errno.EIO, "Input/output error")
+        real_replace(source, destination)
+
+    with patch.object(os, "replace", new=replace), pytest.raises(OSError, match="Input/output"):
+        remote_database._replace_locked(str(staged), str(target), digest)
+    assert target.read_bytes() == before
+    assert file_md5(staged) == digest
+
+
+def test_lock_file_of_another_user_can_be_used(pushed):
+    target, staged, digest = pushed
+    lock = target.with_name(".x.db-lock")
+    lock.touch()
+    lock.chmod(0o444)
+    assert remote_database._replace_locked(str(staged), str(target), digest) is None
+    assert file_md5(target) == digest
+
+
+def test_disk_without_locks_says_that_it_cannot_check(pushed):
+    target, staged, digest = pushed
+    with patch.object(fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported")):
+        refusal = remote_database._replace_locked(str(staged), str(target), digest)
+    assert refusal.startswith(CANNOT_CHECK_PREFIX)
+    assert set(files_in(target.parent)) == {target, staged}
 
 
 @needs_rsync

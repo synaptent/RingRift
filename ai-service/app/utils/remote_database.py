@@ -5,9 +5,10 @@ only ``x.db``, SQLite applies the old side file to the new database. It then sho
 rows, and its integrity check can still say "ok".
 
 So a push copies the database under another name first (staged_path), then runs
-install_command on the node. That deletes the old database before its side files and
-moves the new one in last. If it stops halfway, there is no database at that path until
-the next push, but never a new one next to old side files.
+install_command on the node. Without old side files, the new database replaces the old one
+in one step. Otherwise that deletes the old database before its side files and moves the
+new one in last. If it stops halfway, there is no database at that path until the next push,
+but never a new one next to old side files.
 
 A program that has the old database open during the switch is not covered: SQLite deletes
 ``x.db-wal`` by name when it closes.
@@ -31,6 +32,7 @@ from pathlib import Path
 SIDE_FILES = ("-wal", "-shm", "-journal")
 REPLACEMENT_REFUSED_PREFIX = "DATABASE_REPLACEMENT_REFUSED:"
 CANNOT_CHECK_PREFIX = f"{REPLACEMENT_REFUSED_PREFIX} cannot check:"
+INCOMPLETE_COPY = "Staged database missing or incomplete"
 LOCK_WAIT_SECONDS = 60.0
 
 # Reads standard input. macOS nodes may only have md5.
@@ -141,11 +143,33 @@ def _lock_path(target: str | Path) -> pathlib.Path:
     return resolved.with_name(f".{resolved.name}-lock")
 
 
-def _replace_locked(staged: str, target: str) -> str | None:
-    """Hold one flock around check_database_replacement and the switch, or return the refusal line."""
+def _open_lock(target: str) -> int:
+    path = _lock_path(target)
+    try:
+        return os.open(path, os.O_CREAT | os.O_RDWR, 0o666)  # NFS needs it writable
+    except PermissionError:
+        return os.open(path, os.O_RDONLY)  # Another user made it
+
+
+def _md5_of(path: str) -> str:
+    md5 = hashlib.md5()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            md5.update(chunk)
+    return md5.hexdigest()
+
+
+def _replace_locked(staged: str, target: str, digest: str = "") -> str | None:
+    """Check the copy and put it in place while holding a lock. Returns one line if it didn't.
+
+    The lock covers the target only. Another push can still delete the copy as an old one, or
+    write to it again. So it first gets a name that only the holder of the lock
+    uses, and then its digest is checked. If this is killed, the next push takes that name over,
+    or the clean-up in prepare_command() finds it after an hour.
+    """
     target = os.path.expanduser(target)
     try:
-        lock_fd = os.open(_lock_path(target), os.O_CREAT | os.O_WRONLY, 0o666)
+        lock_fd = _open_lock(target)
     except OSError as exc:
         return f"{CANNOT_CHECK_PREFIX} {exc}"
     try:
@@ -159,39 +183,57 @@ def _replace_locked(staged: str, target: str) -> str | None:
                 if remaining <= 0:
                     return f"{CANNOT_CHECK_PREFIX} timed out waiting for lock on {target}"
                 time.sleep(min(0.05, remaining))
-        if not os.path.isfile(staged):  # Another sender with the same content may have used it
-            return f"{CANNOT_CHECK_PREFIX} the copy is gone"
-        refusal = check_database_replacement(staged, target)
-        if refusal is not None:
+            except OSError as exc:
+                return f"{CANNOT_CHECK_PREFIX} {exc}"
+        folder, name = os.path.split(target)
+        # In the folder of the target, so that the last step can't fail for being on another disk
+        own = os.path.join(folder, f".{name}.{digest[:12] or 'x' * 12}.push.own")
+        try:
+            os.rename(staged, own)
+        except FileNotFoundError:  # Maybe another sender with the same content used it
+            return INCOMPLETE_COPY
+        except OSError as exc:
+            return f"{CANNOT_CHECK_PREFIX} {exc}"
+        complete = False
+        try:
+            complete = not digest or _md5_of(own) == digest
+            refusal = check_database_replacement(own, target) if complete else INCOMPLETE_COPY
+            if refusal is None:
+                if any(os.path.exists(f"{target}{suffix}") for suffix in SIDE_FILES):
+                    # The order matters, see the top of this file
+                    for suffix in ("", *SIDE_FILES):
+                        with suppress(FileNotFoundError):
+                            os.unlink(f"{target}{suffix}")
+                os.replace(own, target)
             return refusal
-        # The order matters, see the top of this file
-        for suffix in ("", *SIDE_FILES):
-            with suppress(FileNotFoundError):
-                os.unlink(f"{target}{suffix}")
-        os.replace(staged, target)
-        return None
+        finally:
+            if os.path.exists(own):  # Not used, so the next try needs it under its old name
+                if complete or not os.path.exists(staged):
+                    os.replace(own, staged)
+                else:
+                    os.unlink(own)
     finally:
         os.close(lock_fd)
 
 
 _REMOTE_CHECK_SCRIPT = (
-    "import fcntl, os, pathlib, sqlite3, sys, time\n"
+    "import fcntl, hashlib, os, pathlib, sqlite3, sys, time\n"
     "from contextlib import suppress\n"
     f"SIDE_FILES = {SIDE_FILES!r}\n"
+    f"INCOMPLETE_COPY = {INCOMPLETE_COPY!r}\n"
     # In two parts, as a shell can print this whole command, for example if it was killed.
     # That must not look like a refusal
     f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX[:9]!r} {REPLACEMENT_REFUSED_PREFIX[9:]!r}\n"
     f"CANNOT_CHECK_PREFIX = REPLACEMENT_REFUSED_PREFIX + {CANNOT_CHECK_PREFIX.removeprefix(REPLACEMENT_REFUSED_PREFIX)!r}\n"
-    + inspect.getsource(check_database_replacement)
+    + "\n".join(
+        inspect.getsource(function)
+        for function in (check_database_replacement, _lock_path, _open_lock, _md5_of, _replace_locked)
+    )
     + "\n"
-    + inspect.getsource(_lock_path)
-    + "\n"
-    + inspect.getsource(_replace_locked)
-    + "\n"
-    "refusal = _replace_locked(sys.argv[1], sys.argv[2])\n"
+    "refusal = _replace_locked(*sys.argv[1:])\n"
     "if refusal is not None:\n"
     "    sys.stderr.write(refusal + '\\n')\n"
-    "    sys.exit(1 if refusal.startswith(CANNOT_CHECK_PREFIX) else 3)\n"
+    "    sys.exit(1 if refusal.startswith((CANNOT_CHECK_PREFIX, INCOMPLETE_COPY)) else 3)\n"
 )
 
 
@@ -262,7 +304,8 @@ def prepare_command(target: str, digest: str) -> str:
     """Build the command to run on the node before copying to staged_path().
 
     Prints "folder" if a folder is in the way and "unchanged" if there is nothing to copy.
-    Also deletes copies of this database that a failed push left more than an hour ago.
+    Also deletes copies of this database that a failed push left more than an hour ago. That
+    goes by ctime, as rsync gives a copy the mtime of its source.
     """
     folder, name = _split(target)
     staged_name = _split(staged_path(target, digest))[1]
@@ -272,7 +315,7 @@ def prepare_command(target: str, digest: str) -> str:
         f"elif {_is_in_place(target, digest)}; then echo unchanged; "
         f"else mkdir -p {quoted_folder} && find {quoted_folder} -maxdepth 1 -type f "
         f"-name {shlex.quote(f'.{name}.????????????.push*')} ! -name {shlex.quote(f'{staged_name}*')} "
-        "-mmin +60 -delete; fi"
+        "-cmin +60 -delete; fi"
     )
 
 
@@ -290,6 +333,8 @@ def replace_database(staged: Path, target: Path) -> None:
         if problem != "ok":
             raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
         refusal = _replace_locked(str(staged), str(target))
+        if refusal == INCOMPLETE_COPY:
+            raise FileNotFoundError(f"The copy for {target} is gone")
         if refusal is not None:
             raise DatabaseReplacementRefusedError(refusal)
     else:
@@ -333,9 +378,9 @@ def install_command(target: str, digest: str) -> str:
         # The connection may have dropped after an earlier try already installed it
         f"if [ ! -e {quoted_staged} ] && {_is_in_place(target, digest)}; then :; "
         f"elif [ -d {quoted} ]; then echo {shlex.quote(f'Remote path is a folder, not a database: {target}')} >&2; exit 1; "
-        f"elif ! {_has_digest(staged, digest)}; then echo 'Staged database missing or incomplete' >&2; exit 1; "
+        f"elif ! {_has_digest(staged, digest)}; then echo '{INCOMPLETE_COPY}' >&2; exit 1; "
         f"elif ! command -v python3 >/dev/null 2>&1; then echo {missing_py} >&2; exit 1; "
-        f"else python3 -c {shlex.quote(script)} {quoted_staged} {quoted}; case $? in "
+        f"else python3 -c {shlex.quote(script)} {quoted_staged} {quoted} {digest}; case $? in "
         f"0) :;; "
         f"3) rm -f {quoted_staged}; exit 1;; "
         "*) exit 1;; esac; fi"
