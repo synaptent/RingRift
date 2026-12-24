@@ -2,6 +2,10 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
+import {
+  SandboxGameTools,
+  type SandboxGameToolsProps,
+} from '../../../src/client/components/sandbox/SandboxGameTools';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mocks
@@ -546,6 +550,102 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText('Play')).toBeInTheDocument();
+    });
+  });
+
+  describe('host replay exit', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockReconstructStateAtMove.mockImplementation((_record, index) => ({
+        gameStatus: 'active',
+        currentPhase: 'movement',
+        index,
+      }));
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function startFork(accepted: boolean) {
+      // The real tools panel stays expanded when the host makes the board playable.
+      function Host() {
+        const [replaying, setReplaying] = React.useState(false);
+        const props: Partial<SandboxGameToolsProps> = {
+          config: {
+            boardType: 'square8',
+            numPlayers: 2,
+            aiDifficulties: [4, 4],
+            playerTypes: ['human', 'human'],
+          },
+          boardName: 'Small square',
+          gameState: null,
+          isLoggedIn: true,
+          pendingLocalGames: 0,
+          syncState: { status: 'idle', nextRetryAt: null },
+          autoSaveGames: true,
+          gameSaveStatus: 'saved-local',
+          overlays: {
+            showMovementGrid: false,
+            showValidTargets: false,
+            showLineOverlays: false,
+            showTerritoryOverlays: false,
+          },
+          showAdvancedSidebarPanels: true,
+          onAdvancedPanelsToggle: jest.fn(),
+          isInReplayMode: replaying,
+          onReplayModeChange: setReplaying,
+          onReplayStateChange: mockOnStateChange,
+          onReplayAnimationChange: mockOnAnimationChange,
+          onForkFromReplay: async (position) => {
+            mockOnForkFromPosition(position);
+            if (await Promise.resolve(accepted)) setReplaying(false);
+          },
+        };
+        return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
+      }
+      render(<Host />);
+      await act(async () => {
+        fireEvent.click(screen.getByText('Game Replay'));
+      });
+      const list = mockGameListProps.mock.calls.at(-1)?.[0];
+      await act(async () => {
+        list.onSelectGame('game-1');
+      });
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '0');
+      await act(async () => {
+        fireEvent.click(screen.getByText('Fork'));
+      });
+      expect(mockOnForkFromPosition).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+    }
+
+    it('releases the controls, timer and keyboard when a fork succeeds', async () => {
+      await startFork(true);
+      expect(screen.queryByText('Exit Replay')).toBeNull();
+      expect(screen.getByTestId('game-list')).toBeInTheDocument();
+      expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+      mockOnStateChange.mockClear();
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      for (const key of [' ', 'ArrowRight', 'Escape']) {
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+      }
+      expect(mockOnStateChange).not.toHaveBeenCalled();
+    });
+
+    it('keeps the selected position paused for retry after a refused fork', async () => {
+      await startFork(false);
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '0');
+      expect(screen.getByText('Fork')).toBeEnabled();
+      expect(fireEvent.keyDown(window, { key: 'ArrowRight' })).toBe(false);
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '1');
     });
   });
 
