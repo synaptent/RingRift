@@ -1194,10 +1194,32 @@ void attack_order(const Geometry& G, const State& s, int player, Moves& moves) {
   for (size_t i = 0; i < moves.size(); i++) moves[i] = keyed[i].m;
 }
 
+typedef std::chrono::steady_clock Clock;
+
+// A caller that can cancel a search: asked every 20 ms, in the searching thread.
+typedef int (*Asked)();
+struct Cancel { Asked asked; Clock::time_point next; bool yes; };
+thread_local Cancel cancel = {nullptr, Clock::time_point(), false};
+
+struct Cancellable {
+  explicit Cancellable(Asked asked) { cancel = {asked, Clock::now(), false}; }
+  ~Cancellable() { cancel.asked = nullptr; }
+};
+
+// The time to compare with a deadline: once cancelled, every deadline has passed.
+Clock::time_point clock_now() {
+  Clock::time_point t = Clock::now();
+  if (!cancel.asked) return t;
+  if (!cancel.yes && t >= cancel.next) {
+    cancel.yes = cancel.asked() != 0;
+    cancel.next = Clock::now() + std::chrono::milliseconds(20);
+  }
+  return cancel.yes ? Clock::time_point::max() : t;
+}
+
 enum Verdict { NO_WIN = 0, WIN = 1, UNKNOWN = 2 };
 
 struct Search {
-  typedef std::chrono::steady_clock Clock;
   const Config& C;
   int player;
   bool ordered;
@@ -1226,7 +1248,7 @@ struct Search {
     if (ordered) attack_order(*C.g, here.state, player, here.moves);
     for (size_t i = 0; i < here.moves.size(); i++) {
       if (++nodes > limit) return UNKNOWN;
-      if ((nodes & 63) == 0 && Clock::now() > end) return UNKNOWN;
+      if ((nodes & 63) == 0 && clock_now() > end) return UNKNOWN;
       const RtMove& m = here.moves[i];
       if (!apply(C, here.state, m, there.state)) return UNSUPPORTED;
       int found = NO_WIN;
@@ -1259,7 +1281,7 @@ struct Guard {
     if (refuted_by.size() > 6) refuted_by.pop_back();
   }
 
-  bool late() const { return Search::Clock::now() > reply.end; }
+  bool late() const { return clock_now() > reply.end; }
 
   Search::Frame& frame(size_t d) {
     while (frames.size() <= d) frames.push_back(std::unique_ptr<Search::Frame>(new Search::Frame));
@@ -1359,7 +1381,6 @@ u64 position_key(const State& s) {
   return h;
 }
 
-typedef std::chrono::steady_clock Clock;
 
 // Static value of a position at the start of a turn, for the player to move:
 // weights times these terms, each the mover's number minus the opponent's.
@@ -1492,7 +1513,7 @@ struct Turns {
     open[0].push_back(0); n_open = 1;
     State here, a, b;
     while (n_open) {
-      if (nodes >= limit || pool.size() >= room || Clock::now() > until) return true;
+      if (nodes >= limit || pool.size() >= room || clock_now() > until) return true;
       std::vector<int>* list = nullptr;
       size_t at = 0;
       if (nodes & 1) {
@@ -1819,7 +1840,7 @@ struct Player {
     // Where nearly all turns lose, the safe ones are seldom those of the best
     // static value, so turns drawn from all of them are judged as well.
     int idle = 0;
-    while (expansions < max_expansions && !full() && idle < 1000 && Clock::now() < (narrow() && !safe ? until : stop)) {
+    while (expansions < max_expansions && !full() && idle < 1000 && clock_now() < (narrow() && !safe ? until : stop)) {
       if (narrow() && safe < ENOUGH && (!safe || root_turns.draw(4))) {
         int k = tree[0].first + (int)root_turns.draw(tree[0].count);
         if (tree[k].cur != s.cur && !tree[k].judged && !tree[k].over && !exact(tree[k].value)) judge(k);
@@ -1847,7 +1868,7 @@ struct Player {
       const Node& n = tree[best];
       return !n.judged && n.cur != s.cur && !n.over && !exact(n.value);
     };
-    while (unsure() && Clock::now() < until && judge(best)) best = choice(false);
+    while (unsure() && clock_now() < until && judge(best)) best = choice(false);
     if (unsure() && choice(true) >= 0) best = choice(true);  // out of time: rather one known to be safe
     const Node& top = tree[0];
     out.value = child_value(top, tree[best]);
@@ -2125,10 +2146,12 @@ int rt_terms(const RtState* in, float* out) {
 }
 
 // Chooses a whole turn for the player to move. Returns the number of steps
-// written to `line`, or -1 when not modelled.
+// written to `line`, or -1 when not modelled. `cancelled` may be null; once it
+// returns something else than 0 the search ends, and its turn is not worth playing.
 int rt_think(const RtState* in, double seconds, int max_expansions, uint64_t seed, const float* weights,
              double explore, int64_t inner_nodes, int root_width, int width, RtMove* line, int room, RtThink* out,
-             RtState* after) {
+             RtState* after, int (*cancelled)()) {
+  Cancellable scope(cancelled);
   try {
     Config C;
     State s;

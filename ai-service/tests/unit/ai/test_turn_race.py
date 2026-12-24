@@ -3,6 +3,7 @@
 import random
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -233,6 +234,26 @@ def test_it_keeps_to_a_budget_around_it_and_does_not_start_when_cancelled():
     with cancellation_signal() as stop, pytest.raises(TimeoutError):
         stop.set()
         ai.select_move(state)
+
+
+@pytest.mark.parametrize("board", BOARDS)
+@pytest.mark.parametrize("after", (0.0, 0.1, 0.6))
+def test_a_cancel_during_the_search_stops_it(board, after):
+    """Like the other players it then raises, and it can go on with the game afterwards."""
+    state = after_random_moves(board, 1, 12, turn=True)
+    ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=20_000, rngSeed=1))
+    with cancellation_signal() as stop:
+        cancel = threading.Timer(after, stop.set)
+        began = time.monotonic()
+        cancel.start()
+        with pytest.raises(TimeoutError, match="search was cancelled"):
+            ai.select_move(state)
+        assert time.monotonic() - began < after + 2
+    assert not ai.plan
+    assert fts.get_core() is not None
+    ai.config = ai.config.model_copy(update={"think_time": 50})
+    assert ai.select_move(state) in _moves_for(state)
+    assert "fallback" not in ai.thoughts[-1]
 
 
 def test_takes_a_win_and_leaves_none():

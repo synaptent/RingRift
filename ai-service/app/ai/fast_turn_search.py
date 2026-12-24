@@ -28,6 +28,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..models import BoardType, GamePhase, GameState, GameStatus, Move, MoveType
@@ -98,6 +99,7 @@ class RtThink(ctypes.Structure):
 
 TERMS = 8
 _Weights = ctypes.c_float * TERMS
+_Cancelled = ctypes.CFUNCTYPE(ctypes.c_int)
 
 
 # Order of the C++ enums.
@@ -394,7 +396,7 @@ class Core:
         lib.rt_terms.argtypes = [state, weights]
         lib.rt_think.argtypes = [state, ctypes.c_double, ctypes.c_int, ctypes.c_uint64, weights, ctypes.c_double,
                                  ctypes.c_int64, ctypes.c_int, ctypes.c_int, move, ctypes.c_int,
-                                 ctypes.POINTER(RtThink), state]
+                                 ctypes.POINTER(RtThink), state, _Cancelled]
         self._lib = lib
 
     def generate(self, state: RtState) -> list[RtMove]:
@@ -444,11 +446,16 @@ class Core:
     def think(
         self, state: RtState, seconds: float, weights, seed: int = 0, max_expansions: int = 2**31 - 1,
         explore: float = 0.1, inner_nodes: int = 3000, root_width: int = 40, width: int = 12,
+        cancelled: Callable[[], bool] | None = None,
     ) -> tuple[list[RtMove], RtThink, RtState]:
-        """A whole turn for the player to move, what the search found, and the position the turn ends in."""
+        """A whole turn for the player to move, what the search found, and the position the turn ends in.
+
+        ``cancelled`` is asked every 20 ms. Once it is true the search ends and what it returns is of no use.
+        """
         line, found, after = (RtMove * _MAX_LINE)(), RtThink(), RtState()
         n = self._lib.rt_think(ctypes.byref(state), seconds, max_expansions, seed, _Weights(*weights), explore,
-                               inner_nodes, root_width, width, line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after))
+                               inner_nodes, root_width, width, line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after),
+                               _Cancelled(cancelled) if cancelled else _Cancelled())
         _need(n > 0)
         return line[:n], found, after
 

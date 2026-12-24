@@ -20,7 +20,7 @@ import time
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from . import fast_turn_search as fts
 from .base import BaseAI
-from .turn_budget import active_deadline, check_search_cancelled
+from .turn_budget import active_deadline, check_search_cancelled, search_cancelled
 from .turn_tactics import _moves_for
 
 logger = logging.getLogger(__name__)
@@ -124,8 +124,12 @@ class TurnRaceAI(BaseAI):
         deadline = active_deadline()  # of a budget around this decision, if any
         if deadline is not None:
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
-        line, found, after = core.think(encoded, seconds, self.weights[state.board.type], seed=self.rng.getrandbits(32),
-                                        **self.search_options)
+        try:
+            line, found, after = core.think(encoded, seconds, self.weights[state.board.type],
+                                            seed=self.rng.getrandbits(32), cancelled=search_cancelled,
+                                            **self.search_options)
+        finally:
+            check_search_cancelled()  # as in the other players: nobody waits for the answer
         self.thoughts.append({
             "value": round(found.value, 2), "exact": bool(found.exact), "expansions": found.expansions,
             "plan_turns": found.plan_turns, "deepest": found.deepest, "root_turns": found.root_turns,
