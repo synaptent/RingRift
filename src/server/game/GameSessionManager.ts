@@ -143,12 +143,17 @@ export class GameSessionManager {
     this.draining = true;
     this.stopCleanupInterval();
     const saves: Array<() => Promise<void>> = [];
-    for (const { session } of this.sessions.values()) {
-      const save = session.suspendForRestart();
-      if (save) saves.push(save);
+    let failures = 0;
+    for (const [gameId, { session }] of this.sessions.entries()) {
+      try {
+        const save = session.suspendForRestart();
+        if (save) saves.push(save);
+      } catch (error) {
+        ++failures;
+        logger.error('Failed to suspend game session during shutdown', { gameId, error });
+      }
     }
     await Promise.all(this.localLockTails.values());
-    let failures = 0;
     for (const save of saves) {
       try {
         await save();
