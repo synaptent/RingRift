@@ -942,14 +942,10 @@ jobs:
         run: |
           retry() {
             for try in 1 2 3; do
-              if [ "$try" = 1 ] && [ "$1" = sudo ]; then
-                case "$SUITE" in part-1) cut=3 ;; part-2) cut=7 ;; *) cut=10 ;; esac
-                sudo timeout -k 10 "$cut" "${@:6}" && return
-              else
-                "$@" && return
-              fi
+              "$@" && return
               echo "::warning::Try $try failed or ran out of time: $*"
               sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+              sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
               sudo dpkg --configure -a || true
             done
             return 1
