@@ -120,13 +120,13 @@ const deleted = (id: string, days: number) => {
   const { email, username } = deletedAccountData(id);
   return { ...live(id), email, username, isActive: false, deletedAt: daysAgo(days) };
 };
-/** One row in every other table that belongs to this account. */
-const belongings = (id: string) => ({
-  chatMessage: [{ id: `chat-${id}`, userId: id }],
-  rematchRequest: [{ id: `rematch-${id}`, requesterId: id }],
-  ratingHistory: [{ id: `rating-${id}`, userId: id }],
-  matchmakingQueue: [{ id: `queue-${id}`, userId: id }],
-  refreshToken: [{ id: `token-${id}`, userId: id }],
+/** One row in every other table for each of these accounts, all in the same game. */
+const belongings = (...ids: string[]) => ({
+  chatMessage: ids.map((id) => ({ id: `chat-${id}`, gameId: 'g1', userId: id })),
+  rematchRequest: ids.map((id) => ({ id: `rematch-${id}`, gameId: 'g1', requesterId: id })),
+  ratingHistory: ids.map((id) => ({ id: `rating-${id}`, gameId: 'g1', userId: id })),
+  matchmakingQueue: ids.map((id) => ({ id: `queue-${id}`, userId: id })),
+  refreshToken: ids.map((id) => ({ id: `token-${id}`, userId: id })),
 });
 
 describe('removing deleted accounts for good', () => {
@@ -145,7 +145,7 @@ describe('removing deleted accounts for good', () => {
       user: [account, live('bob-0002')],
       move: [move],
       game: [game],
-      ...belongings('alice-0001'),
+      ...belongings('alice-0001', 'bob-0002'),
     });
 
     expect(await db.service.hardDeleteExpiredUsers()).toBe(0);
@@ -173,11 +173,8 @@ describe('removing deleted accounts for good', () => {
     expect(db.tables()).toMatchObject({
       move: [move],
       game: [game],
-      chatMessage: [],
-      rematchRequest: [],
-      ratingHistory: [],
-      matchmakingQueue: [],
-      refreshToken: [],
+      // Only the other player's own rows are left.
+      ...belongings('bob-0002'),
     });
   });
 
@@ -187,7 +184,7 @@ describe('removing deleted accounts for good', () => {
       user: [deleted('alice-0001', 31), bob],
       move: [{ id: 'm1', gameId: 'g1', playerId: 'bob-0002' }],
       game: [{ id: 'g1', player1Id: 'alice-0001', player2Id: 'bob-0002', winnerId: 'bob-0002' }],
-      ...belongings('alice-0001'),
+      ...belongings('alice-0001', 'bob-0002'),
     });
 
     expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
@@ -196,11 +193,8 @@ describe('removing deleted accounts for good', () => {
       user: [bob],
       move: [{ id: 'm1', gameId: 'g1', playerId: 'bob-0002' }],
       game: [{ id: 'g1', player1Id: null, player2Id: 'bob-0002', winnerId: 'bob-0002' }],
-      chatMessage: [],
-      rematchRequest: [],
-      ratingHistory: [],
-      matchmakingQueue: [],
-      refreshToken: [],
+      // Only the other player's own rows are left.
+      ...belongings('bob-0002'),
     });
   });
 
