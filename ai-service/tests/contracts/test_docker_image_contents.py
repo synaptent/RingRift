@@ -107,11 +107,13 @@ def _modules_missing_from(pip_install: str) -> set[str]:
 )
 def test_the_image_has_what_it_imports(dockerfile, stage, program, tmp_path):
     _copy_what_the_image_copies(_stage(dockerfile, stage), tmp_path)
-    missing = set()
-    if stage == "inference":  # The others install all of requirements.txt
+    if stage == "inference":
         install = re.search(r"^RUN pip install ((?:.*\\\n)*.*)$", _stage(dockerfile, "builder"), re.M)
-        missing = _modules_missing_from(install[1].replace("\\\n", " "))
-        assert "pytest" in missing and "torch" not in missing
+        packages = install[1].replace("\\\n", " ")
+    else:  # The others install all of requirements.txt
+        packages = re.sub(r"#.*|\n", " ", (AI_SERVICE / "requirements.txt").read_text())
+    missing = _modules_missing_from(packages)
+    assert "pytest" in missing and "torch" not in missing
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     result = subprocess.run(
         [sys.executable, "-c", HIDE_PACKAGES + program, ",".join(missing)],
