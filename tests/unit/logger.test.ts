@@ -127,13 +127,35 @@ describe('Logger Utilities', () => {
       expect(users[1].email).toBe('c***@d.com');
     });
 
-    it('should mask array values when key is sensitive', () => {
+    it('should mask every plain value in a list under a sensitive key', () => {
       const data = {
-        passwords: ['pass1', 'pass2'], // 'passwords' triggers sensitive detection
+        passwords: ['pass1', 'a-longer-password', 12345, true, null],
+        nested: { token: [['inner-token-value'], [['deepest-token-value']]] },
+        email: ['test@example.com', ['other@example.com']],
       };
-      const masked = maskSensitiveData(data) as Record<string, unknown>;
-      // Array under sensitive key gets recursed but individual strings preserved
-      expect(Array.isArray(masked.passwords)).toBe(true);
+      const before = structuredClone(data);
+      expect(maskSensitiveData(data)).toEqual({
+        passwords: ['[REDACTED]', 'a-lo...[REDACTED]', '[REDACTED]', '[REDACTED]', null],
+        nested: { token: [['inne...[REDACTED]'], [['deep...[REDACTED]']]] },
+        email: ['tes***@example.com', ['oth***@example.com']],
+      });
+      expect(data).toEqual(before);
+    });
+
+    it('should mask objects in a list under a sensitive key by their own names', () => {
+      const masked = maskSensitiveData({ tokens: [{ id: 7, value: 'shown', secret: 'hidden' }] });
+      expect(masked).toEqual({ tokens: [{ id: 7, value: 'shown', secret: '[REDACTED]' }] });
+    });
+
+    it('should stop at a list that contains itself and at the depth limit', () => {
+      const tokens: unknown[] = ['a-secret-token'];
+      tokens.push(tokens);
+      expect(maskSensitiveData({ tokens })).toEqual({
+        tokens: ['a-se...[REDACTED]', '[Circular]'],
+      });
+      expect(maskSensitiveData({ tokens: [['a-secret-token']] }, 2)).toEqual({
+        tokens: ['[MAX_DEPTH_EXCEEDED]'],
+      });
     });
 
     it('should handle short sensitive values', () => {

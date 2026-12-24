@@ -123,6 +123,45 @@ const redactSensitiveString = (value: string): string => {
   return `${value.slice(0, 4)}...[REDACTED]`;
 };
 
+const redactSecret = (value: unknown): unknown =>
+  typeof value === 'string' ? redactSensitiveString(value) : '[REDACTED]';
+
+const redactEmailValue = (value: unknown): unknown =>
+  typeof value === 'string' ? redactEmail(value) : value;
+
+/**
+ * Mask what stands under a sensitive name. Every plain value in a list, or in a
+ * list within it, is redacted like a single one. Objects are masked by their own names.
+ */
+const maskNamedValue = (
+  value: unknown,
+  redact: (value: unknown) => unknown,
+  maxDepth: number,
+  seen: WeakSet<object>
+): unknown => {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value !== 'object') {
+    return redact(value);
+  }
+  if (!Array.isArray(value)) {
+    return maskSensitiveData(value, maxDepth, seen);
+  }
+  if (maxDepth <= 0) {
+    return '[MAX_DEPTH_EXCEEDED]';
+  }
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.add(value);
+  try {
+    return value.map((item: unknown) => maskNamedValue(item, redact, maxDepth - 1, seen));
+  } finally {
+    seen.delete(value);
+  }
+};
+
 /**
  * Recursively mask sensitive values in an object.
  * Returns a new object with sensitive values redacted.
@@ -176,19 +215,9 @@ export const maskSensitiveData = (
     const result: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(obj)) {
       if (isSensitiveKey(key)) {
-        // Preserve null/undefined for sensitive keys
-        if (value === null || value === undefined) {
-          result[key] = value;
-        } else if (typeof value === 'string') {
-          result[key] = redactSensitiveString(value);
-        } else if (typeof value === 'object') {
-          // For objects/arrays with sensitive keys, recurse to mask nested content
-          result[key] = maskSensitiveData(value, maxDepth - 1, seen);
-        } else {
-          result[key] = '[REDACTED]';
-        }
-      } else if (key.toLowerCase() === 'email' && typeof value === 'string') {
-        result[key] = redactEmail(value);
+        result[key] = maskNamedValue(value, redactSecret, maxDepth - 1, seen);
+      } else if (key.toLowerCase() === 'email') {
+        result[key] = maskNamedValue(value, redactEmailValue, maxDepth - 1, seen);
       } else {
         result[key] = maskSensitiveData(value, maxDepth - 1, seen);
       }
