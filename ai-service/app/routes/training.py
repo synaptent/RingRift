@@ -6,6 +6,9 @@ Provides endpoints for training loop monitoring and Elo velocity tracking:
 - GET /training/status - Aggregate training status
 - GET /training/feedback - FeedbackAccelerator status
 
+These routes only read the FeedbackAccelerator that already runs in this service. When
+there is none they answer 503 and do not create one.
+
 Usage:
     from app.routes import training_router
 
@@ -21,6 +24,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+
+from app.routes.running_parts import running_feedback_accelerator
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +85,14 @@ class FeedbackStatusResponse(BaseModel):
 # =============================================================================
 
 
+def _require_feedback_accelerator() -> Any:
+    """Return the accelerator this service already uses, or answer 503."""
+    accelerator = running_feedback_accelerator()
+    if accelerator is None:
+        raise HTTPException(status_code=503, detail="FeedbackAccelerator not running")
+    return accelerator
+
+
 @router.get("/{config_key}/velocity", response_model=EloVelocityResponse)
 async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> EloVelocityResponse:
     """Get Elo velocity (improvement rate) for a configuration.
@@ -95,9 +108,7 @@ async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> Elo
         Elo velocity metrics including trend and current Elo
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         momentum = accelerator.get_config_momentum(config_key)
 
         if momentum is None:
@@ -140,9 +151,8 @@ async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> Elo
             current_elo=momentum.current_elo,
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting Elo velocity for {config_key}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -162,9 +172,7 @@ async def get_momentum(config_key: str) -> MomentumResponse:
         Full momentum status
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         momentum = accelerator.get_config_momentum(config_key)
 
         if momentum is None:
@@ -187,9 +195,6 @@ async def get_momentum(config_key: str) -> MomentumResponse:
 
     except HTTPException:
         raise
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
     except Exception as e:
         logger.error(f"Error getting momentum for {config_key}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -205,9 +210,7 @@ async def get_training_status() -> TrainingStatusResponse:
         Aggregate training status
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         status = accelerator.get_status_summary()
 
         return TrainingStatusResponse(
@@ -218,9 +221,8 @@ async def get_training_status() -> TrainingStatusResponse:
             configs=status.get("configs", {}),
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting training status: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -236,9 +238,7 @@ async def get_feedback_status() -> FeedbackStatusResponse:
         Feedback loop status with recommendations
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
 
         improving = accelerator.get_improving_configs()
         plateau = accelerator.get_plateau_configs()
@@ -251,9 +251,8 @@ async def get_feedback_status() -> FeedbackStatusResponse:
             recommended_multiplier=aggregate.get("recommended_multiplier", 1.0),
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting feedback status: {e}")
         raise HTTPException(status_code=500, detail=str(e))

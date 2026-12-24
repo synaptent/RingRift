@@ -179,11 +179,11 @@ class TestSyncStatusResponse:
             node_id="test-node",
             running=True,
         )
-        assert response.last_sync_time == 0
-        assert response.pending_syncs == 0
-        assert response.games_synced == 0
-        assert response.models_synced == 0
-        assert response.bytes_transferred == 0
+        assert response.last_sync_time is None
+        assert response.pending_syncs is None
+        assert response.games_synced is None
+        assert response.models_synced is None
+        assert response.bytes_transferred is None
         assert response.errors == []
 
 
@@ -294,8 +294,10 @@ class TestGetClusterStatusEndpoint:
             data = response.json()
             assert data["is_leader"] is False
             assert data["leader_id"] is None
-            assert data["alive_peers"] == 0
-            assert data["total_peers"] == 0
+            assert data["p2p_running"] is False
+            assert data["alive_peers"] is None
+            assert data["total_peers"] is None
+            assert data["job_count"] is None
             assert data["cluster_healthy"] is False
 
     def test_get_status_no_alive_peers(self, test_client, mock_p2p_status):
@@ -330,7 +332,7 @@ class TestGetSyncStatusEndpoint:
 
     def test_get_sync_status_running(self, test_client, mock_sync_daemon):
         """Should return sync daemon status."""
-        with patch("app.routes.cluster._get_sync_daemon", return_value=mock_sync_daemon):
+        with patch("app.routes.cluster.running_sync_daemon", return_value=mock_sync_daemon):
             response = test_client.get("/cluster/sync/status")
             assert response.status_code == 200
 
@@ -346,7 +348,7 @@ class TestGetSyncStatusEndpoint:
 
     def test_get_sync_status_not_running(self, test_client):
         """Should return not running when daemon unavailable."""
-        with patch("app.routes.cluster._get_sync_daemon", return_value=None):
+        with patch("app.routes.cluster.running_sync_daemon", return_value=None):
             response = test_client.get("/cluster/sync/status")
             assert response.status_code == 200
 
@@ -359,7 +361,7 @@ class TestGetSyncStatusEndpoint:
             f"Error {i}" for i in range(10)
         ]
 
-        with patch("app.routes.cluster._get_sync_daemon", return_value=mock_sync_daemon):
+        with patch("app.routes.cluster.running_sync_daemon", return_value=mock_sync_daemon):
             response = test_client.get("/cluster/sync/status")
             assert response.status_code == 200
 
@@ -372,7 +374,7 @@ class TestGetManifestSummaryEndpoint:
 
     def test_get_manifest_summary(self, test_client, mock_manifest):
         """Should return manifest summary."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             response = test_client.get("/cluster/manifest")
             assert response.status_code == 200
 
@@ -386,15 +388,11 @@ class TestGetManifestSummaryEndpoint:
             assert data["nodes_with_data"] == 3
 
     def test_get_manifest_not_available(self, test_client):
-        """Should return empty summary when manifest not available."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=None):
+        """Should say that the manifest is not running."""
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=None):
             response = test_client.get("/cluster/manifest")
-            assert response.status_code == 200
-
-            data = response.json()
-            assert data["total_games"] == 0
-            assert data["total_models"] == 0
-            assert data["total_npz_files"] == 0
+            assert response.status_code == 503
+            assert response.json()["detail"] == "Manifest not running"
 
 
 class TestListNodesEndpoint:
@@ -402,7 +400,7 @@ class TestListNodesEndpoint:
 
     def test_list_nodes(self, test_client, mock_manifest, mock_p2p_status):
         """Should list all nodes with inventory."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             with patch("app.routes.cluster._get_p2p_status", return_value=mock_p2p_status):
                 response = test_client.get("/cluster/nodes")
                 assert response.status_code == 200
@@ -415,17 +413,15 @@ class TestListNodesEndpoint:
                 assert data[0]["npz_count"] == 25
 
     def test_list_nodes_no_manifest(self, test_client):
-        """Should return empty list when manifest not available."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=None):
+        """Should say that the manifest is not running, not that there are no nodes."""
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=None):
             response = test_client.get("/cluster/nodes")
-            assert response.status_code == 200
-
-            data = response.json()
-            assert data == []
+            assert response.status_code == 503
+            assert response.json()["detail"] == "Manifest not running"
 
     def test_list_nodes_disk_usage(self, test_client, mock_manifest, mock_p2p_status):
         """Should include disk usage when available."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             with patch("app.routes.cluster._get_p2p_status", return_value=mock_p2p_status):
                 response = test_client.get("/cluster/nodes")
                 assert response.status_code == 200
@@ -439,7 +435,7 @@ class TestListNodesEndpoint:
         inventory = mock_manifest.get_node_inventory.return_value
         inventory.capacity = None
 
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             with patch("app.routes.cluster._get_p2p_status", return_value=mock_p2p_status):
                 response = test_client.get("/cluster/nodes")
                 assert response.status_code == 200
@@ -454,7 +450,7 @@ class TestGetNodeDetailsEndpoint:
 
     def test_get_node_details(self, test_client, mock_manifest):
         """Should return specific node details."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             response = test_client.get("/cluster/nodes/test-node")
             assert response.status_code == 200
 
@@ -469,13 +465,13 @@ class TestGetNodeDetailsEndpoint:
         """Should return 404 when node not found."""
         mock_manifest.get_node_inventory.side_effect = Exception("Node not found")
 
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=mock_manifest):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
             response = test_client.get("/cluster/nodes/nonexistent")
             assert response.status_code == 404
 
     def test_get_node_details_manifest_not_available(self, test_client):
         """Should return 503 when manifest not available."""
-        with patch("app.routes.cluster._get_cluster_manifest", return_value=None):
+        with patch("app.routes.cluster.running_cluster_manifest", return_value=None):
             response = test_client.get("/cluster/nodes/test-node")
             assert response.status_code == 503
 
@@ -686,15 +682,6 @@ class TestHelperFunctions:
         with patch("urllib.request.urlopen", side_effect=ConnectionError):
             status = _get_p2p_status()
             assert status is None
-
-    def test_get_cluster_manifest_import_error(self):
-        """Should handle import errors gracefully."""
-        from app.routes.cluster import _get_cluster_manifest
-
-        # Patch the import at the point where it's used in the function
-        with patch("app.distributed.cluster_manifest.get_cluster_manifest", side_effect=ImportError):
-            manifest = _get_cluster_manifest()
-            assert manifest is None
 
     def test_get_sync_daemon_import_error(self):
         """Should handle import errors gracefully."""

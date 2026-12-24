@@ -80,8 +80,7 @@ def test_client(mock_accelerator):
     app = FastAPI()
     app.include_router(router)
 
-    # Patch the import inside the route functions
-    with patch("app.training.feedback_accelerator.get_feedback_accelerator", return_value=mock_accelerator):
+    with patch("app.routes.training.running_feedback_accelerator", return_value=mock_accelerator):
         yield TestClient(app)
 
 
@@ -296,15 +295,11 @@ class TestGetEloVelocityEndpoint:
         assert data["lookback_hours"] == 48.0
 
     def test_get_velocity_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/hex8_2p/velocity")
             assert response.status_code == 503
-            assert "FeedbackAccelerator not available" in response.json()["detail"]
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_velocity_unexpected_error(self, test_client, mock_accelerator):
         """Should return 500 on unexpected error."""
@@ -363,14 +358,11 @@ class TestGetMomentumEndpoint:
         assert "No momentum data" in response.json()["detail"]
 
     def test_get_momentum_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/hex8_2p/momentum")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_momentum_unexpected_error(self, test_client, mock_accelerator, mock_momentum):
         """Should return 500 on unexpected error."""
@@ -410,14 +402,11 @@ class TestGetTrainingStatusEndpoint:
         assert data["configs"] == {}
 
     def test_get_status_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/status")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_status_unexpected_error(self, test_client, mock_accelerator):
         """Should return 500 on unexpected error."""
@@ -460,14 +449,11 @@ class TestGetFeedbackStatusEndpoint:
         assert data["recommended_multiplier"] == 1.0
 
     def test_get_feedback_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/feedback")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_feedback_unexpected_error(self, test_client, mock_accelerator):
         """Should return 500 on unexpected error."""
