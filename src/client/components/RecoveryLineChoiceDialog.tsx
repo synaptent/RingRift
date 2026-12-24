@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
+  positionsEqual,
   stringToPosition,
   type Position,
   type Move,
@@ -53,16 +54,23 @@ export function RecoveryLineChoiceDialog({
             ? severalLines
               ? 'Part of a longer line is free. A whole line costs one of your buried rings.'
               : 'Claim part of the line for free, or all of it for one of your buried rings.'
-            : 'It costs one of your buried rings. Pick the stack to take it from.'}
+            : 'It costs one of your buried rings. Pick the stack to take it from.'}{' '}
+          If this also seals off an area, claiming it costs a buried ring from outside it.
         </p>
       </div>
       <div className="grid gap-3">
         {ordered.map((choice, index) => {
           const free = choice.recoveryOption === 2;
           const stack = choice.extractionStacks?.[0];
+          const payer = stack ? stringToPosition(stack) : undefined;
+          const strikeLosses = !payer
+            ? ''
+            : positionsEqual(payer, choice.to)
+              ? ` ${coord(choice.to)} loses two rings in all.`
+              : ` ${coord(choice.to)} and ${coord(payer)} each lose one ring.`;
           const effect =
             choice.recoveryMode === 'stack_strike'
-              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.`
+              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.${strikeLosses}`
               : choice.recoveryMode === 'fallback'
                 ? 'Your marker moves. No line is made.'
                 : choice.collapsePositions?.length
@@ -83,11 +91,10 @@ export function RecoveryLineChoiceDialog({
                 <span className="block font-bold">
                   {free
                     ? `Claim ${choice.collapsePositions?.map(coord).join(', ')} for free`
-                    : 'Pay one buried ring' +
-                      (stack ? ` from ${coord(stringToPosition(stack))}` : '')}
+                    : 'Pay one buried ring' + (payer ? ` from ${coord(payer)}` : '')}
                 </span>
                 <span className="mt-1 block text-sm text-soft">
-                  {free ? 'You keep all your buried rings.' : effect}
+                  {free ? 'This line costs no buried ring.' : effect}
                 </span>
               </span>
             </button>
