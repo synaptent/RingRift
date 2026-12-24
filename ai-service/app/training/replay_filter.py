@@ -129,6 +129,17 @@ def replay_problem(
     return None if (state.winner or 0) == (winner or 0) else OTHER_WINNER
 
 
+def with_right_board_size(state: GameState) -> GameState:
+    """Correct a wrong board.size, common in older records. Hex boards have the bounding box size, not the radius.
+
+    Do this before the check, as a game with a wrong size doesn't replay.
+    """
+    size = {"hex8": 9, "hexagonal": 25, "square8": 8, "square19": 19}[state.board.type.value]
+    if state.board.size == size:
+        return state
+    return state.model_copy(update={"board": state.board.model_copy(update={"size": size})})
+
+
 def stored_game_problem(
     db_path: str | Path, game_id: str, initial_state: GameState, moves: list[Move]
 ) -> str | None:
@@ -194,9 +205,7 @@ def first_good_copy(
             db.close()
         if start is None:
             continue
-        # Older data often has a wrong size, and it is the same game
-        board = start.board.model_copy(update={"size": initial_state.board.size})
-        start = start.model_copy(update={"board": board})
+        start = with_right_board_size(start)
         if stored_game_problem(db_path, game_id, start, other_moves) is None:
             return None, start, other_moves
     return first_problem, initial_state, moves

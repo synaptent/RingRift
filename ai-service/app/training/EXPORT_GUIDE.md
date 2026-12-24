@@ -64,7 +64,7 @@ after its last move, with the recorded winner. Any other game is left out as a w
 so is a game in which a player resigned or ran out of time. No option switches this off,
 and no game is changed or deleted.
 
-The check looks at the moves, not at who played them: in older games that
+The check looks at the moves, not at who played them: in games that
 `run_self_play_soak.py` made in the modes `policy-only`, `diverse` and `diverse-cpu`, the
 heuristic or a random network sometimes played under another player's name, and such games
 pass (a normal training export leaves them out anyway, by their source, `soak_test` or `selfplay_soak`).

@@ -249,6 +249,7 @@ from app.training.replay_filter import (
     filter_marks,
     left_out_report,
     stored_game_problem,
+    with_right_board_size,
 )
 from app.training.search_policy import policy_moves, policy_slots
 
@@ -1274,6 +1275,7 @@ def export_replay_dataset_multi(
                 total_moves = len(moves) if moves else 0
             total_moves = int(total_moves)
 
+            initial_state = with_right_board_size(initial_state)
             problem = stored_game_problem(db_path, game_id, initial_state, moves)
             if problem is not None:
                 logger.debug("Game %s left out: %s", game_id, problem)

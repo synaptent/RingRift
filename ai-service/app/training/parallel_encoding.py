@@ -212,14 +212,6 @@ def _validate_move_data(move: Any, move_idx: int, game_id: str) -> tuple[bool, s
     return True, None
 
 
-def _with_right_board_size(state: Any, board_type_str: str) -> Any:
-    """Fix a wrong board.size, common in older data. Hex boards have the bounding box size, not the radius."""
-    size = {"hex8": 9, "hexagonal": 25, "square8": 8, "square19": 19}.get(board_type_str, state.board.size)
-    if state.board.size == size:
-        return state
-    return state.model_copy(update={"board": state.board.model_copy(update={"size": size})})
-
-
 def _encode_single_game(
     game_data: dict[str, Any],
     board_type_str: str,
@@ -261,6 +253,7 @@ def _encode_single_game(
     from app.game_engine import GameEngine
     from app.models import BoardType, GameStatus
     from app.training.export_core import resolve_multiplayer_outcome
+    from app.training.replay_filter import first_good_copy, with_right_board_size
 
     game_id = game_data.get("game_id", "unknown")
 
@@ -276,12 +269,10 @@ def _encode_single_game(
         board_type = BoardType(board_type_str)
         is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
 
-        initial_state = _with_right_board_size(initial_state, board_type_str)
+        initial_state = with_right_board_size(initial_state)
 
         # A stored game must replay completely under today's rules and end as recorded
         if "db_paths" in game_data:
-            from app.training.replay_filter import first_good_copy
-
             problem, initial_state, moves = first_good_copy(game_data["db_paths"], game_id, initial_state, moves)
             if problem is not None:
                 return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)

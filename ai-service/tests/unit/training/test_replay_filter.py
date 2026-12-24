@@ -21,7 +21,6 @@ from app.training import replay_filter
 from app.training.initial_state import create_initial_state
 from app.training.replay_filter import (
     REPLAY_FILTER_VERSION,
-    first_good_copy,
     replay_problem,
     stored_game_problem,
 )
@@ -312,18 +311,27 @@ def test_a_damaged_copy_does_not_hide_a_whole_one(tmp_path, game, path_option) -
             assert array.tolist() == expected[name].tolist(), name
 
 
-def test_another_copy_gets_the_right_board_size(tmp_path, game) -> None:
-    start, moves, _ = game
-    cut, whole = tmp_path / "cut.db", tmp_path / "whole.db"
-    for path in (cut, whole):
+@pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
+def test_a_wrong_board_size_is_corrected_in_every_copy(tmp_path, game, path_option) -> None:
+    """Older records have one. It changes neither which games are used nor their training rows."""
+    start = game[0]
+    small = start.model_copy(update={"board": start.board.model_copy(update={"size": 5})})
+    right, wrong, cut = (tmp_path / f"{name}.db" for name in ("right", "wrong", "cut"))
+    for path in (right, wrong, cut):
         _store(path, game)
     _change(cut, "DELETE FROM game_moves WHERE move_number > 30")
-    small = start.model_copy(update={"board": start.board.model_copy(update={"size": 5})})
-    with closing(sqlite3.connect(whole)) as conn:
+    with closing(sqlite3.connect(wrong)) as conn:
         conn.execute("UPDATE game_initial_state SET compressed = 0, initial_state_json = ?", (_serialize_state(small),))
         conn.commit()
-    problem, state, used = first_good_copy([str(cut), str(whole)], "g", start, moves[:31])
-    assert (problem, state.board.size, len(used)) == (None, start.board.size, len(moves))
+
+    rows = []
+    for number, databases in enumerate(([right], [wrong], [cut, wrong])):
+        out = tmp_path / f"experimental_{number}.npz"
+        assert _export(databases, out, *path_option) == 0
+        with safe_load_npz(out) as data:
+            assert json.loads(data["games_left_out"].item()) == {}
+            rows.append([data[name].tolist() for name in ("features", "globals", "values", "policy_indices")])
+    assert rows[0] == rows[1] == rows[2]
 
 
 @pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
