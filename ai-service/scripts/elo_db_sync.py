@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -57,7 +58,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,10 @@ DEFAULT_PORT = 8766
 TAILSCALE_TIMEOUT = 10
 HTTP_TIMEOUT = 30
 ARIA2_TIMEOUT = 120
+
+# A match is stamped a little before it is saved, so each push looks back this
+# far past the previous one. Matches sent twice are dropped by their id.
+SYNC_OVERLAP_SEC = 60
 
 
 # ============================================
@@ -453,17 +458,118 @@ def get_db_hash(db_path: Path) -> str:
     return hashlib.md5(f"{count}:{max_ts}".encode()).hexdigest()
 
 
+# ============================================
+# Match History Layouts
+# ============================================
+#
+# Two kinds of match_history are in use, and a push can go from either to either:
+# - EloService: the match id is the text primary key `id`, the players are in the
+#   JSON list `participant_ids`, and `timestamp` is ISO text.
+# - EloDatabase (deprecated, still used by tournaments): the match id is `game_id`,
+#   `id` is a local row number, the players are also in `participant_a` and
+#   `participant_b`, and `timestamp` is in epoch seconds.
+# EloDatabase also adds a `game_id` column to an EloService database that it opens,
+# and leaves it empty. Matches travel in the form that normalize_match() returns.
+
+
+def table_columns(conn: sqlite3.Connection | sqlite3.Cursor, table: str) -> dict[str, str]:
+    """Get the columns of a table and their declared types."""
+    return {row[1]: row[2].upper() for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def epoch_seconds(timestamp: float | str) -> float:
+    """Read a timestamp of either layout. ISO text without a zone counts as UTC."""
+    try:
+        return float(timestamp)
+    except ValueError:
+        moment = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.timestamp()
+
+
+def iso_timestamp(seconds: float) -> str:
+    """Write a timestamp the way EloService does."""
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def get_participants(row: dict[str, Any]) -> list[str]:
+    """Get the players of a match_history row of either layout."""
+    names = row.get('participant_ids')
+    if isinstance(names, str):
+        names = json.loads(names)
+    if not names:
+        names = [row.get('participant_a'), row.get('participant_b')]
+    if len(names) < 2 or not all(names):
+        raise ValueError(f"match does not name its participants: {row}")
+    return names
+
+
+def get_match_id(row: dict[str, Any]) -> str:
+    """Get the id that a match keeps on every node.
+
+    A numeric `id` is only a row number of one database. The few rows with no
+    other id (migrated ones) are known by their players, board and time.
+    """
+    if row.get('game_id'):
+        return row['game_id']
+    if row.get('id') and isinstance(row['id'], str):
+        return row['id']
+    return '|'.join([
+        *get_participants(row), row['board_type'], str(row['num_players']),
+        f"{epoch_seconds(row['timestamp']):.6f}",
+    ])
+
+
+def normalize_match(row: dict[str, Any]) -> dict[str, Any]:
+    """Give a match_history row of either layout the columns of both.
+
+    The row's own `id` becomes `game_id`, and `timestamp` is in epoch seconds.
+    """
+    match = {name: value for name, value in row.items() if name != 'id'}
+    names = get_participants(row)
+    winner = row.get('winner') or row.get('winner_id')
+    match.update(
+        game_id=get_match_id(row),
+        participant_ids=json.dumps(names),
+        participant_a=row.get('participant_a') or names[0],
+        participant_b=row.get('participant_b') or names[1],
+        winner=winner,
+        winner_id=winner,
+        timestamp=epoch_seconds(row['timestamp']),
+    )
+    # Jan 13, 2026: Extract harness_type from participant_id or use provided value
+    if not match.get('harness_type'):
+        match['harness_type'] = extract_harness_type(match['participant_a'])
+    return match
+
+
+def get_known_match_ids(cursor: sqlite3.Cursor, columns: dict[str, str]) -> set[str]:
+    """Get the ids of all matches in the database."""
+    names = [name for name in (
+        'id', 'game_id', 'participant_ids', 'participant_a', 'participant_b',
+        'board_type', 'num_players', 'timestamp',
+    ) if name in columns]
+    known = set()
+    for row in cursor.execute(f"SELECT {', '.join(names)} FROM match_history"):
+        # A row too damaged to have an id cannot be the one being merged
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            known.add(get_match_id(dict(zip(names, row, strict=False))))
+    return known
+
+
 def get_new_matches(db_path: Path, since_timestamp: float) -> list[dict]:
-    """Get matches added since a timestamp."""
+    """Get matches added since a timestamp, in the form that normalize_match() returns."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
+    # SQLite sorts all text after all numbers, so compare like with like
     cursor.execute("""
         SELECT * FROM match_history
-        WHERE timestamp > ?
+        WHERE CASE typeof(timestamp) WHEN 'text' THEN timestamp > ? ELSE timestamp > ? END
         ORDER BY timestamp
-    """, (since_timestamp,))
-    matches = [dict(row) for row in cursor.fetchall()]
+    """, (iso_timestamp(since_timestamp), since_timestamp))
+    matches = [normalize_match(dict(row)) for row in cursor.fetchall()]
     conn.close()
     return matches
 
@@ -503,6 +609,9 @@ def calculate_elo(winner_elo: float, loser_elo: float, k: float = 32, draw: bool
 def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     """Merge new matches into database and recalculate Elo.
 
+    The matches and the database can each have either match_history layout.
+    Matches that the database already has are skipped.
+
     Uses explicit transaction to ensure atomicity - if anything fails,
     the entire batch is rolled back to prevent database corruption.
     """
@@ -517,31 +626,35 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     try:
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
-        # Get existing game_ids to avoid duplicates
-        cursor.execute("SELECT game_id FROM match_history WHERE game_id IS NOT NULL")
-        existing_game_ids = {row[0] for row in cursor.fetchall()}
+        columns = table_columns(cursor, 'match_history')
+        rating_columns = table_columns(cursor, 'elo_ratings')
+        id_is_match_id = columns.get('id') == 'TEXT'
+        if not (id_is_match_id or 'game_id' in columns) or not (
+            {'participant_a', 'participant_ids'} & columns.keys()
+        ):
+            raise ValueError(
+                f"{db_path} has no match_history that this script can merge into; "
+                f"its columns are {sorted(columns)}"
+            )
 
-        for match in new_matches:
-            game_id = match.get('game_id')
-            if game_id and game_id in existing_game_ids:
+        known_ids = get_known_match_ids(cursor, columns)
+
+        for match in map(normalize_match, new_matches):
+            match_id = match['game_id']
+            if match_id in known_ids:
                 continue
 
-            # Jan 13, 2026: Extract harness_type from participant_id or use provided value
-            harness_type = match.get('harness_type')
-            if not harness_type:
-                harness_type = extract_harness_type(match.get('participant_a', ''))
-
-            cursor.execute("""
-                INSERT INTO match_history
-                (participant_a, participant_b, board_type, num_players, winner,
-                 game_length, duration_sec, timestamp, tournament_id, game_id, metadata, worker, harness_type)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                match['participant_a'], match['participant_b'], match['board_type'],
-                match['num_players'], match.get('winner'), match.get('game_length'),
-                match.get('duration_sec'), match['timestamp'], match.get('tournament_id'),
-                match.get('game_id'), match.get('metadata'), match.get('worker'), harness_type
-            ))
+            # Column names come from the database, never from the sender
+            values = {name: match[name] for name in columns if name in match}
+            if id_is_match_id:
+                values['id'] = match_id
+            if columns['timestamp'] == 'TEXT':
+                values['timestamp'] = iso_timestamp(match['timestamp'])
+            cursor.execute(
+                f"INSERT INTO match_history ({', '.join(values)}) "
+                f"VALUES ({', '.join('?' * len(values))})",
+                tuple(values.values()),
+            )
 
             # Update Elo ratings
             p_a, p_b = match['participant_a'], match['participant_b']
@@ -595,10 +708,14 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
                         last_update = ?
                 """, (pid, board_type, num_players, new_elo, wins, losses, draws, now,
                       new_elo, wins, losses, draws, now))
+                if 'peak_rating' in rating_columns:
+                    cursor.execute("""
+                        UPDATE elo_ratings SET peak_rating = MAX(COALESCE(peak_rating, rating), rating)
+                        WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                    """, (pid, board_type, num_players))
 
             inserted += 1
-            if game_id:
-                existing_game_ids.add(game_id)
+            known_ids.add(match_id)
 
         cursor.execute("COMMIT")
     except Exception as e:
@@ -613,6 +730,7 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
 
 def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
     """Push new matches to coordinator."""
+    started = time.time()
     last_sync = get_last_sync_timestamp()
     new_matches = get_new_matches(db_path, last_sync)
 
@@ -629,7 +747,7 @@ def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read().decode())
             print(f"Coordinator accepted {result.get('inserted', 0)} matches")
-            save_sync_timestamp(time.time())
+            save_sync_timestamp(started - SYNC_OVERLAP_SEC)
     except Exception as e:
         print(f"Push failed: {e}")
 
@@ -796,8 +914,10 @@ class SyncHandler(ClusterTokenHandler):
         match_count = cursor.fetchone()[0]
         cursor.execute("SELECT COUNT(*) FROM elo_ratings")
         model_count = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
-        active_models = cursor.fetchone()[0]
+        active_models = model_count
+        if 'archived_at' in table_columns(cursor, 'elo_ratings'):  # Added once models are culled
+            cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
+            active_models = cursor.fetchone()[0]
         conn.close()
 
         db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
@@ -998,6 +1118,7 @@ def print_cluster_status(status: dict[str, Any]):
 def cluster_sync_push(db_path: Path):
     """Push database to all reachable nodes in the cluster."""
     targets = get_all_sync_targets()
+    started = time.time()
     last_sync = get_last_sync_timestamp()
     new_matches = get_new_matches(db_path, last_sync)
 
@@ -1036,7 +1157,7 @@ def cluster_sync_push(db_path: Path):
 
     print(f"\nSynced to {success_count}/{len(targets)} nodes")
     if success_count > 0:
-        save_sync_timestamp(time.time())
+        save_sync_timestamp(started - SYNC_OVERLAP_SEC)
 
 
 def main():
