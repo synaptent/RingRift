@@ -1792,6 +1792,11 @@ async def _get_ai_move(
                 if ladder_config is not None and ladder_config.turn_tactics
                 else None
             ),
+            turn_guard=(
+                ladder_config.turn_guard
+                if ladder_config is not None and turn_guard.enabled()
+                else None
+            ),
             **({"gumbel_simulation_budget": gumbel_budget} if gumbel_budget is not None else {}),
         )
         ensemble_applied = False

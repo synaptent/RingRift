@@ -8,7 +8,9 @@ first, then lets the method choose:
 - "full": the same, and the method may only choose moves after which its turn
   can still end without the opponent winning next turn, if there are any.
 
-The switch is ``AIConfig.turn_guard``; None leaves every method as it is. Two
+The switch is ``AIConfig.turn_guard``, set per level in config/ladder_config.py;
+None leaves a method as it is, and RINGRIFT_TURN_GUARD=0 on the server switches
+it off for every level without a new release (recreate the container). Two
 players on square8 and hex8 only: elsewhere, or without the compiled library,
 the method chooses alone.
 """
@@ -16,6 +18,7 @@ the method chooses alone.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -33,6 +36,11 @@ WIN_SECONDS = 1.0
 SAFE_SECONDS = 2.0
 # Together they never take more than this share of the time for the move.
 SHARE = 0.4
+
+
+def enabled() -> bool:
+    """False when RINGRIFT_TURN_GUARD=0 switches the checks off for every level."""
+    return os.getenv("RINGRIFT_TURN_GUARD", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def select_move(ai: BaseAI, state: GameState) -> Move | None:

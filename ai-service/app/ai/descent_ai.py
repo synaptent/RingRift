@@ -770,6 +770,35 @@ class DescentAI(BaseAI):
         except Exception:  # noqa: BLE001 - the search path handles failures
             logger.debug("DescentAI network warm-up failed", exc_info=True)
 
+    def _allowed_at(self, depth: int, moves: list[Move]) -> list[Move]:
+        """``moves``, or at the root only those that ``root_choice`` allows."""
+        if depth != 0 or self.root_choice is None:
+            return moves
+        allowed = {_semantic_move_key(m) for m in self.root_choice[1]}
+        return [m for m in moves if _semantic_move_key(m) in allowed]
+
+    def _limit_kept_root(self, state_key: int) -> None:
+        """Drop the moves ``root_choice`` rules out from a root kept from an earlier search.
+
+        The search would otherwise go on into them, and pick one that the
+        final check then swaps for a random legal move.
+        """
+        entry = self.transposition_table.get(state_key) if self.root_choice is not None else None
+        if entry is None:
+            return
+        value, children, _, remaining, visits = self._unpack_tt_entry(entry)
+        allowed = {_semantic_move_key(m) for m in self.root_choice[1]}
+        children = {k: v for k, v in children.items() if _semantic_move_key(v[0]) in allowed}
+        remaining = [r for r in remaining if _semantic_move_key(r[0]) in allowed]
+        if len(children) + len(remaining) < len(allowed):
+            self.transposition_table.discard(state_key)  # expand it afresh
+            return
+        value = max((v[1] for v in children.values()), default=value)
+        self.transposition_table.put(
+            state_key,
+            (value, children, NodeStatus.HEURISTIC, remaining, visits, len(allowed)),
+        )
+
     def _select_move_legacy(
         self, game_state: GameState, valid_moves: list[Move]
     ) -> Move | None:
@@ -790,6 +819,8 @@ class DescentAI(BaseAI):
             time_limit = 0.1 + (self.config.difficulty * 0.2)
 
         end_time = time.time() + time_limit
+
+        self._limit_kept_root(self._get_state_key(game_state))
 
         # Run Descent iterations until the deadline or until the root is
         # proven solved.
@@ -890,6 +921,8 @@ class DescentAI(BaseAI):
 
         # Create mutable state once for the entire search
         mutable_state = MutableGameState.from_immutable(game_state)
+
+        self._limit_kept_root(tt_key(mutable_state, mutable_state.zobrist_hash))
 
         # Run Descent iterations until the deadline or until the root is
         # proven solved.
@@ -1151,9 +1184,12 @@ class DescentAI(BaseAI):
         else:
             # Expand node using host-level move generation (includes
             # bookkeeping moves when required).
-            valid_moves = self.rules_engine.get_valid_moves(
-                state,
-                state.current_player,
+            valid_moves = self._allowed_at(
+                depth,
+                self.rules_engine.get_valid_moves(
+                    state,
+                    state.current_player,
+                ),
             )
 
             if not valid_moves:
@@ -1464,9 +1500,12 @@ class DescentAI(BaseAI):
         else:
             # Expand node - get valid moves via conversion to immutable
             immutable = state.to_immutable()
-            valid_moves = self.rules_engine.get_valid_moves(
-                immutable,
-                state.current_player,
+            valid_moves = self._allowed_at(
+                depth,
+                self.rules_engine.get_valid_moves(
+                    immutable,
+                    state.current_player,
+                ),
             )
 
             if not valid_moves:
