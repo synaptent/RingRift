@@ -472,6 +472,7 @@ def _ai_cache_key(
             str(config.gpu_tree_eval_mode),
             str(bool(config.gumbel_network_tree)),
             str(config.gumbel_simulation_budget or ""),
+            str(config.network_history or ""),
         ]
     )
 
