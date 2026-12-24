@@ -2300,15 +2300,15 @@ export class GameEngine {
 
   /**
    * Abandonment induced by a specific player's disconnect / expired reconnect
-   * window in a rated game. This credits a remaining opponent as the winner.
+   * window. This credits a remaining opponent as the winner.
    */
   public abandonPlayer(playerNumber: number): DepartureResult {
     return this.endAfterDeparture(playerNumber, 'abandonment');
   }
 
   /**
-   * Abandonment without a specific winner (for example, unrated games or
-   * scenarios where all human players have disconnected/expired).
+   * Abandonment without a specific winner. Only for unrated games of three or
+   * four that were started before the others could play on.
    */
   public abandonGameAsDraw(): DepartureResult {
     if (this.gameState.gameStatus !== 'active') return { success: false };
