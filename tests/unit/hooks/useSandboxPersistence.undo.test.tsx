@@ -225,4 +225,69 @@ describe('recording a sandbox game after Undo', () => {
       'second',
     ]);
   });
+
+  describe('when the account changes on the open page', () => {
+    const finish = async (engine: ClientSandboxEngine) => {
+      await engine.handleHumanCellClick({ x: 3, y: 4 });
+      await engine.handleHumanCellClick({ x: 3, y: 2 });
+      expect(engine.forfeitOnTime(2)).toBe(true);
+    };
+    const savedFor = () => ({
+      uploads: mockUpload.mock.calls.length,
+      queued: jest
+        .mocked(storeGameLocally)
+        .mock.calls.map((call) => call[4]?.accountId ?? call[3].syncPolicy),
+    });
+
+    it.each([
+      ['signs out', [undefined], { uploads: 0, queued: ['local_only'] }],
+      ['is replaced by another account', ['another'], { uploads: 1, queued: [] }],
+      ['signs out before another signs in', [undefined, 'another'], { uploads: 1, queued: [] }],
+      ['is briefly missing', [undefined, 'owner'], { uploads: 1, queued: [] }],
+    ])('saves an untouched board for its player when the owner %s', async (_, accounts, saved) => {
+      const engine = board();
+      const view = watch(engine, 'owner');
+      for (const accountId of accounts) view.rerender({ engine, accountId });
+      const accountId = accounts[accounts.length - 1];
+      await finish(engine);
+      await act(async () => view.rerender({ engine, accountId }));
+      expect(savedFor()).toEqual(saved);
+    });
+
+    it('leaves a game with its player once they have moved', async () => {
+      const engine = board();
+      const view = watch(engine, 'owner');
+      await engine.handleHumanCellClick({ x: 3, y: 4 });
+      view.rerender({ engine, accountId: undefined });
+      await engine.handleHumanCellClick({ x: 3, y: 2 });
+      expect(engine.forfeitOnTime(2)).toBe(true);
+      await act(async () => view.rerender({ engine, accountId: undefined }));
+      expect(savedFor()).toEqual({ uploads: 0, queued: ['owner'] });
+    });
+
+    it('never uploads the game of a guest who played on a signed-out board', async () => {
+      const engine = board();
+      const view = watch(engine, 'owner');
+      view.rerender({ engine, accountId: undefined });
+      await finish(engine);
+      await act(async () => view.rerender({ engine, accountId: 'another' }));
+      expect(savedFor()).toEqual({ uploads: 0, queued: ['local_only'] });
+    });
+
+    it('keeps a game between computers with the account that started it', async () => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 2, playerKinds: ['ai', 'ai'] },
+        interactionHandler,
+      });
+      const view = watch(engine, 'owner');
+      await engine.maybeRunAITurn();
+      expect(engine.getGameState().moveHistory.length).toBeGreaterThan(0);
+      view.rerender({ engine, accountId: undefined });
+      jest
+        .spyOn(engine, 'getVictoryResult')
+        .mockReturnValue({ winner: 1 } as ReturnType<typeof engine.getVictoryResult>);
+      await act(async () => view.rerender({ engine, accountId: undefined }));
+      expect(savedFor()).toEqual({ uploads: 0, queued: ['owner'] });
+    });
+  });
 });

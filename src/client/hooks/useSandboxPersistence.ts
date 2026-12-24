@@ -126,6 +126,8 @@ interface Recording {
   status: GameSaveStatus;
   localOnly: boolean | null;
   accountId?: string;
+  /** Who has an account's untouched board in front of them. Null is a guest. */
+  holder?: string | null;
   discard?: () => void;
   listeners: Set<(status: GameSaveStatus) => void>;
 }
@@ -133,6 +135,13 @@ interface Recording {
 // Keep guest and account-bound openings with the retained engine.
 // Without an account identity, never resume an unstarted server write.
 const recordings = new WeakMap<ClientSandboxEngine, Recording>();
+
+/** Nobody has played yet: no person has moved, or no computer in a game without people. */
+function isUntouched(engine: ClientSandboxEngine): boolean {
+  const { moveHistory, players } = engine.getGameState();
+  if (moveHistory.length === 0) return true;
+  return players.some((p) => p.type === 'human') && engine.getUndoIndex?.() === null;
+}
 
 /**
  * Keep recording a game that went on from an earlier move on a new engine. A
@@ -147,12 +156,13 @@ export function continueRecording(
   if (recordingDisabled.has(from)) recordingDisabled.add(to);
   const recording = recordings.get(from);
   if (!recording) return;
-  const { opening, localOnly, accountId } = recording;
+  const { opening, localOnly, accountId, holder } = recording;
   recordings.set(to, {
     opening: { ...opening, id: gameId },
     status: 'idle',
     localOnly,
     ...(accountId !== undefined && { accountId }),
+    ...(holder !== undefined && { holder }),
     listeners: new Set(),
   });
 }
@@ -221,22 +231,6 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   // Capture initial game state when engine is created for game storage
   useEffect(() => {
     let recording = engine && recordings.get(engine);
-    if (
-      engine &&
-      recording?.accountId &&
-      recording.status === 'idle' &&
-      engine.getUndoIndex?.() === null
-    ) {
-      // No person has moved yet. The game belongs to whoever plays it, not to
-      // an account that only opened the board and left.
-      recordings.delete(engine);
-      recording = {
-        opening: recording.opening,
-        status: 'idle',
-        localOnly: null,
-        listeners: new Set(),
-      };
-    }
     if (engine && !recording) {
       const opening = engine.getGameState();
       if (
@@ -298,6 +292,22 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       // Undo can leave a nonempty prefix on a fresh engine. Keep move zero
       // and the original owner together before the first save is attempted.
       if (recording.localOnly || recording.accountId) recordings.set(engine, recording);
+    }
+    // The account can change with this page open, and the board outlives the page.
+    // The first move by a person settles whose game it is, so a short gap in
+    // the sign-in, or an account that only opened the board, settles nothing.
+    if (recording.accountId && !recording.localOnly && recording.status === 'idle') {
+      if (!victoryResult && isUntouched(engine)) {
+        recording.holder = serverPersistenceEnabled && accountId ? accountId : null;
+      } else if (recording.holder !== undefined) {
+        if (recording.holder === null) {
+          recording.localOnly = true;
+          delete recording.accountId;
+        } else {
+          recording.accountId = recording.holder;
+        }
+        delete recording.holder;
+      }
     }
     if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
 
