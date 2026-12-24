@@ -15,6 +15,7 @@ A program that has the old database open during the switch is not covered: SQLit
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import shlex
@@ -118,3 +119,46 @@ def install_command(target: str, digest: str) -> str:
         # The connection may have dropped after an earlier try did it
         f"{{ {_is_in_place(target, digest)}; }}"
     )
+
+
+async def push_database(
+    source: Path,
+    node: str,
+    remote_dest: str,
+    ssh_opts: str,
+    rsync_args: list[str],
+    timeout: float,
+) -> tuple[int | None, bytes]:
+    """Copy a prepared database to staged_path() on node and put it in place.
+
+    Returns (returncode, stderr). Uses prepare_command(), rsync, and install_command()
+    so the remote copy is never mixed with old side files.
+    """
+    digest = await asyncio.to_thread(file_md5, source)
+    cmd = [
+        "rsync",
+        *rsync_args,
+        "-e",
+        ssh_opts,
+        str(source),
+        f"{node}:{staged_path(remote_dest, digest)}",
+    ]
+
+    async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        return proc.returncode, stdout, stderr
+
+    on_node = [*shlex.split(ssh_opts), node]
+    returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
+    if state.strip() == b"folder":
+        return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
+    if returncode == 0 and state.strip() != b"unchanged":
+        returncode, _, stderr = await run(cmd)
+        if returncode == 0:
+            returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
+    return returncode, stderr

@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import shlex
 import sqlite3
 import subprocess
 import time
@@ -32,7 +31,7 @@ from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
 from app.utils.remote_database import (
     file_md5,
     install_command,
-    prepare_command,
+    push_database,
     quote_remote_path,
     staged_path,
 )
@@ -574,7 +573,6 @@ class SyncPushMixin(SyncMixinBase):
 
         # Not straight to remote_dest, see app/utils/remote_database.py
         remote_dest = f"{games_path}/synced/{source.name}"
-        digest = await asyncio.to_thread(file_md5, source)
         node = f"{ssh_user}@{target['host']}"
         ssh_opts = build_ssh_options(
             key_path="~/.ssh/id_cluster",
@@ -585,8 +583,7 @@ class SyncPushMixin(SyncMixinBase):
         # that aria2c did not finish can already have the full size.
         use_checksum = file_size_mb < 100
 
-        cmd = [
-            "rsync",
+        rsync_args = [
             "-avz",
             "--progress",
             f"--bwlimit={bandwidth_kbps}",
@@ -594,35 +591,15 @@ class SyncPushMixin(SyncMixinBase):
             "--delay-updates",
         ]
         if use_checksum:
-            cmd.append("--checksum")
-        cmd.extend(["-e", ssh_opts, str(source), f"{node}:{staged_path(remote_dest, digest)}"])
+            rsync_args.append("--checksum")
         dynamic_timeout = max(120, min(1800, int(60 + file_size_mb * 2)))
-
-        async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=dynamic_timeout)
-            return proc.returncode, stdout, stderr
-
-        async def push() -> tuple[int | None, bytes]:
-            """Copy the database and put it in place. Returns the exit code and the error."""
-            on_node = [*shlex.split(ssh_opts), node]
-            returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
-            if state.strip() == b"folder":
-                return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
-            if returncode == 0 and state.strip() != b"unchanged":
-                returncode, _, stderr = await run(cmd)
-                if returncode == 0:
-                    returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
-            return returncode, stderr
 
         try:
             logger.info(f"[AutoSyncDaemon] Syncing {source.name} to {target['node_id']}")
 
-            returncode, stderr = await push()
+            returncode, stderr = await push_database(
+                source, node, remote_dest, ssh_opts, rsync_args, dynamic_timeout
+            )
 
             duration = time.time() - start_time
 

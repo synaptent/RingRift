@@ -38,17 +38,26 @@ def _restrict_to_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     only_inside(tmp_path, monkeypatch)
 
 
-def _create_valid_db(db_path: Path) -> None:
+def _create_valid_db(
+    db_path: Path,
+    game_id: str = "g1",
+    created_at: str = "2026-12-24T00:00:00Z",
+) -> None:
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
-        conn.execute("INSERT INTO games VALUES ('g1')")
+        conn.execute(
+            "CREATE TABLE games (game_id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT '')"
+        )
+        conn.execute(
+            "INSERT INTO games (game_id, created_at) VALUES (?, ?)",
+            (game_id, created_at),
+        )
         conn.commit()
     finally:
         conn.close()
 
 
-def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
+def _make_daemon(tmp_path: Path, node_id: str = "node-sender") -> AutoSyncDaemon:
     pending_file = tmp_path / "ephemeral_pending_writes.jsonl"
     config = AutoSyncConfig(enabled=True, use_cluster_manifest=False, enable_quality_extraction=False)
     with (
@@ -59,6 +68,7 @@ def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
         patch.object(AutoSyncDaemon, "_init_pending_writes_file"),
     ):
         daemon = AutoSyncDaemon(config=config)
+    daemon.node_id = node_id
     daemon._pending_writes_file = pending_file
     assert daemon._pending_writes_file.parent == tmp_path
     return daemon
@@ -67,7 +77,10 @@ def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
 def _create_large_db(db_path: Path) -> Path:
     _create_valid_db(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
-        conn.executemany("INSERT INTO games VALUES (?)", [(f"{n:04}" * 50,) for n in range(400)])
+        conn.executemany(
+            "INSERT INTO games (game_id) VALUES (?)",
+            [(f"{n:04}" * 50,) for n in range(400)],
+        )
         conn.commit()
     return db_path
 
@@ -91,9 +104,9 @@ def _verification_counts(daemon: AutoSyncDaemon) -> dict[str, int]:
     return {name: getattr(daemon._sync_stats, name) for name in counters if getattr(daemon._sync_stats, name)}
 
 
-def _make_sender(tmp_path: Path) -> AutoSyncDaemon:
+def _make_sender(tmp_path: Path, node_id: str = "node-sender") -> AutoSyncDaemon:
     """Make a real daemon that tells nobody about its transfers and has no other way to send."""
-    daemon = _make_daemon(tmp_path)
+    daemon = _make_daemon(tmp_path, node_id=node_id)
     daemon._circuit_breaker = None
     daemon._emit_sync_failure = AsyncMock()
     daemon._emit_sync_stalled = AsyncMock()
@@ -470,9 +483,6 @@ class TestVerifyPushedCopySafety:
         node_cfg.ssh_key = "/nonexistent/key"
         node_cfg.get_storage_path.return_value = "/remote/data/games"
 
-        router = MagicMock()
-        router.get_node_capability.return_value = MagicMock()
-
         with (
             patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
             patch(
@@ -481,7 +491,6 @@ class TestVerifyPushedCopySafety:
             ),
             patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
             patch("app.coordination.sync_mutex.release_sync_lock"),
-            patch("app.coordination.sync_router.get_sync_router", return_value=router),
             patch(
                 "app.config.cluster_config.get_cluster_nodes",
                 return_value={"node-b": node_cfg},
@@ -491,7 +500,7 @@ class TestVerifyPushedCopySafety:
             ok = await host._rsync_to_target(str(src), "node-b", verify_checksum=True)
 
         assert ok is (checksum_result == (True, ""))
-        # Initial push calls _direct_rsync once (rsync_with_bandwidth_limit is absent); no retry push.
+        # Initial push calls _direct_rsync once; no retry push.
         assert host._direct_rsync.await_count == 1
         assert _verification_counts(host) == {counter: 1}
 
@@ -537,7 +546,7 @@ class TestPrepareDatabaseForTransferSafety:
         _create_valid_db(db_path)
         with closing(sqlite3.connect(db_path)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
-            writer.execute("INSERT INTO games VALUES ('g2')")
+            writer.execute("INSERT INTO games (game_id) VALUES ('g2')")
             writer.commit()
             assert prepare_database_for_transfer(db_path)[0] is False
             assert writer.execute("SELECT COUNT(*) FROM games").fetchone() == (2,)
@@ -756,3 +765,199 @@ class TestPendingGamesStayUntilSent:
         assert self._pending(daemon) == ([] if gone else ["1", "3"])
         assert ("Can't send games ['1', '3']" in caplog.text) is gone
         assert bool(daemon._wal_path.read_text()) is not gone
+
+
+class TestEphemeralPushTargetSafety:
+    """Ephemeral pushes must land under {games}/synced/{node_id}/{stem}-{identity}.db via staging."""
+
+    @staticmethod
+    def _remote_node(games_path: str = "/remote/data/games") -> MagicMock:
+        node = MagicMock()
+        node.best_ip = "192.0.2.50"
+        node.ssh_user = "tester"
+        node.ssh_key = "/nonexistent/key"
+        node.get_storage_path.return_value = games_path
+        return node
+
+    @staticmethod
+    async def _push_and_record(
+        host: AutoSyncDaemon,
+        db_path: Path,
+        node_cfg: MagicMock,
+        *,
+        verify_checksum: bool = True,
+    ) -> tuple[bool, list[tuple[str, ...]], list[dict[str, object]]]:
+        commands: list[tuple[str, ...]] = []
+        checksum_calls: list[dict[str, object]] = []
+
+        async def fake_exec(*cmd, **kwargs):
+            commands.append(cmd)
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            return proc
+
+        async def fake_verify(**kwargs):
+            checksum_calls.append(kwargs)
+            return ChecksumVerificationResult(True, "")
+
+        with (
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node_cfg}),
+            patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+            patch("app.coordination.sync_integrity.verify_pushed_copy", side_effect=fake_verify),
+        ):
+            ok = await host._rsync_to_target(str(db_path), "node-b", verify_checksum=verify_checksum)
+        return ok, commands, checksum_calls
+
+    @pytest.mark.asyncio
+    async def test_two_nodes_with_same_filename_get_distinct_targets_and_staged_commands(
+        self, tmp_path: Path
+    ) -> None:
+        from app.coordination.sync_ephemeral_mixin import _database_identity
+        from app.utils.remote_database import file_md5, install_command, prepare_command, staged_path
+
+        dir_a = tmp_path / "node_a"
+        dir_b = tmp_path / "node_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        db_a = dir_a / "selfplay.db"
+        db_b = dir_b / "selfplay.db"
+        _create_valid_db(db_a, game_id="g1", created_at="2026-12-24T01:00:00Z")
+        _create_valid_db(db_b, game_id="g1", created_at="2026-12-24T01:00:00Z")
+
+        node_cfg = self._remote_node("/remote/data/games")
+        host_a = _make_sender(tmp_path, node_id="ephemeral-1.prod_a")
+        host_b = _make_sender(tmp_path, node_id="ephemeral-2.prod_b")
+
+        ok_a, cmds_a, checks_a = await self._push_and_record(host_a, db_a, node_cfg)
+        ok_b, cmds_b, checks_b = await self._push_and_record(host_b, db_b, node_cfg)
+
+        assert ok_a is True and ok_b is True
+        ident_a = _database_identity(db_a)
+        ident_b = _database_identity(db_b)
+        assert ident_a is not None and ident_b is not None
+        expected_a = f"/remote/data/games/synced/ephemeral-1.prod_a/selfplay-{ident_a}.db"
+        expected_b = f"/remote/data/games/synced/ephemeral-2.prod_b/selfplay-{ident_b}.db"
+        assert expected_a != expected_b
+
+        # Commands are prepare, rsync (to staged_path, no -wal/-shm), install
+        assert len(cmds_a) == 3
+        digest_a = file_md5(db_a)
+        assert cmds_a[0][0] == "ssh" and cmds_a[0][-1] == prepare_command(expected_a, digest_a)
+        assert cmds_a[1][0] == "rsync"
+        assert cmds_a[1][-2] == str(db_a)
+        assert cmds_a[1][-1] == f"tester@192.0.2.50:{staged_path(expected_a, digest_a)}"
+        assert not any("-wal" in arg or "-shm" in arg for arg in cmds_a[1])
+        assert cmds_a[2][0] == "ssh" and cmds_a[2][-1] == install_command(expected_a, digest_a)
+
+        # Checksum verification inspects the new target, never /remote/data/games/selfplay.db
+        assert checks_a[0]["dest_path"] == expected_a
+        assert checks_b[0]["dest_path"] == expected_b
+        for cmd in (*cmds_a, *cmds_b):
+            joined = " ".join(cmd)
+            assert "/remote/data/games/selfplay.db" not in joined
+            assert not joined.endswith(":/remote/data/games/")
+
+    @pytest.mark.asyncio
+    async def test_grown_database_keeps_target_and_fresh_database_gets_new_target(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "selfplay_hex8_2p.db"
+        _create_valid_db(db_path, game_id="game-1", created_at="2026-12-24T01:00:00Z")
+        node_cfg = self._remote_node("/remote/data/games")
+        host = _make_sender(tmp_path, node_id="ephemeral-1")
+
+        ok1, _, checks1 = await self._push_and_record(host, db_path, node_cfg)
+        assert ok1 is True
+        target1 = checks1[0]["dest_path"]
+
+        # Append a second game to the same database -> lowest rowid unchanged -> same target
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "INSERT INTO games (game_id, created_at) VALUES (?, ?)",
+                ("game-2", "2026-12-24T02:00:00Z"),
+            )
+            conn.commit()
+        ok2, _, checks2 = await self._push_and_record(host, db_path, node_cfg)
+        assert ok2 is True
+        assert checks2[0]["dest_path"] == target1
+
+        # Fresh database under the same file name -> new target
+        db_path.unlink()
+        _create_valid_db(db_path, game_id="game-1", created_at="2026-12-24T03:00:00Z")
+        ok3, _, checks3 = await self._push_and_record(host, db_path, node_cfg)
+        assert ok3 is True
+        assert checks3[0]["dest_path"] != target1
+        assert str(checks3[0]["dest_path"]).startswith(
+            "/remote/data/games/synced/ephemeral-1/selfplay_hex8_2p-"
+        )
+
+    @pytest.mark.asyncio
+    async def test_database_without_games_is_not_sent(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "empty_games.db"
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "CREATE TABLE games (game_id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT '')"
+            )
+            conn.commit()
+        node_cfg = self._remote_node("/remote/data/games")
+        host = _make_sender(tmp_path, node_id="ephemeral-1")
+
+        ok, cmds, checks = await self._push_and_record(host, db_path, node_cfg)
+        assert ok is False
+        assert cmds == []
+        assert checks == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_node_id", [".", "..", "../escape", "host/sub", "host name", "-flag", ""])
+    async def test_unsafe_node_id_is_rejected(self, tmp_path: Path, bad_node_id: str) -> None:
+        db_path = tmp_path / "selfplay.db"
+        _create_valid_db(db_path)
+        node_cfg = self._remote_node("/remote/data/games")
+        host = _make_sender(tmp_path, node_id=bad_node_id)
+
+        ok, cmds, checks = await self._push_and_record(host, db_path, node_cfg)
+        assert ok is False
+        assert cmds == []
+        assert checks == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_name", ["bad name.db", "a;b.db", "-flag.db"])
+    async def test_unsafe_db_name_is_rejected(self, tmp_path: Path, bad_name: str) -> None:
+        db_path = tmp_path / bad_name
+        _create_valid_db(db_path)
+        node_cfg = self._remote_node("/remote/data/games")
+        host = _make_sender(tmp_path, node_id="ephemeral-1")
+
+        ok, cmds, checks = await self._push_and_record(host, db_path, node_cfg)
+        assert ok is False
+        assert cmds == []
+        assert checks == []
+
+    def test_game_discovery_finds_ephemeral_synced_databases(self, tmp_path: Path) -> None:
+        from app.utils.game_discovery import GameDiscovery
+
+        db_path = tmp_path / "data" / "games" / "synced" / "ephemeral-1" / "selfplay-abcdef012345.db"
+        db_path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "CREATE TABLE games ("
+                "game_id TEXT PRIMARY KEY, board_type TEXT NOT NULL, "
+                "num_players INTEGER NOT NULL, winner INTEGER, created_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_json TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO games VALUES ('g1', 'hex8', 2, 1, '2026-12-24T00:00:00Z')"
+            )
+            conn.commit()
+
+        discovery = GameDiscovery(root_path=tmp_path)
+        found = discovery.find_databases_for_config("hex8", 2, use_cache=False)
+        assert [info.path for info in found] == [db_path]
+        assert found[0].game_count == 1

@@ -14,18 +14,22 @@ This mixin provides:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
+from app.utils.file_names import SAFE_FILE_NAME
+from app.utils.remote_database import push_database
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
@@ -33,27 +37,29 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Import WAL utilities if available
-try:
-    from app.coordination.wal_sync_utils import (
-        checkpoint_database,
-        get_rsync_include_args_for_db,
-    )
-except ImportError:
-    # Fallback implementations
-    def checkpoint_database(db_path: str | Path) -> bool:
-        """Checkpoint WAL file into main database."""
-        try:
-            import sqlite3
-            with sqlite3.connect(str(db_path), timeout=10.0) as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            return True
-        except sqlite3.Error:
-            return False
 
-    def get_rsync_include_args_for_db(db_name: str) -> list[str]:
-        """Get rsync include args for WAL files."""
-        return [f"--include={db_name}", f"--include={db_name}-wal", f"--include={db_name}-shm"]
+def _database_identity(db_path: Path) -> str | None:
+    """Short stable identifier for a database from its first game (lowest rowid).
+
+    Returns None when the database has no games or cannot be read.
+    """
+    from app.coordination.sync_integrity import _connect_to_check
+
+    try:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            return None
+        with closing(_connect_to_check(db_path, timeout=5.0)) as conn:
+            row = conn.execute(
+                "SELECT game_id, created_at FROM games ORDER BY rowid ASC LIMIT 1"
+            ).fetchone()
+    except (OSError, sqlite3.Error) as e:
+        logger.warning(f"[AutoSyncDaemon] Could not read identity of {db_path}: {e}")
+        return None
+    if not row:
+        return None
+    game_id, created_at = row
+    payload = f"{game_id}\0{created_at or ''}".encode()
+    return hashlib.sha256(payload).hexdigest()[:12]
 
 
 class SyncEphemeralMixin(SyncMixinBase):
@@ -540,6 +546,21 @@ class SyncEphemeralMixin(SyncMixinBase):
             logger.error(f"[AutoSyncDaemon] Failed to get sync targets: {e}")
             return []
 
+    def _ephemeral_remote_name(self, db_path: Path) -> str | None:
+        """Build ``{node_id}/{stem}-{identity}.db`` for an ephemeral push, or None."""
+        node_id = getattr(self, "node_id", "")
+        if not node_id or not SAFE_FILE_NAME.fullmatch(node_id):
+            logger.warning(f"[AutoSyncDaemon] Not syncing with unsafe node_id: {node_id!r}")
+            return None
+        if not SAFE_FILE_NAME.fullmatch(db_path.name):
+            logger.warning(f"[AutoSyncDaemon] Not syncing file with unsafe name: {db_path.name!r}")
+            return None
+        identity = _database_identity(db_path)
+        if not identity:
+            logger.debug(f"[AutoSyncDaemon] Skipping database without games: {db_path}")
+            return None
+        return f"{node_id}/{db_path.stem}-{identity}.db"
+
     async def _rsync_to_target(
         self,
         db_path: str,
@@ -562,9 +583,11 @@ class SyncEphemeralMixin(SyncMixinBase):
         Returns:
             True if successful (and checksum verified if enabled)
         """
-        from app.db.write_lock import is_database_safe_to_sync
+        from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
-        from app.coordination.sync_integrity import check_sqlite_integrity
+        from app.db.write_lock import is_database_safe_to_sync
+
+        source = Path(db_path)
 
         # Check write lock - don't sync if database is being written to
         if not is_database_safe_to_sync(db_path):
@@ -578,7 +601,7 @@ class SyncEphemeralMixin(SyncMixinBase):
         # and returning True would clear pending-sync records on an ephemeral host.
         try:
             from app.coordination.sync_integrity import prepare_database_for_transfer
-            prep_success, msg = prepare_database_for_transfer(Path(db_path))
+            prep_success, msg = prepare_database_for_transfer(source)
             if not prep_success:
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
@@ -590,6 +613,10 @@ class SyncEphemeralMixin(SyncMixinBase):
             logger.warning(f"[AutoSyncDaemon] Error preparing database: {e}")
             return False
 
+        rel_name = self._ephemeral_remote_name(source)
+        if not rel_name:
+            return False
+
         # Check circuit breaker before attempting sync (December 2025)
         if self._circuit_breaker and not self._circuit_breaker.allow_request(target_node):
             logger.debug(
@@ -597,9 +624,21 @@ class SyncEphemeralMixin(SyncMixinBase):
             )
             return False
 
+        nodes = get_cluster_nodes()
+        node = nodes.get(target_node)
+        if not node or not node.best_ip:
+            logger.debug(f"[AutoSyncDaemon] Node {target_node} not found in cluster config")
+            return False
+
+        ssh_info = {
+            "host": node.best_ip,
+            "user": node.ssh_user or "ubuntu",
+            "key": node.ssh_key or "~/.ssh/id_cluster",
+        }
+        remote_path = f"{node.get_storage_path('games').rstrip('/')}/synced/{rel_name}"
+
         # Create lock key: target_node + filename to prevent concurrent writes
-        db_name = Path(db_path).name if db_path else "unknown"
-        lock_key = f"{target_node}:{db_name}"
+        lock_key = f"{target_node}:{source.name}"
 
         # Acquire sync lock to prevent race conditions
         # Dec 30, 2025: Use asyncio.to_thread() to avoid blocking the event loop
@@ -611,71 +650,20 @@ class SyncEphemeralMixin(SyncMixinBase):
             return False
 
         success = False
-        remote_path = None
-        ssh_info = None
         try:
-            from app.coordination.sync_bandwidth import rsync_with_bandwidth_limit
-            from app.coordination.sync_router import get_sync_router
-
-            router = get_sync_router()
-            cap = router.get_node_capability(target_node)
-
-            if not cap:
-                await asyncio.to_thread(release_sync_lock, lock_key)
-                return False
-
-            # Get SSH info for checksum verification
-            from app.config.cluster_config import get_cluster_nodes
-            nodes = get_cluster_nodes()
-            node = nodes.get(target_node)
-            if node:
-                ssh_info = {
-                    "host": node.best_ip,
-                    "user": node.ssh_user or "ubuntu",
-                    "key": node.ssh_key or "~/.ssh/id_cluster",
-                }
-                remote_path = f"{node.get_storage_path('games')}/{db_name}"
-
-            # Use centralized timeout (Dec 2025)
-            from app.config.thresholds import RSYNC_TIMEOUT
-            result = rsync_with_bandwidth_limit(
-                source=db_path,
-                target_host=target_node,
-                timeout=RSYNC_TIMEOUT,
-            )
-
-            success = result.success
-
-        except ImportError:
-            success = await self._direct_rsync(db_path, target_node)
-            # Get SSH info for checksum verification
-            try:
-                from app.config.cluster_config import get_cluster_nodes
-                nodes = get_cluster_nodes()
-                node = nodes.get(target_node)
-                if node:
-                    ssh_info = {
-                        "host": node.best_ip,
-                        "user": node.ssh_user or "ubuntu",
-                        "key": node.ssh_key or "~/.ssh/id_cluster",
-                    }
-                    remote_path = f"{node.get_storage_path('games')}/{db_name}"
-            except (ImportError, KeyError, AttributeError):
-                pass
+            success = await self._direct_rsync(db_path, target_node, remote_dest=remote_path)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")
-            success = False
             # Emit sync failure event (Dec 2025)
             await self._emit_sync_failure(target_node, db_path, str(e))
-            await asyncio.to_thread(release_sync_lock, lock_key)
             return False
-
-        # Always release the lock
-        # Dec 30, 2025: Use asyncio.to_thread() to avoid blocking the event loop
-        await asyncio.to_thread(release_sync_lock, lock_key)
+        finally:
+            # Always release the lock
+            # Dec 30, 2025: Use asyncio.to_thread() to avoid blocking the event loop
+            await asyncio.to_thread(release_sync_lock, lock_key)
 
         # December 2025: Checksum verification after sync
-        if success and verify_checksum and ssh_info and remote_path:
+        if success and verify_checksum:
             try:
                 from app.coordination.sync_integrity import verify_pushed_copy
 
@@ -724,8 +712,13 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         return success
 
-    async def _direct_rsync(self, db_path: str, target_node: str) -> bool:
-        """Direct rsync without bandwidth management.
+    async def _direct_rsync(
+        self,
+        db_path: str,
+        target_node: str,
+        remote_dest: str | None = None,
+    ) -> bool:
+        """Push a prepared database to {games}/synced/{node_id}/{stem}-{identity}.db.
 
         December 2025: Consolidated from ephemeral_sync.py
         December 2025: Updated to use cluster_config helpers instead of inline YAML
@@ -742,11 +735,18 @@ class SyncEphemeralMixin(SyncMixinBase):
                 return False
 
             ssh_host = node.best_ip
+            if not ssh_host:
+                return False
             ssh_user = node.ssh_user or "ubuntu"
-            ssh_key = node.ssh_key or "~/.ssh/id_cluster"
+            ssh_key = os.path.expanduser(node.ssh_key or "~/.ssh/id_cluster")
 
-            # Dec 2025: Use storage path from node config (supports OWC routing)
-            remote_games_path = node.get_storage_path("games")
+            source = Path(db_path)
+            if remote_dest is None:
+                rel_name = self._ephemeral_remote_name(source)
+                if not rel_name:
+                    return False
+                remote_games_path = node.get_storage_path("games").rstrip("/")
+                remote_dest = f"{remote_games_path}/synced/{rel_name}"
 
             # Get bandwidth limit for this node
             bwlimit_args = []
@@ -757,51 +757,30 @@ class SyncEphemeralMixin(SyncMixinBase):
             except (KeyError, ValueError):
                 pass
 
-            if not ssh_host:
-                return False
-
-            ssh_key = os.path.expanduser(ssh_key)
-            remote_full = f"{ssh_user}@{ssh_host}:{remote_games_path}/"
-
-            # Dec 2025: Checkpoint WAL before sync to ensure all data is in main .db file
-            # This prevents corruption from missing WAL transactions
-            checkpoint_database(db_path)
-
-            # Dec 2025: Include WAL files in rsync to prevent data loss
-            # WAL files (.db-wal, .db-shm) contain uncommitted transactions
-            db_name = Path(db_path).name
-            wal_include_args = get_rsync_include_args_for_db(db_name)
-            parent_dir = str(Path(db_path).parent) + "/"
-
             # Dec 30, 2025: Use centralized SSH config for consistent timeouts
             ssh_opts = build_ssh_options(
                 key_path=ssh_key,
                 include_keepalive=False,  # Short-lived ephemeral sync
             )
-            rsync_cmd = [
-                "rsync",
-                "-avz",
-                "--compress",
-                *bwlimit_args,
-                *wal_include_args,
-                "--exclude=*",  # Exclude other files in directory
-                "-e", ssh_opts,
-                parent_dir,
-                remote_full,
-            ]
+            rsync_args = ["-avz", "--compress", *bwlimit_args]
 
             # Use centralized timeout (Dec 2025)
             from app.config.thresholds import RSYNC_TIMEOUT
-            result = await asyncio.to_thread(
-                subprocess.run,
-                rsync_cmd,
-                capture_output=True,
-                text=True,
-                timeout=RSYNC_TIMEOUT,
+            returncode, stderr = await push_database(
+                source,
+                f"{ssh_user}@{ssh_host}",
+                remote_dest,
+                ssh_opts,
+                rsync_args,
+                RSYNC_TIMEOUT,
             )
-            return result.returncode == 0
+            if returncode != 0:
+                err = stderr.decode().strip() if stderr else "Unknown error"
+                logger.debug(f"[AutoSyncDaemon] Rsync failed to {target_node}: {err}")
+                return False
+            return True
 
-        except subprocess.TimeoutExpired:
+        except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Rsync timeout to {target_node}")
             # Emit sync stalled event for failover routing (Dec 2025)
             from app.config.thresholds import RSYNC_TIMEOUT
