@@ -32,10 +32,14 @@ def _run(script: str, *args: object, cwd: Path, env: dict[str, str] | None = Non
     )
 
 
-def _tool(folder: Path, name: str, text: str) -> None:
-    folder.mkdir(exist_ok=True)
-    (folder / name).write_text(text)
-    (folder / name).chmod(0o755)
+def _stand_ins(folder: Path, programs: dict[str, str]) -> dict[str, str]:
+    """Replace programs in every bash that is started with these settings.
+
+    As shell functions, because macOS sometimes kills a program file that was just written.
+    """
+    path = folder / "stand_ins.sh"
+    path.write_text("\n".join(f"{name}() (\n{body}\n)" for name, body in programs.items()))
+    return {"BASH_ENV": str(path)}
 
 
 def _database(path: Path, rows: list[tuple], extra: str = "") -> Path:
@@ -162,6 +166,37 @@ def test_selfplay_report_changes_nothing(tmp_path: Path) -> None:
     assert (data / "broken.db").exists()
 
 
+@pytest.mark.parametrize(
+    ("script", "args"),
+    [
+        ("filter_timeout_games.py", ("--local", "--data-dir", ".")),
+        ("cleanup_victory_types.py", ("--scan", "data")),
+        ("cleanup_selfplay_data.sh", ()),
+        ("quarantine_old_data.py", ("--db", "data/selfplay/a.db", "--dry-run")),
+        ("quarantine_old_data.py", ("--db", "data/selfplay/a.db")),
+    ],
+)
+def test_empty_database_beside_a_wal_file_is_not_opened(tmp_path: Path, script: str, args: tuple[str, ...]) -> None:
+    """SQLite deletes the -wal file when it opens such a database, also read-only."""
+    path = _database(tmp_path / "source.db", GAMES)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("UPDATE games SET source = 'only in the wal'")
+        db.commit()
+        folder = tmp_path / "data/selfplay"
+        folder.mkdir(parents=True)
+        shutil.copy(f"{path}-wal", folder / "a.db-wal")
+    (folder / "a.db").touch()
+    before = _contents(folder)
+    assert before["a.db-wal"]
+
+    args = tuple(str(folder) if arg == "." else arg for arg in args)
+    result = _run(script, *args, cwd=tmp_path)
+    assert result.returncode == 1, result.stderr
+    assert "a.db: empty file, not opened" in result.stdout
+    assert _contents(folder) == before
+
+
 # --- Marking old games -------------------------------------------------------------------
 
 
@@ -221,8 +256,8 @@ def test_full_disk_removes_only_old_logs(tmp_path: Path) -> None:
         (service / name).write_text("x")
         if name != "logs/new.log":
             os.utime(service / name, (OLD, OLD))
-    _tool(tmp_path / "bin", "df", "#!/bin/sh\necho 'Filesystem 1 2 3 Capacity'\necho 'disk 100 95 5 95% /'\n")
-    env = {"RINGRIFT_PATH": str(tmp_path / "ringrift"), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    env = _stand_ins(tmp_path, {"df": "echo 'Filesystem 1 2 3 Capacity'; echo 'disk 100 95 5 95% /'"})
+    env["RINGRIFT_PATH"] = str(tmp_path / "ringrift")
     result = _run("disk_cleanup.sh", cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stderr
     assert sorted(_contents(service)) == sorted(kept)
@@ -232,138 +267,141 @@ def test_full_disk_removes_only_old_logs(tmp_path: Path) -> None:
 
 # --- Collecting games from other computers -----------------------------------------------
 
-# Runs the remote command in a folder of its own for each computer
-SSH = """#!/bin/bash
-while [[ "$1" == -* ]]; do shift 2; done
-export HOME="$FAKE_ROOT/${1#root@}"
-if [ "${1#root@}" = "$BROKEN_TARGET" ] && [[ "$2" == *"tar xzf"* ]]; then cat >/dev/null; exit 1; fi
+STAND_INS = {
+    # Runs the command in a folder that stands for the other computer
+    "ssh": """
+host=${@: -2:1}
+command=${@: -1}
+export HOME="$ROOT/$host"
 mkdir -p "$HOME/ringrift/ai-service"
-if [ "${1#root@}" = "$CUT_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then
-  # In the middle of a file
-  cd "$HOME" && for file in ringrift/ai-service/${2##* }; do head -c 600000 /dev/urandom >> "$file"; done
-  bash -c "$2" | head -c 400000; exit
+cd "$HOME" || exit 255
+if [[ "$host" == "$SILENT" ]]; then exit 255; fi
+if [[ "$host" == "$CUT_OFF" && "$command" == *"tar cf"* ]]; then
+    bash -c "$command" | head -c 700
+    exit 1
 fi
-if [ "${1#root@}" = "$BAD_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then
-  bad=$(mktemp -d) && mkdir -p "$bad/logs/selfplay" && cd "$bad" || exit 1
-  name=${2##*/}
-  echo bad > logs/selfplay/other.jsonl
-  ln -s "$FAKE_ROOT/secret" "logs/selfplay/${name/\\*/98}"
-  if [ -n "$WITH_GAME" ]; then echo game > "logs/selfplay/${name/\\*/99}"; fi
-  tar czf - logs; exit
+bash -c "$command" || exit
+# As tar does if a file changed while it was read
+if [[ "$host" == "$CHANGING" && "$command" == *"tar cf"* ]]; then exit 1; fi
+if [[ "$host" == "$LOST" && "$command" == *run_self_play_soak* ]]; then exit 255; fi
+if [[ "$host" == lambda-gpu && "$command" == *"tar xf"* ]]; then
+    folder=${command##* }
+    for file in "$folder"/*; do
+        case $FAULT in
+            damaged) echo damaged >> "$file" ;;
+            taken) echo other > "$folder/../${file##*/}" ;;
+            link) mv "$file" "$ROOT/elsewhere" && ln -s "$ROOT/elsewhere" "$file"; break ;;
+        esac
+    done
+    if [ "$FAULT" = extra ]; then echo surprise > "$folder/unexpected.sh"; fi
 fi
-cd "$HOME" && bash -c "$2"
-status=$?
-if [ "${1#root@}" = "$BROKEN_SOURCE" ] && [[ "$2" == *"tar czf"* ]]; then exit 1; fi
-exit $status
-"""
-# Stands in for the program that plays the games
-PLAYER = """#!/bin/bash
+""",
+    # Stands for run_self_play_soak.py
+    "python3": """
 while [ $# -gt 0 ]; do
-  case $1 in --log-jsonl|--record-db) echo "$HOME $2" > "$2" ;; esac
-  shift
+    case $1 in
+        --seed) seed=$2 ;;
+        --log-jsonl) log=$2 ;;
+        --record-db) db=$2 ;;
+    esac
+    shift
 done
-"""
-COMPUTERS = ["ssh3.vast.ai", "ssh6.vast.ai", "ssh7.vast.ai", "ringrift-staging", "ringrift-selfplay-extra"]
+echo "game $seed" > "$log"
+if [ -n "$db" ]; then echo "database $seed" > "$db"; echo "newest game $seed" > "$db-wal"; fi
+""",
+    "df": 'echo head; echo "disk 1 1 $((FREE_GB * 1048576)) 1% /"',
+    "rm": 'echo "rm $*" >> "$ROOT/forbidden"; exit 1',
+}
+# Computers with the number of new files in each cycle: one .jsonl for each player, and on
+# the last two also a .db and a .db-wal
+COMPUTERS = {
+    "root@ssh3.vast.ai": 12,
+    "root@ssh6.vast.ai": 8,
+    "root@ssh7.vast.ai": 8,
+    "ringrift-staging": 3,
+    "ringrift-selfplay-extra": 3,
+}
+EARLIER = {"batch_1.jsonl", "batch_1.db"}
 
 
-def _collect(tmp_path: Path, *args: str, free_gb: int = 50, **env: str) -> subprocess.CompletedProcess:
+def _collect(tmp_path: Path, cycles: int = 1, **settings: object) -> subprocess.CompletedProcess:
     bash = shutil.which("bash")
     if not bash or subprocess.run([bash, "-c", "((BASH_VERSINFO[0] >= 4))"], check=False).returncode:
         pytest.skip("needs bash 4")
-    _tool(tmp_path / "bin", "ssh", SSH)
-    _tool(tmp_path / "bin", "python3", PLAYER)
-    _tool(tmp_path / "bin", "df", f"#!/bin/sh\necho head\necho 'disk 1 1 {free_gb * 1048576} 1% /'\n")
-    return _run(
-        "selfplay_cycle.sh",
-        *args,
-        cwd=tmp_path,
-        env={
-            "FAKE_ROOT": str(tmp_path / "computers"),
-            "LAMBDA_DATA_DIR": str(tmp_path / "lambda"),
-            "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
-            **env,
-        },
-    )
+    for host in COMPUTERS:
+        for name in ("logs/selfplay/batch_1.jsonl", "data/games/batch_1.db"):
+            path = tmp_path / host / "ringrift/ai-service" / name
+            path.parent.mkdir(parents=True)
+            path.write_text(f"earlier {host}")
+    env = _stand_ins(tmp_path, STAND_INS) | {"ROOT": str(tmp_path), "LAMBDA_DATA_DIR": str(tmp_path / "collected")}
+    env |= dict.fromkeys(("SILENT", "CUT_OFF", "CHANGING", "LOST", "FAULT"), "") | {"FREE_GB": "50"}
+    env |= {name: str(value) for name, value in settings.items()}
+    result = _run("selfplay_cycle.sh", "--cycles", cycles, cwd=tmp_path, env=env)
+
+    assert not (tmp_path / "forbidden").exists()
+    for host in COMPUTERS:
+        for name in ("logs/selfplay/batch_1.jsonl", "data/games/batch_1.db"):
+            assert (tmp_path / host / "ringrift/ai-service" / name).read_text() == f"earlier {host}"
+    return result
 
 
-def _played(tmp_path: Path) -> dict[str, bytes]:
-    return {
-        path.name: path.read_bytes()
-        for path in (tmp_path / "computers").rglob("batch_*")
-        if path.suffix in (".jsonl", ".db")
-    }
+def _new_games(tmp_path: Path, host: str) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in (tmp_path / host).rglob("batch_*") if path.name not in EARLIER}
+
+
+def _copies(tmp_path: Path) -> dict[str, bytes]:
+    """The files under the names of finished copies."""
+    folder = tmp_path / "collected"
+    return {path.name: path.read_bytes() for path in [*folder.glob("jsonl/*"), *folder.glob("db/*")] if path.is_file()}
 
 
 def test_two_cycles_copy_every_game_and_delete_none(tmp_path: Path) -> None:
-    earlier = tmp_path / "computers/ssh3.vast.ai/ringrift/ai-service/logs/selfplay/batch_1.jsonl"
-    earlier.parent.mkdir(parents=True)
-    earlier.write_text("from before\n")
-    result = _collect(tmp_path, "--cycles", "2")
+    result = _collect(tmp_path, cycles=2)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert earlier.read_text() == "from before\n"
+    played: dict[str, bytes] = {}
+    for host, files in COMPUTERS.items():
+        new = _new_games(tmp_path, host)
+        assert len(new) == 2 * files
+        played |= new
+    assert len(played) == 2 * sum(COMPUTERS.values())
+    assert _copies(tmp_path) == played
 
-    played = _played(tmp_path)
-    del played["batch_1.jsonl"]
-    # Each cycle: 12 + 8 + 8 workers and two computers with one list and one database
-    assert len(played) == 2 * (28 + 2 + 2)
-    copied = {path.name: path.read_bytes() for path in (tmp_path / "lambda").rglob("batch_*")}
-    assert copied == played
+
+@pytest.mark.parametrize("fault", ["damaged", "taken", "link", "extra"])
+def test_wrong_copy_is_reported_and_gets_no_final_name(tmp_path: Path, fault: str) -> None:
+    result = _collect(tmp_path, FAULT=fault)
+    assert result.returncode == 1
+    assert "Copied and checked" not in result.stdout
+    assert "ERROR: 7 problems" in result.stdout
+    assert "The originals are still there" in result.stdout
+    # A file that is already there stays as it is
+    assert set(_copies(tmp_path).values()) == ({b"other\n"} if fault == "taken" else set())
+    assert {host: len(_new_games(tmp_path, host)) for host in COMPUTERS} == COMPUTERS
 
 
 @pytest.mark.parametrize(
-    ("broken", "failures"),
-    [({"BROKEN_TARGET": "lambda-gpu"}, 14), ({"BROKEN_SOURCE": "ringrift-selfplay-extra"}, 4)],
+    ("fault", "message", "played"),
+    [
+        ("CUT_OFF", "on vast2x5090 is not, or not completely, on Lambda", 8),
+        ("CHANGING", "on vast2x5090 is not, or not completely, on Lambda", 8),
+        ("LOST", "ERROR: lost vast2x5090 during self-play", 8),
+        ("SILENT", "vast2x5090: can't read the free space", 0),
+    ],
 )
-def test_failed_copy_keeps_the_games_and_says_so(tmp_path: Path, broken: dict[str, str], failures: int) -> None:
-    result = _collect(tmp_path, "--cycles", "2", **broken)
+def test_one_failing_computer_is_reported_and_the_others_go_on(
+    tmp_path: Path, fault: str, message: str, played: int
+) -> None:
+    result = _collect(tmp_path, **{fault: "root@ssh6.vast.ai"})
     assert result.returncode == 1
-    assert "They are kept on aws_extra" in result.stdout
-    assert f"{failures} copies failed" in result.stdout
-    assert len(_played(tmp_path)) == 2 * (28 + 2 + 2)
+    assert message in result.stdout
+    assert "ERROR: 1 problems" in result.stdout
+    new = {host: _new_games(tmp_path, host) for host in COMPUTERS}
+    assert len(new.pop("root@ssh6.vast.ai")) == played
+    assert _copies(tmp_path) == {name: content for games in new.values() for name, content in games.items()}
 
 
-def test_cut_off_copy_leaves_no_half_file(tmp_path: Path) -> None:
-    result = _collect(tmp_path, "--cycles", "1", CUT_SOURCE="ringrift-selfplay-extra")
-    assert result.returncode == 1
-    assert "2 copies failed" in result.stdout
-    copied = [path.name for path in (tmp_path / "lambda").rglob("*") if not path.is_dir()]
-    assert len(copied) == 28 + 1 + 1
-    assert not [name for name in copied if "aws_extra" in name]
-    assert not list((tmp_path / "lambda").glob(".incoming*"))
-
-
-@pytest.mark.parametrize("with_game", ["", "yes"])
-def test_a_computer_can_only_send_plain_files_with_expected_names(tmp_path: Path, with_game: str) -> None:
-    result = _collect(tmp_path, "--cycles", "1", BAD_SOURCE="ssh3.vast.ai", WITH_GAME=with_game)
-    assert result.returncode == (0 if with_game else 1)
-    arrived = [path for path in (tmp_path / "lambda").rglob("*") if "4x5090" in path.name or path.name == "other.jsonl"]
-    assert [path.read_text() for path in arrived] == (["game\n"] if with_game else [])
-    assert not [path for path in (tmp_path / "lambda").rglob("*") if path.is_symlink()]
-
-
-def test_a_file_that_is_already_there_is_not_replaced(tmp_path: Path) -> None:
-    _tool(tmp_path / "bin", "date", "#!/bin/sh\necho same\n")
-    folder = tmp_path / "lambda/jsonl"
-    folder.mkdir(parents=True)
-    _tool(
-        tmp_path / "bin",
-        "mktemp",
-        "#!/bin/bash\n"
-        f'for i in {{1..12}}; do n=$(ls "$FAKE_ROOT/ssh3.vast.ai/ringrift/ai-service/logs/selfplay" | grep "_$i.jsonl");'
-        f' [ -e "{folder}/$n" ] || echo first > "{folder}/$n"; done\n'
-        f'exec {shutil.which("mktemp")} "$@"\n',
-    )
-    result = _collect(tmp_path, "--cycles", "1")
-    assert result.returncode == 1
-    assert "They are kept on vast4x5090" in result.stdout
-    assert [path.read_text() for path in folder.glob("*4x5090*")] == ["first\n"] * 12
-
-
-def test_full_computers_get_no_batch_and_keep_their_games(tmp_path: Path) -> None:
-    earlier = tmp_path / "computers/ringrift-staging/ringrift/ai-service/data/games/batch_1.db"
-    earlier.parent.mkdir(parents=True)
-    earlier.write_text("from before\n")
-    result = _collect(tmp_path, "--cycles", "2", free_gb=1)
+def test_full_computers_get_no_batch(tmp_path: Path) -> None:
+    result = _collect(tmp_path, cycles=2, FREE_GB=1)
     assert result.returncode == 1
     assert result.stdout.count("only 1 GB free") == len(COMPUTERS)
-    assert _played(tmp_path) == {"batch_1.db": b"from before\n"}
+    assert not any(_new_games(tmp_path, host) for host in COMPUTERS)

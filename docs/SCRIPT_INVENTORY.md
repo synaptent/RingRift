@@ -219,7 +219,7 @@ Operational note:
 | `ai-service/scripts/export_training_from_cluster.py`          | deployment | y   | 2025-12-26    |  288 |
 | `ai-service/scripts/external_drive_sync_daemon.py`            | deployment | y   | 2025-12-17    | 1489 |
 | `ai-service/scripts/filter_quality_games.py`                  | deployment | y   | 2026-01-23    |  285 |
-| `ai-service/scripts/filter_timeout_games.py`                  | deployment | y   | 2026-12-24    |  103 |
+| `ai-service/scripts/filter_timeout_games.py`                  | deployment | y   | 2026-12-24    |  106 |
 | `ai-service/scripts/fix_autonomous_training.py`               | deployment | y   | 2026-01-23    |  311 |
 | `ai-service/scripts/fleet_health_check.py`                    | deployment | y   | 2026-04-10    |  586 |
 | `ai-service/scripts/force_restart_p2p_cluster.py`             | deployment | y   | 2026-02-16    |  393 |
@@ -602,7 +602,7 @@ Operational note:
 | `ai-service/scripts/prune_weak_models.py`                     | training   | y   | 2025-12-22    |  204 |
 | `ai-service/scripts/quantize_nnue.py`                         | training   | y   | 2026-01-12    |  275 |
 | `ai-service/scripts/quarantine_bad_games.py`                  | training   | y   | 2025-12-20    |  354 |
-| `ai-service/scripts/quarantine_old_data.py`                   | training   | y   | 2026-12-24    |  110 |
+| `ai-service/scripts/quarantine_old_data.py`                   | training   | y   | 2026-12-24    |  113 |
 | `ai-service/scripts/reanalyze_mcts_policy.py`                 | training   | y   | 2026-01-23    |  479 |
 | `ai-service/scripts/reanalyze_replay_dataset.py`              | training   | y   | 2025-12-26    |  467 |
 | `ai-service/scripts/reconcile_elo_ids.py`                     | training   | y   | 2026-02-17    |  407 |
@@ -676,7 +676,7 @@ Operational note:
 | `ai-service/scripts/archive_processed_jsonl.py`               | utility    | y   | 2025-12-20    |  237 |
 | `ai-service/scripts/check_gpu_before_51.py`                   | utility    | n   | 2025-12-20    |   74 |
 | `ai-service/scripts/check_layer_violations.py`                | utility    | n   | 2025-12-27    |   53 |
-| `ai-service/scripts/cleanup_victory_types.py`                 | utility    | y   | 2026-12-24    |  107 |
+| `ai-service/scripts/cleanup_victory_types.py`                 | utility    | y   | 2026-12-24    |  110 |
 | `ai-service/scripts/convert_single.py`                        | utility    | n   | 2025-12-26    |  105 |
 | `ai-service/scripts/generate_event_reference.py`              | utility    | y   | 2025-12-29    |  420 |
 | `ai-service/scripts/gmo_ablation_study.py`                    | utility    | y   | 2026-01-12    |  412 |

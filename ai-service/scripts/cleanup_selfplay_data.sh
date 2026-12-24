@@ -57,6 +57,9 @@ for folder, _, names in os.walk(sys.argv[1], onerror=unreadable):
             continue
         try:
             size = path.stat().st_size
+            if path.suffix == ".db" and not size:
+                # SQLite would delete a -wal file beside it, which can hold games
+                raise sqlite3.DatabaseError("empty file, not opened; a -wal file beside it can hold games")
             if path.suffix == ".db":
                 kind = None if has_moves(path) else "Databases without move data"
             elif not size:

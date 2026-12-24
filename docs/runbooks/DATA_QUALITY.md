@@ -4,7 +4,7 @@ Identify the database from `db_name`, then record its source, rules revision, bo
 
 ## Timeout games
 
-`DataQualityTimeoutGames` fires when the count at the move limit remains positive for one minute. Record the reported `limit`. Compare the terminal state, recorded result and termination reason of affected games. A legal win can occur exactly at the limit. Separate those games from truncations and unresolved endings before proposing exclusions. Exclude truncated or non-terminal games at export time (for example, `ai-service/scripts/export_replay_dataset.py --require-completed` or `--max-moves`) instead of deleting rows from the database.
+`DataQualityTimeoutGames` fires when the count at the move limit remains positive for one minute. Record the reported `limit`. Compare the terminal state, recorded result and termination reason of affected games. A legal win can occur exactly at the limit. Separate those games from truncations and unresolved endings before proposing exclusions. Exclude truncated or non-terminal games at export time (for example, `ai-service/scripts/export_replay_dataset.py --require-completed`) instead of deleting rows from the database.
 
 ## Other alerts
 

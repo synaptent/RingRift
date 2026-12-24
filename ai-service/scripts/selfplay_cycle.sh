@@ -10,6 +10,8 @@
 
 set -eo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/copy_batch.sh"
+
 # Configuration
 VAST_GAMES_PER_BATCH=${VAST_GAMES_PER_BATCH:-30}   # Small batches for Vast (16GB disk)
 AWS_GAMES_PER_BATCH=${AWS_GAMES_PER_BATCH:-200}    # Larger batches for AWS (~78GB disk)
@@ -153,39 +155,20 @@ run_aws_batch() {
     " 2>&1
 }
 
-# Copy this batch's files from one folder of an instance to Lambda. The instance keeps them,
-# and an existing file on Lambda is never replaced. An instance is a rented computer, so its
-# archive is unpacked in a new folder of its own, and only complete plain files with the
-# expected names leave that folder.
-copy_to_lambda() {
-    local name=$1
-    local files=$2   # For example logs/selfplay/batch_x_*.jsonl
-    local target=$3  # jsonl or db
-    local ssh_cmd="${INSTANCES[$name]}"
+failures=0
 
-    if ! $ssh_cmd "cd ~/ringrift/ai-service && ls $files >/dev/null 2>&1"; then
-        log "No $target files of this batch found on $name"
-        return 1
-    fi
-    if $ssh_cmd "cd ~/ringrift/ai-service && tar czf - $files" |
-        ssh $LAMBDA_HOST "
-            new=\$(mktemp -d $LAMBDA_DATA_DIR/.incoming.XXXXXX) || exit 1
-            trap 'rm -rf \"\$new\"' EXIT
-            tar xzf - -C \"\$new\" || exit 1
-            expected() { find \"\$new\" -type f -name '${files##*/}'; }
-            [ -n \"\$(expected)\" ] || exit 1
-            find \"\$new\" -type f -name '${files##*/}' -exec mv -n {} $LAMBDA_DATA_DIR/$target/ \;
-            [ -z \"\$(expected)\" ]
-        "; then
-        log "Copied $target files from $name to Lambda"
+copy_or_report() {
+    local name=$1 folder=$2 files=$3 target=$4
+
+    if copy_batch "${INSTANCES[$name]}" "$folder" "$files" "$target"; then
+        log "Copied and checked $folder/$files from $name"
     else
-        log "ERROR: copying $target files from $name failed. They are kept on $name."
-        return 1
+        failures=$((failures + 1))
+        log "ERROR: $folder/$files on $name is not, or not completely, on Lambda. The originals are still there."
     fi
 }
 
 # Main loop
-failures=0
 for cycle in $(seq 1 $CYCLES); do
     echo ""
     echo "=========================================="
@@ -196,36 +179,44 @@ for cycle in $(seq 1 $CYCLES); do
     run_id="$(date '+%Y%m%d_%H%M%S')_$$_$cycle"
 
     # Run batches on all instances in parallel
-    pids=()
-    started=()
+    declare -A pids=()
     for name in "${!INSTANCES[@]}"; do
-        has_space "$name" || continue
-        started+=("$name")
+        if ! has_space "$name"; then
+            failures=$((failures + 1))
+            continue
+        fi
         if [ "${INSTANCE_TYPE[$name]}" = "vast" ]; then
             run_vast_batch "$name" "batch_${name}_${run_id}" $cycle &
         else
             run_aws_batch "$name" "batch_${name}_${run_id}" $cycle &
         fi
-        pids+=($!)
+        pids[$name]=$!
     done
 
-    if [ ${#started[@]} -eq 0 ]; then
+    if [ ${#pids[@]} -eq 0 ]; then
         log "ERROR: no instance can take a batch, stopping"
         exit 1
     fi
 
-    # Wait for all batches
-    for pid in "${pids[@]}"; do
-        wait $pid 2>/dev/null || true
+    # If the connection breaks, self-play can go on there, so that batch is not copied
+    finished=()
+    for name in "${!pids[@]}"; do
+        if wait "${pids[$name]}"; then
+            finished+=("$name")
+        else
+            failures=$((failures + 1))
+            log "ERROR: lost $name during self-play. batch_${name}_${run_id} may still be growing there and is not copied."
+        fi
     done
 
-    log "All batches complete, copying data..."
+    log "Copying the finished batches..."
 
-    for name in "${started[@]}"; do
+    for name in "${finished[@]}"; do
         batch="batch_${name}_${run_id}"
-        copy_to_lambda "$name" "logs/selfplay/${batch}_*.jsonl" jsonl || failures=$((failures + 1))
+        copy_or_report "$name" logs/selfplay "${batch}_*.jsonl" "$LAMBDA_DATA_DIR/jsonl"
         if [ "${INSTANCE_TYPE[$name]}" = "aws" ]; then
-            copy_to_lambda "$name" "data/games/${batch}_*.db*" db || failures=$((failures + 1))
+            # With * for a -wal file, which can hold the newest games
+            copy_or_report "$name" data/games "${batch}_*.db*" "$LAMBDA_DATA_DIR/db"
         fi
     done
 
@@ -246,6 +237,6 @@ echo ""
 echo "=== All cycles complete ==="
 echo "Data collected on Lambda at: $LAMBDA_DATA_DIR"
 if [ "$failures" -gt 0 ]; then
-    echo "ERROR: $failures copies failed or found no files, see above"
+    echo "ERROR: $failures problems, see above. The original games are still there."
     exit 1
 fi

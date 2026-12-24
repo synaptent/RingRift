@@ -29,6 +29,9 @@ def is_timeout_game(termination_reason: object) -> bool:
 
 def count_in_database(path: Path) -> tuple[int, int, int]:
     """Return all games, the timeout games, and how many of these are already kept out of training."""
+    if not path.stat().st_size:
+        # SQLite would delete a -wal file beside it, which can hold games
+        raise sqlite3.DatabaseError("empty file, not opened; a -wal file beside it can hold games")
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(games)")}
         if "termination_reason" not in columns:

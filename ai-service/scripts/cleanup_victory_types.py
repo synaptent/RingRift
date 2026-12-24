@@ -31,6 +31,9 @@ FIELDS = ("termination_reason", "victory_type", "result_type")
 
 def count_in_database(path: Path) -> Counter:
     """Count the termination reasons in a database without changing it."""
+    if not path.stat().st_size:
+        # SQLite would delete a -wal file beside it, which can hold games
+        raise sqlite3.DatabaseError("empty file, not opened; a -wal file beside it can hold games")
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(games)")}
         if "termination_reason" not in columns:

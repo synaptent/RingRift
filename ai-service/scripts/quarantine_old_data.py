@@ -26,6 +26,9 @@ from pathlib import Path
 
 def quarantine_old_games(db_path: str, cutoff_date: str, dry_run: bool = True) -> dict:
     """Mark the games from before the cutoff date, and return the counts."""
+    if Path(db_path).exists() and not Path(db_path).stat().st_size:
+        # SQLite would delete a -wal file beside it, which can hold games
+        raise sqlite3.DatabaseError("empty file, not opened; a -wal file beside it can hold games")
     mode = "ro" if dry_run else "rw"  # Never creates a missing database
     uri = f"{Path(db_path).absolute().as_uri()}?mode={mode}"
     with closing(sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)) as conn:
