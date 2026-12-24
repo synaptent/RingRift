@@ -36,6 +36,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -259,6 +260,8 @@ _TMP_SUFFIX = ".part"
 _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _COPY_CHUNK_SIZE = 65536
+_LOCK_TIMEOUT = 120.0  # Seconds to wait for another program that copies the same folder
+_BACKUP_TIMEOUT = 30.0  # Seconds to wait for a locked database
 # Rewritten as a whole by their programs, so a newer version replaces the older one
 _STATE_SUFFIXES = (".json", ".npz", ".pt")
 # Tables whose rows are the record of something played, and what identifies a row besides its key
@@ -385,10 +388,26 @@ def _disk_state(path: Path) -> tuple:
 @contextmanager
 def _locked(path: Path) -> Iterator[None]:
     """Wait until no other program copies from the same RAM folder."""
-    with open(path, "ab") as lock_file:
-        if fcntl is not None:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
+    if fcntl is None:
         yield
+        return
+    # Every user may write to /dev/shm, so do not follow a link that someone put there
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        deadline = time.monotonic() + _LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise OSError(f"another program held {path} for {_LOCK_TIMEOUT:.0f} seconds") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _claim(path: Path) -> tuple | None:
@@ -427,10 +446,17 @@ def _is_inside_root(root: Path, path: Path) -> bool:
 def _backup_sqlite(src: Path, dst: Path) -> None:
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
+    deadline = time.monotonic() + _BACKUP_TIMEOUT
+
+    def give_up_if_locked(status: int, remaining: int, total: int) -> None:
+        # backup() alone would try again for as long as the database is locked
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise sqlite3.OperationalError(f"{src} stayed locked for {_BACKUP_TIMEOUT:.0f} seconds")
+
     try:
-        src_conn = sqlite3.connect(_sqlite_ro_uri(src), uri=True, timeout=5.0)
+        src_conn = sqlite3.connect(_sqlite_ro_uri(src), uri=True, timeout=min(5.0, _BACKUP_TIMEOUT))
         dst_conn = sqlite3.connect(str(dst), timeout=5.0)
-        src_conn.backup(dst_conn)
+        src_conn.backup(dst_conn, progress=give_up_if_locked)
         dst_conn.execute("PRAGMA journal_mode=DELETE").fetchall()
         check = dst_conn.execute("PRAGMA quick_check").fetchall()
         if check != [("ok",)]:
@@ -567,7 +593,10 @@ class RamdriveSyncer:
             if self._stop_event.wait(self.interval):
                 break
             if self._running:
-                self.sync_now()
+                try:
+                    self.sync_now()
+                except Exception:
+                    logger.exception("Ramdrive sync failed unexpectedly; it goes on at the next interval")
 
     def _matches_patterns(self, rel_path: Path) -> bool:
         name = rel_path.name

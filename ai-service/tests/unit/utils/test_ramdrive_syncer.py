@@ -737,6 +737,37 @@ def test_two_programs_with_one_ram_folder_do_not_undo_each_other(
     assert [(p.name, p.read_text()) for p in dst.iterdir()] == [("games.jsonl", "g1\ng2\ng3\n")]
 
 
+def test_a_lock_that_is_never_released_ends_the_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\n")
+    monkeypatch.setattr(ramdrive, "_LOCK_TIMEOUT", 0.2)
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+
+    with open(src / ramdrive._LOCK_NAME, "ab") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert syncer.sync_now() is False
+    assert list(dst.iterdir()) == []
+
+    assert syncer.sync_now() is True
+
+
+@pytest.mark.parametrize("kind", ["link", "pipe"])
+def test_prepared_lock_file_is_refused(tmp_path: Path, kind: str) -> None:
+    src = tmp_path / "ram"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\n")
+    if kind == "link":
+        (src / ramdrive._LOCK_NAME).symlink_to(tmp_path / "elsewhere")
+    else:
+        os.mkfifo(src / ramdrive._LOCK_NAME)
+
+    assert RamdriveSyncer(source_dir=src, target_dir=tmp_path / "disk").sync_now() is False
+    assert not (tmp_path / "elsewhere").exists()
+
+
 def test_disk_copy_changed_during_the_check_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "ram"
     dst = tmp_path / "disk"
@@ -882,6 +913,46 @@ def test_later_changes_to_a_game_keep_one_copy(tmp_path: Path) -> None:
     assert [p.name for p in dst.iterdir()] == ["a.db"]
     with closing(sqlite3.connect(dst / "a.db")) as conn:
         assert conn.execute("SELECT winner FROM games ORDER BY game_id").fetchall() == [(2,), (1,)]
+
+
+@pytest.mark.timeout(20)
+def test_locked_database_does_not_hold_up_the_other_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    _create_games_db(src / "a.db", ["g1"])
+    (src / "b.jsonl").write_text("g1\n")
+    monkeypatch.setattr(ramdrive, "_BACKUP_TIMEOUT", 0.3)
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+
+    with closing(sqlite3.connect(src / "a.db", isolation_level=None)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        assert syncer.sync_now() is False
+        assert [p.name for p in dst.iterdir()] == ["b.jsonl"]
+        writer.execute("ROLLBACK")
+
+    assert syncer.sync_now() is True
+    assert sorted(p.name for p in dst.iterdir()) == ["a.db", "b.jsonl"]
+
+
+def test_unexpected_error_does_not_end_the_background_copy(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    src.mkdir()
+    second_time = threading.Event()
+    calls: list[bool] = []
+
+    def fails_once(source: Path, target: Path, ok: bool) -> None:
+        calls.append(ok)
+        if len(calls) == 1:
+            raise KeyError("unexpected")
+        second_time.set()
+
+    syncer = RamdriveSyncer(source_dir=src, target_dir=tmp_path / "disk", interval=0.01, on_complete=fails_once)
+    syncer.start()
+    try:
+        assert second_time.wait(timeout=5)
+    finally:
+        syncer.stop(final_sync=False)
 
 
 def test_overlapping_source_and_target_never_copy_onto_self_or_copies_of_copies(
