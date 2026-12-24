@@ -840,7 +840,7 @@ def test_pulled_copy_goes_only_if_its_hash_differs(remote_home, tmp_path, closed
     source = remote_home / "games" / "x.db"
     source.parent.mkdir()
     shutil.copy(closed_database, source)
-    replace_md5(tmp_path, ["md5sum"], script)
+    replace_md5(tmp_path, ["md5sum", "md5"], script)
     daemon = _make_sender(tmp_path)
     incoming = tmp_path / "incoming"
     incoming.mkdir()
