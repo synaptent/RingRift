@@ -29,8 +29,8 @@ Usage:
     python scripts/run_gpu_selfplay.py --benchmark-only
 
 Output:
-    - games.jsonl: Game records in JSONL format
-    - stats.json: Aggregated statistics
+    - games_*.jsonl: Game records in JSONL format, one file for each run or --continuous round
+    - stats.json: Aggregated statistics of the latest run or round
     - training_data.npz: NumPy arrays ready for NN training (optional)
 """
 
@@ -149,6 +149,15 @@ def seed_for_iteration(seed: int | None, iteration: int) -> int | None:
     if seed is None or iteration == 1:
         return seed
     return derive_seed(seed, iteration)
+
+
+def new_run_id() -> str:
+    """Return a name part that no other run has, whatever its seed, start time or process number.
+
+    Not the seed: two runs with the same seed and other settings play other games. The importer
+    and the training export keep only one of two games with the same id.
+    """
+    return secrets.token_hex(8)
 
 
 def _set_seed(seed: int) -> None:
@@ -908,13 +917,14 @@ class GPUSelfPlayGenerator:
 
         Args:
             num_games: Total number of games to generate
-            output_file: Optional JSONL file to stream results to
+            output_file: Optional JSONL file to stream results to. It must not exist yet
             output_db: Optional SQLite DB file to write games to (canonical format)
             progress_interval: Log progress every N batches
 
         Returns:
             List of game records
         """
+        run_id = new_run_id()
         all_records = []
         num_batches = (num_games + self.batch_size - 1) // self.batch_size
 
@@ -928,7 +938,7 @@ class GPUSelfPlayGenerator:
 
         if output_file:
             os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
-            file_handle = open(output_file, "w")
+            file_handle = open(output_file, "x")  # Never overwrite finished games
             # Acquire exclusive lock to prevent JSONL corruption from concurrent writes
             try:
                 fcntl.flock(file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1119,7 +1129,7 @@ class GPUSelfPlayGenerator:
 
                     record = {
                         # === Core game identifiers ===
-                        "game_id": f"gpu_{board_type_str}_{self.num_players}p_{game_idx}_{int(datetime.now().timestamp())}",
+                        "game_id": f"gpu_{board_type_str}_{self.num_players}p_{game_idx}_{run_id}",
                         "board_type": board_type_str,  # Standardized: square8, square19, hexagonal
                         "board_size": self.board_size,  # Legacy field for compatibility
                         "num_players": self.num_players,
@@ -1452,7 +1462,8 @@ def run_quality_tier_selfplay(
     engine = GameEngine()
 
     # Output files
-    games_file = os.path.join(output_dir, "games.jsonl")
+    run_id = new_run_id()
+    games_file = os.path.join(output_dir, f"games_{quality_tier}_{board_type}_{num_players}p_{run_id}.jsonl")
     stats = {
         "total_games": 0,
         "completed_games": 0,
@@ -1546,7 +1557,7 @@ def run_quality_tier_selfplay(
 
         # Create game record
         record = {
-            "game_id": f"quality_{quality_tier}_{game_idx}",
+            "game_id": f"quality_{quality_tier}_{game_idx}_{run_id}",
             "board_type": board_type,
             "num_players": num_players,
             "quality_tier": quality_tier,
@@ -1578,7 +1589,7 @@ def run_quality_tier_selfplay(
             )
 
     # Write games to JSONL
-    with open(games_file, "w") as f:
+    with open(games_file, "x") as f:
         for record in game_records:
             f.write(json.dumps(record) + "\n")
 
@@ -1798,8 +1809,8 @@ def run_gpu_selfplay(
     if snapshot_interval > 0:
         logger.info(f"Snapshot interval: {snapshot_interval} moves (trajectory capture enabled)")
 
-    # Generate games - use unique filename per config to avoid lock contention
-    games_file = os.path.join(output_dir, f"games_{board_type}_{num_players}p_{os.getpid()}.jsonl")
+    # Each run and each round of --continuous writes its own file
+    games_file = os.path.join(output_dir, f"games_{board_type}_{num_players}p_{new_run_id()}.jsonl")
     records = generator.generate_games(
         num_games=num_games,
         output_file=games_file,
