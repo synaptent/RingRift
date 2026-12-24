@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -38,17 +38,19 @@ export function ResignButton({
 }: ResignButtonProps) {
   const [uncontrolledIsConfirmOpen, setUncontrolledIsConfirmOpen] = useState(false);
   const isConfirmOpen = controlledIsConfirmOpen ?? uncontrolledIsConfirmOpen;
-  const setIsConfirmOpen = (next: boolean) => {
-    if (onConfirmOpenChange) {
-      onConfirmOpenChange(next);
-      return;
-    }
-    setUncontrolledIsConfirmOpen(next);
-  };
+  const setIsConfirmOpen = onConfirmOpenChange ?? setUncontrolledIsConfirmOpen;
+  const isUnavailable = Boolean(disabled || isResigning);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
+  // The keyboard shortcut can also open the dialog. Drop the request so
+  // reconnecting never restores an earlier confirmation.
+  useEffect(() => {
+    if (isUnavailable && isConfirmOpen) setIsConfirmOpen(false);
+  }, [isUnavailable, isConfirmOpen, setIsConfirmOpen]);
+
   const handleConfirm = () => {
+    if (isUnavailable) return;
     setIsConfirmOpen(false);
     onResign();
   };
@@ -65,7 +67,7 @@ export function ResignButton({
         size="sm"
         className="min-h-11!"
         onClick={() => setIsConfirmOpen(true)}
-        disabled={disabled || isResigning}
+        disabled={isUnavailable}
         aria-haspopup="dialog"
         data-testid="resign-button"
       >
@@ -73,7 +75,7 @@ export function ResignButton({
       </Button>
 
       <Dialog
-        isOpen={isConfirmOpen}
+        isOpen={isConfirmOpen && !isUnavailable}
         onClose={handleCancel}
         role="alertdialog"
         labelledBy="resign-dialog-title"
