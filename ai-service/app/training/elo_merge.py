@@ -516,9 +516,11 @@ def _take_over_models(cursor: sqlite3.Cursor, received: sqlite3.Connection) -> N
     for row in _read_table(received, identities):
         their_identities.setdefault(row["model_path"], []).append(row)
 
-    held_before: dict[str, set[str]] = {}
+    held_here: dict[str, set[str]] = {}
     for row in _read_table(cursor, identities):
-        held_before.setdefault(row["model_path"], set()).add(row["content_sha256"])
+        held_here.setdefault(row["model_path"], set()).add(row["content_sha256"])
+    # What names stood for when their file was at another path
+    held_elsewhere: dict[str, set[str]] = {}
     for row in _read_table(received, participants):
         name, path = row["participant_id"], row.get("model_path")
         if name not in path_of:
@@ -532,19 +534,23 @@ def _take_over_models(cursor: sqlite3.Cursor, received: sqlite3.Connection) -> N
                 f"UPDATE {participants} SET model_path = ? WHERE participant_id = ?", (path, name)
             )
             # So that it is still known that the name has stood for these
-            held_before.setdefault(path, set()).update(held_before.get(path_of[name], ()))
+            held_elsewhere.setdefault(path, set()).update(
+                held_here.get(path_of[name], set()) | held_elsewhere.get(path_of[name], set())
+            )
             path_of[name] = path
 
     columns = table_columns(cursor, identities)
     for path, rows in their_identities.items():
-        contents = held_before.get(path, set())
-        if contents and _has_file(path):
-            rows = [{**row, "last_verified_at": 0} for row in rows if row["content_sha256"] not in contents]
+        old, known = held_elsewhere.get(path, set()), held_here.get(path, set())
+        if known and _has_file(path):
+            rows = [{**row, "last_verified_at": 0} for row in rows if row["content_sha256"] not in known]
         else:
             cursor.execute(f"DELETE FROM {identities} WHERE model_path = ?", (path,))
-            for content in sorted(contents - {row["content_sha256"] for row in rows}):
-                old = {"model_path": path, "content_sha256": content, "last_verified_at": 0}
-                _insert_row(cursor, identities, columns, old)
+            old, known = old | known, set()
+        for content in sorted(old - known - {row["content_sha256"] for row in rows}):
+            _insert_row(cursor, identities, columns, {
+                "model_path": path, "content_sha256": content, "last_verified_at": 0,
+            })
         for row in rows:
             _insert_row(cursor, identities, columns, row)
 

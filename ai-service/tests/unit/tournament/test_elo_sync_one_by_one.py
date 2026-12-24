@@ -516,6 +516,32 @@ def test_a_name_never_loses_its_rating_when_the_node_has_the_old_file(tmp_path, 
     assert node.elo.get_rating("canonical_x", *BOARD).games_played == 3
 
 
+@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("model", [b"A", b"B"])
+def test_a_moved_model_file_keeps_its_history(tmp_path, model, checked):
+    """The node has a file at the new place, which it may not have checked yet."""
+    coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
+    old, new = tmp_path / "old.pth", tmp_path / "x.pth"
+    old.write_bytes(b"A" * 100)
+    node.elo.register_model("x", *BOARD, model_path=str(old))
+    if checked:
+        new.write_bytes(b"C" * 100)
+        node.elo.register_model("other", *BOARD, model_path=str(new))
+    old.unlink()
+    node.play("x", "m1", "x")
+    change(node.path, "UPDATE match_history SET metadata = NULL")
+    coordinator.hold("x", model)
+    coordinator.play("x", "m1", "x")
+    counts = coordinator.push_to(node, "x")
+
+    known = {content for (content,) in query(
+        node.path, "SELECT content_sha256 FROM model_identities WHERE model_path = ?", str(new))}
+    contents = {b"A", model, *([b"C"] if checked else [])}
+    assert known == {hashlib.sha256(content * 100).hexdigest() for content in contents}
+    # Nobody can say which of several models played
+    assert counts["unrated"] == (len(contents) > 1)
+
+
 def test_a_match_without_a_hash_is_not_rated_if_only_the_coordinator_knows_the_name_is_reused(tmp_path):
     coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
     coordinator.hold("canonical_x", b"A")
