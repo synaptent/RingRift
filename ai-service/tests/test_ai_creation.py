@@ -5,6 +5,7 @@ from app.ai.heuristic_ai import HeuristicAI
 from app.ai.mcts_ai import MCTSAI
 from app.ai.minimax_ai import MinimaxAI
 from app.ai.random_ai import RandomAI
+from app.errors import NetworkRequiredError
 from app.main import (
     _create_ai_instance,
     _get_difficulty_profile,
@@ -128,10 +129,10 @@ def test_create_ai_instance_neural_demo_gated(monkeypatch):
     """NEURAL_DEMO should be gated by AI_ENGINE_NEURAL_DEMO_ENABLED."""
     config = AIConfig(difficulty=5, randomness=0.0, rngSeed=None)
 
-    # When the flag is not set, NEURAL_DEMO should fall back to HeuristicAI.
+    # When the flag is not set, NEURAL_DEMO refuses.
     monkeypatch.delenv("AI_ENGINE_NEURAL_DEMO_ENABLED", raising=False)
-    ai = _create_ai_instance(AIType.NEURAL_DEMO, 1, config)
-    assert isinstance(ai, HeuristicAI)
+    with pytest.raises(NetworkRequiredError, match="neural_demo"):
+        _create_ai_instance(AIType.NEURAL_DEMO, 1, config)
 
     # When the flag is enabled, _create_ai_instance should attempt to build
     # a NeuralNetAI instance. Patch the underlying class to avoid heavy
