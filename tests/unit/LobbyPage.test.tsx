@@ -519,6 +519,76 @@ describe('LobbyPage', () => {
     }
   );
 
+  it('recovers Find Match after a malformed status and an unusable error', async () => {
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+    render(
+      <BrowserRouter>
+        <LobbyPage />
+      </BrowserRouter>
+    );
+    await screen.findByRole('button', { name: 'Find Match' });
+
+    // The lobby feed has its own socket. Keep callbacks from each rated search separate.
+    const startSearch = () => {
+      const handlers: Record<string, (payload: unknown) => void> = {};
+      const socket = {
+        connected: true,
+        on: jest.fn((name: string, handler: (payload: unknown) => void) => {
+          handlers[name] = handler;
+        }),
+        emit: jest.fn(),
+        disconnect: jest.fn(),
+      };
+      fireEvent.click(screen.getByRole('button', { name: 'Find Match' }));
+      (io as jest.Mock).mockReturnValueOnce(socket);
+      fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+      expect(socket.emit).toHaveBeenCalledTimes(1);
+      expect(socket.emit).toHaveBeenCalledWith('matchmaking:join', expect.anything());
+      return { handlers, socket };
+    };
+
+    const initialSockets = (io as jest.Mock).mock.calls.length;
+    const first = startSearch();
+    act(() => first.handlers['matchmaking-status']({ inQueue: 'false' }));
+    expect(screen.getByText(/waiting for matchmaking confirmation/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cancel search' })).toBeEnabled();
+    expect(screen.getByTestId('guided-intro-button')).toBeDisabled();
+    expect(screen.queryByText(/Finding Opponent/)).toBeNull();
+
+    act(() =>
+      first.handlers.error({ event: 'matchmaking:join', message: { internal: 'details' } })
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Could not confirm matchmaking. Check your games before searching again.'
+    );
+    expect(screen.queryByText(/details/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+    expect(screen.getByTestId('guided-intro-button')).toBeEnabled();
+    expect(first.socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(first.socket.emit).toHaveBeenCalledTimes(1);
+    expect(io).toHaveBeenCalledTimes(initialSockets + 1);
+
+    const second = startSearch();
+    act(() => {
+      first.handlers['matchmaking-status']({ inQueue: true });
+      first.handlers['match-found']({ gameId: 'cm12345678901234567890123' });
+      first.handlers.error({ event: 'matchmaking:join', message: 'Old search' });
+    });
+    expect(screen.getByText(/waiting for matchmaking confirmation/i)).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(second.socket.disconnect).not.toHaveBeenCalled();
+
+    act(() => second.handlers['matchmaking-status']({ inQueue: true }));
+    expect(screen.getByText(/Finding Opponent/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    act(() => second.handlers.error({ event: 'matchmaking:leave', message: 'Please wait.' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Please wait\.$/);
+    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+    expect(second.socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(io).toHaveBeenCalledTimes(initialSockets + 2);
+  });
+
   it('offers recovery when a match arrives without a game ID before queue confirmation', async () => {
     (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
     render(

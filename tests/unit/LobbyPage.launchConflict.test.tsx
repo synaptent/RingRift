@@ -199,3 +199,37 @@ it.each(['seat', 'search'])(
     expect(socket.emit).toHaveBeenCalledTimes(first === 'search' ? 1 : 0);
   }
 );
+
+it.each(['pending', 'confirmed'])(
+  'keeps a %s rated ticket ahead of public seats when a status omits membership',
+  async (stage) => {
+    const { event, socket } = lobby();
+    fireEvent.click(button('Find Match'));
+    fireEvent.click(button('Start Searching'));
+    if (stage === 'confirmed') event('matchmaking-status', { inQueue: true });
+
+    event('matchmaking-status', { queuePosition: 2 });
+    await act(async () => {
+      fireEvent.click(join());
+    });
+    event('match-found', { gameId: 'cm12345678901234567890123' });
+
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+    expect(mockNavigate.mock.calls).toEqual([['/game/cm12345678901234567890123']]);
+    expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    expect(join('beta')).toBeDisabled();
+  }
+);
+
+it('allows a public seat again after an explicit negative queue status', async () => {
+  const { event } = lobby();
+  fireEvent.click(button('Find Match'));
+  fireEvent.click(button('Start Searching'));
+  event('matchmaking-status', { inQueue: true });
+  event('matchmaking-status', { inQueue: false });
+  await act(async () => {
+    fireEvent.click(join());
+  });
+  expect((gameApi.joinGame as jest.Mock).mock.calls).toEqual([['alpha']]);
+  expect(mockNavigate.mock.calls).toEqual([['/game/alpha']]);
+});
