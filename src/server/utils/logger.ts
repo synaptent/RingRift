@@ -94,6 +94,22 @@ const isSensitiveKey = (key: string): boolean => {
   return SENSITIVE_KEY_PATTERNS.some((pattern) => pattern.test(lowerKey));
 };
 
+const isEmailKey = (key: string): boolean => key.toLowerCase().endsWith('email');
+
+// One "?name=value", "&name=value" or "#name=value" part of an address in a text.
+const URL_PARAMETER_PATTERN = /([?&#])([^=&#?\s"'<>]{1,64})=([^&#\s"'<>)]+)/g;
+
+/**
+ * Mask what a log text can quote from an address: the code of an invitation link
+ * and the values of query parameters with a sensitive name. The rest stays readable.
+ */
+const maskLogText = (text: string): string =>
+  redactInvitePath(text).replace(
+    URL_PARAMETER_PATTERN,
+    (parameter: string, separator: string, name: string) =>
+      isSensitiveKey(name) || isEmailKey(name) ? `${separator}${name}=[REDACTED]` : parameter
+  );
+
 /**
  * Redact email addresses to show only first 3 characters of local part.
  * Example: "john.doe@example.com" -> "joh***@example.com"
@@ -183,7 +199,7 @@ export const maskSensitiveData = (
   }
 
   if (typeof obj === 'string') {
-    return redactInvitePath(obj);
+    return maskLogText(obj);
   }
 
   if (obj instanceof Date) {
@@ -193,8 +209,8 @@ export const maskSensitiveData = (
   if (obj instanceof Error) {
     return {
       name: obj.name,
-      message: redactInvitePath(obj.message),
-      ...(obj.stack ? { stack: redactInvitePath(obj.stack) } : {}),
+      message: maskLogText(obj.message),
+      ...(obj.stack ? { stack: maskLogText(obj.stack) } : {}),
     };
   }
 
@@ -216,7 +232,7 @@ export const maskSensitiveData = (
     for (const [key, value] of Object.entries(obj)) {
       if (isSensitiveKey(key)) {
         result[key] = maskNamedValue(value, redactSecret, maxDepth - 1, seen);
-      } else if (key.toLowerCase() === 'email') {
+      } else if (isEmailKey(key)) {
         result[key] = maskNamedValue(value, redactEmailValue, maxDepth - 1, seen);
       } else {
         result[key] = maskSensitiveData(value, maxDepth - 1, seen);
@@ -243,9 +259,9 @@ export const maskHeaders = (
     if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
       result[key] = '[REDACTED]';
     } else if (typeof value === 'string') {
-      result[key] = redactInvitePath(value);
+      result[key] = maskLogText(value);
     } else if (Array.isArray(value)) {
-      result[key] = value.map((v) => (typeof v === 'string' ? redactInvitePath(v) : v));
+      result[key] = value.map((v) => (typeof v === 'string' ? maskLogText(v) : v));
     } else {
       result[key] = value;
     }
@@ -323,7 +339,7 @@ const structuredFormat = winston.format((info) => {
     // original level symbol for colorization. Never copy raw MESSAGE or
     // SPLAT fields back over the redacted payload.
     [Symbol.for('level')]: info[Symbol.for('level')] ?? level,
-    message: typeof message === 'string' ? redactInvitePath(message) : message,
+    message: typeof message === 'string' ? maskLogText(message) : message,
     timestamp,
     ...(masked as Record<string, unknown>),
   };
