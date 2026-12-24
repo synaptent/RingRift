@@ -13,6 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from app.db import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType
+from app.training.initial_state import create_initial_state
 from scripts import consolidate_selfplay
 from tests.fixtures.only_inside import only_inside
 
@@ -544,3 +548,253 @@ class TestConsolidateSelfplaySafety:
         assert result == 2
         assert len(tracked_conns) == 3  # existing_conn, dest_conn, bad src_conn
         assert all(c.closed for c in tracked_conns)
+
+
+@pytest.fixture(scope="module")
+def real_played_game():
+    """Play 8 real moves on HEX8 2p for real GameReplayDB consolidation tests."""
+    initial = state = create_initial_state(BoardType.HEX8, num_players=2)
+    moves, states = [], [initial]
+    for _ in range(8):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        if legal:
+            move = legal[0]
+        else:
+            requirement = GameEngine.get_phase_requirement(state, state.current_player)
+            move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+        moves.append(move)
+        state = GameEngine.apply_move(state, move)
+        states.append(state)
+    return moves, states
+
+
+@pytest.fixture
+def make_real_db(real_played_game):
+    """Create a real GameReplayDB database with real moves."""
+    moves, states = real_played_game
+
+    def _make(path: Path, game_move_counts: dict[str, int]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = GameReplayDB(str(path))
+        for game_id, count in game_move_counts.items():
+            db.store_game(
+                game_id=game_id,
+                initial_state=states[0],
+                final_state=states[count],
+                moves=moves[:count],
+                metadata={"source": "test_consolidate_selfplay"},
+            )
+        db.close()
+        with closing(sqlite3.connect(str(path))) as conn, conn:
+            for game_id in game_move_counts:
+                conn.execute(
+                    "UPDATE games SET game_status = 'completed' WHERE game_id = ?",
+                    (game_id,),
+                )
+        return path
+
+    return _make
+
+
+def _move_counts(db_path: Path) -> dict[str, int]:
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        return dict(
+            conn.execute(
+                "SELECT g.game_id, (SELECT COUNT(*) FROM game_moves m WHERE m.game_id = g.game_id) "
+                "FROM games g"
+            ).fetchall()
+        )
+
+
+class TestConsolidateSelfplayRealSchemaSafety:
+    """Real GameReplayDB tests (with enforce_moves_on_insert trigger) for Batch 18 Item 3."""
+
+    def test_merges_finished_games_into_real_target_with_moves_trigger(
+        self, tmp_path: Path, make_real_db
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        canonical_db = make_real_db(canonical_dir / "canonical_hex8_2p.db", {"existing-1": 8})
+        make_real_db(selfplay_dir / "hex8_2p" / "node1" / "games.db", {"new-1": 8, "new-2": 6})
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+
+        assert exit_code == 0
+        assert _move_counts(canonical_db) == {"existing-1": 8, "new-1": 8, "new-2": 6}
+        with closing(sqlite3.connect(str(canonical_db))) as conn:
+            triggers = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            }
+            starts = conn.execute("SELECT COUNT(*) FROM game_initial_state").fetchone()[0]
+        assert "enforce_moves_on_insert" in triggers
+        assert starts == 3
+
+    def test_zero_byte_source_with_wal_first_is_never_opened_and_exits_one(
+        self,
+        tmp_path: Path,
+        make_real_db,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        # node_a sorts before node_b so it is source_dbs[0] when schema is created
+        bad_dir = selfplay_dir / "hex8_2p" / "node_a"
+        bad_dir.mkdir(parents=True)
+        bad_db = bad_dir / "games.db"
+        bad_wal = bad_dir / "games.db-wal"
+        bad_db.write_bytes(b"")
+        bad_wal.write_bytes(b"uncheckpointed-source-games")
+
+        make_real_db(selfplay_dir / "hex8_2p" / "node_b" / "games.db", {"good-1": 8})
+
+        opened_paths: list[str] = []
+        real_connect = sqlite3.connect
+
+        def spy_connect(path: str, *args, **kwargs):
+            opened_paths.append(str(path))
+            return real_connect(path, *args, **kwargs)
+
+        monkeypatch.setattr(consolidate_selfplay.sqlite3, "connect", spy_connect)
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+        captured = capsys.readouterr()
+
+        assert exit_code == 1
+        assert str(bad_db) in captured.err
+        assert bad_db.read_bytes() == b""
+        assert bad_wal.read_bytes() == b"uncheckpointed-source-games"
+        assert not any(str(bad_db) in p for p in opened_paths)
+
+        canonical_db = canonical_dir / "canonical_hex8_2p.db"
+        assert _move_counts(canonical_db) == {"good-1": 8}
+
+    def test_move_insert_failure_rolls_back_game_savepoint_and_exits_one(
+        self,
+        tmp_path: Path,
+        make_real_db,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        canonical_db = make_real_db(canonical_dir / "canonical_hex8_2p.db", {"existing-1": 8})
+        make_real_db(
+            selfplay_dir / "hex8_2p" / "node1" / "games.db",
+            {"bad-move-game": 8, "good-game": 8},
+        )
+
+        # Fail inserts into game_moves for 'bad-move-game' on move_number == 3
+        with closing(sqlite3.connect(str(canonical_db))) as conn, conn:
+            conn.execute("""
+                CREATE TRIGGER fail_one_move
+                BEFORE INSERT ON game_moves
+                WHEN NEW.game_id = 'bad-move-game' AND NEW.move_number = 3
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated move write failure');
+                END
+            """)
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+        captured = capsys.readouterr()
+
+        assert exit_code == 1
+        assert "1 game(s) failed" in captured.err
+        assert "bad-move-game" in captured.err
+        # The failed game's games row and earlier moves were rolled back; good-game succeeded.
+        assert _move_counts(canonical_db) == {"existing-1": 8, "good-game": 8}
+
+    def test_existing_target_game_without_moves_is_reported_not_repaired(
+        self,
+        tmp_path: Path,
+        make_real_db,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        canonical_db = make_real_db(canonical_dir / "canonical_hex8_2p.db", {"orphan-1": 8})
+        with closing(sqlite3.connect(str(canonical_db))) as conn, conn:
+            conn.execute("DELETE FROM game_moves WHERE game_id = 'orphan-1'")
+        assert _move_counts(canonical_db) == {"orphan-1": 0}
+
+        make_real_db(
+            selfplay_dir / "hex8_2p" / "node1" / "games.db",
+            {"orphan-1": 8, "fresh-1": 8},
+        )
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+        captured = capsys.readouterr()
+
+        assert exit_code == 0
+        assert "orphan-1" in captured.err
+        assert "without any moves" in captured.err
+        # Must NOT repair orphan-1; fresh-1 is still added with all 8 moves.
+        assert _move_counts(canonical_db) == {"orphan-1": 0, "fresh-1": 8}
+
+    def test_reordered_columns_insert_by_name_not_position(
+        self, tmp_path: Path, make_real_db
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        canonical_db = make_real_db(canonical_dir / "canonical_hex8_2p.db", {"base-1": 8})
+        template_db = make_real_db(tmp_path / "template.db", {"reordered-1": 8})
+
+        # Rebuild source with games and game_moves columns in reversed order (game_id not col 0)
+        src_db = selfplay_dir / "hex8_2p" / "node1" / "games.db"
+        src_db.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            closing(sqlite3.connect(str(template_db))) as tpl,
+            closing(sqlite3.connect(str(src_db))) as src,
+        ):
+            for table in ("games", "game_moves"):
+                cols_info = tpl.execute(f"PRAGMA table_info({table})").fetchall()
+                rev_cols = list(reversed(cols_info))
+                col_defs = ", ".join(f'"{c[1]}" {c[2] or "TEXT"}' for c in rev_cols)
+                src.execute(f"CREATE TABLE {table} ({col_defs})")
+                col_names = ", ".join(f'"{c[1]}"' for c in rev_cols)
+                rows = tpl.execute(f"SELECT {col_names} FROM {table}").fetchall()
+                placeholders = ", ".join("?" * len(rev_cols))
+                src.executemany(
+                    f"INSERT INTO {table} ({col_names}) VALUES ({placeholders})", rows
+                )
+            src.commit()
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+
+        assert exit_code == 0
+        assert _move_counts(canonical_db) == {"base-1": 8, "reordered-1": 8}
+        with closing(sqlite3.connect(str(canonical_db))) as conn:
+            row = conn.execute(
+                "SELECT board_type, num_players, game_status FROM games WHERE game_id = 'reordered-1'"
+            ).fetchone()
+        assert row == ("hex8", 2, "completed")
+
+    def test_missing_target_column_counts_game_failed_names_column_and_exits_one(
+        self,
+        tmp_path: Path,
+        make_real_db,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        canonical_dir = tmp_path / "data" / "games"
+        selfplay_dir = tmp_path / "data" / "selfplay" / "p2p_hybrid"
+
+        canonical_db = make_real_db(canonical_dir / "canonical_hex8_2p.db", {"base-1": 8})
+        src_db = make_real_db(
+            selfplay_dir / "hex8_2p" / "node1" / "games.db",
+            {"extra-col-game": 8},
+        )
+        with closing(sqlite3.connect(str(src_db))) as conn, conn:
+            conn.execute("ALTER TABLE games ADD COLUMN extra_metadata_col TEXT DEFAULT 'v1'")
+
+        exit_code = consolidate_selfplay.main(base_dir=selfplay_dir, dest_dir=canonical_dir)
+        captured = capsys.readouterr()
+
+        assert exit_code == 1
+        assert "extra_metadata_col" in captured.err
+        assert "1 game(s) failed" in captured.err
+        assert _move_counts(canonical_db) == {"base-1": 8}
