@@ -8,6 +8,7 @@ import { ErrorCodes } from '../../errors';
 import { DatabaseIdSchema } from '../../../shared/validation/schemas';
 import { BoardType, GameStatus } from '../../../shared/types/game';
 import { getDisplayUsername } from '../user';
+import { routeParam } from '../../utils/routeParam';
 
 // Largest value a 32-bit signed integer column (Prisma `skip`) accepts.
 const MAX_OFFSET = 2147483647;
@@ -126,7 +127,7 @@ export function registerUserGamesRoute(router: Router): void {
   router.get(
     '/user/:userId',
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-      const { userId } = req.params;
+      const userId = routeParam(req, 'userId');
 
       const userIdResult = DatabaseIdSchema.safeParse(userId);
       if (!userIdResult.success) {
