@@ -156,16 +156,20 @@ def test_level7_arm_is_todays_level_7_or_refused(experimental, board):
 
 @pytest.mark.parametrize("engine, neural", [
     (AIType.MCTS, False), (AIType.MCTS, True), (AIType.DESCENT, True), (AIType.GUMBEL_MCTS, True),
+    (AIType.MINIMAX, True), (AIType.HEURISTIC, False),
 ])
 def test_arms_follow_a_changed_level_table(experimental, monkeypatch, engine, neural):
+    """Only level7 follows the table. The private arms work whatever the levels play."""
     from scripts import qualify_search as driver
 
     def table(level, board, players):
-        tier = get_ladder_tier_config(level, board, players)
-        return replace(tier, ai_type=engine, use_neural_net=neural) if level == 7 else tier
+        return replace(get_ladder_tier_config(level, board, players), ai_type=engine, use_neural_net=neural)
 
     monkeypatch.setattr(driver, "get_ladder_tier_config", table)
     path, sha = experimental
+    for name in ["hybrid-reply", "hybrid-tree", "neural-reply", "neural-tree"]:
+        arm = resolve("square8", name, path, sha)
+        assert (arm["engine"], arm["sha256"]) == ("gumbel_mcts", sha)
     if engine == AIType.MCTS:
         arm = resolve("square8", "level7", path, sha)
         assert (arm["engine"], arm["sha256"]) == ("mcts", sha if neural else None)

@@ -78,7 +78,9 @@ def resolve(board, name, path, expected):
         path = path.resolve(strict=True)
         # Use the service resolver with an explicit private alias. Never search
         # other directories if the requested experimental bytes are absent.
-        actual = serving_path(path.parent, replace(tier, model_id=path.name))
+        # Look up as this arm's engine, not the live one: minimax loads other files.
+        arm = replace(tier, ai_type=engine, use_neural_net=True, model_id=path.name)
+        actual = serving_path(path.parent, arm)
         require(actual and actual.resolve() == path, "unresolved checkpoint")
         sha = checkpoint_digest(actual)
         require(sha and sha == expected and sha not in QUARANTINED, "wrong or quarantined checkpoint")
