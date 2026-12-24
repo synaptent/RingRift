@@ -468,7 +468,7 @@ Status legend:
   - Victory evaluation in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts), which:
     - Checks ring-elimination thresholds (`victoryThreshold`).
     - Checks `territorySpaces` vs the territory minimum, and that the player holds more than all opponents combined (R171).
-    - Ends the game when no other player has a ring anywhere (spec §12.6). The three-round last-player-standing rule is tracked in `lpsTracking.ts`.
+    - Has no immediate win for the last player with rings (spec §12.6). The three-round last-player-standing rule is tracked in `lpsTracking.ts`.
   - Backend usage:
     - `RuleEngine.checkGameEnd()` in [`TypeScript.RuleEngine.checkGameEnd`](../../src/server/game/RuleEngine.ts).
     - `GameEngine.makeMove()` and `applyDecisionMove()` call `checkGameEnd()` after each move/decision; terminal states normalise phases away from decision phases.

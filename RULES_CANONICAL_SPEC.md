@@ -1270,11 +1270,10 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 - **Situation.** One player controls every stack on the board, and every other player has no rings anywhere (none in hand, none buried).
 - **What the rules say.** The game goes on until a victory in RR-CANON-R170–R173 is reached. That is usually a last-player-standing win three rounds later. If the remaining player runs out of moves first, a stalemate follows, and an opponent with more territory can win it.
 - **Decision (23 December 2026).** There is no immediate win. The remaining player needs the same three full rounds as anyone else under RR-CANON-R172.
-- **What the engines do.** The TypeScript and Python engines still end the game at once and give the win to the remaining player (`last_player_standing`). They are to be changed to match this rule.
+- **What the engines do.** The TypeScript and Python engines follow this rule since 23 December 2026. Before that they ended the game at once and gave the win to the remaining player. Only games recorded with the optional explicit-v2 protocol still end that way.
 
 ### 12.7 Known differences between the engines and these rules
 
-- **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later. Decided on 23 December 2026: the rule stands and the engines are to be changed.
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
 - **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
 
