@@ -1277,10 +1277,8 @@ export class WebSocketServer {
         timestamp: new Date().toISOString(),
       });
     }
-    this.playerConnectionStates.set(
-      key,
-      markConnected(gameId, userId, number, this.playerConnectionStates.get(key))
-    );
+    const previous = this.playerConnectionStates.get(key);
+    this.playerConnectionStates.set(key, markConnected(gameId, userId, number, previous));
     const intermediate = live.intermediateState ?? latest;
     socket.emit('game_state', {
       type: 'game_update',
@@ -1294,6 +1292,7 @@ export class WebSocketServer {
       },
       timestamp: new Date().toISOString(),
     });
+    this.renewReconnectionWindows(socket, gameId, latest, previous?.kind !== 'connected');
     this.sendPendingAbsences(socket, gameId, latest);
     // The choice can expire between the preview and the final deadline check.
     // The seat has already joined, so only refresh its settled board in that case.
@@ -1463,9 +1462,11 @@ export class WebSocketServer {
       }
 
       // Update per-player connection state diagnostics for this game.
+      let wasAway = false;
       if (socket.userId) {
         const key = `${gameId}:${socket.userId}`;
         const previous = this.playerConnectionStates.get(key);
+        wasAway = previous?.kind !== 'connected';
         const player = gameState.players.find((p) => p.id === socket.userId);
         const playerNumber = player?.playerNumber;
         const nextState = markConnected(gameId, socket.userId, playerNumber, previous);
@@ -1507,8 +1508,10 @@ export class WebSocketServer {
 
       // A returning peer already received the absences with the preview.
       // Subsequent disconnects and returns reach that socket through the room.
-      if (!resumed) this.sendPendingAbsences(socket, gameId, gameState);
-      this.restartExpiredWindows(gameId, gameState, socket.userId);
+      if (!resumed) {
+        this.renewReconnectionWindows(socket, gameId, gameState, wasAway);
+        this.sendPendingAbsences(socket, gameId, gameState);
+      }
 
       // A replacement session may have a final result without a room broadcast.
       const gameResult = !(delivered && delivered.result) && session.getFinalResult?.();
@@ -1972,20 +1975,47 @@ export class WebSocketServer {
   }
 
   /**
-   * Someone is back in a game that was kept open because nobody was there. Those
-   * still missing get a new window: after a fault on our side, whoever happens to
-   * return first must not win at once.
+   * The people still playing against this user: not beaten, and not already
+   * leaving. Computer players and spectators do not count.
    */
-  private restartExpiredWindows(gameId: string, state: GameState, returned?: string): void {
+  private humanOpponents(gameId: string, state: GameState, userId: string) {
+    const session = this.sessionManager.getSession(gameId);
+    return state.players.filter(
+      (p) =>
+        p.type === 'human' &&
+        p.id !== userId &&
+        !isBeatenSeat(state, p.playerNumber) &&
+        !session?.isLeaving(p.playerNumber)
+    );
+  }
+
+  /**
+   * Someone is back in a game where nobody was connected. Those still missing get
+   * a new window, also if their old one has not quite ended: after a fault on our
+   * side, whoever happens to return first must not win at once. If an opponent was
+   * there all along, windows that are still running are left alone. The returning
+   * player hears of them from sendPendingAbsences.
+   */
+  private renewReconnectionWindows(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    state: GameState,
+    wasAway: boolean
+  ): void {
     if (state.gameStatus !== 'active') return;
-    const seat = state.players.find((p) => p.id === returned && p.type === 'human');
+    const seat = state.players.find((p) => p.id === socket.userId && p.type === 'human');
     if (!seat || isBeatenSeat(state, seat.playerNumber)) return;
-    for (const player of state.players) {
-      if (player.type !== 'human' || player === seat) continue;
-      if (isBeatenSeat(state, player.playerNumber)) continue;
-      const presence = this.playerConnectionStates.get(`${gameId}:${player.id}`);
-      if (presence?.kind !== 'disconnected_expired') continue;
-      this.startReconnectionWindow(gameId, player, this.io.to(gameId));
+    const opponents = this.humanOpponents(gameId, state, seat.id);
+    const nobodyWasHere =
+      wasAway &&
+      opponents.every((p) => this.findLiveSocketIdForUser(p.id, '', gameId) === undefined);
+    for (const player of opponents) {
+      const key = `${gameId}:${player.id}`;
+      const kind = this.playerConnectionStates.get(key)?.kind;
+      if (kind !== 'disconnected_expired' && kind !== 'disconnected_pending_reconnect') continue;
+      // Still running, or ended and waiting for the game lock.
+      if (this.pendingReconnections.has(key) && !nobodyWasHere) continue;
+      this.startReconnectionWindow(gameId, player, socket.to(gameId));
     }
   }
 
@@ -2079,18 +2109,14 @@ export class WebSocketServer {
         // A missing player loses to somebody who is really there. A player who is
         // still within their own window is missing too: after a fault on our side,
         // whoever happened to drop last must not win for that.
-        const opponentConnected = humanPlayers.some(
-          (p) =>
-            p.id !== userId &&
-            !isBeatenSeat(state, p.playerNumber) &&
-            !lockedSession.isLeaving(p.playerNumber) &&
-            this.findLiveSocketIdForUser(p.id, '', gameId) !== undefined
+        const opponentConnected = this.humanOpponents(gameId, state, userId).some(
+          (p) => this.findLiveSocketIdForUser(p.id, '', gameId) !== undefined
         );
 
         // Nobody is waiting on this player: keep the game open so that people can
         // return (a closed laptop lid or locked phone used to end a game against
         // computers after 30 s). The clock keeps running, so if nobody returns the
-        // player to move runs out of time. See restartExpiredWindows for a return.
+        // player to move runs out of time. See renewReconnectionWindows for a return.
         if (!opponentConnected) {
           logger.info('Reconnection window expired with no opponent connected; game kept open', {
             userId,

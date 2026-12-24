@@ -769,7 +769,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       grace = window;
     });
 
-    afterEach(() => clearTimeout(grace.timeout));
+    afterEach(() => {
+      clearTimeout(grace.timeout);
+      for (const { timeout } of server.pendingReconnections.values()) clearTimeout(timeout);
+    });
 
     it('returns the public board before the lock, then refreshes without duplicating presence', async () => {
       let release!: () => void;
@@ -865,7 +868,11 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       socket.userId = userId;
       handler.resumeChoice.mockReturnValue(false);
       await join();
-      expect(notice.mock.calls.map(([type]) => type)).toEqual(['player_joined']);
+      // Nobody was connected, so the missing third player also gets a new window.
+      expect(notice.mock.calls.map(([type]) => type)).toEqual([
+        'player_disconnected',
+        'player_joined',
+      ]);
       expect(socket.join).toHaveBeenCalledTimes(1);
       expect(boards()).toHaveLength(2);
       expect(handler.resumeChoice).toHaveBeenCalledTimes(1);
