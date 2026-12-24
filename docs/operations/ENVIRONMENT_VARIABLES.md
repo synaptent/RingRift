@@ -1982,7 +1982,7 @@ These variables control the data retention policies enforced by [`DataRetentionS
 | Default  | `30`     |
 | Required | No       |
 
-Days to retain soft-deleted user accounts before permanent deletion. After this period, [`hardDeleteExpiredUsers()`](../../src/server/services/DataRetentionService.ts) will permanently remove the user record and associated data.
+Days to retain soft-deleted user accounts before permanent deletion. After this period, [`hardDeleteExpiredUsers()`](../../src/server/services/DataRetentionService.ts) will permanently remove the user record and associated data. An account with moves keeps an empty, anonymous record, because its games belong to the other players too.
 
 ### `DATA_RETENTION_INACTIVE_USERS_DAYS`
 

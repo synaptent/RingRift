@@ -150,6 +150,26 @@ function parsePositiveIntEnv(envName: string, raw: string | undefined): number |
   return parsed;
 }
 
+/**
+ * What stays of an account that must keep its record, besides the id, the dates and
+ * the placeholder names from `deletedAccountData`. No password matches the empty hash,
+ * which also shows that the record is done.
+ */
+const EMPTY_ACCOUNT = {
+  passwordHash: '',
+  role: 'USER',
+  rating: 1200,
+  gamesPlayed: 0,
+  gamesWon: 0,
+  emailVerified: false,
+  lastLoginAt: null,
+  verificationToken: null,
+  verificationTokenExpires: null,
+  verificationEmailSentAt: null,
+  passwordResetToken: null,
+  passwordResetExpires: null,
+} satisfies Prisma.UserUpdateManyMutationInput;
+
 export class DataRetentionService {
   private prisma: PrismaClient;
   private config: RetentionConfig;
@@ -215,16 +235,17 @@ export class DataRetentionService {
   }
 
   /**
-   * Hard delete users who were soft-deleted longer than the retention period.
+   * Remove for good what is left of accounts that were deleted longer ago than
+   * the retention period (default: 30 days).
    *
-   * Per GDPR requirements, soft-deleted accounts are kept for a grace period
-   * (default: 30 days) to allow for recovery or compliance requests.
-   * After this period, the account and all associated data are permanently deleted.
+   * The moves of a finished game belong to its other players too, and each one
+   * points to the account that made it. So an account with moves keeps an empty,
+   * anonymous record. Any other account is removed completely.
    *
-   * Note: Related entities (games, moves) are preserved with anonymized references
-   * per the data lifecycle policy. Cascade delete handles RefreshTokens.
+   * Accounts are handled one at a time, so one that fails does not stop the
+   * others. The next run tries it again.
    *
-   * @returns Number of users permanently deleted
+   * @returns Number of accounts removed completely
    */
   async hardDeleteExpiredUsers(): Promise<number> {
     if (this.config.deletedUserRetentionDays === null) {
@@ -251,23 +272,60 @@ export class DataRetentionService {
       retentionDays: this.config.deletedUserRetentionDays,
     });
 
-    const result = await this.prisma.user.deleteMany({
-      where: {
-        deletedAt: {
-          not: null,
-          lt: cutoffDate,
-        },
-      },
+    const expired = { deletedAt: { not: null, lt: cutoffDate } };
+    const accounts = await this.prisma.user.findMany({
+      where: { ...expired, NOT: { passwordHash: EMPTY_ACCOUNT.passwordHash } },
+      select: { id: true },
     });
+    let removed = 0;
+    let kept = 0;
+    for (const { id } of accounts) {
+      try {
+        const outcome = await this.eraseAccount(id, expired);
+        if (outcome === 'removed') removed++;
+        if (outcome === 'kept') kept++;
+      } catch (error) {
+        logger.error('Could not remove a deleted account', {
+          userId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
-    if (result.count > 0) {
-      logger.info(`Hard deleted ${result.count} expired user accounts`, {
-        count: result.count,
+    if (removed + kept > 0) {
+      logger.info(`Hard deleted ${removed} expired user accounts`, {
+        count: removed,
+        keptForTheirMoves: kept,
         cutoffDate: cutoffDate.toISOString(),
       });
     }
 
-    return result.count;
+    return removed;
+  }
+
+  /** Everything or nothing: a failure leaves the account as it was. */
+  private eraseAccount(
+    id: string,
+    expired: Prisma.UserWhereInput
+  ): Promise<'removed' | 'kept' | 'skipped'> {
+    return this.prisma.$transaction(async (tx) => {
+      // This repeats the conditions and locks the record until the end.
+      const { count } = await tx.user.updateMany({
+        where: { ...expired, id },
+        data: EMPTY_ACCOUNT,
+      });
+      if (count === 0) return 'skipped';
+
+      await tx.chatMessage.deleteMany({ where: { userId: id } });
+      await tx.rematchRequest.deleteMany({ where: { requesterId: id } });
+      await tx.ratingHistory.deleteMany({ where: { userId: id } });
+      await tx.matchmakingQueue.deleteMany({ where: { userId: id } });
+      await tx.refreshToken.deleteMany({ where: { userId: id } });
+
+      if (await tx.move.findFirst({ where: { playerId: id }, select: { id: true } })) return 'kept';
+      await tx.user.delete({ where: { id } });
+      return 'removed';
+    });
   }
 
   /**
