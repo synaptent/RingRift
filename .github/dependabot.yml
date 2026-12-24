@@ -6,8 +6,9 @@
 # Dependabot pauses itself when a pull request it opened has waited more than 90 days and nobody
 # has merged, closed or commented a command on any in that time. Close what you don't want.
 #
-# Everything held back uses `update-types`, never `versions`: that skips routine updates only,
-# so security updates for the same packages still come through if they are turned on.
+# Holds use `update-types` where they can: that skips routine updates only, so security updates
+# for the same packages still come through if they are turned on. It has no effect on a package
+# listed as a range (`>=`), so those need `versions`, which skips security updates too.
 
 version: 2
 updates:
@@ -78,6 +79,12 @@ updates:
     ignore:
       - dependency-name: '*'
         update-types: ['version-update:semver-major']
+      # safety 3.2.4 and later need filelock 3, but the service needs filelock 4.
+      - dependency-name: 'safety'
+        versions: ['>=3.2.4']
+      # mutmut 3 is a rewrite. Our mutation testing setup is for 2.x.
+      - dependency-name: 'mutmut'
+        versions: ['>=3.0.0']
       # A new version of these can change how a network is evaluated, and so how a computer level
       # plays. Update them by hand, with a strength and parity check. `torch*` includes torchvision
       # and the optional torch-geometric packages.
