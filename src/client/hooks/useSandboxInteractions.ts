@@ -194,7 +194,7 @@ export function useSandboxInteractions({
             after.currentPlayer === stateBefore.currentPlayer &&
             after.currentPhase === 'movement' &&
             after.moveHistory.length === stateBefore.moveHistory.length + 1 &&
-            after.moveHistory.at(-1)?.type === 'no_placement_action'
+            after.moveHistory[after.moveHistory.length - 1]?.type === 'no_placement_action'
           ) {
             handleFirstClick(pos);
           }

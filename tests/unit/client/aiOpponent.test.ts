@@ -140,9 +140,11 @@ describe('Opponent consent', () => {
         const pending = checkOpponents('square8', 4, [4, 10, 10]);
         await jest.advanceTimersByTimeAsync(0);
         const panel = fallback();
-        expect(panel?.textContent).toContain("Can't reach the server");
-        expect(panel?.textContent).not.toMatch(/can't play|Unavailable AI levels/);
-        expect(panel?.textContent).toContain('even those whose levels are available');
+        // The service for the computer players may be down while our server answers,
+        // so the text must not blame the connection. Nothing is decided yet either.
+        expect(panel?.querySelector('p')?.textContent).toBe(
+          "Couldn't check whether the computer players can play right now. Try again in a moment. If that doesn't help, check your connection. You can switch all 3 computer players to simpler play for this game, even those whose levels are available. They would play without a trained model and might be weaker."
+        );
         const retry = panel?.querySelector('button');
         expect(retry?.textContent).toBe('Try again');
         expect(document.activeElement).toBe(retry);
@@ -196,6 +198,9 @@ describe('Opponent consent', () => {
       const pending = checkOpponents('hex8', 2, [10]);
       await jest.advanceTimersByTimeAsync(0);
       const first = document.querySelector('dialog');
+      expect(first?.querySelector('p')?.textContent).toBe(
+        "Couldn't check whether the computer player can play right now. Try again in a moment. If that doesn't help, check your connection. You can play against a much simpler opponent instead."
+      );
       expect(first?.querySelector('button')?.textContent).toBe('Try again');
       first?.querySelector('button')?.click();
       await jest.advanceTimersByTimeAsync(0);
@@ -238,7 +243,7 @@ describe('Opponent consent', () => {
         const pending = prepareAIRequest(request).catch((error: unknown) => error);
         await jest.advanceTimersByTimeAsync(0);
         const prompt = fallback();
-        expect(prompt?.textContent).toContain('All 3 computer players');
+        expect(prompt?.textContent).toContain('You can switch all 3 computer players');
         expect(request.aiOpponents?.mode).toBe('service');
         expect(prompt?.textContent).toContain('without a trained model');
         if (!prompt) throw new Error('Missing setup decision');
@@ -259,7 +264,7 @@ describe('Opponent consent', () => {
       }
     );
 
-    test('a mixed setup discloses that even the available opponent will switch', async () => {
+    test('a mixed setup discloses that even the available opponent would switch', async () => {
       Reflect.deleteProperty(prototype, 'showModal');
       const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
       global.fetch = jest
@@ -288,7 +293,7 @@ describe('Opponent consent', () => {
       await expect(checkOpponents('hex8', 4, [4, 9])).resolves.toBeNull();
       expect(confirm).toHaveBeenCalledTimes(1);
       const message = confirm.mock.calls[0][0];
-      expect(message).toContain('Both computer players');
+      expect(message).toContain('You can switch both computer players');
       expect(message).toContain('even those whose levels are available');
       expect(message).toContain('Switch all computer players?');
     });
@@ -348,7 +353,7 @@ describe('Opponent consent', () => {
         await jest.advanceTimersByTimeAsync(1);
         expect(request.mock.calls[0][1].signal.aborted).toBe(false);
         expect(request.mock.calls[1][1].signal.aborted).toBe(true);
-        expect(panel()?.textContent).toContain("Can't reach the server");
+        expect(panel()?.textContent).toContain("Couldn't check whether the computer players");
         expect(panel()?.textContent).not.toContain("Level 9 can't play");
         panel()?.querySelector<HTMLButtonElement>('button[value=back]')?.click();
         await jest.advanceTimersByTimeAsync(0);
@@ -382,7 +387,10 @@ describe('Opponent consent', () => {
         expect(global.fetch).toHaveBeenCalledTimes(1);
         if (calibration) {
           expect(failed).toHaveBeenCalledWith(
-            expect.objectContaining({ message: expect.stringContaining('full strength') })
+            expect.objectContaining({
+              message:
+                "Couldn't check whether the computer players can play right now. Try again in a moment. If that doesn't help, check your connection. This kind of game needs the chosen level at full strength.",
+            })
           );
           expect(request.aiOpponents?.mode).toBe('service');
           expect(confirm).not.toHaveBeenCalled();
@@ -443,7 +451,9 @@ describe('Opponent consent', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     confirm.mockReturnValue(true);
     expect(await checkOpponents('hex8', 3, [9])).toBe('local_heuristic');
-    await expect(checkOpponents('hex8', 3, [9], true)).rejects.toThrow('full strength');
+    await expect(checkOpponents('hex8', 3, [9], true)).rejects.toThrow(
+      "That level can't play right now. This kind of game needs it at full strength."
+    );
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 

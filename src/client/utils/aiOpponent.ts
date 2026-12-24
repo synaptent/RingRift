@@ -150,7 +150,10 @@ export async function checkOpponents(
       signal?.removeEventListener('abort', cancel);
     }
   };
-  const connection = "Can't reach the server. Check your connection and try again.";
+  const multiple = levels.length > 1;
+  // The check also fails while only the service for the computer players is
+  // down, so a lost connection is just one possible reason.
+  const unchecked = `Couldn't check whether the computer ${multiple ? 'players' : 'player'} can play right now. Try again in a moment. If that doesn't help, check your connection.`;
   // Recheck all requested levels only when the player explicitly asks to retry.
   while (!signal?.aborted) {
     const checks = await Promise.all(requested.map(probe));
@@ -159,20 +162,22 @@ export async function checkOpponents(
     const unreachable = checks.includes('unreachable');
     if (!unavailable.length && !unreachable) return 'service';
     if (calibration) {
-      const reason = unreachable ? connection : "That level can't play right now.";
-      throw new Error(reason + ' This kind of game needs it at full strength.');
+      throw new Error(
+        unreachable
+          ? unchecked + ' This kind of game needs the chosen level at full strength.'
+          : "That level can't play right now. This kind of game needs it at full strength."
+      );
     }
     // Setup selects one mode for the entire game. Count opponents, not
     // distinct health checks, and include those whose level passed.
-    const multiple = levels.length > 1;
     const players =
-      levels.length === 2 ? 'Both computer players' : `All ${levels.length} computer players`;
+      levels.length === 2 ? 'both computer players' : `all ${levels.length} computer players`;
     const scope = checks.includes('available') ? ', even those whose levels are available' : '';
     const offer = multiple
-      ? `${players} will switch to simpler play for this game${scope}. They will play without a trained model and may be weaker.`
+      ? `You can switch ${players} to simpler play for this game${scope}. They would play without a trained model and might be weaker.`
       : 'You can play against a much simpler opponent instead.';
     const message = unreachable
-      ? connection + ' '
+      ? unchecked + ' '
       : `Level ${unavailable.join(' and level ')} can't play on this board right now. `;
     const choice = await askOpponent(
       message + offer,

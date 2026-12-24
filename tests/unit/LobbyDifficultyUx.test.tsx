@@ -150,7 +150,9 @@ describe('Lobby difficulty UX and calibration integration', () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
-      expect(await screen.findByText(/needs it at full strength/)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/needs the chosen level at full strength/)
+      ).toBeInTheDocument();
       expect(gameApi.createGame).not.toHaveBeenCalled();
       expect(mockStoreDifficultyCalibrationSession).not.toHaveBeenCalled();
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
@@ -160,7 +162,7 @@ describe('Lobby difficulty UX and calibration integration', () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames(false);
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
-      await screen.findByText(/needs it at full strength/);
+      await screen.findByText(/needs the chosen level at full strength/);
       fireEvent.change(screen.getByRole('combobox', { name: 'AI difficulty' }), {
         target: { value: '6' },
       });
