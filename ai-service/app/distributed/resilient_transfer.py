@@ -139,18 +139,15 @@ class ResilientTransfer:
         self,
         prefer_bittorrent: bool = True,
         verify_all: bool = True,
-        quarantine_on_failure: bool = True,
     ):
         """Initialize ResilientTransfer.
 
         Args:
             prefer_bittorrent: Use BitTorrent for large files (default True)
             verify_all: Verify all transfers, not just large ones (default True)
-            quarantine_on_failure: Quarantine corrupted files (default True)
         """
         self.prefer_bittorrent = prefer_bittorrent
         self.verify_all = verify_all
-        self.quarantine_on_failure = quarantine_on_failure
 
         # Lazy-loaded components
         self._aria2_transport = None
@@ -175,8 +172,8 @@ class ResilientTransfer:
         """
         target = request.target_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        # Until the file is known to be good, the one at the target stays as it is, and only the
-        # new one can go to quarantine. BitTorrent chooses the name, so this has to be a folder
+        # Until the file is known to be good, the one at the target stays as it is. A bad copy goes
+        # with the folder, as the source still has the file. BitTorrent chooses the name in it
         with tempfile.TemporaryDirectory(prefix=f".{target.name}.", dir=target.parent) as folder:
             received = Path(folder) / target.name
             result = await self._transfer(replace(request, target_path=received), transports)
@@ -190,21 +187,15 @@ class ResilientTransfer:
 
     async def _transfer(self, request: TransferRequest, transports: list[str] | None) -> TransferResult:
         """Do what transfer() describes, with a target where there is no file yet."""
-        result = TransferResult(success=False)
+        # 1. Pre-transfer: Get expected checksum and size if not provided
+        given = request
+        request = await self._describe(given)
 
-        # 1. Pre-transfer: Get expected checksum if not provided
-        if not request.expected_checksum:
-            request.expected_checksum = await self._fetch_remote_checksum(request)
-
-        # 2. Get expected size if not provided
-        if not request.expected_size:
-            request.expected_size = await self._fetch_remote_size(request)
-
-        # 3. Select transport based on file size and preferences
+        # 2. Select transport based on file size and preferences
         # December 2025: Added base64 and chunked as final fallbacks for
         # connections that experience "Connection reset by peer" errors
         if transports:
-            result = await self._transfer_with_retry(request, transports)
+            pass  # The caller chose them
 
         elif request.expected_size and request.expected_size > HUGE_FILE_THRESHOLD:
             # Huge files MUST use BitTorrent, with chunked fallback for
@@ -213,28 +204,21 @@ class ResilientTransfer:
                 f"File {request.source_path} is {request.expected_size / 1024 / 1024:.0f}MB, "
                 "using BitTorrent (required for >500MB)"
             )
-            result = await self._transfer_with_retry(
-                request, ["bittorrent", "rsync_verified", "chunked"]
-            )
+            transports = ["bittorrent", "rsync_verified", "chunked"]
 
         elif request.expected_size and request.expected_size > LARGE_FILE_THRESHOLD:
             # Large files prefer BitTorrent, with base64 fallback
+            transports = ["aria2", "rsync_verified", "base64"]
             if self.prefer_bittorrent:
-                result = await self._transfer_with_retry(
-                    request, ["bittorrent", "aria2", "rsync_verified", "base64"]
-                )
-            else:
-                result = await self._transfer_with_retry(
-                    request, ["aria2", "rsync_verified", "base64"]
-                )
+                transports.insert(0, "bittorrent")
 
         else:
             # Small files use aria2 or rsync, with base64 fallback
-            result = await self._transfer_with_retry(
-                request, ["aria2", "rsync_verified", "base64"]
-            )
+            transports = ["aria2", "rsync_verified", "base64"]
 
-        # 4. Post-transfer type-specific validation
+        result = await self._transfer_with_retry(request, transports, given)
+
+        # 3. Post-transfer type-specific validation
         if result.success and result.verification_passed:
             type_valid, type_error = await self._validate_file_type(request)
             if not type_valid:
@@ -243,11 +227,15 @@ class ResilientTransfer:
                 result.not_checked = type_valid is None
                 result.error = f"Type validation {'not finished' if result.not_checked else 'failed'}: {type_error}"
 
-                # Quarantine the file
-                if self.quarantine_on_failure and not result.not_checked:
-                    await self._quarantine_file(request.target_path, "type_validation")
-
         return result
+
+    async def _describe(self, request: TransferRequest) -> TransferRequest:
+        """Return the request with the checksum and size the remote file has now, if not provided."""
+        return replace(
+            request,
+            expected_checksum=request.expected_checksum or await self._fetch_remote_checksum(request),
+            expected_size=request.expected_size or await self._fetch_remote_size(request),
+        )
 
     def _is_connection_reset_error(self, error_msg: str) -> bool:
         """Check if error indicates connection reset/binary corruption.
@@ -269,6 +257,7 @@ class ResilientTransfer:
         self,
         request: TransferRequest,
         transports: list[str],
+        given: TransferRequest | None = None,
     ) -> TransferResult:
         """Try transfer with multiple transports and retry logic.
 
@@ -279,6 +268,7 @@ class ResilientTransfer:
         Args:
             request: Transfer request
             transports: Ordered list of transports to try
+            given: The request without what we fetched ourselves, to fetch that again
 
         Returns:
             TransferResult from first successful transport
@@ -310,6 +300,17 @@ class ResilientTransfer:
                         return result
 
                     last_result = result
+
+                    if "mismatch" in result.error.lower():
+                        request.target_path.unlink(missing_ok=True)
+                        if given:
+                            # The source may have changed since. Without an answer, keep what we have
+                            now = await self._describe(given)
+                            request = replace(
+                                request,
+                                expected_checksum=now.expected_checksum or request.expected_checksum,
+                                expected_size=now.expected_size or request.expected_size,
+                            )
 
                     # Track connection reset errors for escalation
                     if self._is_connection_reset_error(result.error):
@@ -403,10 +404,6 @@ class ResilientTransfer:
                         result.success = False
                         result.verification_passed = False
                         result.error = "Checksum mismatch after BitTorrent transfer"
-                        if self.quarantine_on_failure:
-                            await self._quarantine_file(
-                                request.target_path, "bt_checksum_mismatch"
-                            )
             else:
                 result.error = "BitTorrent download failed or file not created"
 
@@ -458,10 +455,6 @@ class ResilientTransfer:
                     else:
                         result.success = False
                         result.error = "Checksum mismatch"
-                        if self.quarantine_on_failure:
-                            await self._quarantine_file(
-                                request.target_path, "aria2_checksum_mismatch"
-                            )
                 else:
                     result.verification_passed = False  # Unverified
 
@@ -494,6 +487,7 @@ class ResilientTransfer:
                 local_path=request.target_path,
                 expected_checksum=request.expected_checksum,
                 timeout=300,
+                quarantine=False,
             )
 
             result.success = rsync_result.success
@@ -598,8 +592,6 @@ class ResilientTransfer:
             actual_size = request.target_path.stat().st_size
             if request.expected_size and actual_size != request.expected_size:
                 result.error = f"Size mismatch: expected {request.expected_size}, got {actual_size}"
-                if self.quarantine_on_failure:
-                    await self._quarantine_file(request.target_path, "base64_size_mismatch")
                 return result
 
             # Verify checksum if provided
@@ -608,8 +600,6 @@ class ResilientTransfer:
                 actual_checksum = _compute_checksum(request.target_path)
                 if actual_checksum != request.expected_checksum:
                     result.error = f"Checksum mismatch after base64 transfer"
-                    if self.quarantine_on_failure:
-                        await self._quarantine_file(request.target_path, "base64_checksum_mismatch")
                     return result
                 result.checksum = actual_checksum
                 result.verification_passed = True
@@ -749,8 +739,6 @@ class ResilientTransfer:
             actual_size = request.target_path.stat().st_size
             if actual_size != file_size:
                 result.error = f"Reassembled size mismatch: expected {file_size}, got {actual_size}"
-                if self.quarantine_on_failure:
-                    await self._quarantine_file(request.target_path, "chunked_size_mismatch")
                 return result
 
             # Verify checksum if provided
@@ -759,8 +747,6 @@ class ResilientTransfer:
                 actual_checksum = _compute_checksum(request.target_path)
                 if actual_checksum != request.expected_checksum:
                     result.error = "Checksum mismatch after chunked transfer"
-                    if self.quarantine_on_failure:
-                        await self._quarantine_file(request.target_path, "chunked_checksum_mismatch")
                     return result
                 result.checksum = actual_checksum
                 result.verification_passed = True
@@ -953,12 +939,6 @@ class ResilientTransfer:
         except Exception as e:
             logger.debug(f"Could not build source URL: {e}")
             return None
-
-    async def _quarantine_file(self, path: Path, reason: str) -> None:
-        """Move corrupted file to quarantine."""
-        from app.distributed.sync_utils import _quarantine_file
-
-        _quarantine_file(path, reason)
 
 
 # Convenience function for simple transfers

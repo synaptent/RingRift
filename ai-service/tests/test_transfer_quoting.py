@@ -25,7 +25,7 @@ import pytest
 from app.coordination import sync_pull_mixin
 from app.coordination.sync_pull_mixin import SyncPullMixin, _run_command
 from app.coordination.sync_push_mixin import SyncPushMixin
-from app.distributed import resilient_transfer
+from app.distributed import resilient_transfer, sync_utils
 from app.distributed.hosts import HostConfig
 from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
 from app.distributed.sync_utils import _fetch_remote_checksum
@@ -1538,6 +1538,40 @@ def test_transfer_does_not_block_the_program(remote_home, tmp_path):
 
 
 @needs_rsync
+@pytest.mark.parametrize("transport", ["rsync_verified", "base64"])
+def test_transfer_succeeds_if_the_source_changes_after_its_checksum(remote_home, tmp_path, monkeypatch, transport):
+    source = _make_games_db(remote_home / "x.db", {"g1": 10})
+    monkeypatch.setattr(sync_utils, "QUARANTINE_DIR", tmp_path / "quarantine")
+    monkeypatch.setattr(resilient_transfer, "RETRY_DELAY_SECONDS", 0)
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    transfer = ResilientTransfer()
+    fetch = transfer._fetch_remote_checksum
+    checksums = []
+
+    async def fetch_and_change(request):
+        checksums.append(await fetch(request))
+        if len(checksums) == 1:
+            with closing(sqlite3.connect(source)) as conn, conn:
+                conn.execute("CREATE TABLE more AS SELECT randomblob(50000)")
+        return checksums[-1]
+
+    request = TransferRequest("node", "~/x.db", tmp_path / "pulled" / "x.db", file_type="db")
+    with (
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch.object(transfer, "_fetch_remote_checksum", new=fetch_and_change),
+    ):
+        result = asyncio.run(transfer.transfer(request, transports=[transport]))
+
+    assert result.success, result.error
+    assert result.verification_passed
+    assert result.retries == 1
+    assert len(checksums) == 2
+    assert files_in(tmp_path / "pulled") == [request.target_path]
+    assert request.target_path.read_bytes() == source.read_bytes()
+    assert not (tmp_path / "quarantine").exists()
+
+
+@needs_rsync
 def test_rsync_pull_large_file_below_home_uses_resilient_transfer(remote_home, tmp_path, closed_database):
 
     source = remote_home / "games" / "big.db"
@@ -1786,6 +1820,39 @@ def test_pull_forgets_when_canonical_changes_or_is_replaced(remote_home, tmp_pat
         assert _run_pull_round(daemon, tmp_path) == 1
         assert pull_spy.await_count == 2
         assert rows_in(canonical) == [("g1",)]
+
+
+@needs_rsync
+def test_pull_fetches_again_after_a_day(remote_home, tmp_path, monkeypatch, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+    daemon = _make_sender(tmp_path)
+
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 1
+
+        monkeypatch.setattr(sync_pull_mixin, "MERGED_FILE_MAX_AGE_SECONDS", 0)
+        assert _run_pull_round(daemon, tmp_path) == 0
+        assert pull_spy.await_count == 2
+
+
+@needs_rsync
+def test_pull_does_not_remember_another_file_than_the_listed_one(remote_home, tmp_path, sample_played_game):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed", "g2": "completed", "g3": "completed"})
+    old = _write_replay_db(tmp_path / "old" / "selfplay_hex8_2p.db", sample_played_game, {"g1": "completed"})
+    assert old.stat().st_size != remote_db.stat().st_size
+    daemon = _make_sender(tmp_path)
+
+    async def pull_old(*args, **kwargs):
+        return Path(shutil.copy(old, args[5]))
+
+    with patch.object(daemon, "_rsync_pull", new=pull_old):
+        assert _run_pull_round(daemon, tmp_path) == 1
+    assert _run_pull_round(daemon, tmp_path) == 2
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",), ("g2",), ("g3",)]
 
 
 @needs_rsync

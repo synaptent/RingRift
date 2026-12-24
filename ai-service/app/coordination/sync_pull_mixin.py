@@ -41,6 +41,8 @@ LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
+# After this time a merged file is fetched again, in case we noted something wrong about it
+MERGED_FILE_MAX_AGE_SECONDS = 86_400.0
 # Size and time of a remote database, then of its -wal file
 _REMOTE_VERSION = re.compile(r"\d+ \d+(\.\d+)? \d+ \d+(\.\d+)?")
 
@@ -218,8 +220,8 @@ class SyncPullMixin(SyncMixinBase):
                 )
         return merged_games
 
-    def _get_merged(self, canonical: Path) -> dict[tuple[str, str], str | None]:
-        """Return the remote files whose games canonical has, with the version each had then.
+    def _get_merged(self, canonical: Path) -> dict[tuple[str, str], tuple[str, float]]:
+        """Return the remote files whose games canonical has, with version and time of the merge.
 
         Empty if another program has changed canonical since our last merge, as games may be gone.
         """
@@ -311,9 +313,11 @@ class SyncPullMixin(SyncMixinBase):
 
                 canonical = games_dir / self._get_canonical_name(remote_db)
                 remote_key = (source_node, remote_path)
+                merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
                 if (
                     remote_version
-                    and self._get_merged(canonical).get(remote_key) == remote_version
+                    and merged_version == remote_version
+                    and time.monotonic() - merged_at < MERGED_FILE_MAX_AGE_SECONDS
                     and not (incoming_dir / remote_db).exists()
                 ):
                     continue
@@ -340,6 +344,9 @@ class SyncPullMixin(SyncMixinBase):
                     # This pull started without a file here, so what is left is part of a download
                     delete_pulled(incoming_dir / remote_db)
                     continue
+
+                # An HTTP server or an old torrent may have given us another file than the listed one
+                is_listed = remote_version and local_path.stat().st_size == int(remote_version.split()[0])
 
                 # Validate completeness
                 is_valid, msg = self._validate_database_completeness(local_path)
@@ -376,7 +383,10 @@ class SyncPullMixin(SyncMixinBase):
                 # Delete the pulled copy only if canonical has every game of it
                 merged, complete = await self._merge_into_canonical(local_path, source_node, games_dir=games_dir)
                 games_pulled += merged
-                self._get_merged(canonical)[remote_key] = remote_version if complete else None
+                already_merged = self._get_merged(canonical)
+                already_merged.pop(remote_key, None)
+                if complete and is_listed:
+                    already_merged[remote_key] = remote_version, time.monotonic()
                 if complete:
                     delete_pulled(local_path)
                 else:
@@ -478,7 +488,6 @@ class SyncPullMixin(SyncMixinBase):
             transfer = ResilientTransfer(
                 prefer_bittorrent=True,
                 verify_all=True,
-                quarantine_on_failure=True,
             )
 
             request = TransferRequest(

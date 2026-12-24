@@ -694,6 +694,7 @@ def rsync_file_verified(
     local_path: Path | str,
     expected_checksum: str | None = None,
     timeout: int = 120,
+    quarantine: bool = True,
 ) -> TransferVerificationResult:
     """Rsync a single file with mandatory post-transfer verification.
 
@@ -710,6 +711,7 @@ def rsync_file_verified(
         expected_checksum: Optional SHA256 checksum to verify against.
             If not provided, will fetch from remote before transfer.
         timeout: Timeout in seconds for the rsync operation
+        quarantine: If False, a corrupted file stays at local_path
 
     Returns:
         TransferVerificationResult with success/verification status
@@ -771,12 +773,12 @@ def rsync_file_verified(
                     f"({result.bytes_transferred} bytes, checksum OK)"
                 )
             else:
-                # Checksum mismatch - quarantine the file
+                # Checksum mismatch
                 result.error = (
                     f"Checksum mismatch: expected {expected_checksum[:16]}..., "
                     f"got {actual_checksum[:16]}..."
                 )
-                quarantine_path = _quarantine_file(local_path, "checksum_mismatch")
+                quarantine_path = _quarantine_file(local_path, "checksum_mismatch") if quarantine else None
                 if quarantine_path:
                     result.quarantined = True
                     result.quarantine_path = quarantine_path
