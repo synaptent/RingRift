@@ -158,7 +158,7 @@ def parse_match_metadata(raw_metadata: Any) -> tuple[dict[str, Any] | None, dict
             return None, {}, raw_metadata
         meta = dict(parsed)
     else:
-        return None, {}, json.dumps(raw_metadata)
+        return None, {}, json.dumps(raw_metadata, default=repr)
 
     meta.pop("elo_unrated", None)
     raw_hashes = meta.get("content_sha256")

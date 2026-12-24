@@ -536,3 +536,18 @@ def test_several_unlinked_names_with_same_hash_pick_deterministic_winner(tmp_pat
         chosen.append(found)
 
     assert chosen == ["model_a", "model_a", "model_a"]
+
+
+def test_binary_metadata_does_not_stop_a_merge(tmp_path: Path) -> None:
+    """SQLite can hold bytes in a text column. One such row must not undo the whole batch."""
+    source, target = tmp_path / "source.db", tmp_path / "target.db"
+    node = EloService(db_path=source, enforce_single_writer=False, use_raft=False)
+    EloService(db_path=target, enforce_single_writer=False, use_raft=False)
+    for _ in range(2):
+        node.record_match("a", "b", "a", "square8", 2)
+    matches = elo_db_sync.get_new_matches(source, 0)
+    matches[0]["metadata"] = b"\x00\xff"
+
+    assert elo_db_sync.merge_matches_into_db(target, matches) == 2
+    with sqlite3.connect(target) as conn:
+        assert conn.execute("SELECT games_played FROM elo_ratings WHERE participant_id = 'a'").fetchone() == (2,)
