@@ -144,11 +144,14 @@ export class CacheService {
         try {
           return JSON.parse(value);
         } catch (parseError) {
-          // Corrupted cache entry - log and delete it
+          // Corrupted cache entry - log metadata only (never raw payload bytes or JSON.parse snippets)
+          const positionMatch =
+            parseError instanceof Error ? /\bposition\s+(\d+)\b/i.exec(parseError.message) : null;
           logger.warn(`Corrupted cache value for key ${key}, deleting entry`, {
-            error: parseError instanceof Error ? parseError.message : String(parseError),
+            error: positionMatch
+              ? `Invalid JSON at position ${positionMatch[1]}`
+              : 'Invalid JSON payload',
             valueLength: value.length,
-            valuePreview: value.substring(0, 100),
           });
           // Delete corrupted entry asynchronously (don't await to avoid blocking)
           this.del(key).catch((delError) => {
