@@ -55,15 +55,24 @@ def _run_loop_once(
     supplemental_markers: list[float] | None = None,
     staged_eval_result: dict | None = None,
     train_error: str | None = None,
+    check_quality: bool = False,
+    candidate_bytes: bytes = b"candidate-model",
+    best_bytes: bytes = b"seed-model",
+    skip_write: bool = False,
+    prior_combined: int | None = None,
+    stalled_candidate: bool = False,
 ):
     work_dir = tmp_path / "work"
-    work_dir.mkdir()
+    work_dir.mkdir(exist_ok=True)
     start_model = tmp_path / "start.pth"
-    start_model.write_bytes(b"seed-model")
+    start_model.write_bytes(best_bytes)
 
     if existing_npz_markers:
         for index, marker in enumerate(existing_npz_markers, start=1):
             _write_iteration_npz(work_dir / f"iter_{index:03d}.npz", marker)
+
+    if prior_combined is not None:
+        _write_iteration_npz(work_dir / f"combined_{prior_combined:03d}.npz", 999)
 
     if existing_metrics:
         metrics_path = work_dir / "metrics.jsonl"
@@ -83,7 +92,12 @@ def _run_loop_once(
     eval_calls: list[dict] = []
     export_markers: list[float] = []
 
+    selfplay_files = []
+
     def fake_run_selfplay(model_path, n_games, out_path, budget, randomness=0.25):
+        selfplay_files.append((out_path.name, out_path.read_bytes() if out_path.exists() else b""))
+        if not out_path.exists():
+            out_path.write_bytes(b'{"synthetic":true}\n')
         result = {
             "completed": n_games,
             "elapsed_s": 0.1,
@@ -97,7 +111,8 @@ def _run_loop_once(
     def fake_export_npz(jsonl_path, npz_path):
         marker = float(npz_path.stem.split("_")[-1])
         export_markers.append(marker)
-        _write_iteration_npz(npz_path, marker)
+        if not skip_write:
+            _write_iteration_npz(npz_path, marker)
         return True
 
     def fake_train_model(
@@ -125,7 +140,10 @@ def _run_loop_once(
         )
         if train_error is not None:
             return {"error": train_error}
-        Path(out_path).write_bytes(b"candidate-model")
+        if stalled_candidate:
+            Path(out_path).touch()
+        else:
+            Path(out_path).write_bytes(candidate_bytes)
         return {"last_epoch_line": "Epoch [1/1], Train Loss: 0.1, Val Loss: 0.2"}
 
     def fake_evaluate(candidate_path, best_path, eval_games, budget, tracker=None):
@@ -220,7 +238,7 @@ def _run_loop_once(
             "1",
             "--work-dir",
             str(work_dir),
-            "--skip-quality-check",
+            *([] if check_quality else ["--skip-quality-check"]),
             "--skip-probes",
             *(["--skip-quality-gate"] if skip_quality_gate else []),
             *(
@@ -248,6 +266,7 @@ def _run_loop_once(
         "eval_calls": eval_calls,
         "metrics": metrics_rows,
         "export_markers": export_markers,
+        "selfplay_files": selfplay_files,
     }
 
 
@@ -428,6 +447,436 @@ def test_loop_records_split_budgets_fixed_lr_and_heartbeat_context(monkeypatch, 
 
     final_params = stages["iteration_done"]["experiment_params"]
     assert final_params["effective_lr"] == 5e-5
+
+
+def test_resume_training_window_does_not_read_ahead(monkeypatch, tmp_path):
+    # Metrics through 23, but an interrupted branch already wrote iterations 24–26.
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=["--train-window", "5"], iterations=3,
+        num_players=3, existing_metrics=[{"iteration": i} for i in range(1, 24)],
+        existing_npz_markers=[*range(1, 24), 924, 925, 926],
+    )
+    assert [call["markers"] for call in result["train_calls"]] == [
+        [20, 21, 22, 23, 24],
+        [21, 22, 23, 24, 25],
+        [22, 23, 24, 25, 26],
+    ]
+
+
+def test_resume_window_one_uses_only_fresh_current(monkeypatch, tmp_path):
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=["--train-window", "1"],
+        existing_metrics=[{"iteration": 1}], existing_npz_markers=[1, 902, 903],
+    )
+    assert result["train_calls"][0]["markers"] == [2]
+
+
+def test_resume_omits_incomplete_history_and_preserves_supplements(monkeypatch, tmp_path):
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=["--train-window", "3"],
+        existing_metrics=[{"iteration": 1}, {"iteration": 3}],
+        existing_npz_markers=[1, 902, 3, 904, 905],
+        supplemental_markers=[101, 102, 103, 104],
+    )
+    assert result["train_calls"][0]["markers"] == [3, 4, 102, 103, 104]
+
+
+@pytest.mark.parametrize("window", ["0", "-1"])
+def test_resume_requires_positive_window(monkeypatch, tmp_path, window):
+    with pytest.raises(SystemExit) as exc:
+        _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", window])
+    assert exc.value.code == 2
+    assert not (tmp_path / "work" / "models").exists()
+
+
+def test_resume_refuses_stale_current_file(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="fresh"):
+        _run_loop_once(
+            monkeypatch, tmp_path, extra_args=[], existing_metrics=[{"iteration": 1}],
+            existing_npz_markers=[1, 902], skip_write=True,
+        )
+    with np.load(tmp_path / "work" / "iter_002.npz") as data:
+        assert data["features"].item() == 902
+
+
+def test_resume_refuses_stale_combination(monkeypatch, tmp_path):
+    def no_write(paths, out):
+        return out, 2
+
+    monkeypatch.setattr(loop, "_combine_npz_files", no_write)
+    with pytest.raises(ValueError, match="fresh"):
+        _run_loop_once(
+            monkeypatch, tmp_path, extra_args=[], existing_npz_markers=[1],
+            prior_combined=2,
+        )
+    with np.load(tmp_path / "work" / "combined_002.npz") as data:
+        assert data["features"].item() == 999
+
+
+def test_resume_merge_error_preserves_previous_output(monkeypatch, tmp_path):
+    def interrupted(paths, out):
+        out.write_bytes(b"partial")
+        raise OSError("interrupted merge")
+
+    monkeypatch.setattr(loop, "_combine_npz_files", interrupted)
+    with pytest.raises(OSError, match="interrupted merge"):
+        _run_loop_once(
+            monkeypatch, tmp_path, extra_args=[], existing_npz_markers=[1],
+            prior_combined=2,
+        )
+    with np.load(tmp_path / "work" / "combined_002.npz") as data:
+        assert data["features"].item() == 999
+
+
+def test_resume_rejected_quality_cannot_enter_next_window(monkeypatch, tmp_path):
+    from scripts.lib import data_quality_sentinel
+
+    def check(path, **kwargs):
+        return SimpleNamespace(critical=Path(path).name == "iter_002.npz",
+                               fingerprint=data_quality_sentinel.compute_fingerprint(path),
+                               summary="synthetic", warnings=[])
+
+    monkeypatch.setattr(data_quality_sentinel, "check_data_quality", check)
+    work = tmp_path / "work"
+    work.mkdir()
+    committed = work / "iter_001.npz"
+    _write_iteration_npz(committed, 1)
+    data_quality_sentinel._save_fingerprint(
+        str(work), data_quality_sentinel.compute_fingerprint(str(committed))
+    )
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=["--train-window", "3"], iterations=2,
+        existing_metrics=[{"iteration": 1}], existing_npz_markers=[1, 902, 903],
+        check_quality=True,
+    )
+    assert [call["markers"] for call in result["train_calls"]] == [[1, 3]]
+    assert result["export_markers"] == [2, 3]
+    with np.load(tmp_path / "work" / "iter_002.npz") as previous:
+        assert previous["features"].item() == 902
+
+
+def test_resume_numeric_boundary_and_aliases(tmp_path):
+    for number in (997, 998, 999, 1000, 1001):
+        _write_iteration_npz(tmp_path / f"iter_{number}.npz", number)
+    current = tmp_path / "iter_1000.npz"
+    selected = loop._training_inputs(current, 1000, 3, {997, 998, 999}, None)
+    assert [p.name for p in selected] == ["iter_998.npz", "iter_999.npz", "iter_1000.npz"]
+    with pytest.raises(ValueError, match="Supplemental"):
+        loop._training_inputs(current, 1000, 1, set(), tmp_path)
+    supplemental = tmp_path / "extras"
+    supplemental.mkdir()
+    (supplemental / "copy.npz").hardlink_to(current)
+    with pytest.raises(ValueError, match="Repeated"):
+        loop._training_inputs(current, 1000, 1, set(), supplemental)
+
+
+def test_resume_legacy_prefix_ignores_lookalikes_and_refuses_gaps(tmp_path):
+    for name in ["iter_001.npz", "iter_000.npz", "iter_1.npz", "iter_p2p_999.npz",
+                 "iter_0001.npz", "combined_002.npz", "iter_999.npz.partial"]:
+        (tmp_path / name).touch()
+    assert loop._legacy_iterations(tmp_path) == {1}
+    (tmp_path / "iter_003.npz").touch()
+    with pytest.raises(ValueError, match="gap"):
+        loop._legacy_iterations(tmp_path)
+
+
+def test_resume_binds_evaluation_to_models_and_settings(monkeypatch, tmp_path):
+    def path(name, **kwargs):
+        directory = tmp_path / name
+        directory.mkdir()
+        result = _run_loop_once(
+            monkeypatch, directory, extra_args=kwargs.pop("extra_args", []), **kwargs,
+        )
+        return result["eval_calls"][0]["checkpoint_path"].name
+
+    original = path("original")
+    assert original != "iter_001_eval.json"
+    assert path("same") == original
+    assert path("candidate", candidate_bytes=b"new candidate") != original
+    assert path("opponent", best_bytes=b"new best") != original
+    assert path("budget", extra_args=["--eval-budget", "543"]) != original
+    assert path("players", num_players=3) != original
+
+
+def test_resume_records_ordered_input_digests(monkeypatch, tmp_path):
+    import hashlib
+
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=[], existing_npz_markers=[1],
+        supplemental_markers=[4], prior_combined=2,
+    )
+    receipt = result["metrics"][-1]["training"]["training_data"]
+    assert [Path(x["path"]).name for x in receipt["inputs"]] == [
+        "iter_001.npz", "iter_002.npz", "supplemental_001.npz",
+    ]
+    for entry in [*receipt["inputs"], receipt]:
+        assert hashlib.sha256(Path(entry["path"]).read_bytes()).hexdigest() == entry["sha256"]
+    assert result["train_calls"][0]["markers"] == [1, 2, 4]
+
+
+def test_resume_rejects_changed_historical_input(monkeypatch, tmp_path):
+    row = {"iteration": 1, "training": {"training_data": {"iteration_sha256": "0" * 64}}}
+    with pytest.raises(ValueError, match="changed since completion"):
+        _run_loop_once(
+            monkeypatch, tmp_path, extra_args=[], existing_metrics=[row], existing_npz_markers=[911],
+        )
+
+
+def test_resume_critical_metric_advances_but_is_excluded(monkeypatch, tmp_path):
+    result = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=[], existing_npz_markers=[1, 902],
+        existing_metrics=[{"iteration": 1}, {"iteration": 2, "quality_gate": {"critical": True}}],
+    )
+    assert result["train_calls"][0]["markers"] == [1, 3]
+
+
+def test_resume_preserves_legacy_boundary_on_crash_and_repeat(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="fresh"):
+        _run_loop_once(monkeypatch, tmp_path, existing_npz_markers=list(range(1, 24)),
+                       extra_args=[], skip_write=True)
+    for i in (24, 25, 26):
+        result = _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", "5"])
+        assert result["train_calls"][0]["markers"] == list(range(i - 4, i + 1))
+    assert [m["iteration"] for m in result["metrics"]] == [24, 25, 26]
+
+
+def test_resume_preserves_legacy_hashes(monkeypatch, tmp_path):
+    _run_loop_once(monkeypatch, tmp_path, existing_npz_markers=[1], extra_args=[])
+    _write_iteration_npz(tmp_path / "work" / "iter_001.npz", 901)
+    with pytest.raises(ValueError, match="changed since completion"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", "3"])
+
+
+def test_resume_missing_recorded_input_fails_on_both_retries(monkeypatch, tmp_path):
+    _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    (tmp_path / "work" / "iter_001.npz").unlink()
+    for _ in range(2):
+        with pytest.raises(ValueError, match="iter_001"):
+            _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", "2"])
+
+
+def test_resume_valid_unterminated_metric_survives_second_restart(monkeypatch, tmp_path):
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    log = result["work_dir"] / "metrics.jsonl"
+    original = log.read_bytes()
+    log.write_bytes(original.rstrip(b"\n"))
+    for _ in range(2):
+        result = _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    assert log.read_bytes().startswith(original)
+    assert [m["iteration"] for m in result["metrics"]] == [1, 2, 3]
+
+
+def test_resume_torn_metric_is_preserved(monkeypatch, tmp_path):
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    log = result["work_dir"] / "metrics.jsonl"
+    broken = log.read_bytes() + b'{"iteration":2'
+    log.write_bytes(broken)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Invalid metrics"):
+            _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+        assert log.read_bytes() == broken
+        assert not (log.parent / "iter_002.npz").exists()
+
+
+def test_resume_selfplay_continues_only_matching_parent_and_settings(monkeypatch, tmp_path):
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[], train_error="interrupted")
+    work = result["work_dir"]
+    name, _ = result["selfplay_files"][0]
+    assert name != "iter_001.jsonl"
+    source = work / name
+    old = source.read_bytes()
+    legacy = work / "iter_001.jsonl"
+    legacy.write_bytes(b"legacy")
+    same = _run_loop_once(monkeypatch, tmp_path, extra_args=[], train_error="interrupted")
+    assert same["selfplay_files"] == [(name, old)]
+    for flag, value in [("--selfplay-budget", "777"), ("--selfplay-randomness", "0.9"),
+                        ("--games-per-iter", "4"), ("--board-type", "square8")]:
+        changed = _run_loop_once(monkeypatch, tmp_path, extra_args=[flag, value],
+                                 train_error="interrupted")
+        assert changed["selfplay_files"][0][1] == b""
+    (work / "models" / "best.pth").write_bytes(b"new parent")
+    changed = _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    assert changed["selfplay_files"][0][1] == b""
+    assert source.read_bytes() == old and legacy.read_bytes() == b"legacy"
+
+
+def test_resume_restores_only_active_plateau_cap(monkeypatch, tmp_path):
+    rows = [{"iteration": 10, "plateau": {"relax_until_iteration": 13}}]
+    result = _run_loop_once(monkeypatch, tmp_path, existing_metrics=rows, iterations=4,
+                            extra_args=["--auto-plateau-relax", "--train-window", "1"])
+    assert [v["promote_threshold_cap"] for v in result["eval_calls"]] == [0.52] * 3 + [None]
+
+
+def test_resume_empty_candidate_cannot_replace_prior_or_reach_eval(monkeypatch, tmp_path):
+    models = tmp_path / "work" / "models"
+    models.mkdir(parents=True)
+    prior = models / "candidate_001.pth"
+    prior.write_bytes(b"stale")
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[], stalled_candidate=True)
+    assert result["eval_calls"] == [] and result["metrics"] == []
+    assert prior.read_bytes() == b"stale"
+
+
+def test_resume_promotion_interrupted_after_receipt_fails_closed(monkeypatch, tmp_path):
+    def fail_copy(src, dst):
+        dst.write(b"partial")
+        raise OSError("interrupted promotion")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop.shutil, "copyfileobj", fail_copy)
+        with pytest.raises(OSError, match="interrupted promotion"):
+            _run_loop_once(patch, tmp_path, extra_args=[], staged_eval_result={"decision": "promote"})
+    work = tmp_path / "work"
+    assert (work / "models" / "best.pth").read_bytes() == b"seed-model"
+    assert json.loads((work / "metrics.jsonl").read_text())["promoted"]
+    with pytest.raises(ValueError, match="Best model disagrees"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    assert not (work / "iter_002.npz").exists()
+
+
+def test_resume_promoted_parent_and_checkpoint_cleanup(monkeypatch, tmp_path):
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[], staged_eval_result={"decision": "promote"})
+    assert result["eval_calls"][0]["extra_kwargs"]["keep_checkpoint"] is True
+    assert (result["work_dir"] / "models" / "best.pth").read_bytes() == b"candidate-model"
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=[])
+    parent = result["metrics"][-1]["training"]["training_data"]["selfplay"]["best"]
+    assert parent == result["metrics"][0]["training"]["evaluation_identity"]["candidate"]
+
+
+def _quality_npz(path, marker):
+    # The sentinel uses the dense "policy" field. Entropy is between its
+    # unconditional rejection and its duplicate-only rejection thresholds.
+    np.savez_compressed(
+        path,
+        features=np.array([marker, marker + 1], dtype=np.float32).reshape(2, 1, 1, 1),
+        policy=np.array([[0.8, 0.2]] * 2, dtype=np.float32),
+        values=np.array([-1, 1], dtype=np.float32),
+    )
+
+
+@pytest.mark.parametrize("duplicate", [23, 19, 18, None])
+def test_resume_legacy_sentinel_uses_five_committed_exports(monkeypatch, tmp_path, duplicate):
+    from scripts.lib import data_quality_sentinel as sentinel
+
+    work = tmp_path / "work"
+    work.mkdir()
+    metrics = []
+    for index in range(18, 24):
+        path = work / f"iter_{index:03d}.npz"
+        _quality_npz(path, 0 if index == duplicate else index)
+        sentinel._save_fingerprint(str(work), sentinel.compute_fingerprint(str(path)))
+        metrics.append({"iteration": index})
+    # A failed attempt or future export can append its own observation to
+    # the old log. It must never supply a comparison or evict iteration 19.
+    future = work / "iter_025.npz"
+    _quality_npz(future, 0)
+    current = sentinel.compute_fingerprint(str(future))
+    assert 0.5 < current.policy_entropy_median < 1
+    sentinel._save_fingerprint(str(work), current)
+    saved = (work / sentinel.HISTORY_FILENAME).read_bytes()
+
+    monkeypatch.setattr(sys.modules[__name__], "_write_iteration_npz",
+                        lambda path, marker: _quality_npz(path, 0))
+    result = _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", "1"],
+                            existing_metrics=metrics, check_quality=True)
+    if duplicate in (19, 23):
+        assert not result["train_calls"]
+        assert not (work / "iter_024.npz").exists()
+        assert (work / sentinel.HISTORY_FILENAME).read_bytes() == saved
+        skip = json.loads((work / "metrics.jsonl.skipped.json").read_text())
+        assert skip["stage"] == "data_quality" and "near-identical" in skip["error"]
+    else:
+        assert len(result["train_calls"]) == 1
+        assert result["metrics"][-1]["iteration"] == 24
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed", "alias", "unmatched", "digest", "partial"])
+def test_resume_ambiguous_sentinel_history_stops_before_selfplay(monkeypatch, tmp_path, fault):
+    from scripts.lib import data_quality_sentinel as sentinel
+
+    work = tmp_path / "work"
+    work.mkdir()
+    path = work / "iter_023.npz"
+    _quality_npz(path, 23)
+    row = {"iteration": 23}
+    if fault != "unmatched":
+        sentinel._save_fingerprint(str(work), sentinel.compute_fingerprint(str(path)))
+    if fault == "missing":
+        path.unlink()
+    elif fault == "alias":
+        path.rename(work / "iter_025.npz")
+        path.symlink_to("iter_025.npz")
+    elif fault == "changed":
+        _quality_npz(path, 25)
+    elif fault == "partial":
+        row["data_quality_fingerprint"] = {"checksum": 1.0}
+    elif fault == "digest":
+        row["training"] = {"training_data": {"iteration_sha256": "0" * 64}}
+
+    with pytest.raises(ValueError, match="quality history"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=["--train-window", "1"],
+                       existing_metrics=[row], check_quality=True)
+    assert not list(work.glob("*selfplay*"))
+
+
+@pytest.mark.parametrize("order", [(1, 1), (2, 1)])
+def test_resume_ambiguous_iteration_order_is_rejected(monkeypatch, tmp_path, order):
+    with pytest.raises(ValueError, match="Invalid metrics order"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=[],
+                       existing_metrics=[{"iteration": i} for i in order])
+
+
+def test_resume_legacy_quality_matches_only_in_order_and_once(tmp_path):
+    from scripts.lib import data_quality_sentinel as sentinel
+
+    for index in (1, 2):
+        _quality_npz(tmp_path / f"iter_{index:03d}.npz", index)
+    for index in (2, 1):
+        fp = sentinel.compute_fingerprint(str(tmp_path / f"iter_{index:03d}.npz"))
+        sentinel._save_fingerprint(str(tmp_path), fp)
+    metrics = [{"iteration": 1}, {"iteration": 2}]
+    with pytest.raises(ValueError, match="Unmatched legacy quality history"):
+        loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
+    _quality_npz(tmp_path / "iter_002.npz", 1)
+    with pytest.raises(ValueError, match="Unmatched legacy quality history"):
+        loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
+
+
+def test_resume_critical_skip_and_quality_history_are_durable(monkeypatch, tmp_path):
+    from scripts.lib import data_quality_sentinel as sentinel
+
+    comparisons = []
+
+    def check(path, work_dir, save_history=True):
+        assert not save_history
+        prior = sentinel._load_history(work_dir)
+        comparisons.append([fp.checksum for fp in prior])
+        return SimpleNamespace(critical=Path(path).name == "iter_002.npz", summary="fixture",
+                               warnings=[], fingerprint=sentinel.compute_fingerprint(path))
+
+    monkeypatch.setattr(sentinel, "check_data_quality", check)
+    kwargs = {"extra_args": ["--train-window", "3"], "check_quality": True}
+    first = _run_loop_once(monkeypatch, tmp_path, train_error="interrupted", **kwargs)
+    assert not (first["work_dir"] / sentinel.HISTORY_FILENAME).exists()
+    _run_loop_once(monkeypatch, tmp_path, **kwargs)
+    skipped = _run_loop_once(monkeypatch, tmp_path, **kwargs)
+    assert skipped["train_calls"] == []
+    result = _run_loop_once(monkeypatch, tmp_path, **kwargs)
+    assert comparisons == [[], [], [1.0], [1.0]]
+    assert [m["iteration"] for m in result["metrics"]] == [1, 3]
+    assert result["train_calls"][0]["markers"] == [1, 3]
+    assert [f.checksum for f in sentinel._load_history(result["work_dir"])] == [1, 3]
+
+
+def test_resume_keeps_finished_evaluation_until_commit(monkeypatch, tmp_path):
+    monkeypatch.setattr(loop, "_make_env", lambda: None)
+    monkeypatch.setattr(loop, "_get_eval_stages", lambda: [(1, .51, .2)])
+    checkpoint = tmp_path / "finished.json"
+    checkpoint.write_text(json.dumps(dict(candidate_wins=1, best_wins=0, draws=0, games_played=1)))
+    for _ in range(2):
+        result = loop.staged_evaluate("candidate", "parent", 1, checkpoint_path=checkpoint,
+                                      keep_checkpoint=True)
+        assert result["decision"] == "promote" and checkpoint.exists()
 
 
 def test_loop_respects_train_window_and_sqrt_decay(monkeypatch, tmp_path):
@@ -836,6 +1285,56 @@ def test_staged_evaluate_rotates_candidate_seat_evenly(monkeypatch):
     assert result["best_wins"] == 0
     assert result["win_rate"] == 1.0
     assert [candidate_by_game[i] for i in range(8)] == [1, 2, 3, 4, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("stop", [0, 49, 50, 55, 99, 100])
+def test_resume_stage_matches_uninterrupted_with_tracker(monkeypatch, tmp_path, stop):
+    # Inert terminal outcomes only. At 25/55 the first gate would promote.
+    # The 50th and 100th observations are the two actual decision points.
+    won = [True] * 20 + [False] * 30 + [True] * 5 + [False] * 45
+
+    def terminal(seed):
+        i = (seed - 42_000) // 7919
+        seat = i % 3 + 1
+        return SimpleNamespace(game_status=loop.GameStatus.COMPLETED,
+                               winner=seat if won[i] else seat % 3 + 1)
+
+    monkeypatch.setattr(loop, "NUM_PLAYERS", 3)
+    monkeypatch.setattr(loop, "_make_env", lambda: SimpleNamespace(num_players=3, reset=terminal))
+    monkeypatch.setattr(loop, "_make_ai", lambda *args: None)
+    tracker = loop.QualityGateTracker()
+    outcomes = []
+    for i, win in enumerate(won[:stop]):
+        tracker.finish_game(i)
+        tracker.record_game_outcome(i, i % 3 + 1, win)
+        outcomes.append({"i": i, "candidate_player": i % 3 + 1, "won": win})
+    checkpoint = tmp_path / "resume.json"
+    checkpoint.write_text(json.dumps({
+        "candidate_wins": sum(won[:stop]), "best_wins": stop - sum(won[:stop]),
+        "draws": 0, "games_played": stop, "seat_outcomes": outcomes,
+        "tracker_state": tracker.to_checkpoint(),
+    }))
+    tracker = loop.QualityGateTracker()
+    control = loop.QualityGateTracker()
+    direct = loop.staged_evaluate("candidate", "best", 1, tracker=control)
+    resumed = loop.staged_evaluate("candidate", "best", 1, tracker=tracker, checkpoint_path=checkpoint)
+    fields = ("decision", "decision_stage", "games_played", "candidate_wins", "best_wins", "draws")
+    assert tuple(direct[k] for k in fields) == ("reject", 2, 100, 25, 75, 0)
+    assert tuple(resumed[k] for k in fields) == tuple(direct[k] for k in fields)
+    assert tracker.to_checkpoint() == control.to_checkpoint()
+
+
+@pytest.mark.parametrize("wins,losses,draws,n", [
+    (-1, 51, 0, 50), (25, 24, 0, 50), (401, 0, 0, 401), (True, 49, 0, 50), (25.5, 25, 0, 50),
+])
+def test_resume_stage_refuses_invalid_counts(monkeypatch, tmp_path, wins, losses, draws, n):
+    checkpoint = tmp_path / "resume.json"
+    contents = json.dumps(dict(candidate_wins=wins, best_wins=losses, draws=draws, games_played=n))
+    checkpoint.write_text(contents)
+    monkeypatch.setattr(loop, "_make_env", lambda: None)
+    with pytest.raises(ValueError, match="checkpoint counts"):
+        loop.staged_evaluate("candidate", "best", 1, checkpoint_path=checkpoint)
+    assert checkpoint.read_text() == contents
 
 
 def test_staged_evaluate_resume_restores_quality_tracker_state(

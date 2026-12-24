@@ -12,8 +12,9 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse, contextlib, json, logging, math, os, random, shutil, socket, subprocess
+import argparse, contextlib, hashlib, json, logging, math, os, random, shutil, socket, subprocess
 import sys, tempfile, time, uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
+from app.utils.file_utils import atomic_write, write_atomic
 from scripts.lib.loop_self_healing import (
     FailureContext,
     attempt_recovery,
@@ -438,6 +440,191 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     return output_path, n_samples
 
 
+def _legacy_iterations(wdir: Path) -> set[int]:
+    """Only a contiguous series can serve as a pre-metrics resume point."""
+    found = set()
+    for path in wdir.glob("iter_*.npz"):
+        suffix = path.stem[5:]
+        if not suffix.isascii() or not suffix.isdecimal():
+            continue
+        index = int(suffix)
+        if index > 0 and path.name == f"iter_{index:03d}.npz":
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Invalid iteration file: {path}")
+            found.add(index)
+    if found and max(found) != len(found):
+        raise ValueError("Cannot infer completed iterations from a gap without metrics")
+    return found
+
+
+def _digest_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _resume_key(identity: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _adopt_legacy_prefix(wdir: Path, logf: Path) -> dict[str, str]:
+    """Freeze the contiguous pre-metrics prefix before the first fresh export."""
+    boundary = logf.with_name(logf.name + ".legacy-prefix.json")
+    if boundary.exists():
+        record = json.loads(boundary.read_text())
+        digests = record["inputs"]
+        names = [f"iter_{i:03d}.npz" for i in range(1, len(digests) + 1)]
+        if (record["directory"] != str(wdir.resolve()) or list(digests) != names
+                or not logf.exists()):
+            raise ValueError("Ambiguous legacy resume boundary")
+        return digests
+    if logf.exists():
+        return {}
+    inputs = {}
+    for i in sorted(_legacy_iterations(wdir)):
+        name = f"iter_{i:03d}.npz"
+        inputs[name] = _digest_file(wdir / name)
+    if inputs:
+        # An interrupted adoption leaves evidence. A missing log after
+        # publication is ambiguous and needs explicit reconciliation.
+        record = {"directory": str(wdir.resolve()), "inputs": inputs}
+        write_atomic(boundary, json.dumps(record), sync=True)
+    logf.touch(exist_ok=False)
+    return inputs
+
+
+def _resume_quality_history(
+    wdir: Path, metrics: list[dict], completed: set[int], expected: dict[str, str],
+) -> list[dict]:
+    """Restore the sentinel's five eligible comparisons, independently of train_window."""
+    from scripts.lib.data_quality_sentinel import HISTORY_FILENAME, DataFingerprint, compute_fingerprint
+
+    by_iteration = {row["iteration"]: row for row in metrics}
+    recent = []
+    legacy = []
+    for index in sorted(completed)[-5:]:
+        row = by_iteration.get(index, {})
+        if "data_quality_fingerprint" in row:
+            # The sentinel's general history reader tolerates malformed
+            # entries by dropping the whole history. Don't do that on resume.
+            fingerprint = row["data_quality_fingerprint"]
+            if not isinstance(fingerprint, dict) or fingerprint.keys() != DataFingerprint.__dataclass_fields__.keys():
+                raise ValueError(f"Invalid quality history for iteration {index}")
+            recent.append(fingerprint)
+            continue
+
+        # Pre-upgrade metrics have no fingerprint. Trust only the canonical
+        # committed iteration file, never a combined file or a log tail.
+        path = wdir / f"iter_{index:03d}.npz"
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError(f"Ambiguous quality history for {path}")
+        digest = _digest_file(path)
+        if path.name in expected and expected[path.name] != digest:
+            raise ValueError(f"Changed quality history input: {path}")
+        fingerprint = asdict(compute_fingerprint(str(path)))
+        if path.name not in expected:
+            legacy.append(fingerprint)
+        expected[path.name] = digest
+        recent.append(fingerprint)
+
+    if legacy:
+        # Old logs also contain failed attempts and have no iteration keys.
+        # Require corroboration in order, consuming each match at most once.
+        # No log record itself is ever copied into the comparison window.
+        history = wdir / HISTORY_FILENAME
+        if history.is_symlink() or not history.is_file():
+            raise ValueError("Missing legacy quality history")
+        with history.open() as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    raise ValueError("Invalid legacy quality history")
+                if entry.get("fingerprint", entry) == legacy[0]:
+                    legacy.pop(0)
+                    if not legacy:
+                        break
+        if legacy:
+            raise ValueError("Unmatched legacy quality history")
+    return recent
+
+
+def _training_inputs(
+    current: Path, iteration: int, window: int, completed: set[int], supplemental: Path | None,
+) -> list[Path]:
+    """Reconstruct the numeric window on this run, never from directory order."""
+    wdir = current.parent
+    if iteration < 1 or window < 1 or current.name != f"iter_{iteration:03d}.npz":
+        raise ValueError("Invalid training window or current iteration")
+    inputs = []
+    for index in range(max(1, iteration - window + 1), iteration):
+        path = wdir / f"iter_{index:03d}.npz"
+        if index in completed:
+            inputs.append(path)
+    inputs.append(current)
+    if supplemental is not None:
+        if supplemental.samefile(wdir):
+            raise ValueError("Supplemental inputs must be outside the iteration directory")
+        extras = sorted(supplemental.glob("*.npz"))
+        if any(p.name.startswith(("iter_", "combined_")) for p in extras):
+            raise ValueError("Iteration outputs cannot be supplemental inputs")
+        inputs.extend(extras[-window:])
+    seen = set()
+    for path in inputs:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected a regular training file: {path}")
+        stat = path.stat()
+        key = (stat.st_dev, stat.st_ino)
+        if key in seen or (path.parent != wdir and stat.st_nlink > 1):
+            raise ValueError(f"Repeated training file: {path}")
+        seen.add(key)
+    return inputs
+
+
+def _publish_fresh_npz(staged: Path, live: Path) -> None:
+    """A producer must write its own fresh output, even when live already exists."""
+    from app.utils.npz_publication import publish_npz
+
+    if staged.is_symlink() or not staged.is_file():
+        raise ValueError(f"No fresh output for {live.name}")
+
+    def validate(path: Path) -> None:
+        with np.load(path, allow_pickle=False) as data:
+            if len(data["features"]) == 0:
+                raise ValueError(f"Empty training file: {live.name}")
+
+    publish_npz(live, staged.replace, validate, archive_existing=True)
+
+
+def _prepare_training_data(
+    current: Path, iteration: int, window: int, completed: set[int], supplemental: Path | None,
+    expected: dict[str, str],
+) -> tuple[Path, dict[str, Any]]:
+    inputs = _training_inputs(current, iteration, window, completed, supplemental)
+    records = [{"path": str(path), "sha256": _digest_file(path)} for path in inputs]
+    for path, record in zip(inputs, records):
+        if path.parent == current.parent and path.name in expected:
+            if record["sha256"] != expected[path.name]:
+                raise ValueError(f"Iteration file changed since completion: {path}")
+    selected = current
+    if len(inputs) > 1:
+        selected = current.with_name(f"combined_{iteration:03d}.npz")
+        with tempfile.TemporaryDirectory(dir=current.parent) as tmp:
+            staged = Path(tmp) / selected.name
+            result = _combine_npz_files(inputs, staged)
+            if result is None or result[0] != staged or result[1] <= 0:
+                raise ValueError("Expected a fresh non-empty combination")
+            _publish_fresh_npz(staged, selected)
+    logger.info("Training %s on %s", selected.name, [p.name for p in inputs])
+    return selected, {
+        "inputs": records, "path": str(selected), "sha256": _digest_file(selected),
+        "iteration_sha256": records[inputs.index(current)]["sha256"],
+    }
+
+
 def _summarize_training_targets(npz_path: Path) -> dict[str, Any]:
     """Return compact value-target stats for probe failure diagnostics."""
     try:
@@ -682,6 +869,7 @@ def staged_evaluate(
     *, tracker: "QualityGateTracker | None" = None,
     promote_threshold_cap: float | None = None,
     checkpoint_path: Path | None = None,
+    keep_checkpoint: bool = False,
 ) -> dict:
     """Staged head-to-head evaluation with early exit.
 
@@ -708,47 +896,46 @@ def staged_evaluate(
     seat_outcomes: list[dict[str, Any]] = []
 
     if checkpoint_path is not None and checkpoint_path.exists():
-        try:
-            ckpt = json.loads(checkpoint_path.read_text())
-            cw = int(ckpt.get("candidate_wins", 0))
-            bw = int(ckpt.get("best_wins", 0))
-            dr = int(ckpt.get("draws", 0))
-            games_played = int(ckpt.get("games_played", 0))
-            seat_outcomes = list(ckpt.get("seat_outcomes", []))
-            logger.info(
-                f"  eval resume: {games_played} games already played "
-                f"(cand={cw} best={bw} draws={dr})"
-            )
-            if tracker is not None:
-                tracker_restored = False
-                tracker_state = ckpt.get("tracker_state")
-                if isinstance(tracker_state, dict):
-                    try:
-                        tracker.load_checkpoint(tracker_state)
-                        tracker_restored = True
-                    except (TypeError, ValueError) as exc:
-                        logger.warning(
-                            "  eval checkpoint tracker state invalid; "
-                            "using outcome-only resume: %s",
-                            exc,
-                        )
-                if not tracker_restored:
-                    tracker.mark_move_tracking_partial(
-                        "legacy eval checkpoint without quality tracker state"
+        ckpt = json.loads(checkpoint_path.read_text())
+        names = ("candidate_wins", "best_wins", "draws", "games_played")
+        if not isinstance(ckpt, dict) or any(
+            type(ckpt.get(key)) is not int or ckpt[key] < 0 for key in names
+        ):
+            raise ValueError("Invalid evaluation checkpoint counts")
+        cw, bw, dr, games_played = (ckpt[k] for k in names)
+        if cw + bw + dr != games_played or games_played > eval_stages[-1][0]:
+            raise ValueError("Inconsistent evaluation checkpoint counts")
+        seat_outcomes = list(ckpt.get("seat_outcomes", []))
+        logger.info(
+            f"  eval resume: {games_played} games already played "
+            f"(cand={cw} best={bw} draws={dr})"
+        )
+        if tracker is not None:
+            tracker_restored = False
+            tracker_state = ckpt.get("tracker_state")
+            if isinstance(tracker_state, dict):
+                try:
+                    tracker.load_checkpoint(tracker_state)
+                    tracker_restored = True
+                except (TypeError, ValueError) as exc:
+                    logger.warning(
+                        "  eval checkpoint tracker state invalid; "
+                        "using outcome-only resume: %s",
+                        exc,
                     )
-                    for so in seat_outcomes:
-                        try:
-                            tracker.record_game_outcome(
-                                int(so["i"]),
-                                int(so["candidate_player"]),
-                                bool(so["won"]),
-                            )
-                        except (KeyError, TypeError, ValueError):
-                            continue
-        except (OSError, json.JSONDecodeError, ValueError):
-            logger.warning("  eval checkpoint corrupt, starting eval from scratch")
-            cw = bw = dr = games_played = 0
-            seat_outcomes = []
+            if not tracker_restored:
+                tracker.mark_move_tracking_partial(
+                    "legacy eval checkpoint without quality tracker state"
+                )
+                for so in seat_outcomes:
+                    try:
+                        tracker.record_game_outcome(
+                            int(so["i"]),
+                            int(so["candidate_player"]),
+                            bool(so["won"]),
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        continue
 
     def _save_eval_checkpoint() -> None:
         if checkpoint_path is None:
@@ -770,21 +957,10 @@ def staged_evaluate(
             pass
 
     for stage_idx, (target_games, promote_thr, reject_thr) in enumerate(eval_stages):
-        if games_played >= target_games:
-            # This stage was fully covered by the resumed checkpoint.
-            # Check its thresholds and continue to the next stage.
-            dec = cw + bw
-            wr = cw / dec if dec > 0 else 0.5
-            if wr >= promote_thr:
-                decision = "promote"
-                decision_stage = stage_idx + 1
-                break
-            elif wr <= reject_thr:
-                decision = "reject"
-                decision_stage = stage_idx + 1
-                break
+        # Counts beyond a boundary do not describe that earlier stage.
+        # At equality the loop body is empty and the ordinary gate runs once.
+        if games_played > target_games:
             continue
-        games_this_stage = target_games - games_played
         for i in range(games_played, target_games):
             gseed = 42_000 + i * 7919
             num_p = env.num_players if hasattr(env, "num_players") else 2
@@ -862,7 +1038,7 @@ def staged_evaluate(
     # Decision reached — drop the resume checkpoint so the next iteration
     # starts clean. Leave it on disk if we somehow exited without a decision
     # (should never happen, but fail-safe: file will be overwritten next run).
-    if checkpoint_path is not None and decision is not None:
+    if checkpoint_path is not None and decision is not None and not keep_checkpoint:
         try:
             checkpoint_path.unlink(missing_ok=True)
         except OSError:
@@ -1030,6 +1206,8 @@ def main() -> None:
     ap.add_argument("--no-self-heal", action="store_true",
                     help="Disable automatic recovery on circuit breaker trips")
     args = ap.parse_args()
+    if args.train_window < 1:
+        ap.error("--train-window must be positive")
 
     node_id = args.node_id or socket.gethostname()
 
@@ -1101,28 +1279,46 @@ def main() -> None:
     # its own just-completed append.  Keeping history in-memory is both
     # cheaper and correct-by-construction.
     metrics_history: list[dict] = []
-    last_metrics_iter = 0
+    expected = _adopt_legacy_prefix(wdir, logf)
+    last_metrics_iter = len(expected)
+    completed = set(range(1, last_metrics_iter + 1))
     logged_promos = promos
     logged_elo = elo
-    if logf.exists():
-        for line in logf.read_text().strip().split("\n"):
-            if not line.strip():
-                continue
-            try:
-                m = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                # Partial/corrupt line — tolerate and continue; resume is best-effort.
-                continue
-            metrics_history.append(m)
-            it_val = m.get("iteration")
-            if isinstance(it_val, int):
-                last_metrics_iter = max(last_metrics_iter, it_val)
-            total_promotions = m.get("total_promotions")
-            if isinstance(total_promotions, int):
-                logged_promos = total_promotions
-            estimated_elo = m.get("estimated_elo")
-            if isinstance(estimated_elo, (int, float)):
-                logged_elo = float(estimated_elo)
+    history = logf.read_text()
+    needs_separator = bool(history) and not history.endswith("\n")
+    for line in history.splitlines():
+        if not line.strip():
+            continue
+        # Never append over an unreadable receipt. Retain it for inspection.
+        try:
+            m = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"Invalid metrics record in {logf}") from exc
+        if not isinstance(m, dict) or type(m.get("iteration")) is not int or m["iteration"] < 1:
+            raise ValueError(f"Invalid metrics record in {logf}")
+        if m["iteration"] <= last_metrics_iter:
+            raise ValueError(f"Invalid metrics order in {logf}")
+        metrics_history.append(m)
+        it_val = m["iteration"]
+        last_metrics_iter = it_val
+        name = f"iter_{it_val:03d}.npz"
+        if (m.get("quality_gate") or {}).get("critical"):
+            completed.discard(it_val)
+            expected.pop(name, None)
+        else:
+            completed.add(it_val)
+            receipt = (m.get("training") or {}).get("training_data")
+            if receipt is not None:
+                expected[name] = receipt["iteration_sha256"]
+        relaxed_until = (m.get("plateau") or {}).get("relax_until_iteration")
+        if type(relaxed_until) is int:
+            plateau_relax_until_iter = max(plateau_relax_until_iter, relaxed_until)
+        total_promotions = m.get("total_promotions")
+        if isinstance(total_promotions, int):
+            logged_promos = total_promotions
+        estimated_elo = m.get("estimated_elo")
+        if isinstance(estimated_elo, (int, float)):
+            logged_elo = float(estimated_elo)
 
     promos, elo = _recompute_progress_from_metrics(metrics_history, NUM_PLAYERS)
     if metrics_history and (
@@ -1137,17 +1333,41 @@ def main() -> None:
             promos,
         )
 
-    # Resume: the metrics.jsonl line is appended only after training + eval
-    # finish, so last_metrics_iter is the authoritative "fully completed"
-    # marker. Falling back to the npz count only for pre-existing runs that
-    # lack a metrics log. Using npz count alone was wrong because iter_N.npz
-    # is written after training but before eval completes — so an eval
-    # interrupted by SIGTERM would have been silently skipped on restart.
-    if last_metrics_iter > 0:
-        start_iter = last_metrics_iter + 1
-    else:
-        existing_npz = sorted(wdir.glob("iter_*.npz"))
-        start_iter = len(existing_npz) + 1 if existing_npz else 1
+    # Export precedes evaluation. Leftover files do not prove completion.
+    start_iter = last_metrics_iter + 1
+    if metrics_history:
+        last = metrics_history[-1]
+        identity = (last.get("training") or {}).get("evaluation_identity")
+        if identity is not None:
+            parent = identity["candidate" if last["promoted"] else "best"]
+            if _digest_file(best) != parent:
+                raise ValueError("Best model disagrees with the last committed evaluation")
+
+    # A deliberately skipped iteration advances the cursor but never supplies
+    # training inputs or counts as a completed evaluation.
+    skipped = logf.with_name(logf.name + ".skipped.json")
+    if skipped.exists():
+        failure = json.loads(skipped.read_text())
+        if failure["iteration"] >= start_iter:
+            if (failure["metrics"] != _digest_file(logf)
+                    or failure["parent"] != _digest_file(best)):
+                raise ValueError("Skipped iteration belongs to different run history")
+            start_iter = failure["iteration"] + 1
+            last_error, last_error_stage = failure["error"], failure["stage"]
+            consec_failures = failure["consecutive_failures"]
+
+    quality_history = []
+    if not args.skip_quality_check:
+        quality_history = _resume_quality_history(wdir, metrics_history, completed, expected)
+
+    def record_skip(iteration: int) -> None:
+        state = {
+            "iteration": iteration, "metrics": _digest_file(logf), "parent": _digest_file(best),
+            "error": last_error, "stage": last_error_stage, "consecutive_failures": consec_failures,
+        }
+        write_atomic(skipped, json.dumps(state), sync=True)
+
+
     if start_iter > 1:
         logger.info(f"Resuming from iteration {start_iter} (elo={elo:.0f}, promos={promos})")
 
@@ -1195,7 +1415,6 @@ def main() -> None:
     for it in range(start_iter, start_iter + args.iterations):
         it0 = time.time()
         logger.info(f"\n{'='*70}\nITERATION {it}/{args.iterations}\n{'='*70}")
-        jpath = wdir / f"iter_{it:03d}.jsonl"
         npath = wdir / f"iter_{it:03d}.npz"
         cpath = mdir / f"candidate_{it:03d}.pth"
 
@@ -1242,6 +1461,17 @@ def main() -> None:
             pass
 
         # 1. SELFPLAY
+        # The JSONL can survive an interrupted attempt. Do not continue
+        # another parent's games or export them under the new parent.
+        selfplay_identity = {
+            "best": _digest_file(best), "board": BOARD_TYPE, "players": NUM_PLAYERS,
+            "model": MODEL_VERSION, "features": FEATURE_VERSION, "games": games_per_iter,
+            "budget": selfplay_budget, "randomness": args.selfplay_randomness,
+            "revision": _git_sha,
+        }
+        jpath = wdir / f"iter_{it:03d}_selfplay_{_resume_key(selfplay_identity)}.jsonl"
+        if jpath.is_symlink() or (jpath.exists() and (not jpath.is_file() or jpath.stat().st_nlink > 1)):
+            raise ValueError(f"Invalid selfplay checkpoint: {jpath}")
         logger.info(f"[1/5] Selfplay: {games_per_iter} games, budget={selfplay_budget}, "
                      f"randomness={args.selfplay_randomness}")
         sp = run_selfplay(str(best), games_per_iter, jpath, selfplay_budget,
@@ -1250,7 +1480,9 @@ def main() -> None:
             logger.error("No games completed, skipping")
             last_error = "No games completed in selfplay"
             last_error_stage = "selfplay"
-            consec_failures += 1; continue
+            consec_failures += 1
+            record_skip(it)
+            continue
         selfplay_seat_wins = {
             seat: int(sp.get(f"p{seat}_wins", 0))
             for seat in range(1, NUM_PLAYERS + 1)
@@ -1274,57 +1506,43 @@ def main() -> None:
 
         # 2. EXPORT
         logger.info("[2/5] Export JSONL -> NPZ")
-        if not export_npz(jpath, npath):
-            logger.error("Export failed, skipping")
-            last_error = "Export JSONL to NPZ failed"
-            last_error_stage = "export"
-            consec_failures += 1; continue
+        # A previous attempt can have left both final names in place.
+        with tempfile.TemporaryDirectory(dir=wdir) as tmp:
+            staged = Path(tmp) / npath.name
+            if not export_npz(jpath, staged):
+                logger.error("Export failed, skipping")
+                last_error = "Export JSONL to NPZ failed"
+                last_error_stage = "export"
+                consec_failures += 1
+                record_skip(it)
+                continue
 
-        # 2.5 DATA QUALITY CHECK
-        if not args.skip_quality_check:
-            try:
-                from scripts.lib.data_quality_sentinel import check_data_quality
+            verdict = None
+            if not args.skip_quality_check:
+                from scripts.lib.data_quality_sentinel import HISTORY_FILENAME, check_data_quality
 
-                verdict = check_data_quality(str(npath), work_dir=str(wdir))
+                # Only committed, eligible observations can inform this window.
+                # Leave the historical log intact for independent investigation.
+                (Path(tmp) / HISTORY_FILENAME).write_text(
+                    "".join(json.dumps(fp) + "\n" for fp in quality_history[-5:])
+                )
+                verdict = check_data_quality(str(staged), work_dir=tmp, save_history=False)
                 if verdict.critical:
                     logger.error(f"DATA QUALITY CRITICAL: {verdict.summary}")
                     last_error = verdict.summary
                     last_error_stage = "data_quality"
-                    consec_failures += 1; continue
-                elif verdict.warnings:
+                    consec_failures += 1
+                    record_skip(it)
+                    continue
+                if verdict.warnings:
                     logger.warning(f"Data quality: {verdict.summary}")
-            except Exception as e:
-                logger.warning(f"DQS check failed (non-fatal): {e}")
+            _publish_fresh_npz(staged, npath)
 
-        # 3. TRAIN (using sliding window of recent NPZ files for more data)
-        # Accumulate data from recent iterations — much better than single-iteration training.
-        # NPZ files are trusted local training data generated by this script.
-        recent_npz = sorted(wdir.glob("iter_*.npz"))[-train_window:]
-        recent_supplemental = (
-            sorted(supplemental_data_dir.glob("*.npz"))[-train_window:]
-            if supplemental_data_dir is not None and supplemental_data_dir.exists()
-            else []
+        train_npz, data_receipt = _prepare_training_data(
+            npath, it, train_window, completed, supplemental_data_dir, expected,
         )
-        merge_inputs = [*recent_npz, *recent_supplemental]
-        if len(merge_inputs) > 1:
-            combined = wdir / f"combined_{it:03d}.npz"
-            try:
-                combined_result = _combine_npz_files(merge_inputs, combined)
-                if combined_result is None:
-                    train_npz = npath
-                else:
-                    train_npz, n_samples = combined_result
-                    logger.info(
-                        "  combined %s local + %s supplemental NPZ files -> %s samples",
-                        len(recent_npz),
-                        len(recent_supplemental),
-                        n_samples,
-                    )
-            except Exception as e:
-                logger.warning(f"  NPZ merge failed ({e}), using single iteration")
-                train_npz = npath
-        else:
-            train_npz = npath
+        data_receipt["selfplay"] = selfplay_identity
+        data_receipt["jsonl_sha256"] = _digest_file(jpath)
         # Iteration-aware LR decay: prevents catastrophic forgetting in later
         # iterations when fine-tuning from increasingly strong checkpoints.
         # Without this, small models (square8 ~3.8M params) overfit at lr=1e-4,
@@ -1338,21 +1556,32 @@ def main() -> None:
             f"scheduler={train_lr_scheduler})"
         )
         target_stats = _summarize_training_targets(train_npz)
-        ti = train_model(
-            train_npz,
-            cpath,
-            best,
-            epochs,
-            batch_size,
-            effective_lr,
-            train_lr_scheduler,
-            policy_weight=args.policy_weight,
-            value_weight=args.value_weight,
-            rank_dist_weight=args.rank_dist_weight,
-            gradient_clip_max_norm=args.gradient_clip_max_norm,
-        )
+        with tempfile.TemporaryDirectory(dir=mdir) as tmp:
+            new_candidate = Path(tmp) / cpath.name
+            ti = train_model(
+                train_npz,
+                new_candidate,
+                best,
+                epochs,
+                batch_size,
+                effective_lr,
+                train_lr_scheduler,
+                policy_weight=args.policy_weight,
+                value_weight=args.value_weight,
+                rank_dist_weight=args.rank_dist_weight,
+                gradient_clip_max_norm=args.gradient_clip_max_norm,
+            )
+            if "error" not in ti:
+                if (new_candidate.is_symlink() or not new_candidate.is_file()
+                        or new_candidate.stat().st_size == 0 or new_candidate.stat().st_nlink > 1):
+                    ti["error"] = "Trainer produced no fresh candidate"
+                else:
+                    with new_candidate.open("rb") as model:
+                        os.fsync(model.fileno())
+                    new_candidate.replace(cpath)
         ti["target_stats"] = target_stats
-        if "error" in ti or not cpath.exists():
+        ti["training_data"] = data_receipt
+        if "error" in ti or not cpath.is_file():
             logger.error(
                 "Training failed; halting loop to avoid another selfplay "
                 "iteration against unchanged best weights"
@@ -1405,7 +1634,9 @@ def main() -> None:
                 logger.error("TRAINING PROBE DETAILS: %s", json.dumps(probe.details, sort_keys=True))
                 last_error = probe.summary
                 last_error_stage = "probe"
-                consec_failures += 1; continue
+                consec_failures += 1
+                record_skip(it)
+                continue
             elif probe.warnings:
                 logger.warning(f"Training probe warnings: {probe.summary}")
                 logger.warning("Training probe details: %s", json.dumps(probe.details, sort_keys=True))
@@ -1442,11 +1673,22 @@ def main() -> None:
                 plateau_relax_until_iter,
                 AUTO_PLATEAU_RELAX_PROMOTE_THRESHOLD * 100,
             )
-        eval_ckpt_path = wdir / f"iter_{it:03d}_eval.json"
+        # Iteration alone cannot identify a retrained candidate or its opponent.
+        # Preserve unrelated and legacy checkpoints without applying their wins.
+        identity = {
+            "candidate": _digest_file(cpath), "best": _digest_file(best),
+            "board": BOARD_TYPE, "players": NUM_PLAYERS, "model": MODEL_VERSION,
+            "features": FEATURE_VERSION, "budget": eval_budget,
+            "stages": _cap_promote_thresholds(_get_eval_stages(), promote_threshold_cap),
+            "quality": not args.skip_quality_gate, "seat_wins": selfplay_seat_wins,
+            "revision": _git_sha,
+        }
+        eval_ckpt_path = wdir / f"iter_{it:03d}_eval_{_resume_key(identity)}.json"
+        ti["evaluation_identity"] = identity
         ev = staged_evaluate(str(cpath), str(best), eval_budget,
                              tracker=qg_tracker,
                              promote_threshold_cap=promote_threshold_cap,
-                             checkpoint_path=eval_ckpt_path)
+                             checkpoint_path=eval_ckpt_path, keep_checkpoint=True)
 
         # 4.5 MODEL QUALITY GATE — reject degenerate candidates before promotion
         quality_blocked = False
@@ -1486,7 +1728,6 @@ def main() -> None:
         wr = ev["win_rate"]
         promoted = ev.get("decision") == "promote" and not quality_blocked
         if promoted:
-            shutil.copy2(cpath, best)
             promos += 1
             eg = 0.0 if _has_no_decisive_games(ev) else _promotion_elo_delta(wr, NUM_PLAYERS)
             elo += eg
@@ -1504,6 +1745,8 @@ def main() -> None:
             "total_promotions": promos, "iteration_time_s": round(iel, 1),
             **exp_params,
         }
+        if verdict is not None:
+            metrics["data_quality_fingerprint"] = asdict(verdict.fingerprint)
         if quality_gate_record is not None:
             metrics["quality_gate"] = quality_gate_record
 
@@ -1553,12 +1796,33 @@ def main() -> None:
                 logger.debug("plateau detector skipped: %s", exc)
 
         with open(logf, "a") as f:
+            if needs_separator:
+                f.write("\n")
+                needs_separator = False
             f.write(json.dumps(metrics) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+        # Commit the decision before replacing the parent. A crash between
+        # these operations fails the parent digest check on the next start.
+        if promoted:
+            with cpath.open("rb") as src, atomic_write(best, mode="wb", sync=True) as dst:
+                shutil.copyfileobj(src, dst)
+        eval_ckpt_path.unlink(missing_ok=True)
+        skipped.unlink(missing_ok=True)
+        if verdict is not None and not quality_blocked:
+            from scripts.lib.data_quality_sentinel import _save_fingerprint
+
+            _save_fingerprint(str(wdir), verdict.fingerprint)
+            quality_history.append(metrics["data_quality_fingerprint"])
 
         # Keep the in-memory metrics cache in lockstep with metrics.jsonl so
         # the next plateau detection (every 10 iterations) sees this entry
         # without a disk re-read.
         metrics_history.append(metrics)
+        if not quality_blocked:
+            completed.add(it)
+            expected[npath.name] = data_receipt["iteration_sha256"]
 
         # Write a human-readable progress file so observers don't need to parse JSONL
         try:
