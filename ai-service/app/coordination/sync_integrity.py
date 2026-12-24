@@ -999,6 +999,7 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         return False, f"Database not found: {db_path}"
 
     # Imported here, as it loads the game engine
+    from app.coordination.canonical_schema import refuse_damaged
     from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
 
     # Check VACUUM cache - skip if recently VACUUMed and unchanged
@@ -1025,7 +1026,13 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
             conn.execute("VACUUM")
         compacted = True
     except sqlite3.Error as e:
-        # It needs as much free space again. Without it, the file is only larger
+        # VACUUM needs as much free space again. Without it, the file is only larger. But it
+        # also fails for a damaged file, which would replace a good copy on another node.
+        try:
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                refuse_damaged(conn, db_path)
+        except sqlite3.Error as damage:
+            return False, f"Not ready for transfer: {damage}"
         logger.warning(f"[TransferSafety] {db_path.name} is sent without VACUUM: {e}")
         compacted = False
 
@@ -1532,8 +1539,9 @@ async def verify_pushed_copy(
 ) -> ChecksumVerificationResult:
     """Compare a database with the copy just pushed to a node, and announce a difference.
 
-    The copy is neither deleted nor pushed again. It can differ because a program there has
-    saved a game in the meantime, and a push replaces it without looking for such games.
+    A copy that differs should not be deleted or pushed again at once: a program there may
+    have saved a game in it, and a push doesn't look for such games. The next regular push
+    still replaces it.
     """
     result = await verify_sync_checksum(
         source_path=source_path,

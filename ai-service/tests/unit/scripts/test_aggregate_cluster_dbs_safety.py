@@ -77,11 +77,9 @@ def _make_wal_with_uncheckpointed_game(db_path: Path, game_id: str, make_real_db
     with closing(sqlite3.connect(str(db_path))) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA wal_autocheckpoint=0")
-        with conn:
-            conn.execute(
-                "UPDATE games SET source = 'only-in-wal' WHERE game_id = ?",
-                (game_id,),
-            )
+        # Not "with conn", which closes it once scripts.p2p_orchestrator has been imported
+        conn.execute("UPDATE games SET source = 'only-in-wal' WHERE game_id = ?", (game_id,))
+        conn.commit()
         saved_db = db_path.read_bytes()
         saved_wal = wal_path.read_bytes()
     db_path.write_bytes(saved_db)
@@ -211,3 +209,23 @@ def test_backup_never_replaces_an_earlier_one(tmp_path: Path, make_real_db) -> N
         with closing(sqlite3.connect(path)) as conn:
             found |= {row[0] for row in conn.execute("SELECT game_id FROM games")}
     assert found == {"game-0", "game-1", "game-2", "game-3"}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_empty_input_keeps_its_wal(
+    tmp_path: Path, make_real_db, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dry_run: bool
+) -> None:
+    make_real_db(tmp_path / "inputs" / "good.db", {"game": 8})
+    empty = tmp_path / "inputs" / "empty.db"
+    empty.touch()
+    wal_path = tmp_path / "inputs" / "empty.db-wal"
+    wal_path.write_bytes(b"games")
+    output = tmp_path / "out.db"
+    args = ["aggregate_cluster_dbs.py", "--input-dir", str(tmp_path / "inputs"), "--output", str(output)]
+    monkeypatch.setattr(sys, "argv", [*args, *(["--dry-run"] if dry_run else [])])
+
+    aggregate_cluster_dbs.main()
+
+    assert wal_path.read_bytes() == b"games"
+    assert "empty.db is empty" in caplog.text
+    assert output.exists() != dry_run

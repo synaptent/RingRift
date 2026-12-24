@@ -360,6 +360,11 @@ def aggregate_database(
     source_name = input_path.name
     stats.setdefault("games_skipped_excluded", 0)
 
+    if input_path.exists() and not input_path.stat().st_size:  # SQLite would delete a -wal next to it
+        logger.warning(f"{input_path} is empty")
+        stats["failed_dbs"] += 1
+        return stats
+
     try:
         input_conn = sqlite3.connect(str(input_path))
         input_conn.row_factory = sqlite3.Row
@@ -555,8 +560,9 @@ def aggregate_database(
 def _install_output(tmp_output: Path, output_path: Path) -> None:
     """Put the new database in place, and keep an earlier one as a backup.
 
-    Raises PulledDatabaseError or OSError, with both databases where they were, if the
-    earlier one is in use or its -wal file can't be brought in.
+    Raises PulledDatabaseError, with both databases where they were, if the earlier one is in
+    use or its -wal file can't be brought in. If the new one can't be moved (OSError), the
+    earlier one may already have its backup name.
     """
     if output_path.exists():
         fold_wal_in(output_path)
@@ -601,6 +607,9 @@ def main():
 
     if args.dry_run:
         for db in input_dbs:
+            if db.exists() and not db.stat().st_size:  # SQLite would delete a -wal next to it
+                logger.warning(f"{db} is empty")
+                continue
             try:
                 with contextlib.closing(sqlite3.connect(str(db))) as conn:
                     games = get_game_count(conn)

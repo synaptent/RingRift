@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import shutil
 import sqlite3
@@ -16,6 +17,7 @@ from app.coordination.auto_sync_daemon import AutoSyncDaemon
 from app.coordination.sync_ephemeral_mixin import SyncEphemeralMixin
 from app.coordination.sync_integrity import (
     _SQLITE_HEADER_MAGIC,
+    ChecksumVerificationResult,
     IntegrityStatus,
     SqliteIntegrityResult,
     check_sqlite_integrity,
@@ -59,6 +61,45 @@ def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
         daemon = AutoSyncDaemon(config=config)
     daemon._pending_writes_file = pending_file
     assert daemon._pending_writes_file.parent == tmp_path
+    return daemon
+
+
+def _create_large_db(db_path: Path) -> Path:
+    _create_valid_db(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executemany("INSERT INTO games VALUES (?)", [(f"{n:04}" * 50,) for n in range(400)])
+        conn.commit()
+    return db_path
+
+
+def _overwrite_page(db_path: Path, number: int = 10) -> None:
+    with db_path.open("r+b") as file:
+        file.seek(4096 * (number - 1))
+        file.write(b"\xff" * 4096)
+
+
+def _checksum(result: tuple | OSError):
+    """Let the comparison with a pushed copy end like this."""
+    outcome = {"side_effect": result} if isinstance(result, OSError) else {
+        "return_value": ChecksumVerificationResult(*result)
+    }
+    return patch("app.coordination.sync_integrity.verify_pushed_copy", new=AsyncMock(**outcome))
+
+
+def _verification_counts(daemon: AutoSyncDaemon) -> dict[str, int]:
+    counters = ("databases_verified", "databases_verification_failed", "databases_verification_not_checked")
+    return {name: getattr(daemon._sync_stats, name) for name in counters if getattr(daemon._sync_stats, name)}
+
+
+def _make_sender(tmp_path: Path) -> AutoSyncDaemon:
+    """Make a real daemon that tells nobody about its transfers and has no other way to send."""
+    daemon = _make_daemon(tmp_path)
+    daemon._circuit_breaker = None
+    daemon._emit_sync_failure = AsyncMock()
+    daemon._emit_sync_stalled = AsyncMock()
+    daemon._check_memory_for_sync = MagicMock(return_value=True)
+    daemon._try_aria2_chunked_pull = AsyncMock(return_value=None)
+    daemon.get_bandwidth_for_node = MagicMock(return_value=10000)
     return daemon
 
 
@@ -336,36 +377,33 @@ class TestVerifyPushedCopySafety:
         run.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("arrived", [True, False])
+    async def test_pull_that_arrived_is_not_taken_as_failed(self, tmp_path: Path, arrived: bool) -> None:
+        daemon = _make_daemon(tmp_path)
+        result = MagicMock(success=arrived, verification_passed=arrived, bytes_transferred=1)
+        with patch("app.distributed.resilient_transfer.ResilientTransfer") as transfer:
+            transfer.return_value.transfer = AsyncMock(return_value=result)
+            pulled = await daemon._resilient_pull("node-a", "/remote/games", "x.db", tmp_path)
+        assert pulled == (tmp_path / "x.db" if arrived else None)
+        counter = "databases_verified" if arrived else "databases_verification_failed"
+        assert _verification_counts(daemon) == {counter: 1}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "remote_checksum,expected_not_checked",
-        [("0" * 32, False), (None, True)],
+        "checksum_result,counter",
+        [
+            ((True, ""), "databases_verified"),
+            ((False, "different"), "databases_verification_failed"),
+            ((False, "no answer", True), "databases_verification_not_checked"),
+            (OSError("no answer"), "databases_verification_not_checked"),
+        ],
     )
     async def test_sync_push_mixin_does_not_repush_on_checksum_failure(
-        self, tmp_path: Path, remote_checksum: str | None, expected_not_checked: bool
+        self, tmp_path: Path, checksum_result: tuple | OSError, counter: str
     ) -> None:
-        class _PushHost(SyncPushMixin):
-            def __init__(self) -> None:
-                self.node_id = "coordinator-test"
-                self._stats = SyncStats()
-
-            def get_bandwidth_for_node(self, node_id: str, provider: str) -> int:
-                return 10000
-
-            def _check_memory_for_sync(self, label: str) -> bool:
-                return True
-
-            async def _try_aria2_chunked_pull(self, *args, **kwargs):
-                return None
-
-            async def _emit_sync_failure(self, *args, **kwargs):
-                pass
-
-            async def _emit_sync_stalled(self, *args, **kwargs):
-                pass
-
         src = tmp_path / "canonical_hex8_2p.db"
         _create_valid_db(src)
-        host = _PushHost()
+        host = _make_sender(tmp_path)
         node_cfg = MagicMock()
         node_cfg.ssh_user = "tester"
         node_cfg.get_storage_path.return_value = "/remote/data/games"
@@ -393,55 +431,37 @@ class TestVerifyPushedCopySafety:
                 new=AsyncMock(return_value=False),
             ),
             patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
-            patch(
-                "app.coordination.sync_integrity.compute_remote_checksum",
-                new=AsyncMock(return_value=remote_checksum),
-            ),
-            patch(
-                "app.coordination.sync_integrity._emit_sync_checksum_failed",
-                new=AsyncMock(),
-            ),
+            _checksum(checksum_result),
+            patch("asyncio.sleep", new=AsyncMock()),
         ):
-            res = await host.broadcast_sync_to_target(
-                src,
-                {"node_id": "node-a", "host": "192.0.2.20", "verify_checksum": True},
+            res = await host.sync_to_target_with_retry(
+                src, {"node_id": "node-a", "host": "192.0.2.20", "verify_checksum": True}, max_retries=2
             )
 
-        assert res["success"] is False
-        # Initial push runs prepare + rsync + install (3 commands); no retry push or rm -f.
-        assert len(subprocess_cmds) == 3
-        assert sum(1 for c in subprocess_cmds if c[0] == "rsync") == 1
+        assert res["success"] is (checksum_result == (True, ""))
+        # A push runs prepare, rsync and install. Only one that couldn't be checked is repeated.
+        pushes = 2 if counter == "databases_verification_not_checked" else 1
+        assert len(subprocess_cmds) == 3 * pushes
+        assert sum(1 for c in subprocess_cmds if c[0] == "rsync") == pushes
         assert not any("rm -f --" in " ".join(c) for c in subprocess_cmds)
-        if expected_not_checked:
-            assert host._stats.databases_verification_not_checked == 1
-            assert host._stats.databases_verification_failed == 0
-        else:
-            assert host._stats.databases_verification_failed == 1
-            assert host._stats.databases_verification_not_checked == 0
+        assert _verification_counts(host) == {counter: pushes}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "remote_checksum,expected_not_checked",
-        [("0" * 32, False), (None, True)],
+        "checksum_result,counter",
+        [
+            ((True, ""), "databases_verified"),
+            ((False, "different"), "databases_verification_failed"),
+            ((False, "no answer", True), "databases_verification_not_checked"),
+            (OSError("no answer"), "databases_verification_not_checked"),
+        ],
     )
     async def test_sync_ephemeral_mixin_does_not_repush_on_checksum_failure(
-        self, tmp_path: Path, remote_checksum: str | None, expected_not_checked: bool
+        self, tmp_path: Path, checksum_result: tuple | OSError, counter: str
     ) -> None:
-        class _EphemeralHost(SyncEphemeralMixin):
-            def __init__(self) -> None:
-                self.node_id = "ephemeral-test"
-                self._stats = SyncStats()
-                self._circuit_breaker = None
-
-            async def _emit_sync_failure(self, *args, **kwargs):
-                pass
-
-            async def _emit_sync_stalled(self, *args, **kwargs):
-                pass
-
         src = tmp_path / "selfplay_hex8_2p.db"
         _create_valid_db(src)
-        host = _EphemeralHost()
+        host = _make_sender(tmp_path)
         host._direct_rsync = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
         node_cfg = MagicMock()
@@ -466,26 +486,14 @@ class TestVerifyPushedCopySafety:
                 "app.config.cluster_config.get_cluster_nodes",
                 return_value={"node-b": node_cfg},
             ),
-            patch(
-                "app.coordination.sync_integrity.compute_remote_checksum",
-                new=AsyncMock(return_value=remote_checksum),
-            ),
-            patch(
-                "app.coordination.sync_integrity._emit_sync_checksum_failed",
-                new=AsyncMock(),
-            ),
+            _checksum(checksum_result),
         ):
             ok = await host._rsync_to_target(str(src), "node-b", verify_checksum=True)
 
-        assert ok is False
+        assert ok is (checksum_result == (True, ""))
         # Initial push calls _direct_rsync once (rsync_with_bandwidth_limit is absent); no retry push.
         assert host._direct_rsync.await_count == 1
-        if expected_not_checked:
-            assert host._stats.databases_verification_not_checked == 1
-            assert host._stats.databases_verification_failed == 0
-        else:
-            assert host._stats.databases_verification_failed == 1
-            assert host._stats.databases_verification_not_checked == 0
+        assert _verification_counts(host) == {counter: 1}
 
 
 class TestPrepareDatabaseForTransferSafety:
@@ -560,15 +568,39 @@ class TestPrepareDatabaseForTransferSafety:
         (tmp_path / "again.db-wal").write_bytes(b"games")
         assert prepare_database_for_transfer(db_path)[0] is False
 
-    def test_failed_vacuum_does_not_keep_a_database_from_being_sent(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "large.db"
-        _create_valid_db(db_path)
-        full = MagicMock()
-        full.execute.side_effect = sqlite3.OperationalError("database or disk is full")
-        with patch("app.coordination.pulled_databases.fold_wal_in"), patch(
-            "app.coordination.sync_integrity.sqlite3.connect", return_value=full
-        ):
-            assert prepare_database_for_transfer(db_path)[0] is True
+    @pytest.mark.parametrize("damaged", [False, True])
+    def test_full_disk_only_lets_a_sound_database_go(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool
+    ) -> None:
+        class FullDisk(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql == "VACUUM":
+                    raise sqlite3.OperationalError("database or disk is full")
+                return super().execute(sql, *args)
+
+        db_path = _create_large_db(tmp_path / "large.db")
+        if damaged:
+            _overwrite_page(db_path)
+        monkeypatch.setattr(
+            "app.coordination.sync_integrity.sqlite3.connect", functools.partial(sqlite3.connect, factory=FullDisk)
+        )
+        assert prepare_database_for_transfer(db_path)[0] is not damaged
+
+    @pytest.mark.asyncio
+    async def test_damaged_database_is_not_sent(self, tmp_path: Path) -> None:
+        """It would replace the copy on the other node, perhaps the last good one."""
+        db_path = _create_large_db(tmp_path / "canonical_hex8_2p.db")
+        _overwrite_page(db_path)
+        daemon = _make_sender(tmp_path)
+        daemon._direct_rsync = AsyncMock()
+        with patch("asyncio.create_subprocess_exec", new=AsyncMock()) as run:
+            pushed = await daemon.broadcast_sync_to_target(db_path, {"node_id": "node-a", "host": "192.0.2.40"})
+            assert await daemon._rsync_to_target(str(db_path), "node-b") is False
+        assert pushed["success"] is False
+        assert "damaged" in pushed["error"] or "malformed" in pushed["error"]
+        run.assert_not_awaited()
+        daemon._try_aria2_chunked_pull.assert_not_awaited()
+        daemon._direct_rsync.assert_not_awaited()
 
     def test_verified_database_copy_stops_when_prepare_fails(self, tmp_path: Path) -> None:
         src = tmp_path / "src.db"
@@ -588,29 +620,9 @@ class TestPrepareDatabaseForTransferSafety:
 
     @pytest.mark.asyncio
     async def test_broadcast_sync_stops_when_prepare_fails(self, tmp_path: Path) -> None:
-        class _PushHost(SyncPushMixin):
-            def __init__(self) -> None:
-                self.node_id = "coordinator-test"
-                self._stats = SyncStats()
-
-            def get_bandwidth_for_node(self, node_id: str, provider: str) -> int:
-                return 10000
-
-            def _check_memory_for_sync(self, label: str) -> bool:
-                return True
-
-            async def _try_aria2_chunked_pull(self, *args, **kwargs):
-                raise AssertionError("transfer must not start when prepare fails")
-
-            async def _emit_sync_failure(self, *args, **kwargs):
-                pass
-
-            async def _emit_sync_stalled(self, *args, **kwargs):
-                pass
-
         src = tmp_path / "canonical_hex8_2p.db"
         _create_valid_db(src)
-        host = _PushHost()
+        host = _make_sender(tmp_path)
 
         with patch(
             "app.coordination.sync_integrity.prepare_database_for_transfer",
@@ -625,21 +637,9 @@ class TestPrepareDatabaseForTransferSafety:
 
     @pytest.mark.asyncio
     async def test_ephemeral_rsync_stops_when_prepare_fails(self, tmp_path: Path) -> None:
-        class _EphemeralHost(SyncEphemeralMixin):
-            def __init__(self) -> None:
-                self.node_id = "ephemeral-test"
-                self._stats = SyncStats()
-                self._circuit_breaker = None
-
-            async def _emit_sync_failure(self, *args, **kwargs):
-                pass
-
-            async def _emit_sync_stalled(self, *args, **kwargs):
-                pass
-
         src = tmp_path / "selfplay_hex8_2p.db"
         _create_valid_db(src)
-        host = _EphemeralHost()
+        host = _make_sender(tmp_path)
         host._direct_rsync = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
         with (
@@ -653,3 +653,58 @@ class TestPrepareDatabaseForTransferSafety:
 
         assert ok is False
         host._direct_rsync.assert_not_awaited()
+
+
+class TestPendingGamesStayUntilSent:
+    """A rented computer can vanish, so no game may be forgotten before it has been sent."""
+
+    @staticmethod
+    def _daemon(tmp_path: Path, sent: dict[str, bool]) -> AutoSyncDaemon:
+        daemon = _make_sender(tmp_path)
+        daemon._is_ephemeral = True
+        daemon._wal_initialized = True
+        daemon._wal_path = tmp_path / "pending.jsonl"
+        daemon._emit_game_synced = AsyncMock()
+        daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-a", "node-b"])
+        daemon._rsync_to_target = AsyncMock(side_effect=lambda db_path, _target: sent[db_path])
+        for game_id, db_path in (("1", "a.db"), ("2", "b.db"), ("3", "a.db")):
+            game = {"game_id": game_id, "db_path": db_path, "synced": False}
+            daemon._pending_games.append(game)
+            daemon._append_to_wal(game)
+        return daemon
+
+    @pytest.mark.asyncio
+    async def test_games_of_an_unsent_database_go_with_the_final_push(self, tmp_path: Path) -> None:
+        sent = {"a.db": False, "b.db": True}
+        daemon = self._daemon(tmp_path, sent)
+
+        assert await daemon._push_pending_games_with_confirmation() is False
+
+        assert [(game["game_id"], game["synced"]) for game in daemon._pending_games] == [("1", False), ("3", False)]
+        assert len(daemon._wal_path.read_text().splitlines()) == 3
+        daemon._emit_game_synced.assert_awaited_once_with(games_pushed=1, target_nodes=["node-a"], db_paths=["b.db"])
+
+        sent["a.db"] = True
+        await daemon._final_sync()
+
+        assert daemon._pending_games == []
+        assert daemon._wal_path.read_text() == ""
+        assert daemon._sync_stats.games_synced == 3
+
+    @pytest.mark.asyncio
+    async def test_cancelled_push_and_game_saved_meanwhile_are_kept(self, tmp_path: Path) -> None:
+        daemon = self._daemon(tmp_path, {})
+        daemon._rsync_to_target = AsyncMock(side_effect=asyncio.CancelledError)
+        with pytest.raises(asyncio.CancelledError):
+            await daemon._push_pending_games()
+        assert [game["game_id"] for game in daemon._pending_games] == ["1", "2", "3"]
+
+        async def save_another(_db_path: str, _target: str) -> bool:
+            if len(daemon._pending_games) == 0:
+                daemon._pending_games.append({"game_id": "4", "db_path": "a.db", "synced": False})
+            return True
+
+        daemon._rsync_to_target = save_another
+        assert await daemon._push_pending_games_with_confirmation() is True
+        assert [game["game_id"] for game in daemon._pending_games] == ["4"]
+        assert daemon._wal_path.read_text()

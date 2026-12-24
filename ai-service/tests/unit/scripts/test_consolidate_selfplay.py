@@ -75,6 +75,23 @@ def test_damaged_canonical_is_left_alone_and_other_configs_go_on(
     assert _move_counts(tmp_path / "games" / "canonical_square8_2p.db") == {"other": 8}
 
 
+def test_mark_against_training_is_kept(tmp_path, consolidate, canonical, make_db):
+    """A mark that canonical lacks for a game it already has is reported."""
+    make_db(canonical, {"old": 8})
+    source = make_db(_source(tmp_path), {"biased": 8, "fine": 8})
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0")
+        conn.execute("UPDATE games SET excluded_from_training = 1 WHERE game_id = 'biased'")
+    assert consolidate() == 0
+    with closing(sqlite3.connect(canonical)) as conn:
+        marks = dict(conn.execute("SELECT game_id, excluded_from_training FROM games"))
+    assert marks == {"old": 0, "biased": 1, "fine": 0}
+
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("UPDATE games SET excluded_from_training = 1 WHERE game_id = 'fine'")
+    assert consolidate() == 1
+
+
 @pytest.mark.parametrize("where", ["source", "canonical"])
 def test_empty_database_keeps_its_wal(tmp_path, consolidate, canonical, make_db, where):
     make_db(_source(tmp_path, "node2"), {"a": 8})
