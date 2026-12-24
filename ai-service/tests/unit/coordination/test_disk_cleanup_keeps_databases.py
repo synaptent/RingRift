@@ -269,11 +269,13 @@ def test_resource_guard_cleanup_old_games_keeps_synced_dbs_while_cleaning_tmp_an
     old_log.write_text("old log line\n")
     ten_days_ago = time.time() - (10 * 86400)
     os.utime(old_log, (ten_days_ago, ten_days_ago))
-    # Recorded games next to the logs must stay
-    game_logs = [logs_dir / "soak.log.jsonl", logs_dir / "soak.log.jsonl.gz", logs_dir / "games.log.db"]
-    for game_log in game_logs:
-        game_log.write_text("recorded games")
-        os.utime(game_log, (ten_days_ago, ten_days_ago))
+    # Recorded games next to the logs and half-finished copies must stay
+    game_files = [
+        logs_dir / name for name in ("soak.log.jsonl", "soak.log.jsonl.gz", "games.log.db", "games.log.sqlite")
+    ] + [tmp_path / name for name in ("x.db.tmp", "~x.db", "soak.jsonl.tmp", "soak.jsonl.part")]
+    for game_file in game_files:
+        game_file.write_text("recorded games")
+        os.utime(game_file, (ten_days_ago, ten_days_ago))
 
     with (
         patch.object(resource_guard, "get_ai_service_root", return_value=tmp_path),
@@ -303,4 +305,4 @@ def test_resource_guard_cleanup_old_games_keeps_synced_dbs_while_cleaning_tmp_an
     # Temp and log cleanup stayed intact
     assert not tmp_file.exists()
     assert not old_log.exists()
-    assert all(game_log.read_text() == "recorded games" for game_log in game_logs)
+    assert all(game_file.read_text() == "recorded games" for game_file in game_files)

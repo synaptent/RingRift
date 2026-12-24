@@ -931,6 +931,14 @@ def get_ai_service_root() -> Path:
     return Path(__file__).parent.parent.parent
 
 
+def _may_hold_games(path: Path) -> bool:
+    """Whether a log or temporary file can hold recorded games, by its name.
+
+    For example soak.log.jsonl, games.log.db, or a half-finished copy such as x.db.tmp.
+    """
+    return any(part in path.name.lower() for part in (".jsonl", ".db", ".sqlite"))
+
+
 def cleanup_old_logs(max_age_days: int = 7) -> int:
     """Clean up old log files.
 
@@ -949,8 +957,7 @@ def cleanup_old_logs(max_age_days: int = 7) -> int:
     deleted = 0
 
     for log_file in logs_dir.glob("**/*.log*"):
-        # Recorded games can sit in logs/ too (e.g. soak.log.jsonl, games.log.db)
-        if ".jsonl" in log_file.name or ".db" in log_file.name:
+        if _may_hold_games(log_file):
             continue
         try:
             if log_file.stat().st_mtime < cutoff_time:
@@ -1044,7 +1051,7 @@ def cleanup_old_checkpoints(keep_per_config: int = 5, dry_run: bool = False) -> 
 
 
 def cleanup_temp_files() -> int:
-    """Clean up temporary files (.tmp, .part, etc).
+    """Clean up temporary files (.tmp, .part, etc) that cannot hold recorded games.
 
     Returns:
         Number of files deleted.
@@ -1056,6 +1063,8 @@ def cleanup_temp_files() -> int:
 
     for pattern in patterns:
         for temp_file in root.glob(pattern):
+            if _may_hold_games(temp_file):
+                continue
             try:
                 # Skip if modified in the last hour (might be in use)
                 if (time.time() - temp_file.stat().st_mtime) > 3600:

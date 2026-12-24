@@ -173,3 +173,52 @@ def test_corrupted_db_reported_only_and_left_untouched(tmp_path: Path) -> None:
     assert good_db.read_bytes() == good_bytes
     assert bad_db.read_bytes() == bad_bytes
     assert sorted(p.name for p in tmp_path.iterdir()) == ["bad.db", "good.db"]
+
+
+def test_database_opened_during_the_check_is_read_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Damage or counts read while a program opens the database must not be reported."""
+    db_path = tmp_path / "active.db"
+    _create_valid_db(db_path, wal_mode=True)
+    real_check = db_health_check.DBHealthChecker.check_integrity
+    writers: list[sqlite3.Connection] = []
+
+    def check_while_a_program_starts_writing(self, path: Path, *, in_use: bool = False) -> tuple[bool, str]:
+        if not writers:
+            writers.append(sqlite3.connect(str(path)))
+            writers[0].execute("INSERT INTO games VALUES ('g-3')")
+            writers[0].commit()
+            return False, "Database error: database disk image is malformed"
+        assert in_use
+        return real_check(self, path, in_use=in_use)
+
+    monkeypatch.setattr(db_health_check.DBHealthChecker, "check_integrity", check_while_a_program_starts_writing)
+    try:
+        result = db_health_check.DBHealthChecker().check_database(db_path)
+    finally:
+        writers[0].close()
+
+    assert result["healthy"] is True, result
+    assert result["game_count"] == 3
+
+
+def test_unfinished_write_is_not_called_damage(tmp_path: Path) -> None:
+    """A journal left by a crash needs a recovery, which this read-only check must not start."""
+    source = tmp_path / "source.db"
+    _create_valid_db(source)
+    conn = sqlite3.connect(str(source))
+    conn.execute("PRAGMA cache_size=1")
+    conn.execute("PRAGMA cache_spill=1")
+    conn.executemany("INSERT INTO games VALUES (?)", [(f"new-{i}" + "x" * 500,) for i in range(500)])
+    crashed = tmp_path / "crashed.db"
+    crashed.write_bytes(source.read_bytes())
+    journal = Path(f"{crashed}-journal")
+    journal.write_bytes(Path(f"{source}-journal").read_bytes())
+    conn.rollback()
+    conn.close()
+    before = crashed.read_bytes(), journal.read_bytes()
+
+    result = db_health_check.DBHealthChecker().check_database(crashed)
+
+    assert result["healthy"] is False
+    assert "needs recovery, not checked" in result["message"]
+    assert (crashed.read_bytes(), journal.read_bytes()) == before

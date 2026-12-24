@@ -2,7 +2,8 @@
 """Database Health Check Utility (report-only).
 
 This script inspects SQLite databases for corruption and schema completeness
-without modifying, moving, quarantining, or deleting any database files.
+without changing, moving, quarantining, or deleting a database or its -wal file.
+SQLite may create or update the -shm file beside a database that is in use.
 
 Features:
 - Read-only integrity checks on databases
@@ -56,22 +57,34 @@ REQUIRED_TABLES = {
 }
 
 
-def _connect_readonly(db_path: Path) -> sqlite3.Connection:
-    """Open a SQLite database read-only without creating -wal/-shm sidecars on closed WAL files."""
-    resolved = db_path.resolve()
-    uri = resolved.as_uri()
-    with open(resolved, "rb") as f:
-        header = f.read(20)
-    wal_mode = len(header) >= 20 and header[18:20] == b"\x02\x02"
-    has_sidecar = any(
-        Path(f"{resolved}{suffix}").exists() for suffix in ("-wal", "-journal")
+def _is_closed_wal(db_path: Path) -> bool:
+    """Whether a WAL-mode database has no sidecar, so no program seems to have it open."""
+    with open(db_path, "rb") as f:
+        wal_mode = f.read(20)[18:] == b"\x02\x02"
+    return wal_mode and not any(
+        Path(f"{db_path.resolve()}{suffix}").exists() for suffix in ("-wal", "-journal")
     )
-    if wal_mode and not has_sidecar:
-        conn = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
-    else:
-        conn = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+
+
+def _connect_readonly(db_path: Path, *, in_use: bool = False) -> sqlite3.Connection:
+    """Open a SQLite database read-only without creating -wal/-shm sidecars on closed WAL files.
+
+    immutable=1 ignores locks and the -wal file. What it reads is only valid if no
+    program opened the database meanwhile, which check_database() verifies. With
+    in_use, SQLite's locks are respected, and it may create the two sidecars.
+    """
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    if not in_use and _is_closed_wal(db_path):
+        uri += "&immutable=1"
+    conn = sqlite3.connect(uri, uri=True)
     conn.execute("PRAGMA query_only=ON")
     return conn
+
+
+def _file_state(db_path: Path) -> tuple[int, int, bool]:
+    """What changes when a program opens or writes a closed database."""
+    stat = db_path.stat()
+    return stat.st_size, stat.st_mtime_ns, _is_closed_wal(db_path)
 
 
 def _nonempty_sidecars(db_path: Path) -> list[str]:
@@ -93,11 +106,11 @@ class DBHealthChecker:
     def __init__(self) -> None:
         self.results: dict[str, dict[str, Any]] = {}
 
-    def check_integrity(self, db_path: Path) -> tuple[bool, str]:
+    def check_integrity(self, db_path: Path, *, in_use: bool = False) -> tuple[bool, str]:
         """Run read-only SQLite integrity check."""
         conn: sqlite3.Connection | None = None
         try:
-            conn = _connect_readonly(db_path)
+            conn = _connect_readonly(db_path, in_use=in_use)
             result = conn.execute("PRAGMA integrity_check").fetchone()
 
             if result and result[0] == "ok":
@@ -105,6 +118,8 @@ class DBHealthChecker:
             detail = result[0] if result else "unknown error"
             return False, f"Integrity check failed: {detail}"
         except sqlite3.DatabaseError as e:
+            if "readonly" in str(e) and "-journal" in _nonempty_sidecars(db_path):
+                return False, "Unfinished write in the -journal file; needs recovery, not checked"
             return False, f"Database error: {e}"
         except (sqlite3.Error, OSError) as e:
             return False, f"Error: {e}"
@@ -112,11 +127,11 @@ class DBHealthChecker:
             if conn is not None:
                 conn.close()
 
-    def check_schema(self, db_path: Path) -> tuple[bool, list[str]]:
+    def check_schema(self, db_path: Path, *, in_use: bool = False) -> tuple[bool, list[str]]:
         """Check if database has required tables."""
         conn: sqlite3.Connection | None = None
         try:
-            conn = _connect_readonly(db_path)
+            conn = _connect_readonly(db_path, in_use=in_use)
             cursor = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
@@ -132,11 +147,11 @@ class DBHealthChecker:
             if conn is not None:
                 conn.close()
 
-    def get_game_count(self, db_path: Path) -> int:
+    def get_game_count(self, db_path: Path, *, in_use: bool = False) -> int:
         """Get number of games in database."""
         conn: sqlite3.Connection | None = None
         try:
-            conn = _connect_readonly(db_path)
+            conn = _connect_readonly(db_path, in_use=in_use)
             count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
             return count
         except (sqlite3.Error, OSError):
@@ -189,8 +204,21 @@ class DBHealthChecker:
                 result["message"] = "Empty file (0 bytes; left in place)"
             return result
 
+        # A program can open the database during the check. A read that ignores its
+        # locks may then report damage or a wrong count, so look again with locks.
+        before = _file_state(db_path)
+        checked = self._inspect(db_path)
+        if _file_state(db_path) != before:
+            checked = self._inspect(db_path, in_use=True)
+        result.update(checked)
+        return result
+
+    def _inspect(self, db_path: Path, *, in_use: bool = False) -> dict[str, Any]:
+        """Run all checks once."""
+        result: dict[str, Any] = {"healthy": False, "message": ""}
+
         # Check integrity
-        integrity_ok, integrity_msg = self.check_integrity(db_path)
+        integrity_ok, integrity_msg = self.check_integrity(db_path, in_use=in_use)
         result["integrity"] = integrity_msg
 
         if not integrity_ok:
@@ -198,12 +226,12 @@ class DBHealthChecker:
             return result
 
         # Check schema
-        schema_ok, missing = self.check_schema(db_path)
+        schema_ok, missing = self.check_schema(db_path, in_use=in_use)
         result["schema_valid"] = schema_ok
         result["missing_tables"] = missing
 
         # Get game count
-        result["game_count"] = self.get_game_count(db_path)
+        result["game_count"] = self.get_game_count(db_path, in_use=in_use)
 
         # Determine overall health
         result["healthy"] = integrity_ok and schema_ok and result["game_count"] >= 0
