@@ -455,13 +455,22 @@ class TestEliminatedRings:
         state = MockBatchGameState(batch_size=1, board_size=8, device=device)
 
         # Player 1 has eliminated some rings
-        state.eliminated_rings[0, 1] = 5
-        state.eliminated_rings[0, 2] = 0
+        state.rings_caused_eliminated[0, 1] = 5
+        state.rings_caused_eliminated[0, 2] = 0
 
         weights = {"WEIGHT_ELIMINATED_RINGS": 10.0}
         scores = evaluate_positions_batch(state, weights)
 
         assert scores[0, 1].item() > scores[0, 2].item()
+
+    def test_lost_rings_do_not_count_as_progress(self):
+        """Rings a player lost bring that player no closer to winning."""
+        weights = {"WEIGHT_ELIMINATED_RINGS": 10.0}
+        before = evaluate_positions_batch(MockBatchGameState(batch_size=1, board_size=8, device=torch.device("cpu")), weights)
+        state = MockBatchGameState(batch_size=1, board_size=8, device=torch.device("cpu"))
+        state.eliminated_rings[0, 1] = 5
+
+        assert torch.equal(evaluate_positions_batch(state, weights), before)
 
 
 # =============================================================================
@@ -915,7 +924,7 @@ class TestGPUHeuristicCorrectnessRegressions:
 
         # 16 eliminated rings is >80% of SQUARE8 (18) but only 16.7% of HEXAGONAL (96).
         state = MockBatchGameState(batch_size=1, board_size=25, device=device)
-        state.eliminated_rings[0, 1] = 16
+        state.rings_caused_eliminated[0, 1] = 16
         scores = evaluate_positions_batch(state, weights)
 
         assert scores[0, 1].item() == pytest.approx(0.0, abs=1e-4), (
