@@ -84,6 +84,11 @@ class SyncPushMixin(SyncMixinBase):
         
         filtered_databases = []
         for db in databases:
+            if db.is_dir():
+                # Older versions of rsync_push made folders called x.db. rsync would
+                # copy the whole folder to the other nodes.
+                logger.warning(f"[AutoSyncDaemon] Not syncing a folder named like a database: {db}")
+                continue
             try:
                 size = db.stat().st_size
             except OSError:
