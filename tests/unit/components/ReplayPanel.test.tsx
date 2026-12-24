@@ -671,6 +671,63 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
     });
 
+    it.each([
+      ['current row', 1],
+      ['step button', 1],
+      ['arrow key', 1],
+      ['scrubber', 1],
+      ['start button', 0],
+    ] as const)(
+      'holds the position chosen with the %s until Play resumes',
+      async (control, move) => {
+        await act(async () => select());
+        jest.useFakeTimers();
+        try {
+          fireEvent.click(screen.getByText('4x'));
+          fireEvent.click(screen.getByLabelText('Play'));
+          const advance = (ms: number) => {
+            act(() => {
+              jest.advanceTimersByTime(ms);
+            });
+          };
+          const position = screen.getByLabelText('Playback position', { selector: 'input' });
+          if (control === 'current row' || control === 'start button') {
+            advance(250);
+            expect(position).toHaveValue('1');
+          }
+          advance(249);
+          switch (control) {
+            case 'current row':
+              fireEvent.click(screen.getByTestId('move-0'));
+              break;
+            case 'step button':
+              fireEvent.click(screen.getByLabelText('Step forward'));
+              break;
+            case 'arrow key':
+              fireEvent.keyDown(window, { key: 'ArrowRight' });
+              break;
+            case 'scrubber':
+              fireEvent.change(position, { target: { value: '1' } });
+              break;
+            case 'start button':
+              fireEvent.click(screen.getByLabelText('Jump to start'));
+              break;
+          }
+          expect(position).toHaveValue(String(move));
+          advance(1000);
+          expect(position).toHaveValue(String(move));
+
+          fireEvent.click(screen.getByLabelText('Play'));
+          advance(249);
+          expect(position).toHaveValue(String(move));
+          advance(1);
+          expect(position).toHaveValue(String(move + 1));
+        } finally {
+          jest.useRealTimers();
+        }
+      }
+    );
+
     describe('recorded result label', () => {
       it.each([
         ['game_completed', 2, 'P2 won · Stalemate'],

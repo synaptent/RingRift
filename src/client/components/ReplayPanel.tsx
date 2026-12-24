@@ -486,7 +486,7 @@ function AccountReplayPanel({
   /**
    * Jump to a specific move index (0..totalMoves) and recompute state/animation.
    */
-  const jumpToMove = useCallback(
+  const showMove = useCallback(
     (target: number) => {
       if (!record) return false;
 
@@ -497,6 +497,16 @@ function AccountReplayPanel({
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
+  );
+
+  // A manual seek holds the chosen position, even if the same row was selected.
+  const jumpToMove = useCallback(
+    (target: number) => {
+      clearPlaybackTimer();
+      setIsPlaying(false);
+      showMove(target);
+    },
+    [clearPlaybackTimer, showMove]
   );
 
   const stepBack = useCallback(() => {
@@ -533,9 +543,9 @@ function AccountReplayPanel({
       setIsPlaying(false);
       return;
     }
-    if (currentMoveIndex >= record.moves.length && !jumpToMove(0)) return;
+    if (currentMoveIndex >= record.moves.length && !showMove(0)) return;
     setIsPlaying(true);
-  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, jumpToMove]);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove]);
 
   // Auto-play timer
   useEffect(() => {
@@ -554,7 +564,7 @@ function AccountReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      if (!jumpToMove(nextIndex)) return;
+      if (!showMove(nextIndex)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
@@ -569,7 +579,7 @@ function AccountReplayPanel({
         playTimerRef.current = null;
       }
     };
-  }, [isPlaying, playbackSpeed, currentMoveIndex, record, jumpToMove]);
+  }, [isPlaying, playbackSpeed, currentMoveIndex, record, showMove]);
 
   // Keyboard shortcuts (only when a replay is active)
   useEffect(() => {
