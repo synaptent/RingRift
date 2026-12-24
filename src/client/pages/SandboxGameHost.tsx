@@ -791,7 +791,8 @@ export const SandboxGameHost: React.FC = () => {
     // A new game has its own timeline. Leave the previous board's read-only review.
     setIsViewingHistory(false);
     setHistoryViewIndex(0);
-  }, [sandboxEngine, setIsViewingHistory, setHistoryViewIndex]);
+    setHasHistorySnapshots(true);
+  }, [sandboxEngine, setIsViewingHistory, setHistoryViewIndex, setHasHistorySnapshots]);
 
   // What the board shows runs a little behind the game, so each move can be followed.
   const playback = useBoardPlayback(sandboxGameState, {
