@@ -1,0 +1,1 @@
+tests/unit/distributed/pending/test_registries.py  # Imports app.distributed.registries, which does not exist.
