@@ -51,6 +51,9 @@ logger = logging.getLogger(__name__)
 MAX_SEARCH_DEPTH = 500
 # Scoring that may not fit the time left looks at the clock about this often.
 SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
+# Scoring that ends this soon after the deadline is finished: on the largest
+# boards one position is a third of the whole search.
+SCORING_GRACE_SECONDS = 1.0
 
 
 def _env_on(name: str, default: str) -> bool:
@@ -1831,14 +1834,16 @@ class DescentAI(BaseAI):
         """Score a new node's children, or None when the time runs out first.
 
         One network call for all of them took about 3 s on hex8 without a GPU,
-        and it could start just before the deadline. So a call that does not fit
-        the time left, at the pace of the last one, is made in small groups.
+        and it could start just before the deadline. So a call that would end more
+        than SCORING_GRACE_SECONDS late, at the pace of the last one, is made in
+        small groups instead and stops at the deadline.
         The root always gets its scores: without them there is no move.
         """
         if not states:
             return []
         started = time.time()
-        fits = deadline is None or started + self._seconds_per_child * len(states) <= deadline
+        ends = started + self._seconds_per_child * len(states)
+        fits = deadline is None or ends <= deadline + SCORING_GRACE_SECONDS
         if depth == 0 or fits:
             values = self._batch_evaluate_positions(states)
             self._seconds_per_child = (time.time() - started) / len(states)

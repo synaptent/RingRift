@@ -145,12 +145,13 @@ def test_root_gets_all_its_scores_even_past_the_deadline(incremental, monkeypatc
     assert len(ai._unpack_tt_entry(stored)[1]) == network.calls[0]
 
 
+@pytest.mark.parametrize("deadline", [60.0, 3.0])  # ends in time, or 0.84 s late
 @pytest.mark.parametrize("incremental", [False, True])
-def test_scoring_that_fits_stays_one_call(incremental, monkeypatch) -> None:
+def test_scoring_that_fits_stays_one_call(incremental, deadline, monkeypatch) -> None:
     ai = _ai(1)
     network = _SlowNetwork(ai, monkeypatch)
     ai._seconds_per_child = 0.02
-    _, stored = _open(ai, incremental, depth=1, deadline=60.0)
+    _, stored = _open(ai, incremental, depth=1, deadline=deadline)
 
     assert len(network.calls) == 1 and stored is not None
 
@@ -160,6 +161,7 @@ def test_stopped_scoring_leaves_the_parents_moves_as_they_were(incremental, monk
     """No move is judged on a part of its replies: the parent keeps its old scores."""
     ai = _ai(1)
     network = _SlowNetwork(ai, monkeypatch)
+    monkeypatch.setattr(descent_mod, "SCORING_GRACE_SECONDS", 0.0)
     # Every position is worth the same however it is scored, as with the real network.
     monkeypatch.setattr(ai, "evaluate_position", lambda state: 0.0)
     monkeypatch.setattr(ai, "_evaluate_mutable", lambda state: 0.0)
