@@ -293,6 +293,7 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       handleCellContextMenu: jest.fn(),
       recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: () => mockMaybeRunSandboxAiIfNeeded(),
+      scheduleFollowUp: jest.fn(),
       clearSelection: () => {
         options.setSelected(undefined);
         options.setValidTargets([]);

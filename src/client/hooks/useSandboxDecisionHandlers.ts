@@ -58,6 +58,12 @@ export interface UseSandboxDecisionHandlersReturn extends ReturnType<typeof useR
   }) => void;
   /** Handle a cell click that might be a decision selection, returns true if handled */
   handleDecisionClick: (pos: Position) => boolean;
+  /**
+   * Refresh the page and start a computer's turn once the engine has acted on
+   * an answer. Everything that answers a choice must call this: the page that
+   * made the move may be gone, and then nothing else refreshes.
+   */
+  scheduleFollowUp: (answered: PlayerChoice) => void;
 }
 
 /**
@@ -407,6 +413,7 @@ export function useSandboxDecisionHandlers({
     confirmTerritoryRegionPrompt,
     ...recovery,
     handleDecisionClick,
+    scheduleFollowUp,
   };
 }
 
