@@ -23,6 +23,7 @@
 import { useState, useCallback } from 'react';
 import { toast } from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
+import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { buildTestFixtureFromGameState, exportGameStateToFile } from '../sandbox/statePersistence';
 import { getSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
 
@@ -67,6 +68,7 @@ export interface UseSandboxDiagnosticsReturn {
  * component complexity and improve testability.
  *
  * @param gameState - The current game state (or null if no game active)
+ * @param getOpening - Reads the position before the first move, for the exported file
  * @returns Diagnostics state and action functions
  *
  * @example
@@ -84,7 +86,10 @@ export interface UseSandboxDiagnosticsReturn {
  * />
  * ```
  */
-export function useSandboxDiagnostics(gameState: GameState | null): UseSandboxDiagnosticsReturn {
+export function useSandboxDiagnostics(
+  gameState: GameState | null,
+  getOpening?: () => SerializedGameState | null
+): UseSandboxDiagnosticsReturn {
   // Save state dialog visibility
   const [showSaveStateDialog, setShowSaveStateDialog] = useState(false);
 
@@ -193,13 +198,15 @@ export function useSandboxDiagnostics(gameState: GameState | null): UseSandboxDi
 
       const turnLabel = gameState.moveHistory.length + 1;
       const name = `Sandbox Scenario - Turn ${turnLabel}`;
-      exportGameStateToFile(gameState, name);
+      const opening = getOpening?.();
+      if (opening) exportGameStateToFile(gameState, name, opening);
+      else exportGameStateToFile(gameState, name);
       toast.success('Sandbox scenario JSON downloaded');
     } catch (err) {
       console.error('Failed to export sandbox scenario JSON', err);
       toast.error('Failed to export sandbox scenario; see console for details.');
     }
-  }, [gameState]);
+  }, [gameState, getOpening]);
 
   return {
     state: {

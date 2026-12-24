@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import type { GameState } from '../../shared/types/game';
+import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { saveCurrentGameState, exportScenarioToFile } from '../sandbox/statePersistence';
 import { Dialog } from './ui/Dialog';
@@ -10,6 +11,8 @@ export interface SaveStateDialogProps {
   isOpen: boolean;
   onClose: () => void;
   gameState: GameState | null;
+  /** The position before the first move, read when the game is saved. */
+  getOpening?: (() => SerializedGameState | null) | undefined;
   onSaved?: (scenario: LoadableScenario) => void;
 }
 
@@ -17,6 +20,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
   isOpen,
   onClose,
   gameState,
+  getOpening,
   onSaved,
 }) => {
   const [name, setName] = useState('');
@@ -56,6 +60,7 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
         scenario = saveCurrentGameState(gameState, {
           name: name.trim(),
           description: description.trim() || undefined,
+          opening: getOpening?.(),
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save game state');

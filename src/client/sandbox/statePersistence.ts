@@ -51,6 +51,8 @@ export interface SavedGameMetadata {
   category?: ScenarioCategory | undefined;
   /** Optional tags */
   tags?: string[] | undefined;
+  /** The position before the first move, so that the history can be rebuilt. */
+  opening?: SerializedGameState | null | undefined;
 }
 
 /**
@@ -143,6 +145,7 @@ function buildScenario(gameState: GameState, metadata: SavedGameMetadata): Loada
     createdAt: new Date().toISOString(),
     source: 'custom',
     state: serializedState,
+    ...(metadata.opening && { opening: metadata.opening }),
   };
 }
 
@@ -185,9 +188,14 @@ export function exportScenarioToFile(scenario: LoadableScenario): void {
  *
  * @param gameState - The game state to export
  * @param name - Name for the exported file
+ * @param opening - The position before the first move, if it is known
  */
-export function exportGameStateToFile(gameState: GameState, name: string): void {
-  exportScenarioToFile(buildScenario(gameState, { name }));
+export function exportGameStateToFile(
+  gameState: GameState,
+  name: string,
+  opening?: SerializedGameState
+): void {
+  exportScenarioToFile(buildScenario(gameState, { name, opening }));
 }
 
 /**
@@ -449,6 +457,11 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     source: 'custom',
     state: obj.state as LoadableScenario['state'],
   };
+  // The history needs the opening, the position does not. Leave out one that cannot be used.
+  if (obj.opening && !scenarioPositionError(obj.opening, scenario.boardType, playerCount)) {
+    const opening = obj.opening as SerializedGameState;
+    if (opening.moveHistory.length === 0) scenario.opening = opening;
+  }
 
   // Downloading an imported fixture writes a LoadableScenario. Its moves
   // live alongside the starting position, not in that position's history.
