@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -280,6 +281,28 @@ class TestDiskSpaceManagerDaemonRunCycle:
             with patch.object(daemon, "_perform_cleanup", new_callable=AsyncMock) as mock_cleanup:
                 await daemon._run_cycle()
                 mock_cleanup.assert_called_once()
+
+    def test_a_full_drive_is_measured_once_an_hour(
+        self, daemon: DiskSpaceManagerDaemon, temp_root: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Its free space is checked every 5 minutes, the size of its folders less often."""
+        module = "app.coordination.disk_space_manager_daemon"
+        nearly_full = SimpleNamespace(f_bavail=200, f_blocks=1000, f_frsize=1024**3)
+        with (
+            patch(f"{module}._OWC_PATH", temp_root),
+            patch(f"{module}.os.statvfs", return_value=nearly_full),
+            patch.object(daemon, "_files_only_a_person_may_delete", return_value=" Big files.") as measure,
+            caplog.at_level("WARNING", logger=module),
+        ):
+            for _ in range(3):
+                daemon._check_owc_disk_space()
+                daemon._last_owc_check -= 301
+            assert measure.call_count == 1
+            assert [r.getMessage().endswith("Big files.") for r in caplog.records] == [True, False, False]
+
+            daemon._last_owc_measurement -= 3601
+            daemon._check_owc_disk_space()
+            assert measure.call_count == 2
 
 
 class TestDiskSpaceManagerCleanup:
@@ -640,6 +663,32 @@ class TestCoordinatorDiskManager:
     def test_name_attribute(self, coord_daemon: CoordinatorDiskManager) -> None:
         """Test daemon name attribute."""
         assert coord_daemon.name == "CoordinatorDiskManager"
+
+    @pytest.mark.asyncio
+    async def test_run_cycle_with_a_full_disk(self, coord_daemon: CoordinatorDiskManager, temp_root: Path) -> None:
+        """It stopped before the clean-up, as it lacked attributes that only the base class set."""
+        coord_daemon.config.user_logs_dir = str(temp_root / "user_logs")
+        (temp_root / "data" / "games" / "owc_imports").mkdir()
+        full = DiskStatus(
+            path=str(temp_root),
+            total_gb=100,
+            used_gb=99,
+            free_gb=1,
+            usage_percent=99,
+            needs_cleanup=True,
+            is_warning=True,
+            is_critical=True,
+            is_emergency=True,
+        )
+        with (
+            patch.object(DiskStatus, "from_path", return_value=full),
+            patch.object(coord_daemon, "_check_owc_disk_space"),
+            patch.object(coord_daemon, "_cleanup_cache", return_value=0),
+            patch.object(coord_daemon, "_checkpoint_databases"),
+            patch("app.coordination.disk_space_manager_daemon.block_disk_writes"),
+        ):
+            await coord_daemon._run_cycle()
+        assert coord_daemon._cleanups_performed == 1
 
     def test_cleanup_synced_training(
         self, coord_daemon: CoordinatorDiskManager, temp_root: Path

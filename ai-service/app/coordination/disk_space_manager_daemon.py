@@ -48,6 +48,8 @@ from app.coordination.sync_policy import DEFAULT_INTERNAL_WRITE_MIN_FREE_GB
 
 logger = logging.getLogger(__name__)
 
+_OWC_PATH = Path("/Volumes/RingRift-Data")
+
 
 # =============================================================================
 # Protected Patterns - NEVER DELETE THESE
@@ -402,10 +404,12 @@ class DiskSpaceManagerDaemon(HandlerBase):
     Emits events for coordination with other daemons.
     """
 
+    _DAEMON_NAME = "DiskSpaceManagerDaemon"
+
     def __init__(self, config: DiskSpaceConfig | None = None):
         self._daemon_config = config or DiskSpaceConfig.from_env()
         super().__init__(
-            name="DiskSpaceManagerDaemon",
+            name=self._DAEMON_NAME,
             config=self._daemon_config,
             cycle_interval=float(self._daemon_config.check_interval_seconds),
         )
@@ -418,6 +422,8 @@ class DiskSpaceManagerDaemon(HandlerBase):
         # owc_imports that stay: when each was looked at, its version then, and why it stays
         self._imports_kept: dict[Path, tuple[float, tuple[int, ...], str]] = {}
         self._last_kept_files_warning: float = 0.0
+        self._last_owc_check: float = 0.0
+        self._last_owc_measurement: float = 0.0
         self._manifest: "ClusterManifest | None" = None
         self._manifest_initialized: bool = False
         self._sync_cleanup_stats: dict[str, int] = {
@@ -501,7 +507,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
         # Mar 18, 2026: Monitor OWC drive if mounted. OWC filling to 100%
         # caused a 7-day pipeline stall (queue_populator crash loop).
-        self._check_owc_disk_space()
+        await asyncio.to_thread(self._check_owc_disk_space)
 
         # Emit events if thresholds exceeded
         if self.config.emit_events:
@@ -1170,20 +1176,21 @@ class DiskSpaceManagerDaemon(HandlerBase):
         queue_populator to enter a crash loop with 742+ consecutive disk I/O
         errors. The pipeline was stalled for 7 days because nothing monitored
         OWC free space. This method adds that monitoring.
+
+        Measuring the files that only a person may delete can take long on this drive,
+        so they are named at most once an hour.
         """
-        owc_path = Path("/Volumes/RingRift-Data")
-        if not owc_path.exists():
+        if not _OWC_PATH.exists():
             return
 
         _OWC_CHECK_INTERVAL = 300.0  # Check every 5 minutes
         now = time.time()
-        last_check = getattr(self, "_last_owc_check", 0.0)
-        if (now - last_check) < _OWC_CHECK_INTERVAL:
+        if (now - self._last_owc_check) < _OWC_CHECK_INTERVAL:
             return
         self._last_owc_check = now
 
         try:
-            stat = os.statvfs(str(owc_path))
+            stat = os.statvfs(str(_OWC_PATH))
             free_bytes = stat.f_bavail * stat.f_frsize
             total_bytes = stat.f_blocks * stat.f_frsize
             free_gb = free_bytes / (1024**3)
@@ -1192,8 +1199,9 @@ class DiskSpaceManagerDaemon(HandlerBase):
             OWC_WARNING_GB = 500  # Warn below 500GB
             OWC_CRITICAL_GB = 100  # Critical below 100GB
             kept = ""
-            if free_gb < OWC_WARNING_GB:
-                kept = self._files_only_a_person_may_delete(owc_path / "ai-service-live" / "data")
+            if free_gb < OWC_WARNING_GB and now - self._last_owc_measurement >= 3600:
+                self._last_owc_measurement = now
+                kept = self._files_only_a_person_may_delete(_OWC_PATH / "ai-service-live" / "data")
 
             if free_gb < OWC_CRITICAL_GB:
                 logger.error(
@@ -1654,29 +1662,10 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
     - More aggressive cleanup thresholds
     """
 
+    _DAEMON_NAME = "CoordinatorDiskManager"
+
     def __init__(self, config: CoordinatorDiskConfig | None = None):
-        self._daemon_config = config or CoordinatorDiskConfig.for_coordinator()
-        # Directly call HandlerBase.__init__ to set correct name
-        HandlerBase.__init__(
-            self,
-            name="CoordinatorDiskManager",
-            config=self._daemon_config,
-            cycle_interval=float(self._daemon_config.check_interval_seconds),
-        )
-        # Initialize base class state (without calling parent __init__ again)
-        self._root_path = self._find_ai_service_root()
-        self._last_cleanup_time = 0.0
-        self._bytes_cleaned = 0
-        self._cleanups_performed = 0
-        self._current_status = None
-        self._manifest = None
-        self._manifest_initialized = False
-        self._sync_cleanup_stats = {
-            "files_checked": 0,
-            "files_deleted": 0,
-            "files_skipped_no_sync": 0,
-            "files_skipped_protected": 0,
-        }
+        super().__init__(config or CoordinatorDiskConfig.for_coordinator())
         self._sync_stats: dict[str, int] = {
             "files_synced": 0,
             "bytes_synced": 0,
