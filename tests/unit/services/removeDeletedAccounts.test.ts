@@ -15,6 +15,7 @@ type Tables = Record<
   | 'rematchRequest'
   | 'ratingHistory'
   | 'matchmakingQueue'
+  | 'matchmakingMetrics'
   | 'refreshToken',
   Row[]
 >;
@@ -32,6 +33,7 @@ function database(initial: Partial<Tables>, failOn?: { table: keyof Tables; user
     rematchRequest: [],
     ratingHistory: [],
     matchmakingQueue: [],
+    matchmakingMetrics: [],
     refreshToken: [],
     ...initial,
   };
@@ -126,6 +128,7 @@ const belongings = (...ids: string[]) => ({
   rematchRequest: ids.map((id) => ({ id: `rematch-${id}`, gameId: 'g1', requesterId: id })),
   ratingHistory: ids.map((id) => ({ id: `rating-${id}`, gameId: 'g1', userId: id })),
   matchmakingQueue: ids.map((id) => ({ id: `queue-${id}`, userId: id })),
+  matchmakingMetrics: ids.map((id) => ({ id: `metrics-${id}`, userId: id, rating: 1430 })),
   refreshToken: ids.map((id) => ({ id: `token-${id}`, userId: id })),
 });
 
