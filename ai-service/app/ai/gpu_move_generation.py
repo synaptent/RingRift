@@ -98,6 +98,67 @@ def compute_cap_from_ring_stack(state, game_idx: int, y: int, x: int) -> int:
     return cap
 
 
+def refresh_stack_metadata(state, game_indices: torch.Tensor) -> None:
+    """Rebuild every value that follows from a stack's rings, for the given games.
+
+    ``ring_stack`` holds each stack's rings from bottom to top. The controlling
+    player is the owner of the top ring and the cap is the run of that colour
+    below it (RR-CANON-R022); every ring under the cap is buried. This sets
+    ``stack_owner``, ``cap_height``, ``ring_under_cap``, ``buried_at`` and
+    ``buried_rings`` to match, so they cannot drift apart when a stack changes
+    hands, whatever the number of players.
+
+    A stack taller than ``MAX_RING_STACK_DEPTH``, or one whose rings were never
+    filled in, keeps the values it already has.
+
+    Args:
+        state: BatchGameState to modify
+        game_indices: 1-D tensor of game indices to refresh
+    """
+    if game_indices.numel() == 0:
+        return
+    games = game_indices.long()
+    rings = state.ring_stack[games]
+    height = state.stack_height[games].long()
+    depth = rings.shape[-1]
+    levels = torch.arange(depth, device=rings.device).view(1, 1, 1, -1)
+    in_stack = levels < height.unsqueeze(-1)
+
+    empty = height <= 0
+    known = ~empty & (height <= depth) & ((rings > 0) | ~in_stack).all(dim=-1)
+
+    top_index = (height - 1).clamp(0, depth - 1).unsqueeze(-1)
+    top = rings.gather(-1, top_index).squeeze(-1)
+
+    # A ring is in the cap when it and every ring above it match the top ring.
+    matches_top = (rings == top.unsqueeze(-1)) | ~in_stack
+    unbroken = matches_top.long().flip(-1).cumprod(-1).flip(-1).bool()
+    cap = (unbroken & in_stack).sum(-1)
+    under_index = (height - cap - 1).clamp(0, depth - 1).unsqueeze(-1)
+    under = torch.where(height > cap, rings.gather(-1, under_index).squeeze(-1), torch.zeros_like(top))
+
+    for name, value in (("stack_owner", top), ("cap_height", cap), ("ring_under_cap", under)):
+        tensor = getattr(state, name)
+        old = tensor[games]
+        new = torch.where(known, value.to(old.dtype), old)
+        tensor[games] = torch.where(empty, torch.zeros_like(old), new)
+
+    below_cap = in_stack & ~unbroken
+    # When every stack in a game is known the total is exact; otherwise apply the change.
+    all_known = (known | empty).flatten(1).all(dim=1)
+    for player in range(1, state.num_players + 1):
+        old_at = state.buried_at[games, player]
+        count = (below_cap & (rings == player)).sum(-1).to(old_at.dtype)
+        new_at = torch.where(known, count, torch.where(empty, torch.zeros_like(old_at), old_at))
+        old_total = state.buried_rings[games, player]
+        new_sum = new_at.flatten(1).sum(1)
+        change = new_sum - old_at.flatten(1).sum(1)
+        state.buried_at[games, player] = new_at
+        state.buried_rings[games, player] = torch.where(
+            all_known, new_sum.to(old_total.dtype), (old_total + change).to(old_total.dtype)
+        )
+
+
 def _empty_batch_moves(batch_size: int, device: torch.device) -> BatchMoves:
     """Return empty BatchMoves structure."""
     return BatchMoves(
@@ -1945,6 +2006,7 @@ def apply_single_chain_capture(
 
     state.capture_chain_depth[game_idx] += 1
 
+    refresh_stack_metadata(state, torch.tensor([game_idx], device=state.device))
     return to_y, to_x
 
 
@@ -2259,6 +2321,7 @@ def apply_single_initial_capture(
     state.capture_chain_depth[game_idx] = 1
     state.current_phase[game_idx] = GamePhase.CHAIN_CAPTURE
 
+    refresh_stack_metadata(state, torch.tensor([game_idx], device=state.device))
     return to_y, to_x
 
 

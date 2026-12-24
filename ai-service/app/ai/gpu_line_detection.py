@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from .gpu_game_types import DetectedLine, get_required_line_length
-from .gpu_move_generation import compute_cap_from_ring_stack
+from .gpu_move_generation import compute_cap_from_ring_stack, refresh_stack_metadata
 
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
@@ -388,6 +388,7 @@ def _eliminate_one_ring_from_any_stack(
         # Cap not fully eliminated, player keeps ownership
         state.cap_height[game_idx, y, x] = new_cap_height
 
+    refresh_stack_metadata(state, torch.tensor([game_idx], device=state.device))
     return True, y, x
 
 

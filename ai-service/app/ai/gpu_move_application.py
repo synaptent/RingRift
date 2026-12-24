@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from .gpu_game_types import MAX_RING_STACK_DEPTH, GamePhase, MoveType
-from .gpu_move_generation import compute_cap_from_ring_stack
+from .gpu_move_generation import compute_cap_from_ring_stack, refresh_stack_metadata
 
 if TYPE_CHECKING:
     from .gpu_move_generation import BatchMoves
@@ -804,6 +804,10 @@ def apply_recovery_moves_vectorized(
         nr_players = players[is_normal]
         state.marker_owner[nr_games, nr_to_y, nr_to_x] = nr_players.to(state.marker_owner.dtype)
 
+    # A stack-strike can bring the player's own ring to the top, so count again
+    # before choosing the buried ring that pays for the recovery (RR-CANON-R113).
+    refresh_stack_metadata(state, game_indices)
+
     # Deduct buried ring cost - only if player has buried rings
     current_buried = state.buried_rings[game_indices, players.long()]
     has_buried = current_buried > 0
@@ -935,6 +939,8 @@ def apply_recovery_moves_vectorized(
                             # Update detached cache separately (no CPU aliasing double-decrement).
                             state.buried_at[g, p, extraction_y, extraction_x] -= 1
                             buried_at_np[i, p, extraction_y, extraction_x] -= 1
+
+    refresh_stack_metadata(state, game_indices)
 
 
 def reset_capture_chain_batch(
@@ -1187,6 +1193,8 @@ def check_and_apply_forced_elimination_batch(
             else:
                 state.cap_height[g_int, target_y, target_x] = new_cap
 
+    refresh_stack_metadata(state, triggered_games)
+
     # Convert numpy results to tensors
     target_positions_y = torch.from_numpy(target_positions_y_np).to(device=state.device)
     target_positions_x = torch.from_numpy(target_positions_x_np).to(device=state.device)
@@ -1422,6 +1430,8 @@ def apply_placement_moves_batch_vectorized(
 
     # Advance move counter
     state.move_count[game_indices] += 1
+
+    refresh_stack_metadata(state, game_indices)
 
 
 def apply_placement_moves_batch(
@@ -1700,6 +1710,8 @@ def apply_movement_moves_batch_vectorized(
     # advance mid-turn, then advance again in END_TURN, resulting in players getting
     # multiple consecutive turns before opponents.
     state.move_count[game_indices] += 1
+
+    refresh_stack_metadata(state, game_indices)
 
 
 def apply_movement_moves_batch(
@@ -2271,6 +2283,8 @@ def apply_capture_moves_batch_vectorized(
     # advance mid-turn, then advance again in END_TURN, resulting in players getting
     # multiple consecutive turns before opponents.
     state.move_count[game_indices] += 1
+
+    refresh_stack_metadata(state, game_indices)
 
 
 def apply_capture_moves_batch(
