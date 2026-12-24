@@ -426,7 +426,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
         },
         orderBy: { endedAt: 'desc' },
         take: 10,
@@ -592,7 +592,9 @@ router.get(
       ],
     };
 
-    if (status) {
+    if (status === PrismaGameStatus.completed) {
+      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
+    } else if (status) {
       whereClause.status = status;
     }
 
@@ -1224,7 +1226,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
           allowSpectators: true,
         },
         orderBy: { endedAt: 'desc' },

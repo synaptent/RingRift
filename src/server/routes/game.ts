@@ -691,7 +691,9 @@ router.get(
       ],
     };
 
-    if (status) {
+    if (status === PrismaGameStatus.completed) {
+      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
+    } else if (status) {
       whereClause.status = status;
     }
 
@@ -801,8 +803,18 @@ router.get(
     const humans = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
       Boolean
     ).length;
-    const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
-    const playerCount = humans + (ai?.count ?? 0);
+    let aiCount = 0;
+    try {
+      const rawAi = (
+        readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined
+      )?.count;
+      if (typeof rawAi === 'number' && Number.isInteger(rawAi) && rawAi > 0) {
+        aiCount = rawAi;
+      }
+    } catch {
+      logger.warn('Invite preview snapshot unavailable', { gameId: game.id });
+    }
+    const playerCount = Math.min(game.maxPlayers, humans + aiCount);
 
     res.json({
       success: true,
