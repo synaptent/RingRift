@@ -25,6 +25,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
+from app.config.cluster_auth import cluster_auth_headers
 
 try:
     from aiohttp import ClientSession, ClientTimeout
@@ -775,7 +776,7 @@ class ModelSyncCoordinator:
                             'model_data': f.read()
                         }
                         async with session.post(
-                            f"{node}/sync/file",
+                            f"{node}/sync/file", headers=cluster_auth_headers(),
                             data=data
                         ) as resp:
                             results[node_id] = resp.status == 200
@@ -849,7 +850,7 @@ class ModelSyncCoordinator:
             timeout = ClientTimeout(total=10.0)
             async with ClientSession(timeout=timeout) as session:
                 await session.post(
-                    f"{self.config.p2p_api_base}/api/model/promotion",
+                    f"{self.config.p2p_api_base}/api/model/promotion", headers=cluster_auth_headers(),
                     json={
                         "model_id": model_id,
                         "version": version,

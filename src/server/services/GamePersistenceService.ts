@@ -68,7 +68,8 @@ function assertCurrentPrefix(
 // Human games are evaluation holdouts, including wins. Completion must
 // never feed the same moves back to the online training endpoint.
 function completedRecord(state: GameState, result: GameResult) {
-  const human = state.players.find((p) => p.type === 'human');
+  const humans = state.players.filter((p) => p.type === 'human');
+  const human = humans[0];
   const ai = state.players.find((p) => p.type === 'ai');
   const hasLocal = state.players.some(
     (p) => p.type === 'ai' && p.aiProfile?.mode === 'local_heuristic'
@@ -84,8 +85,10 @@ function completedRecord(state: GameState, result: GameResult) {
       ...((human || hasLocal) && { eligibleForTraining: false }),
       ...(human &&
         ai && {
-          humanPlayer: human.playerNumber,
-          humanWon: result.winner === human.playerNumber,
+          ...(humans.length === 1 && {
+            humanPlayer: human.playerNumber,
+            humanWon: result.winner === human.playerNumber,
+          }),
           ...(!hasLocal && aiDifficulty != null && { aiDifficulty }),
           ...(!hasLocal && ai.aiProfile?.aiType && { aiType: ai.aiProfile.aiType }),
         }),
@@ -1127,7 +1130,8 @@ export class GamePersistenceService {
       | Move['to']
       | undefined;
     const from = (data.from ?? position.from) as Move['from'] | undefined;
-    const type = (data.type ?? dbMove.moveType) as Move['type'];
+    // Validate the same fallback type we return for legacy rows with an empty type.
+    const type = (data.type || dbMove.moveType) as Move['type'];
     if (
       [
         'place_ring',
@@ -1147,7 +1151,7 @@ export class GamePersistenceService {
       // Historical hosts issued empty IDs. Substituting the database key
       // on reload would change a committed prefix at the next save.
       id: (data.id as string | undefined) ?? dbMove.id,
-      type: (data.type as Move['type'] | undefined) || (dbMove.moveType as unknown as Move['type']),
+      type,
       player: (data.player as number | undefined) ?? 0,
       ...(from && { from }),
       to: to ?? { x: 0, y: 0 },

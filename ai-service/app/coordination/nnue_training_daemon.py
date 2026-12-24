@@ -46,6 +46,7 @@ from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.event_handler_utils import extract_config_key, extract_model_path
 from app.coordination.event_utils import parse_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 DEFAULT_STATE_PATH = Path("data/nnue_training_state.json")
@@ -455,7 +456,7 @@ class NNUETrainingDaemon(HandlerBase):
             logger.info(f"NNUETrainingDaemon: Dispatching training for {config_key} to cluster")
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
-                async with session.post(dispatch_url, json=payload) as resp:
+                async with session.post(dispatch_url, headers=cluster_auth_headers(), json=payload) as resp:
                     if resp.status != 200:
                         error_msg = f"Dispatch failed with status {resp.status}"
                         logger.error(f"NNUETrainingDaemon: {error_msg}")
@@ -550,7 +551,7 @@ class NNUETrainingDaemon(HandlerBase):
 
         while time.time() - start_time < timeout:
             try:
-                async with session.get(status_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with session.get(status_url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         jobs = result.get("jobs", {})

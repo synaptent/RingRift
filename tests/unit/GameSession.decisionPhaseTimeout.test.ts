@@ -1,5 +1,14 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from '../../src/server/game/GameSession';
+import { GameEngine } from '../../src/server/game/GameEngine';
+import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
+import { RulesBackendFacade } from '../../src/server/game/RulesBackendFacade';
+import {
+  deserializeGameState,
+  type SerializedGameState,
+} from '../../src/shared/engine/contracts/serialization';
+import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import lineFixture from '../fixtures/line-order-payment-owed-square8-3p.json';
 import { config } from '../../src/server/config';
 import { withTimeControl, waitForConditionWithTimeAdvance } from '../helpers/TimeController';
 
@@ -254,6 +263,7 @@ describe('GameSession decision phase runtime behaviour', () => {
     expect(tries).toBe(2);
     expect(applyMoveById).toHaveBeenCalledTimes(1);
     expect(host.persistMove).toHaveBeenCalledTimes(1);
+    expect(state.moveHistory[0]).not.toHaveProperty('decisionAutoResolved');
     expect(host.broadcastUpdate).not.toHaveBeenCalled();
   });
 
@@ -396,6 +406,119 @@ describe('Decision Phase Timeout Integration', () => {
     jest.useRealTimers();
     jest.clearAllMocks();
   });
+
+  it.each(['expiry', 'answered', 'nested prompt'])(
+    'handles a three-player line payment before the next line (%s)',
+    async (mode) => {
+      const initial = deserializeGameState(
+        lineFixture.serialized as unknown as SerializedGameState
+      );
+      initial.players = initial.players.map((p) => ({ ...p, type: 'human' }));
+      const lines = getValidMoves(initial).filter((move) => move.type === 'process_line');
+      expect(lines).toHaveLength(2);
+      const first = { ...lines[0], moveNumber: initial.moveHistory.length + 1 };
+      const pending = processTurn(initial, first).nextState;
+      pending.moveHistory = [...initial.moveHistory, first];
+      expect(pending.pendingLineRewardElimination).toBe(true);
+
+      const engine = new GameEngine(
+        initial.id,
+        initial.boardType,
+        initial.players,
+        initial.timeControl,
+        false
+      );
+      const rules = new RulesBackendFacade(engine, session['pythonRulesClient']);
+      const apply = jest.spyOn(rules, 'applyMoveById');
+      const broadcast = jest.fn();
+      Object.assign(session, {
+        gameEngine: engine,
+        rulesFacade: rules,
+        persistedMoveCount: pending.moveHistory.length,
+        broadcastUpdate: broadcast,
+        maybePerformAITurn: jest.fn(),
+      });
+      const commit = jest.spyOn(GamePersistenceService, 'commitTurn').mockResolvedValue(undefined);
+      const { defaultTimeoutMs, warningBeforeTimeoutMs } = config.decisionPhaseTimeouts;
+      try {
+        Object.assign(engine, { gameState: initial });
+        session['scheduleDecisionPhaseTimeout'](initial);
+        expect(session.getDecisionPhaseRemainingMs()).toBe(defaultTimeoutMs);
+
+        Object.assign(engine, { gameState: pending });
+        const player = pending.currentPlayer;
+        const options = engine.getValidMoves(player);
+        expect(options.length).toBeGreaterThan(0);
+        expect(new Set(options.map((move) => move.type))).toEqual(
+          new Set(['eliminate_rings_from_stack'])
+        );
+        session['scheduleDecisionPhaseTimeout'](pending);
+        expect(session.getDecisionPhaseRemainingMs()).toBe(defaultTimeoutMs);
+
+        if (mode === 'nested prompt') {
+          Object.assign(session, { wsHandler: { getPendingCount: () => 1 } });
+          await jest.advanceTimersByTimeAsync(defaultTimeoutMs);
+          expect(apply).not.toHaveBeenCalled();
+          expect(mockIo.emit).not.toHaveBeenCalled();
+          return;
+        }
+
+        await jest.advanceTimersByTimeAsync(defaultTimeoutMs - warningBeforeTimeoutMs);
+        expect(mockIo.emit).toHaveBeenCalledWith(
+          'decision_phase_timeout_warning',
+          expect.objectContaining({
+            data: expect.objectContaining({ phase: 'line_processing', playerNumber: player }),
+          })
+        );
+        expect(apply).not.toHaveBeenCalled();
+
+        if (mode === 'answered') {
+          expect((await engine.makeMoveById(player, options[0].id)).success).toBe(true);
+        }
+        await jest.advanceTimersByTimeAsync(warningBeforeTimeoutMs);
+        if (mode === 'answered') {
+          expect(apply).not.toHaveBeenCalled();
+          expect(commit).not.toHaveBeenCalled();
+        } else {
+          expect(apply).toHaveBeenCalledTimes(1);
+          const id = apply.mock.calls[0][1];
+          expect(id).toBe('eliminate-line-0,2');
+          expect(mockIo.emit).toHaveBeenCalledWith(
+            'decision_phase_timed_out',
+            expect.objectContaining({
+              data: expect.objectContaining({ phase: 'line_processing', autoSelectedMoveId: id }),
+            })
+          );
+          expect(commit).toHaveBeenCalledTimes(1);
+          const meta = {
+            actingPlayerNumber: player,
+            choiceKind: 'ring_elimination',
+            choiceType: 'ring_elimination',
+            resolvedMoveId: id,
+            reason: 'timeout',
+          };
+          expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ success: true }), meta);
+          // With no interaction manager, the engine also resolves the next line and territory.
+          // Only the initiating payment timed out.
+          const [payment, ...following] = commit.mock.calls[0][1];
+          expect(following.length).toBeGreaterThan(0);
+          expect(payment.move).toMatchObject({
+            type: 'eliminate_rings_from_stack',
+            eliminationContext: 'line',
+            eliminatedRings: [{ player, count: 1 }],
+            to: { x: 0, y: 2 },
+            decisionAutoResolved: meta,
+          });
+          for (const row of following) expect(row.move).not.toHaveProperty('decisionAutoResolved');
+        }
+        expect(engine.getGameState().pendingLineRewardElimination).toBeFalsy();
+      } finally {
+        commit.mockRestore();
+        session.resetDecisionPhaseTimeout();
+        engine.stopClocks();
+      }
+    }
+  );
 
   it('should auto-resolve line_processing phase after timeout', async () => {
     const state: any = {

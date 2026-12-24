@@ -473,6 +473,7 @@ def _ai_cache_key(
             str(bool(config.use_neural_net) if config.use_neural_net is not None else ""),
             str(bool(config.use_incremental_search)),
             str(config.gpu_tree_eval_mode),
+            str(bool(config.gumbel_network_tree)),
             str(config.gumbel_simulation_budget or ""),
         ]
     )
@@ -1751,6 +1752,11 @@ async def _get_ai_move(
         # D10 uses full neural leaf evaluation by default; lower tiers keep
         # hybrid rollouts for latency. The env var is a production rollback knob.
         gumbel_budget: int | None = None
+        gumbel_network_tree = bool(
+            ai_type == AIType.GUMBEL_MCTS
+            and ladder_config is not None
+            and ladder_config.gumbel_network_tree
+        )
         eval_mode_override = os.getenv("RINGRIFT_GUMBEL_TREE_EVAL_MODE", "").strip().lower()
         eval_mode = eval_mode_override or "hybrid"
         if ai_type == AIType.GUMBEL_MCTS:
@@ -1762,7 +1768,9 @@ async def _get_ai_move(
                 gumbel_budget = 200
             else:
                 gumbel_budget = 400
-            if not eval_mode_override and request.difficulty >= 10:
+            if not eval_mode_override and (
+                request.difficulty >= 10 or gumbel_network_tree
+            ):
                 eval_mode = "nn"
 
         config = AIConfig(
@@ -1775,6 +1783,7 @@ async def _get_ai_move(
             use_neural_net=use_neural_net,
             use_gpu_tree=use_gpu_tree,
             gpu_tree_eval_mode=eval_mode,
+            gumbel_network_tree=gumbel_network_tree,
             num_players=len(request.game_state.players),
             turn_tactics=(
                 True
@@ -3066,10 +3075,10 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
     from .training.initial_state import create_initial_state
 
     mode = os.getenv("RINGRIFT_GUMBEL_TREE_EVAL_MODE", "").strip().lower() or (
-        "nn" if tier.difficulty >= 10 else "hybrid"
+        "nn" if tier.difficulty >= 10 or tier.gumbel_network_tree else "hybrid"
     )
     key = (tier.board_type, tier.num_players, tier.difficulty, tier.ai_type, tier.model_id,
-           path, digest, tier.heuristic_profile_id, mode)
+           path, digest, tier.heuristic_profile_id, mode, tier.gumbel_network_tree)
     with _probe_lock:
         previous = _probe_cache.get(key)
         if previous and time.monotonic() - previous[0] < (600 if previous[1] else 30):
@@ -3084,6 +3093,7 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
                 use_neural_net=True, allow_fresh_weights=False, num_players=tier.num_players,
                 use_gpu_tree=tier.ai_type == AIType.GUMBEL_MCTS,
                 gpu_tree_eval_mode=mode, gumbel_simulation_budget=16,
+                gumbel_network_tree=tier.gumbel_network_tree,
             )
             ai = _create_ai_instance(tier.ai_type, 1, config, board_type=tier.board_type)
             state = create_initial_state(board_type=tier.board_type, num_players=tier.num_players)
