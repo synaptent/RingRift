@@ -745,6 +745,16 @@ describe('RGN headers are read exactly', () => {
     );
   });
 
+  it.each([
+    ['[Players "2"]', '[Players "3"]'],
+    ['[Event "Club"]', '[Event "Final"]'],
+    ['[Board "hex8"]', '[Board "square8"]'],
+  ])('refuses %s followed by %s, but allows an exact repeat', (first, second) => {
+    const text = (last: string) => `[Board "hex8"]\n[Players "2"]\n${first}\n${last}\n*`;
+    expect(() => parseGameNotation(text(second))).toThrow(/^Line 4:/);
+    expect(() => parseGameNotation(text(first))).not.toThrow();
+  });
+
   it('notices a move that is missing from the list', () => {
     expect(() =>
       parseGameNotation(file('[Players "2"]', '1. P1:R e5\n2. P1:M e5-f5\n4. P1:NT'))
