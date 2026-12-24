@@ -543,7 +543,7 @@ def _validate_p2p_dependencies() -> None:
     if missing:
         # Use print since logger may not be fully initialized
         print(f"CRITICAL: Missing required dependencies: {', '.join(missing)}", file=sys.stderr)
-        print("Run: pip install -r requirements.txt", file=sys.stderr)
+        print("Run: pip install -r requirements-dev.txt", file=sys.stderr)
         sys.exit(2)  # Exit code 2 = missing dependencies
 
 
