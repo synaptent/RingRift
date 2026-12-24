@@ -1312,6 +1312,13 @@ class SquareStateEncoder:
 
     Global Features (20 dims):
         Same layout as HexStateEncoder for model compatibility.
+
+    This is not the encoder of the main training export, which uses
+    NeuralNetAI._extract_features: globals 10-17 and channels 8-9 differ.
+
+    Until 24 December 2026 this encoder gave wrong opponent numbers (globals 6
+    and 8). Do not train on square-board files made before then by
+    gpu_mcts_selfplay or generate_antiheuristic_data.
     """
 
     NUM_CHANNELS = 14
@@ -1509,7 +1516,7 @@ class SquareStateEncoder:
         num_players = infer_num_players(state)
         rings_per_player = infer_rings_per_player(state)
         current_player = state.current_player
-        threat_opponent = select_threat_opponent(state, num_players)
+        threat_opponent = select_threat_opponent(state, current_player)
 
         # Get player objects
         my_player = next(

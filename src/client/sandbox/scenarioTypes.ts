@@ -147,6 +147,8 @@ export interface LoadableScenario extends ScenarioMetadata {
   state: SerializedGameState;
   /** Optional: suggested move for learning scenarios */
   suggestedMove?: Move;
+  /** Keep the people and computers chosen on the setup page, as for an imported game. */
+  keepSeats?: boolean;
   /**
    * Optional metadata for scenarios that originate from recorded self-play
    * games. When present, the sandbox host can use this to:

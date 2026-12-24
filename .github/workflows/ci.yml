@@ -65,7 +65,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -101,7 +101,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -114,7 +114,7 @@ jobs:
           npm run test:ci -- --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v6
         with:
           files: ./coverage/lcov.info
           flags: unittests
@@ -145,7 +145,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -169,7 +169,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -193,7 +193,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -217,7 +217,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -241,7 +241,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -264,7 +264,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -287,7 +287,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -306,7 +306,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -328,7 +328,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -356,7 +356,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -391,13 +391,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
@@ -415,13 +415,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build ai-service Docker image (no push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ai-service
           file: ai-service/Dockerfile
@@ -457,7 +457,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -484,7 +484,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -514,7 +514,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -566,7 +566,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -599,7 +599,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -631,7 +631,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -720,7 +720,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -764,7 +764,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -800,7 +800,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -838,22 +838,22 @@ jobs:
           - {
               name: 'part 1 of 3',
               slug: 'part-1',
-              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=1/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=1/3',
             }
           - {
               name: 'part 2 of 3',
               slug: 'part-2',
-              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=2/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=2/3',
             }
           - {
               name: 'part 3 of 3',
               slug: 'part-3',
-              args: '--grep-invert "websocket move latency stays within SLOs" --max-failures=25 --shard=3/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=3/3',
             }
           - {
               name: 'move latency',
               slug: 'latency',
-              args: 'tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3',
+              args: 'tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0',
             }
     # CI Safety: E2E tests with full infrastructure
     timeout-minutes: 30
@@ -892,9 +892,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 25
 
       redis:
         image: redis:7-alpine
@@ -902,13 +902,13 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 25
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -920,6 +920,8 @@ jobs:
         run: npx prisma migrate deploy
 
       - name: Setup Python AI toolchain
+        # The latency contract never reaches the opponent's turn.
+        if: matrix.slug != 'latency'
         uses: ./.github/actions/setup-python-ai
         with:
           python-version: '3.11'
@@ -930,7 +932,31 @@ jobs:
         #   npx playwright install firefox webkit
         #   npm run test:e2e:all
         # For full browser matrix in CI, change to: npx playwright install --with-deps
-        run: npx playwright install chromium --with-deps
+        #
+        # Only the visual tests need the extra system packages, mostly fonts.
+        # They normally take seconds, but Ubuntu's Azure mirror sometimes slows to
+        # 25 kB/s, which held up pull requests for 8 to 19 minutes. Each try has
+        # two minutes; later tries use Ubuntu's main archive instead.
+        env:
+          SUITE: ${{ matrix.slug }}
+        run: |
+          retry() {
+            for try in 1 2 3; do
+              "$@" && return
+              echo "::warning::Try $try failed or ran out of time: $*"
+              sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+              sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
+              sudo dpkg --configure -a || true
+            done
+            return 1
+          }
+          if [ "$SUITE" = latency ]; then
+            retry timeout -k 10 120 npx playwright install chromium --only-shell
+            exit
+          fi
+          # timeout runs as root here, or it could not stop apt.
+          retry sudo timeout -k 10 120 env "PATH=$PATH" node_modules/.bin/playwright install-deps chromium
+          retry timeout -k 10 120 npx playwright install chromium
 
       - name: Run Playwright E2E tests
         # Runs only Chromium in CI by default
@@ -940,18 +966,22 @@ jobs:
         # actionable evidence instead of exhausting its 30-minute timeout.
         #
         # The latency contract is intentionally excluded from the four-worker
-        # functional pool. Its own matrix entry runs it three times with one
-        # worker and no retries.
-        # This keeps the p95/p99 thresholds unchanged while preventing unrelated
-        # browser-suite contention from being mistaken for WebSocket path
-        # latency, and prevents a retry from hiding an SLO breach.
+        # functional pool. Its own matrix entry runs it with one worker and no
+        # retries. This prevents unrelated browser-suite contention from being
+        # mistaken for WebSocket path latency, and a retry from hiding an SLO
+        # breach. The limits are in tests/e2e/helpers/moveLatency.ts.
         env:
+          SUITE: ${{ matrix.slug }}
           AI_SERVICE_URL: http://127.0.0.1:8001
           RINGRIFT_INFERENCE_ONLY: '1'
           RINGRIFT_ORCHESTRATION: '0'
           RINGRIFT_FORCE_CPU: '1'
           OMP_NUM_THREADS: '1'
         run: |
+          if [ "$SUITE" = latency ]; then
+            npm run test:e2e:chromium -- ${{ matrix.args }}
+            exit
+          fi
           # Serve real model-free opponents without starting background training jobs.
           (cd ai-service && exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off) > "$RUNNER_TEMP/ai-e2e.log" 2>&1 &
           ai_pid=$!
@@ -992,7 +1022,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install k6
         uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
@@ -1022,7 +1052,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai

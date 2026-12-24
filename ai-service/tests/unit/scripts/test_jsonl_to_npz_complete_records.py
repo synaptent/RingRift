@@ -71,3 +71,26 @@ def test_completed_two_seat_draw_is_neutral_even_with_unequal_scores(winner):
     resolved = exporter._verified_jsonl_outcome(state, {"winner": 1}, 2)
     assert exporter.compute_multi_player_values(resolved, 2) == [0.0] * 4
     assert exporter._compute_multi_player_values_from_winner(resolved.winner, 2) == [0.0] * 4
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+@pytest.mark.parametrize("source", ["run_gpu_selfplay.py", "gpu_canonical_export.py", "other.py"])
+def test_failed_simulator_game_names_the_working_route(tmp_path, monkeypatch, gpu, source):
+    monkeypatch.setattr(exporter, "encode_state_with_history", lambda *a: (np.zeros(1), np.zeros(1)))
+    encoder = SimpleNamespace(_extract_features=lambda s: (np.zeros(1), np.zeros(1)))
+    illegal = {"type": "move_stack", "player": 1, "from": {"x": 0, "y": 0}, "to": {"x": 0, "y": 1}}
+    games = tmp_path / "games.jsonl"
+    games.write_text(json.dumps({
+        "board_type": "square8", "num_players": 3, "winner": 1, "source": source, "moves": [illegal],
+    }) + "\n")
+
+    def convert():
+        return exporter.process_jsonl_file(
+            games, encoder, BoardType.SQUARE8, None, None, None, 1, 3, 0, gpu_selfplay_mode=gpu
+        )
+
+    if source == "other.py":
+        assert convert()[-1].games_skipped_error == 1
+    else:
+        with pytest.raises(exporter.ConversionError, match="import_gpu_selfplay_to_db.py, then scripts/export_replay"):
+            convert()

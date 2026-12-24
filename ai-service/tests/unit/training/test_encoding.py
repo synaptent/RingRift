@@ -23,7 +23,9 @@ from app.models import (
     GamePhase,
     GameState,
     GameStatus,
+    MarkerInfo,
     Player,
+    Position,
     RingStack,
     TimeControl,
 )
@@ -527,6 +529,64 @@ class TestSquareStateEncoder:
         assert f_single.shape == (14, 8, 8)
         assert f_stacked.shape == (56, 8, 8)
         np.testing.assert_array_equal(g1, g2)
+
+    @pytest.mark.parametrize(
+        ("num_players", "current_player", "leader"),
+        [
+            (2, 1, 2),
+            (2, 2, 1),
+            (3, 1, 3),
+            (3, 2, 3),
+            (3, 3, 1),
+            (4, 1, 4),
+            (4, 3, 4),
+            (4, 4, 2),
+        ],
+    )
+    def test_opponent_globals_describe_the_leading_opponent(
+        self, square_encoder, num_players, current_player, leader
+    ):
+        """Opponent globals never repeat the mover, and any other seat can be chosen."""
+        rings = get_rings_per_player(BoardType.SQUARE8)
+        max_cells = 64
+        # Seat p has p rings in hand, p + 1 markers and p + 2 collapsed spaces. The
+        # leading opponent has 6 eliminated rings, the player to move 7.
+        eliminated = {p: 1 for p in range(1, num_players + 1)}
+        eliminated[leader] = 6
+        eliminated[current_player] = 7
+        cells = iter((x, y) for y in range(8) for x in range(8))
+        markers, collapsed = {}, {}
+        for p in range(1, num_players + 1):
+            for _ in range(p + 1):
+                x, y = next(cells)
+                markers[f"{x},{y}"] = MarkerInfo(
+                    player=p, position=Position(x=x, y=y), type="regular"
+                )
+            for _ in range(p + 2):
+                x, y = next(cells)
+                collapsed[f"{x},{y}"] = p
+        state = create_square_game_state(markers=markers, collapsed_spaces=collapsed)
+        state = state.model_copy(
+            update={
+                "players": [
+                    create_test_player(p, p).model_copy(
+                        update={"eliminated_rings": eliminated[p]}
+                    )
+                    for p in range(1, num_players + 1)
+                ],
+                "current_player": current_player,
+                "max_players": num_players,
+                "victory_threshold": 18,
+            }
+        )
+
+        _, globals_vec = square_encoder.encode_state(state)
+
+        def seat(p):
+            return [p / rings, eliminated[p] / rings, (p + 2) / max_cells, (p + 1) / max_cells]
+
+        np.testing.assert_allclose(globals_vec[[5, 7, 12, 14]], seat(current_player))
+        np.testing.assert_allclose(globals_vec[[6, 8, 13, 15]], seat(leader))
 
 
 class TestSquare19Encoder:

@@ -231,6 +231,7 @@ class InferredModelConfig:
     value_intermediate: int = 128  # Inferred from value_fc1
     history_length: int = 3  # Inferred from total_in_channels / base_channels
     num_heuristics: int = 21  # V5-heavy: 21 (fast) or 49 (full)
+    feature_version: int = 1  # Input layout from the checkpoint; 1 when it does not say
 
 
 @dataclass
@@ -387,6 +388,8 @@ def infer_config_from_checkpoint(
         meta_policy_size = meta_config.get("policy_size")
         if isinstance(meta_policy_size, int) and meta_policy_size > 0:
             config.policy_size = meta_policy_size
+        if meta_config.get("feature_version") is not None:
+            config.feature_version = int(meta_config["feature_version"])
 
     # Infer from conv1 shape: [out_channels, total_in_channels, H, W]
     if "conv1.weight" in state_dict:

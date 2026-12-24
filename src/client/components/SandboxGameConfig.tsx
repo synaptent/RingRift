@@ -6,6 +6,8 @@ import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/diffic
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
 import { GuestReplays } from './GuestReplays';
+import { NotationImportButton } from './NotationImportDialog';
+import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { Button } from './ui/Button';
 import { ThemeButton } from './game/ThemeButton';
 import { InlineAlert } from './ui/InlineAlert';
@@ -31,6 +33,7 @@ export interface SandboxGameConfigProps {
   onQuickStartPreset: (preset: QuickStartPreset) => void;
   onShowScenarioPicker: () => void;
   onShowSelfPlayBrowser: () => void;
+  onImportScenario?: (scenario: LoadableScenario) => void;
   onShowIntro: () => void;
 
   isBeginnerMode: boolean;
@@ -102,6 +105,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   onQuickStartPreset,
   onShowScenarioPicker,
   onShowSelfPlayBrowser,
+  onImportScenario,
   onShowIntro,
   isBeginnerMode,
   onModeChange,
@@ -403,6 +407,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               : 'Untimed games run on a local board.')}
         </p>
         {!isLoggedIn && <GuestReplays />}
+        {onImportScenario && <NotationImportButton onImportScenario={onImportScenario} />}
       </div>
     </div>
   );
