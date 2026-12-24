@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -79,6 +80,36 @@ def test_browser_test_parts_cover_the_whole_suite() -> None:
     spec = specs[ROOT / "tests" / "e2e" / "websocket-move-latency.e2e.spec.ts"]
     assert spec.count("test.describe(") == spec.count(f"\ntest.describe('{title}'") == 1
     assert "\ntest(" not in spec
+
+
+def test_python_unit_parts_cover_every_file() -> None:
+    job = _workflow("ci.yml")["jobs"]["python-unit"]
+    parts = job["strategy"]["matrix"]["part"]
+    assert parts == [str(n) for n in range(1, len(parts) + 1)]
+    # Another total would leave some files out of every part.
+    command = f"scripts/run-python-unit-tests.sh ${{{{ matrix.part }}}} {len(parts)}\n"
+    assert job["steps"][-1]["run"].endswith(command)
+    assert job["name"].endswith(f"of {len(parts)})")
+
+
+def test_known_python_failures_exist_and_say_why() -> None:
+    reason = False
+    seen = set()
+    for line in (ROOT / "ai-service/tests/known_failures.txt").read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            reason = bool(line)
+            continue
+        assert reason, f"No reason above {line}"
+        line, *note = line.split()
+        assert note in ([], ["random"]), f"Unknown note after {line}"
+        assert line not in seen, f"Listed twice: {line}"
+        seen.add(line)
+        name, *test = line.split("::")
+        path = ROOT / "ai-service" / name
+        assert path.is_file(), f"No such file: {line}"
+        source = path.read_text(encoding="utf-8")
+        for part in test:
+            assert re.search(rf"^\s*(class|(async )?def) {re.escape(part.split('[')[0])}\b", source, re.M), line
 
 
 @pytest.mark.parametrize("name", ["ci.yml", "supported-path.yml", "parity-ci.yml"])
