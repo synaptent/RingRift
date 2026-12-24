@@ -248,7 +248,8 @@ Reduce selfplay parallelism across cluster.
 
 ### POST /training/start
 
-Start a training run.
+Start a training run. Requests with `job_type: "nnue"` (the default) are refused; see
+`POST /training/nnue/start`.
 
 ### GET /training/status
 
@@ -260,7 +261,9 @@ Update training progress.
 
 ### POST /training/nnue/start
 
-Start NNUE training specifically.
+Always refused: `{"success": false, "blocked": true, "error": "..."}`. The job saved the small (NNUE)
+network under the big network's file name. `POST /training/trigger` and `POST /api/jobs` with
+`job_type: "nnue"` are refused for the same reason. See `app/config/nnue_cluster_training.py`.
 
 ### POST /training/cmaes/start
 
