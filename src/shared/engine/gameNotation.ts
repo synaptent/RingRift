@@ -609,8 +609,10 @@ function parseSingleMoveEntry(
       return parsed;
     }
     case 'recovery_slide': {
+      // Outside brackets the stack list matches one character at a time. A `+` there
+      // would make an unclosed list take exponential time.
       const m =
-        /^(\([^)]+\)|[a-z]\d+)-(\([^)]+\)|[a-z]\d+)(?:\[opt([12])\])?(?:\[mode=([a-z_]+)\])?(@\([^)]*\))?(\{[^}]+\})?$/.exec(
+        /^(\([^)]+\)|[a-z]\d+)-(\([^)]+\)|[a-z]\d+)(?:\[opt([12])\])?(?:\[mode=([a-z_]+)\])?(@\((?:\([^()]+\)|[^()])*\))?(\{[^}]+\})?$/.exec(
           payload
         );
       if (!m) throw new NotationParseError(`Invalid recovery_slide payload "${payload}"`, line);
@@ -643,7 +645,13 @@ function parseSingleMoveEntry(
       const m = /^(\([^)]+\)|[a-z]\d+)(?:x(\d+))?(?:\[([a-z]+)\])?$/.exec(payload);
       if (!m) throw new NotationParseError(`Invalid elimination payload "${payload}"`, line);
       parsed.to = coord(m[1]);
-      if (m[2]) parsed.eliminationCount = Number.parseInt(m[2], 10);
+      if (m[2]) {
+        const count = Number.parseInt(m[2], 10);
+        if (count < 1) {
+          throw new NotationParseError(`Invalid elimination count x${count}`, line);
+        }
+        parsed.eliminationCount = count;
+      }
       if (m[3]) {
         if (!VALID_ELIM_CONTEXTS.has(m[3] as EliminationContext)) {
           throw new NotationParseError(`Unknown elimination context "${m[3]}"`, line);
