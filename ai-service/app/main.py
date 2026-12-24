@@ -141,14 +141,10 @@ except (ImportError, FileNotFoundError, ValueError, KeyError):  # pragma: no cov
 
 # Import CoordinatorRegistry for graceful shutdown
 try:
-    from app.coordination.coordinator_base import (
-        get_coordinator_registry,
-        shutdown_all_coordinators,
-    )
+    from app.coordination.coordinator_base import shutdown_all_coordinators
     HAS_COORDINATOR_REGISTRY = True
 except ImportError:  # pragma: no cover
     HAS_COORDINATOR_REGISTRY = False
-    get_coordinator_registry = None  # type: ignore[assignment]
     shutdown_all_coordinators = None  # type: ignore[assignment]
 
 # Import DaemonManager for unified background service management
@@ -194,8 +190,12 @@ def _should_run_coordination_daemons() -> bool:
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context manager for startup/shutdown.
 
-    - On startup: Validate configs, install signal handlers, start daemon manager
+    - On startup: Validate configs, start daemon manager
     - On shutdown: Gracefully shutdown daemons, then coordinators
+
+    Uvicorn handles SIGTERM and SIGINT and then runs the shutdown part below.
+    A handler installed here would replace Uvicorn's, and the service would
+    keep running until it was killed.
     """
     del app
     # Startup
@@ -237,15 +237,6 @@ async def lifespan(app: FastAPI):
     if HAS_EVENT_HELPERS and has_event_router():
         set_use_router_by_default(True)
         logger.info("Enabled unified event router for all event emissions")
-
-    if HAS_COORDINATOR_REGISTRY:
-        registry = get_coordinator_registry()
-        # Install signal handlers (SIGTERM/SIGINT)
-        try:
-            registry.install_signal_handlers()
-            logger.info("Installed coordinator signal handlers for graceful shutdown")
-        except Exception as e:
-            logger.warning(f"Could not install signal handlers: {e}")
 
     # Phase 18: Auto-start critical daemons for full automation (December 2025)
     # EVENT_ROUTER is required for all event-driven daemons
@@ -317,6 +308,10 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("RingRift AI Service shutting down")
+
+    # Uvicorn does not wait for requests it has just cancelled for taking too
+    # long. Leave them a moment to send their refusal.
+    await asyncio.sleep(0.2)
 
     # 0. Shutdown daemon manager first (background tasks)
     if HAS_DAEMON_MANAGER:
@@ -1473,6 +1468,12 @@ async def _while_connected(connection: Request, operation: Coroutine[Any, Any, _
             return search.result()
         watcher.result()
         raise HTTPException(status_code=499, detail="client_disconnected")
+    except asyncio.CancelledError:
+        # Only a stopping server cancels a route: see --timeout-graceful-shutdown
+        # in the Dockerfile.
+        raise HTTPException(
+            status_code=503, detail="ai_service_stopping", headers={"Connection": "close"}
+        ) from None
     finally:
         for task in (watcher, search):
             if not task.done():

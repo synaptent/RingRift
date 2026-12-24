@@ -549,6 +549,12 @@ jobs:
         run: |
           python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_turn_guard.py
 
+      - name: Stop the AI service during a move
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+        run: python -m pytest tests/integration/test_service_stop.py
+
       - name: Run bounded Python core suite
         working-directory: ai-service
         env:
