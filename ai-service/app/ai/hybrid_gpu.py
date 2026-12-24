@@ -49,11 +49,13 @@ from .gpu_batch import (
     GPUHeuristicEvaluator,
     get_device,
 )
+from ..models import GameStatus
 from .base import BaseAI
 from .heuristic_weights import (
     get_weights_for_board,
     get_weights_for_player_count,
 )
+from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 
 logger = logging.getLogger(__name__)
 
@@ -1050,6 +1052,51 @@ class HybridNNValuePlayer:
         self.moves_selected = 0
         self.nn_evals = 0
 
+    def own_values(self, states: list, root_state=None) -> list[float]:
+        """This player's value of each state, in [-1, 1].
+
+        Finished games score by their result. Networks trained with one value
+        per seat hold this player's value in its seat's column. In all others
+        only column 0 is trained: the value for the player to move, which is
+        converted to this player's (see multiplayer_value.py). With 3-4 players
+        states can only be ranked against each other when ``root_state``, the
+        position the moves were made from, is given.
+        """
+        values = [0.0] * len(states)
+        open_idx = []
+        for i, state in enumerate(states):
+            if state.game_status != GameStatus.COMPLETED:
+                open_idx.append(i)
+            elif state.winner is not None:
+                values[i] = 1.0 if state.winner == self.player_number else -1.0
+        if not open_idx:
+            return values
+
+        open_states = [states[i] for i in open_idx]
+        raw, _ = self.neural_net.evaluate_batch(open_states)
+        multiplayer = self.num_players > 2
+        # Read after evaluate_batch, which loads the network on first use.
+        if multiplayer and self.neural_net.per_player_value_heads_trained is True:
+            raw, _ = self.neural_net.evaluate_batch(
+                open_states, value_head=self.player_number - 1
+            )
+            for i, value in zip(open_idx, raw, strict=True):
+                values[i] = float(value)
+            return values
+
+        reference = 0.0
+        if multiplayer and root_state is not None:
+            reference = mover_value_reference(self.neural_net.evaluate_batch, root_state)
+        for i, state, value in zip(open_idx, open_states, raw, strict=True):
+            if not math.isfinite(float(value)):
+                values[i] = math.nan  # callers rank it last or fall back
+                continue
+            own_turn = state.current_player == self.player_number
+            values[i] = root_value_from_mover_value(
+                float(value), own_turn, self.num_players, reference
+            )
+        return values
+
     def select_move(
         self,
         game_state,
@@ -1172,11 +1219,8 @@ class HybridNNValuePlayer:
                         continue
 
                 if next_states:
-                    # BATCH NN evaluation - single call for all states
-                    value_head = self.player_number - 1 if self.num_players > 2 else None
-                    values, _ = self.neural_net.evaluate_batch(
-                        next_states, value_head=value_head
-                    )
+                    # BATCH NN evaluation - one call for all states
+                    values = self.own_values(next_states, root_state=game_state)
                     self.nn_evals += len(next_states)
 
                     # Pair moves with their values, sanitizing non-finite values
@@ -1290,16 +1334,7 @@ class HybridNNAI(BaseAI):
     def evaluate_position(self, game_state) -> float:
         if self._hybrid.neural_net is not None:
             try:
-                value_head = (
-                    self.player_number - 1
-                    if getattr(self._hybrid, "num_players", 2) > 2
-                    else None
-                )
-                values, _ = self._hybrid.neural_net.evaluate_batch(
-                    [game_state],
-                    value_head=value_head,
-                )
-                val = float(values[0])
+                val = self._hybrid.own_values([game_state])[0]
                 if math.isfinite(val):
                     return val
             except (RuntimeError, IndexError, TypeError, ValueError):
