@@ -93,6 +93,10 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Allow an online host to group native clicks by the browser's click count. */
+  dispatchCellClick?:
+    | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
+    | undefined;
   isSpectator?: boolean;
   /**
    * Optional double-click handler, primarily used by the local sandbox
@@ -251,6 +255,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
@@ -995,8 +1000,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-region-overlay={territoryOverlay ? 'true' : undefined}
         data-region-overlay-player={territoryOverlay?.player}
         data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
-        onClick={() => !isSpectator && onCellClick?.(pos)}
-        onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
+        onClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellClick)}
+        onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
           if (!isSpectator) onCellContextMenu?.(pos);
