@@ -1972,7 +1972,7 @@ Number of parallel workers for Playwright E2E tests. Increase for faster test ex
 
 ## Data Retention
 
-These variables control the data retention policies enforced by [`DataRetentionService`](../../src/server/services/DataRetentionService.ts). The service provides configurable retention periods for different data types and can be scheduled via cron for automated cleanup.
+These variables control the data retention policies enforced by [`DataRetentionService`](../../src/server/services/DataRetentionService.ts). The service provides configurable retention periods for different data types and can be scheduled via cron for automated cleanup. Only a missing or empty variable uses the default; any non-empty value that is not a positive whole number (or exceeds the valid `Date` range) logs an error naming the variable and switches off only that cleanup task so no data is deleted unexpectedly, while the other cleanup tasks continue normally.
 
 ### `DATA_RETENTION_DELETED_USERS_DAYS`
 
