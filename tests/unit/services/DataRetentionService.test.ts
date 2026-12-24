@@ -282,7 +282,7 @@ describe('DataRetentionService', () => {
       });
     });
 
-    it('goes on with the other accounts when a placeholder is already taken', async () => {
+    it('still marks the account, and the others, when a placeholder is already taken', async () => {
       mockPrisma.user.findMany.mockResolvedValue([{ id: 'first' }, { id: 'second' }]);
       mockPrisma.user.updateMany
         .mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }))
@@ -290,8 +290,13 @@ describe('DataRetentionService', () => {
 
       const service = new DataRetentionService(mockPrisma as any);
 
-      expect(await service.cleanupUnverifiedAccounts()).toBe(1);
+      expect(await service.cleanupUnverifiedAccounts()).toBe(2);
       expect(logger.error).toHaveBeenCalledWith(expect.any(String), { userId: 'first' });
+      const { where, data } = mockPrisma.user.updateMany.mock.calls[1][0];
+      expect(where).toMatchObject({ id: 'first', emailVerified: false, deletedAt: null });
+      expect(data).toMatchObject({ deletedAt: expect.any(Date), isActive: false });
+      expect(data).not.toHaveProperty('email');
+      expect(data).not.toHaveProperty('username');
     });
 
     it('reports any other database error', async () => {

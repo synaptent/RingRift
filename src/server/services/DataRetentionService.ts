@@ -428,18 +428,19 @@ export class DataRetentionService {
     const accounts = await this.prisma.user.findMany({ where, select: { id: true } });
     let count = 0;
     for (const { id } of accounts) {
+      const { email, username, ...fields } = deletedAccountData(id);
+      const update = (data: Prisma.UserUpdateManyMutationInput) =>
+        this.prisma.user.updateMany({ where: { ...where, id }, data: { ...data, ...mark } });
       try {
-        const result = await this.prisma.user.updateMany({
-          where: { ...where, id },
-          data: { ...deletedAccountData(id), ...mark },
-        });
-        count += result.count;
+        count += (await update({ ...fields, email, username })).count;
       } catch (error) {
-        // P2002: another account already uses the placeholder. The rest go on.
+        // P2002: another account already uses a placeholder. Mark this one anyway;
+        // the next run tries again to free its names.
         if ((error as { code?: unknown } | null)?.code !== 'P2002') throw error;
         logger.error('Could not free the email address and username of an account', {
           userId: id,
         });
+        if (mark.deletedAt) count += (await update(fields)).count;
       }
     }
     return count;
