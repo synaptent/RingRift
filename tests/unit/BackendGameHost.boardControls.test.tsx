@@ -125,6 +125,7 @@ describe('BackendGameHost board controls overlay wiring', () => {
     const gameState = createTestGameState();
 
     mockedUseGame.mockReturnValue({
+      boardSession: new AbortController().signal,
       gameId: gameState.id,
       gameState,
       validMoves: [],
