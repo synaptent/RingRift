@@ -316,7 +316,7 @@ cd ai-service
 PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py \
   --summary-json db_health.before_cleanup.json
 
-# Delete useless DBs and write post-cleanup summary
+# Delete DBs that hold no games and write post-cleanup summary
 PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py \
   --delete --summary-json db_health.after_cleanup.json
 ```

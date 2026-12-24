@@ -1,4 +1,4 @@
-"""Cleanup script: delete GameReplayDB files with no structurally 'good' games.
+"""Report GameReplayDB files with no structurally 'good' games; delete empty ones.
 
 We treat a game as "useful for debugging" when:
   - initial_state has empty move_history and an empty board (no stacks/markers/
@@ -19,12 +19,14 @@ initialize or migrate files. The final identity check narrows the interval
 for a path to change before removal, but cannot make the two operations atomic.
 Linked paths and files with SQLite sidecars are never cleanup targets.
 Incomplete scans, unreadable records and unknown databases are retained.
-For each verified replay DB:
+A verified replay DB is reported as useless for replay/parity debugging:
   - If it contains zero games, or
   - If every game is confirmed mid-snapshot, or claims moves with no play
-    recorded at all (a game that lost only its first move is kept),
-    then the DB is considered useless for replay/parity debugging and is
-    deleted when run with --delete. By default it only reports.
+    recorded at all.
+Only a DB with zero games is ever deleted, and only with --delete. A DB that
+holds games is always kept: its results or positions may be the only copy.
+Write-protected, locked and damaged files are kept too. The integrity check
+reads the whole file, so large databases take a while.
 
 Usage (from ai-service/):
 
@@ -147,6 +149,15 @@ def _archive_identity(path: Path) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _require_unlocked(path: Path) -> None:
+    """Fail if another process holds a lock, which the inspection does not see."""
+    with path.open("rb") as f:
+        if f.read(19)[18:] == b"\x02":
+            return  # In WAL mode an open database has a -shm file, which is refused anyway.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=1)) as conn:
+        conn.execute("BEGIN EXCLUSIVE")
+
+
 def _replay_inventory(path: Path) -> tuple[int, str | None]:
     """Check the unfiltered population before trusting a sample or an empty result."""
     snapshot = closed_snapshot_path(path)
@@ -157,6 +168,9 @@ def _replay_inventory(path: Path) -> tuple[int, str | None]:
         total = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
         if not {"game_moves", "game_initial_state"} <= tables:
             return total, "incomplete replay schema"
+        check = conn.execute("PRAGMA integrity_check(1)").fetchone()[0]
+        if check != "ok":
+            return total, f"damaged database ({check})"
         if total == 0:
             # A previous writable open could have added empty replay tables to
             # an unrelated database. Also preserve any orphaned replay rows.
@@ -175,7 +189,13 @@ def _has_recorded_play(db: GameReplayDB, game_id: str) -> bool:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         return any(
             conn.execute(f"SELECT 1 FROM {table} WHERE game_id = ? LIMIT 1", (game_id,)).fetchone()
-            for table in ("game_moves", "game_history_entries", "game_choices", "game_state_snapshots")
+            for table in (
+                "game_moves",
+                "game_history_entries",
+                "game_choices",
+                "game_state_snapshots",
+                "game_nnue_features",
+            )
             if table in tables
         )
 
@@ -240,11 +260,13 @@ def _inspect_db(path: Path, limit: int, row: dict[str, object]) -> str | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Delete GameReplayDBs that contain no structurally 'good' games.")
+    parser = argparse.ArgumentParser(
+        description="Report GameReplayDBs with no structurally 'good' games, and delete those without any games."
+    )
     parser.add_argument(
         "--delete",
         action="store_true",
-        help="Actually delete useless DBs. Without this flag, runs in dry-run mode.",
+        help="Actually delete DBs that hold no games. Without this flag, runs in dry-run mode.",
     )
     parser.add_argument(
         "--limit-games-per-db",
@@ -303,16 +325,24 @@ def main() -> None:
     # to a new file or to a database that has since acquired a journal.
     for path, identity, row in candidates:
         try:
+            if not path.lstat().st_mode & stat.S_IWUSR:
+                raise ValueError("file is write-protected")
+            if args.delete and not row["total_games"]:
+                _require_unlocked(path)
             if _archive_identity(path) != identity:
                 raise ValueError("file changed after inspection")
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             row["marked_useless"] = False
             row["retained_reason"] = str(exc)
             print(f"[cleanup-useless-replay-dbs] Retaining {path}: {exc}")
             continue
 
+        if row["total_games"]:
+            row["retained_reason"] = "it holds games"
+            print(f"[cleanup-useless-replay-dbs] No structurally good games, but keeping {path}: it holds games")
+            continue
         if not args.delete:
-            print(f"[cleanup-useless-replay-dbs] Dry run: would delete {path} (no structurally good games)")
+            print(f"[cleanup-useless-replay-dbs] Dry run: would delete {path} (no games)")
             continue
         try:
             os.remove(path)

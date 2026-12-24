@@ -2,8 +2,12 @@
 """Clean up games without move data from databases.
 
 Only completed games claiming moves but lacking any recorded play are candidates.
-Use on closed, normalized databases. Keep unfinished games, inline moves, history
-and snapshots. Refuse unknown layouts. Changes are atomic per database.
+Use on closed, normalized databases. Keep unfinished games, inline moves, history,
+snapshots and games whose starting position holds moves or pieces. Refuse unknown
+layouts and damaged files. Changes are atomic per database.
+
+Before a game is removed, its whole record is saved beside the database, in
+<database>.removed-<time>.json, and read back.
 
 Usage:
     # Dry run - show what would be deleted
@@ -24,13 +28,19 @@ December 2025: Created for move data integrity enforcement.
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
+import json
 import logging
+import os
 import sqlite3
 import sys
+import zlib
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 logging.basicConfig(
@@ -64,6 +74,7 @@ class CleanupResult:
     dry_run: bool = True
     error: str | None = None
     total_games: int | None = None  # Before cleanup, in the candidate snapshot.
+    saved_records: str | None = None  # File holding every removed record.
 
 
 def find_canonical_databases(base_dir: Path) -> list[Path]:
@@ -153,9 +164,9 @@ def _candidates(conn: sqlite3.Connection, tables: set[str]) -> Iterator[OrphanGa
           AND typeof(g.total_moves) = 'integer' AND g.total_moves > 0
     """
     columns = {row[1].lower() for row in conn.execute("PRAGMA table_xinfo(games)")}
-    for column in ("moves", "moves_json"):
-        if column in columns:
-            query += f" AND g.{column} IS NULL"
+    for column in sorted(columns - {"total_moves"}):
+        if "moves" in column or "history" in column:
+            query += f' AND g."{column}" IS NULL'
     # SQLite uses the left column's collation. In mixed schemas either
     # direction can identify play that the other comparison misses.
     for table in _PLAY:
@@ -167,7 +178,32 @@ def _candidates(conn: sqlite3.Connection, tables: set[str]) -> Iterator[OrphanGa
         for table in _SETUP:
             if table in tables:
                 _check_setup_identity(conn, table, game.game_id)
-        yield game
+        if "game_initial_state" not in tables or _starts_empty(conn, game.game_id):
+            yield game
+
+
+def _starts_empty(conn: sqlite3.Connection, game_id: str) -> bool:
+    """Whether the starting position provably holds neither moves nor pieces."""
+    cursor = conn.execute("SELECT * FROM game_initial_state WHERE game_id=?", (game_id,))
+    names = [column[0].lower() for column in cursor.description]
+    for values in cursor:
+        row = dict(zip(names, values, strict=True))
+        text, compressed = row.pop("initial_state_json", None), row.pop("compressed", None)
+        del row["game_id"]
+        if any(value is not None for value in row.values()):
+            return False  # An unknown column may hold the only copy.
+        if text is None:
+            continue
+        try:
+            state = json.loads(gzip.decompress(text) if compressed else text)
+            board = state["board"]
+            pieces = [board.get(key) for key in ("stacks", "markers", "collapsedSpaces", "collapsed_spaces")]
+            history = [value for key, value in state.items() if "history" in key.lower()]
+        except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, zlib.error):
+            return False
+        if any(pieces) or any(history):
+            return False
+    return True
 
 
 def _check_setup_identity(conn: sqlite3.Connection, table: str, game_id: str) -> None:
@@ -197,6 +233,31 @@ def find_orphan_games(db_path: Path) -> list[OrphanGameInfo]:
     return list(_preview(db_path))
 
 
+def _save_records(conn: sqlite3.Connection, db_path: Path, tables: set[str], ids: list[tuple[str]]) -> Path:
+    """Save every row about to be removed, and prove that the file can be read back."""
+    saved = {"database": db_path.name, "tables": {}}
+    for table in ("games", *_SETUP):
+        if table not in tables:
+            continue
+        rows = []
+        for key in ids:
+            cursor = conn.execute(f"SELECT * FROM {table} WHERE game_id=?", key)
+            rows += [
+                [{"base64": base64.b64encode(v).decode()} if isinstance(v, bytes) else v for v in row] for row in cursor
+            ]
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND lower(name)=?", (table,)).fetchone()
+        saved["tables"][table] = {"sql": sql[0], "columns": [column[0] for column in cursor.description], "rows": rows}
+    db_path = db_path.resolve()
+    path = db_path.with_name(f"{db_path.name}.removed-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}.json")
+    with open(path, "x", encoding="utf-8") as f:
+        json.dump(saved, f)
+        f.flush()
+        os.fsync(f.fileno())
+    if json.loads(path.read_text(encoding="utf-8")) != saved:
+        raise OSError(f"Saved records differ from the database: {path}")
+    return path
+
+
 def cleanup_orphan_games(db_path: Path, dry_run: bool = True) -> CleanupResult:
     """Classify under the writer lock, never reusing a previous preview."""
     result = CleanupResult(db_path=str(db_path), dry_run=dry_run)
@@ -209,6 +270,10 @@ def cleanup_orphan_games(db_path: Path, dry_run: bool = True) -> CleanupResult:
             candidates = list(_candidates(conn, tables))
             if not candidates:
                 return result
+            # A damaged index can hide moves that are still in their table.
+            check = conn.execute("PRAGMA integrity_check(1)").fetchone()[0]
+            if check != "ok":
+                raise sqlite3.DatabaseError(f"Damaged database: {check}")
             ids = [(game.game_id,) for game in candidates]
             counts = {}
             for table in _SETUP:
@@ -217,6 +282,9 @@ def cleanup_orphan_games(db_path: Path, dry_run: bool = True) -> CleanupResult:
                         conn.execute(f"SELECT COUNT(*) FROM {table} WHERE game_id=?", key).fetchone()[0] for key in ids
                     )
             if not dry_run:
+                saved = _save_records(conn, db_path, tables, ids)
+                logger.info("Saved %d records to %s before removing them", len(ids), saved)
+                result.saved_records = str(saved)
                 for table, expected in (*counts.items(), ("games", len(ids))):
                     before = conn.total_changes
                     deleted = conn.executemany(f"DELETE FROM {table} WHERE game_id=?", ids)

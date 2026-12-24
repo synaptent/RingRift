@@ -112,9 +112,9 @@ def test_complete_negative_still_requires_delete_flag(run, tmp_path, monkeypatch
     monkeypatch.setattr(cleanup, "classify_game_structure", lambda *_: ("mid_snapshot", ""))
     rows, removed = run([path], *(["--delete"] if delete else []))
     assert rows[0]["marked_useless"] is True
-    assert "retained_reason" not in rows[0]
+    assert rows[0].get("retained_reason") == ("it holds games" if games else None)
     assert rows[0]["total_games"] == rows[0]["games_inspected"] == games
-    assert removed == ([path] if delete else [])
+    assert removed == ([path] if delete and not games else [])
 
 
 def test_good_first_game_settles_retention_without_claiming_full_inspection(run, tmp_path, monkeypatch):
@@ -270,7 +270,7 @@ def test_recheck_each_target_even_if_prior_removal_failed(run, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "remaining, kept",
+    "remaining, recorded",
     [
         ("INSERT INTO game_moves VALUES ('0', 1)", True),
         ("INSERT INTO game_history_entries VALUES ('0', 0)", True),
@@ -280,7 +280,7 @@ def test_recheck_each_target_even_if_prior_removal_failed(run, tmp_path, monkeyp
         (None, False),
     ],
 )
-def test_a_game_that_lost_only_its_first_move_is_kept(run, tmp_path, monkeypatch, remaining, kept):
+def test_a_game_that_lost_only_its_first_move_is_not_useless(run, tmp_path, monkeypatch, remaining, recorded):
     path = replay(tmp_path)
     with closing(sqlite3.connect(path)) as conn, conn:
         for table in ("game_moves", "game_history_entries", "game_state_snapshots", "game_choices"):
@@ -290,6 +290,6 @@ def test_a_game_that_lost_only_its_first_move_is_kept(run, tmp_path, monkeypatch
             conn.execute(remaining)
     monkeypatch.setattr(cleanup, "classify_game_structure", lambda *_: ("internal_inconsistent", ""))
     rows, removed = run([path], "--delete")
-    assert removed == ([] if kept else [path])
-    assert rows[0]["marked_useless"] is not kept
-    assert rows[0].get("retained_reason") == ("part of 0 is still recorded" if kept else None)
+    assert removed == []
+    assert rows[0]["marked_useless"] is not recorded
+    assert rows[0]["retained_reason"] == ("part of 0 is still recorded" if recorded else "it holds games")
