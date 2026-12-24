@@ -24,7 +24,7 @@
 
 import React, { useState, useCallback, useRef } from 'react';
 import { v4 as uuid } from 'uuid';
-import { serializeGameState } from '../../shared/engine/contracts/serialization';
+import { getSerializedState } from '../sandbox/sandboxStateManager';
 import { toast } from 'react-hot-toast';
 import type { GameState, Position, Move, BoardType } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -237,7 +237,8 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       }
       // The loader consumes a plain serialized board. Passing Maps directly
       // looks like an empty position to Object.entries during reconstruction.
-      const snapshot = state.board?.stacks instanceof Map ? serializeGameState(state) : state;
+      // Use the sandbox save format so a fresh game ID keeps the replay's seed.
+      const snapshot = state.board?.stacks instanceof Map ? getSerializedState(state) : state;
       const gameId = `sandbox-${uuid()}`;
       // For forking, we create a minimal scenario-like object
       // The parent's initSandboxWithScenario must handle this case
