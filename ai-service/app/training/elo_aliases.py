@@ -183,6 +183,24 @@ def resolve_participant_alias(conn: sqlite3.Connection | sqlite3.Cursor, partici
             return current
 
 
+def find_rating_in_other_database(
+    conn: sqlite3.Connection | sqlite3.Cursor, other: sqlite3.Connection, participant_id: str
+) -> str | None:
+    """Find the name that holds this participant's rating in another database.
+
+    A reused name such as ringrift_best_* can stand for another model there, so the content
+    decides if it is known. Returns None if the other database doesn't know this model.
+    """
+    name: str | None = participant_id
+    here, there = _held_content(conn, participant_id), _held_content(other, participant_id)
+    if here is not None and here != there:
+        found = find_participant_by_hash(other, here)
+        name = found if found is not None or there is not None else participant_id
+    if name is None or not _has_tables(other, {"participant_aliases"}):
+        return name
+    return resolve_participant_alias(other, name)
+
+
 def sync_participant_model_identity(
     conn: sqlite3.Connection | sqlite3.Cursor,
     participant_id: str,
