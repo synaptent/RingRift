@@ -568,7 +568,12 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   const [launchStage, setLaunchStage] = useState<LaunchStage>(null);
-  const launch = useGameLaunch(setLaunchStage);
+  const [startingPreset, setStartingPreset] = useState(false);
+  const updateLaunchStage = useCallback((stage: LaunchStage) => {
+    setLaunchStage(stage);
+    if (!stage) setStartingPreset(false);
+  }, []);
+  const launch = useGameLaunch(updateLaunchStage);
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -1024,6 +1029,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const [showIntro, setShowIntro] = useState(false);
   const presetHandledRef = useRef<string | null>(null);
+  const linkedPreset = presetParam && QUICK_START_PRESETS.find((p) => p.id === presetParam);
 
   useEffect(() => {
     if (!presetParam) {
@@ -1055,18 +1061,18 @@ export const SandboxGameHost: React.FC = () => {
         { replace: true }
       );
 
-      const preset = QUICK_START_PRESETS.find((p) => p.id === presetParam);
-      if (!preset) {
+      if (!linkedPreset) {
         toast.error(`Unknown sandbox preset: ${presetParam}`);
         return;
       }
 
-      applyQuickStartPreset(preset);
+      setStartingPreset(true);
+      applyQuickStartPreset(linkedPreset);
     });
     return () => {
       active = false;
     };
-  }, [presetParam, setSearchParams, applyQuickStartPreset]);
+  }, [presetParam, linkedPreset, setSearchParams, applyQuickStartPreset]);
 
   // Handler for starting tutorial from onboarding modal - selects "Learn the Basics"
   const handleStartTutorial = useCallback(() => {
@@ -2463,7 +2469,14 @@ export const SandboxGameHost: React.FC = () => {
   // Note: Evaluation state/effects now handled by useSandboxEvaluation hook
   // Note: Persistence state/sync now handled by useSandboxPersistence hook
 
-  const resultOpen = !!sandboxVictoryResult && !playback.ending && !isSandboxVictoryModalDismissed;
+  // A finished board survives navigation. Keep its dialog out of a preset
+  // launch, including the first render before the link is consumed.
+  const resultOpen =
+    !linkedPreset &&
+    !startingPreset &&
+    !!sandboxVictoryResult &&
+    !playback.ending &&
+    !isSandboxVictoryModalDismissed;
   const dismissResult = useCallback(() => {
     launch.cancel();
     setIsSandboxVictoryModalDismissed(true);
