@@ -189,17 +189,9 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
-}));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
@@ -334,10 +326,6 @@ jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
 }));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
-}));
 jest.mock('../../../src/client/hooks/useKeyboardNavigation', () => ({
   __esModule: true,
   useGlobalGameShortcuts: () => {},
@@ -405,7 +393,7 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
   // 4. Touch controls / overlay toggles
   // ─────────────────────────────────────────────────────────────────────────────
 
-  it('toggles movement grid and valid-target overlays via SandboxTouchControlsPanel', () => {
+  it('toggles the marked spaces and the guide lines from More', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
       gameStatus: 'active',
@@ -434,51 +422,29 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
 
     expect(board.querySelector('.valid-move-cell')).not.toBeNull();
 
-    const validTargetsToggle = screen.getByLabelText('Show valid targets') as HTMLInputElement;
-    const movementGridToggle = screen.getByLabelText('Show movement grid') as HTMLInputElement;
+    const validTargetsToggle = screen.getByLabelText(
+      'Mark the spaces I can use'
+    ) as HTMLInputElement;
+    const movementGridToggle = screen.getByLabelText(
+      'Draw the lines stacks move along'
+    ) as HTMLInputElement;
 
     expect(validTargetsToggle.checked).toBe(true);
-    expect(movementGridToggle.checked).toBe(true);
-    expect(board.querySelector('svg')).not.toBeNull();
-
-    fireEvent.click(movementGridToggle);
+    // The guide lines start off, so the board shows only what can be played.
     expect(movementGridToggle.checked).toBe(false);
     expect(board.querySelector('svg')).toBeNull();
+
+    fireEvent.click(movementGridToggle);
+    expect(movementGridToggle.checked).toBe(true);
+    expect(board.querySelector('svg')).not.toBeNull();
 
     fireEvent.click(validTargetsToggle);
     expect(validTargetsToggle.checked).toBe(false);
     expect(board.querySelector('.valid-move-cell')).toBeNull();
 
     fireEvent.click(movementGridToggle);
-    expect(movementGridToggle.checked).toBe(true);
-    expect(board.querySelector('svg')).not.toBeNull();
-  });
-
-  it('renders MobileGameHUD instead of GameHUD on mobile viewports', () => {
-    const sandboxState = createSandboxGameState({
-      currentPhase: 'movement',
-      gameStatus: 'active',
-    });
-    const engine = {
-      getGameState: jest.fn(() => sandboxState),
-      getVictoryResult: jest.fn(() => null as GameResult | null),
-      getGameEndExplanation: jest.fn(() => null),
-    };
-
-    mockSandboxValue = createMockSandboxContext({
-      isConfigured: true,
-      sandboxEngine: engine,
-    });
-
-    setIsMobile(true);
-
-    const { container } = render(
-      <MemoryRouter>
-        <SandboxGameHost />
-      </MemoryRouter>
-    );
-
-    expect(container.querySelector('[data-testid="mobile-game-hud"]')).not.toBeNull();
+    expect(movementGridToggle.checked).toBe(false);
+    expect(board.querySelector('svg')).toBeNull();
   });
 
   // ─────────────────────────────────────────────────────────────────────────────

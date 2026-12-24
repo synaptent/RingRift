@@ -800,6 +800,7 @@ class UnifiedDataSyncService:
         # HTTP server state
         self._app = None
         self._http_runner = None
+        self._http_listener = None
 
         # Track intervals
         self._last_manifest_replication: float = 0.0
@@ -1909,12 +1910,18 @@ class UnifiedDataSyncService:
             logger.warning(f"Manifest recovery failed: {e}")
 
     async def _setup_http(self):
-        """Set up HTTP API server."""
+        """Set up HTTP API server.
+
+        Listens on loopback and Tailscale only. Everything but /health needs the
+        cluster token.
+        """
         try:
             from aiohttp import web
         except ImportError:
             logger.warning("aiohttp not installed, HTTP API disabled")
             return
+
+        from app.config.cluster_listener import PrivateListener, cluster_token_middleware
 
         async def handle_health(request):
             return web.json_response({
@@ -1964,7 +1971,7 @@ class UnifiedDataSyncService:
             asyncio.create_task(self.run_collection_cycle())
             return web.json_response({"triggered": "all", "status": "started"})
 
-        self._app = web.Application()
+        self._app = web.Application(middlewares=[cluster_token_middleware()])
         self._app.router.add_get('/health', handle_health)
         self._app.router.add_get('/status', handle_status)
         self._app.router.add_get('/hosts', handle_hosts)
@@ -1972,9 +1979,12 @@ class UnifiedDataSyncService:
 
         self._http_runner = web.AppRunner(self._app)
         await self._http_runner.setup()
-        site = web.TCPSite(self._http_runner, '0.0.0.0', self.http_port)
-        await site.start()
-        logger.info(f"HTTP API listening on port {self.http_port}")
+        self._http_listener = PrivateListener(
+            "Data sync API",
+            lambda host: web.TCPSite(self._http_runner, host, self.http_port).start(),
+        )
+        await self._http_listener.bind()
+        logger.info(f"HTTP API listening on {self._http_listener.hosts}, port {self.http_port}")
 
     async def _cleanup_http(self):
         """Clean up HTTP server."""
@@ -2022,6 +2032,11 @@ class UnifiedDataSyncService:
             while self._running:
                 try:
                     cycle_start = time.time()
+
+                    # Tailscale may come up after this process
+                    if self._http_listener:
+                        await self._http_listener.bind()
+
                     new_games = await self.run_collection_cycle()
 
                     self._last_cycle_time = time.time()

@@ -39,20 +39,14 @@ function InviteCopy({ url }: { url: string }) {
   }
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={copy}
-        title="Copy invite link to clipboard"
-      >
-        {feedback?.status === 'copied' ? 'Copied!' : 'Copy Invite Link'}
+      <Button type="button" variant="outline" onClick={copy}>
+        {feedback?.status === 'copied' ? 'Link copied' : 'Copy the invite link'}
       </Button>
       {showLink && (
-        <label className="block text-sm text-slate-200">
+        <label className="grid gap-1">
           Select and copy this link
           <input
-            className="w-full min-w-0 rounded bg-slate-900 p-2"
+            className="min-h-11 w-full min-w-0 rounded-lg border-2 border-line bg-deep px-3"
             value={url}
             readOnly
             onFocus={(e) => e.currentTarget.select()}

@@ -2,7 +2,7 @@
  * useCountdown - Reusable countdown timer hook
  *
  * This hook consolidates countdown logic that was previously duplicated
- * across GameHUD, decision UI, and other components. It provides:
+ * across the game table, decision UI, and other components. It provides:
  * - Configurable tick interval
  * - Pause/resume support
  * - Server time reconciliation

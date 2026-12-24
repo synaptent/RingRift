@@ -54,12 +54,12 @@ describe('Layout', () => {
 
     it('renders login link when not authenticated', () => {
       renderWithRouter();
-      expect(screen.getByRole('link', { name: /login/i })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Sign in' })).toBeInTheDocument();
     });
 
     it('does not show logout button when not authenticated', () => {
       renderWithRouter();
-      expect(screen.queryByRole('button', { name: /logout/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /sign out/i })).not.toBeInTheDocument();
     });
   });
 
@@ -110,19 +110,19 @@ describe('Layout', () => {
 
     it('renders logout button when authenticated', () => {
       renderWithRouter();
-      expect(screen.getByRole('button', { name: /logout/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /sign out/i })).toBeInTheDocument();
     });
 
     it('calls logout when logout button is clicked', () => {
       renderWithRouter();
-      const logoutButton = screen.getByRole('button', { name: /logout/i });
+      const logoutButton = screen.getByRole('button', { name: /sign out/i });
       fireEvent.click(logoutButton);
       expect(mockLogout).toHaveBeenCalledTimes(1);
     });
 
     it('does not show login link when authenticated', () => {
       renderWithRouter();
-      expect(screen.queryByRole('link', { name: /^login$/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument();
     });
   });
 
@@ -138,24 +138,20 @@ describe('Layout', () => {
       });
     });
 
-    it('renders Home navigation link', () => {
+    it.each([
+      ['Play', '/sandbox'],
+      ['Learn', '/help'],
+      ['Puzzles', '/puzzles'],
+      ['Leaderboard', '/leaderboard'],
+    ])('links guests to %s', (name, href) => {
       renderWithRouter();
-      expect(screen.getByRole('link', { name: /home/i })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name })).toHaveAttribute('href', href);
     });
 
-    it('renders Lobby navigation link', () => {
+    it('keeps the pages that need an account out of a guest’s navigation', () => {
       renderWithRouter();
-      expect(screen.getByRole('link', { name: /lobby/i })).toBeInTheDocument();
-    });
-
-    it('renders Leaderboard navigation link', () => {
-      renderWithRouter();
-      expect(screen.getByRole('link', { name: /leaderboard/i })).toBeInTheDocument();
-    });
-
-    it('renders Practice navigation link', () => {
-      renderWithRouter();
-      expect(screen.getByRole('link', { name: /practice/i })).toBeInTheDocument();
+      for (const name of ['Lobby', 'History', 'Profile'])
+        expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
     });
 
     it('renders RingRift brand link to home', () => {
@@ -209,10 +205,10 @@ describe('Layout', () => {
       });
     });
 
-    it('has dark background styling', () => {
+    it('uses the look’s background colour', () => {
       const { container } = renderWithRouter();
       const wrapper = container.firstChild as HTMLElement;
-      expect(wrapper).toHaveClass('bg-slate-950');
+      expect(wrapper).toHaveClass('bg-ground');
     });
 
     it('has minimum screen height', () => {

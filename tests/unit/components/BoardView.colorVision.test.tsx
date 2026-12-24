@@ -35,7 +35,6 @@ function board(): BoardState {
 }
 
 const deut = PLAYER_THEMES.deuteranopia;
-const normal = PLAYER_THEMES.normal;
 
 describe('colour-vision mode on the board', () => {
   afterEach(() => localStorage.clear());
@@ -59,15 +58,16 @@ describe('colour-vision mode on the board', () => {
       </AccessibilityProvider>
     );
     const html = container.innerHTML;
-    expect(html).toContain(deut[1].ring);
-    expect(html).toContain(deut[2].marker);
-    expect(html).toContain(deut[3].territory);
-    expect(html).not.toContain(normal[1].ring);
-    expect(html).not.toContain(normal[3].territory);
+    // Player 1 has a stack, player 2 a marker and player 3 a claimed space.
+    expect(html).toContain(deut[1].hex);
+    expect(html).toContain(deut[2].hex);
+    expect(html).toContain(deut[3].hex);
+    expect(html).not.toMatch(/var\(--color-p[1-4]\)/);
   });
 
   it('normal vision keeps the default palette', () => {
     const { container } = render(<BoardView boardType="square8" board={board()} />);
-    expect(container.innerHTML).toContain(normal[1].ring);
+    expect(container.innerHTML).toContain('var(--color-p1)');
+    expect(container.innerHTML).not.toContain(deut[1].hex);
   });
 });

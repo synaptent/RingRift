@@ -8,7 +8,6 @@ import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
 import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
-import * as sidebar from '../../../src/client/components/sandbox/SandboxGameSidebar';
 import type { PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
@@ -47,7 +46,6 @@ function setup(numPlayers = 2) {
   const interact = jest.spyOn(interactions, 'useSandboxInteractions');
   const surface = jest.spyOn(board, 'SandboxBoardSection').mockReturnValue(null);
   const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
-  const side = jest.spyOn(sidebar, 'SandboxGameSidebar').mockReturnValue(null);
   const readClock = clock.useSandboxClock;
   let flagged = false;
   jest.spyOn(clock, 'useSandboxClock').mockImplementation((...args) => {
@@ -181,10 +179,13 @@ function setup(numPlayers = 2) {
       await navigate(path);
     });
   }
-  const scenario = () => side.mock.calls.at(-1)?.[0].lastLoadedScenario?.id;
+  // A game that came from a saved position can go back to it.
+  const fromScenario = () => screen.queryByRole('button', { name: 'Reset' }) !== null;
+  const changeSetup = () => fireEvent.click(screen.getByRole('button', { name: 'Change setup' }));
   return {
     visit,
-    scenario,
+    fromScenario,
+    changeSetup,
     state: () => state,
     actions,
     engine,
@@ -318,9 +319,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(game.state().sandboxPendingChoice).toBe(choice);
       await act(async () => {
         if (kind === 'reward panel')
-          fireEvent.click(screen.getByRole('button', { name: /collapse all/i }));
+          fireEvent.click(screen.getByRole('button', { name: 'Take all 1 space for a ring' }));
         else if (kind === 'reward dialog')
-          fireEvent.click(screen.getByRole('option', { name: /full collapse/i }));
+          fireEvent.click(screen.getByRole('button', { name: 'Take all of it for a ring' }));
         else game.view().onCellClick(stack);
       });
       expect(answered).toHaveBeenCalledTimes(1);
@@ -336,6 +337,46 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(game.state().sandboxPendingChoice).toBeNull();
     }
   );
+
+  it('retires the payment prompt once the engine has applied the payment', async () => {
+    const game = setup();
+    await game.restore();
+    const engine = game.engine();
+    const payment = engine
+      .getValidMoves(1)
+      .find((move) => move.type === 'eliminate_rings_from_stack');
+    if (!payment) throw new Error('No payment');
+
+    // The engine asks. It applies the answer only after the page has redrawn.
+    await act(async () => {
+      void engine['interactionHandler'].requestChoice({
+        type: 'ring_elimination',
+        id: 'payment',
+        gameId: engine.getGameState().id,
+        playerNumber: 1,
+        prompt: 'Select a stack',
+        options: [
+          {
+            stackPosition: stack,
+            capHeight: 2,
+            totalHeight: 2,
+            ringsToEliminate: 2,
+            moveId: payment.id,
+          },
+        ],
+      });
+    });
+    await act(async () => {
+      game.view().onCellClick(stack);
+    });
+    await act(async () => {
+      await engine.applyCanonicalMove(payment);
+      game.state().setSandboxStateVersion((v) => v + 1);
+    });
+
+    expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+  });
 
   it.each(['ordinary', 'declined', 'cancelled'])(
     'keeps a three-seat board on a %s return',
@@ -389,11 +430,11 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const game = setup();
     await game.restore(false);
     const chosen = game.request();
-    expect(game.scenario()).toBe('practice');
+    expect(game.fromScenario()).toBe(true);
     const waiting = game.resolver();
     jest.mocked(checkOpponents).mockResolvedValueOnce(null);
     await game.visit('/sandbox?preset=learn-basics');
-    expect(game.scenario()).toBe('practice');
+    expect(game.fromScenario()).toBe(true);
     expect(game.resolver()).toBe(waiting);
     await act(async () => {
       game.view().onCellClick(cell);
@@ -418,7 +459,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await game.visit('/sandbox?preset=hex8-2h');
     expect(check).toHaveBeenCalledTimes(1);
     expect(game.engine()).toBe(old);
-    expect(game.scenario()).toBe('practice');
+    expect(game.fromScenario()).toBe(true);
     expect(game.state().sandboxMode).toBe('debug');
     await act(async () => {
       reply();
@@ -433,7 +474,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     ).toEqual(['human', 'ai']);
     expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
     expect(game.state().sandboxMode).toBe('beginner');
-    expect(game.scenario()).toBeUndefined();
+    expect(game.fromScenario()).toBe(false);
     expect(game.state().sandboxPendingChoice).toBeNull();
     expect(game.state().sandboxCaptureChoice).toBeNull();
     expect(game.resolver()).toBeNull();
@@ -449,7 +490,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
       })
     );
     await game.visit('/sandbox?preset=learn-basics');
-    act(() => game.view().onChangeSetup());
+    game.changeSetup();
     await act(async () => {
       reply();
     });
@@ -494,10 +535,10 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
-  it('allows a legal opening placement after Change Setup during a capture', async () => {
+  it('allows a legal opening placement after Change setup during a capture', async () => {
     const game = setup();
     const old = game.request();
-    act(() => game.view().onChangeSetup());
+    game.changeSetup();
     game.start();
     expect(game.engine().getLegalPlacementCounts(cell)).toContain(1);
     await act(async () => {
@@ -520,7 +561,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         await game.visit('/help');
         await game.visit('/sandbox');
       }
-      if (path === 'change setup') act(() => game.view().onChangeSetup());
+      if (path === 'change setup') game.changeSetup();
       if (path === 'return') act(() => game.actions().resetToSetup());
       if (path === 'restart') game.start();
       if (path === 'rematch')

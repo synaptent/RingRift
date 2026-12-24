@@ -33,26 +33,8 @@ import type {
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
+import type { QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi } from '../services/api';
-
-/**
- * Quick-start preset configuration for sandbox games.
- */
-export interface QuickStartPreset {
-  id: string;
-  label: string;
-  description: string;
-  learnMoreText?: string;
-  icon: string;
-  badge?: string;
-  config: {
-    boardType: BoardType;
-    numPlayers: number;
-    playerTypes: LocalPlayerType[];
-    /** Computer level for every seat. Without it, the player's current levels are kept. */
-    aiDifficulty?: number;
-  };
-}
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.

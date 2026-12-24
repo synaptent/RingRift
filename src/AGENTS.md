@@ -86,7 +86,7 @@ Guidelines:
 
 Key components:
 
-- `src/client/components/GameHUD.tsx`
+- `src/client/components/game/GameTable.tsx`
 - `src/client/components/VictoryModal.tsx`
 - `src/client/components/TeachingOverlay.tsx`
 - `src/client/adapters/gameViewModels.ts` (HUD + Victory view models)

@@ -34,7 +34,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
         onDismiss={jest.fn()}
       />
     );
-    expect(screen.queryByText('AI Service Fallback')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
     let rejectRetry!: (err: Error) => void;
     const rejectingRetry = jest.fn(
@@ -54,7 +54,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     unmount();
 
     // Must not surface an unhandled rejection when retry rejects after unmount
@@ -80,7 +80,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
 
     const emailInput = screen.getByLabelText('Email');
     const passwordInput = screen.getByLabelText('Password');
-    const submitBtn = screen.getByRole('button', { name: 'Login' });
+    const submitBtn = screen.getByRole('button', { name: 'Sign in' });
 
     fireEvent.change(emailInput, { target: { value: '   ' } });
     fireEvent.change(passwordInput, { target: { value: 'secret123' } });
@@ -111,7 +111,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
     );
 
     const emailInput = screen.getByLabelText('Email');
-    const submitBtn = screen.getByRole('button', { name: 'Send Reset Link' });
+    const submitBtn = screen.getByRole('button', { name: 'Send reset link' });
 
     fireEvent.change(emailInput, { target: { value: '   ' } });
     fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);

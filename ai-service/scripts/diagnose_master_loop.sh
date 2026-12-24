@@ -43,9 +43,18 @@ if [ "${CHILDREN:-0}" -gt 0 ]; then
     done | tr '\n' '; ')
 fi
 
+# /status and /metrics need the cluster token. It goes to curl on file
+# descriptor 3 so that it does not show up in the process list.
+RR_TOKEN="${RINGRIFT_CLUSTER_AUTH_TOKEN:-$(cat "${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-/etc/ringrift/cluster_auth_token}" 2>/dev/null)}"
+health_curl() {
+    curl -sf -K /dev/fd/3 "$@" 2>/dev/null 3<<RR_CURL_CONFIG
+header = "Authorization: Bearer $RR_TOKEN"
+RR_CURL_CONFIG
+}
+
 # Health endpoint (daemon status)
 DAEMON_STATUS=""
-HEALTH=$(curl -s --max-time 5 http://localhost:8790/status 2>/dev/null)
+HEALTH=$(health_curl --max-time 5 http://localhost:8790/status)
 if [ -n "$HEALTH" ]; then
     DAEMON_STATUS=$(echo "$HEALTH" | python3 -c "
 import sys, json
@@ -78,7 +87,7 @@ fi
 
 # AsyncIO task snapshot (via /metrics if available)
 ASYNCIO_TASKS=""
-METRICS=$(curl -s --max-time 3 http://localhost:8790/metrics 2>/dev/null)
+METRICS=$(health_curl --max-time 3 http://localhost:8790/metrics)
 if [ -n "$METRICS" ]; then
     ASYNCIO_TASKS=$(echo "$METRICS" | grep -i "asyncio_tasks\|active_tasks\|pending_tasks" | head -3 | tr '\n' ' ')
 fi

@@ -59,8 +59,8 @@ describe('OnboardingModal safety regressions', () => {
     const skipButton = screen.getByRole('button', { name: /skip introduction/i });
     fireEvent.keyDown(skipButton, { key: 'Enter' });
 
-    // Still on WelcomeStep (not Three Core Phases)
-    expect(screen.queryByText('Three Core Phases')).not.toBeInTheDocument();
+    // Still on WelcomeStep (not How a turn goes)
+    expect(screen.queryByText('How a turn goes')).not.toBeInTheDocument();
   });
 
   it('ignores modified ArrowRight/ArrowLeft shortcuts (e.g. Alt+ArrowRight / Meta+ArrowLeft)', () => {
@@ -68,8 +68,8 @@ describe('OnboardingModal safety regressions', () => {
 
     fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
     fireEvent.keyDown(window, { key: 'ArrowRight', metaKey: true });
-    expect(screen.queryByText('Three Core Phases')).not.toBeInTheDocument();
-    expect(screen.queryByText('Ways to Win')).not.toBeInTheDocument();
+    expect(screen.queryByText('How a turn goes')).not.toBeInTheDocument();
+    expect(screen.queryByText('Three ways to win')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^back$/i })).toBeDisabled();
   });
 });

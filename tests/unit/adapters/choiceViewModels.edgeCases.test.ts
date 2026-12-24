@@ -6,7 +6,7 @@ describe('choiceViewModels edge cases', () => {
     for (const protoKey of ['toString', 'constructor', 'valueOf', '__proto__']) {
       const vm = getChoiceViewModelForType(protoKey as PlayerChoiceType);
       expect(vm.kind).toBe('other');
-      expect(vm.copy.title).toBe('Decision Required');
+      expect(vm.copy.title).toBe('Your choice');
       expect(vm.copy.shortLabel).toBe('Decision');
       expect(vm.timeout.showCountdown).toBe(true);
     }
