@@ -11,11 +11,24 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Path as FastAPIPath, Query
+
+from app.models import BoardType
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/online-learning", tags=["online-learning"])
 SHADOW_MODEL_DIR = Path("models/shadow")
+_VALID_BOARD_TYPES = frozenset(bt.value for bt in BoardType)
+MAX_VALIDATION_GAMES = 200
+
+
+def _validate_model_config(board_type: str | BoardType, num_players: int) -> tuple[str, int]:
+    board_value = board_type.value if isinstance(board_type, BoardType) else board_type
+    if not isinstance(board_value, str) or board_value not in _VALID_BOARD_TYPES:
+        raise ValueError(f"Unsupported board_type: {board_type!r}")
+    if type(num_players) is not int or not 2 <= num_players <= 4:
+        raise ValueError(f"Unsupported num_players: {num_players!r}")
+    return board_value, num_players
 
 
 @router.post("/learn_from_game", deprecated=True, status_code=410)
@@ -26,14 +39,16 @@ async def learn_from_game() -> None:
     )
 
 
-def _get_shadow_model_path(board_type: str, num_players: int) -> Path:
+def _get_shadow_model_path(board_type: str | BoardType, num_players: int) -> Path:
     """Get path for shadow model that receives online updates."""
-    return SHADOW_MODEL_DIR / f"{board_type}_{num_players}p_online.pth"
+    board_value, players = _validate_model_config(board_type, num_players)
+    return SHADOW_MODEL_DIR / f"{board_value}_{players}p_online.pth"
 
 
-def _get_canonical_model_path(board_type: str, num_players: int) -> Path:
+def _get_canonical_model_path(board_type: str | BoardType, num_players: int) -> Path:
     """Get path for canonical model to copy for shadow model."""
-    return Path(f"models/canonical_{board_type}_{num_players}p.pth")
+    board_value, players = _validate_model_config(board_type, num_players)
+    return Path(f"models/canonical_{board_value}_{players}p.pth")
 
 
 @router.get("/shadow_models")
@@ -47,7 +62,10 @@ async def list_shadow_models() -> dict[str, Any]:
 
     if SHADOW_MODEL_DIR.exists():
         for model_file in SHADOW_MODEL_DIR.glob("*_online.pth"):
-            stat = model_file.stat()
+            try:
+                stat = model_file.stat()
+            except FileNotFoundError:
+                continue
             models.append(
                 {
                     "name": model_file.name,
@@ -66,9 +84,9 @@ async def list_shadow_models() -> dict[str, Any]:
 
 @router.post("/validate_merge/{board_type}/{num_players}")
 async def validate_shadow_for_merge(
-    board_type: str,
-    num_players: int,
-    games: int = 20,
+    board_type: BoardType,
+    num_players: int = FastAPIPath(..., ge=2, le=4),
+    games: int = Query(20, ge=1, le=MAX_VALIDATION_GAMES),
 ) -> dict[str, Any]:
     """Validate if shadow model should be merged into canonical.
 
@@ -115,7 +133,7 @@ async def validate_shadow_for_merge(
         try:
             results = run_gauntlet_evaluation(
                 model_path=str(shadow_path),
-                board_type=board_type,
+                board_type=board_type.value,
                 num_players=num_players,
                 opponent_model=str(canonical_path),
                 num_games=games,
