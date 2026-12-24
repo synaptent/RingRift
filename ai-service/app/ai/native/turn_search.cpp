@@ -425,8 +425,8 @@ Run run_through(const Geometry& G, u64 mine, int c, int line) {
 }
 
 // The line a slide from `from` to `to` completes, kept in one place because
-// synaptent/RingRift 466 will turn a slide that completes several lines into a
-// choice. Until then a slide completing more than one line is UNSUPPORTED.
+// a slide that completes several lines is the player's choice of line
+// (RR-CANON-R112). That choice is not modelled: such a slide is UNSUPPORTED.
 // Returns the number of completed lines; `best` is the line that collapses.
 int slide_lines(const Geometry& G, const State& s, int p, int from, int to, Run& best) {
   u64 mine = s.mark[p] & ~bit(from) & ~s.blocked();
