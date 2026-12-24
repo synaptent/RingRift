@@ -39,7 +39,7 @@ def _create_valid_db(db_path: Path) -> None:
 
 def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
     pending_file = tmp_path / "ephemeral_pending_writes.jsonl"
-    config = AutoSyncConfig(enabled=True, use_cluster_manifest=False)
+    config = AutoSyncConfig(enabled=True, use_cluster_manifest=False, enable_quality_extraction=False)
     with (
         patch.object(AutoSyncDaemon, "_init_cluster_manifest"),
         patch.object(AutoSyncDaemon, "_detect_provider", return_value="test"),
@@ -279,3 +279,12 @@ class TestAutoSyncDaemonVerificationSafety:
         assert daemon._sync_stats.databases_verification_not_checked == 0
         assert len(emitted) == 1
         assert emitted[0][0] == "canonical_hex8_2p.db"
+
+        # Others slow down at each event, so there is one per version of the file
+        assert await daemon._verify_synced_databases(data_dir=games_dir) is False
+        await asyncio.sleep(0)
+        assert len(emitted) == 1
+        db_path.write_bytes(b"another file that is not valid" * 17)
+        assert await daemon._verify_synced_databases(data_dir=games_dir) is False
+        await asyncio.sleep(0)
+        assert len(emitted) == 2

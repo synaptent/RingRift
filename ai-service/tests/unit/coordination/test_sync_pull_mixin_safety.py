@@ -19,7 +19,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
-from tests.unit.coordination.test_data_consolidation_keeps_games import _hide_last_moves
+from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 
 DB = "selfplay_hex8_2p.db"
 
@@ -433,6 +433,23 @@ def test_game_that_never_merges_does_not_add_a_copy_at_every_pull(daemon, tmp_pa
     assert {f for f in _all_files(games / "pulled") if f.endswith(".db")} == {f"node-a/{DB}"}
 
 
+def test_damaged_canonical_gets_no_games_and_the_copy_stays(daemon, tmp_path, games, make_db):
+    canonical = games / "canonical_hex8_2p.db"
+    make_db(canonical, {"old": 8})
+    _free_used_pages(canonical)
+    before = canonical.read_bytes()
+    for _ in range(3):
+        assert _pull(daemon, tmp_path, lambda p: make_db(p, {"new": 8})) == 0
+    assert canonical.read_bytes() == before
+    assert _move_counts(canonical) == {"old": 8}
+    assert _count_copies(games) == 1
+
+    canonical.unlink()  # As if somebody had put a sound one there
+    make_db(canonical, {"old": 8})
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"new": 8})) == 1
+    assert _move_counts(canonical) == {"old": 8, "new": 8}
+
+
 def _count_copies(games):
     return len([f for f in _all_files(games / "pulled") if f.endswith(".db")])
 
@@ -581,7 +598,7 @@ def test_set_aside_moves_all_files_or_none(games, make_db):
     with patch.object(Path, "rename", fail_for_the_database), pytest.raises(OSError, match="disk error"):
         pulled_databases.set_aside(kept, kept.parent)
 
-    assert {p.name: p.read_bytes() for p in kept.parent.iterdir() if p.is_file()} == before
+    assert {p.name: p.is_file() and p.read_bytes() for p in kept.parent.iterdir()} == before
 
 
 def test_empty_kept_copy_keeps_its_wal(daemon, tmp_path, games):

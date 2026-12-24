@@ -147,9 +147,6 @@ def merge_pulled(pulled: Path, canonical: Path) -> tuple[int, str | None]:
     try:
         if not _count_finished_games(pulled):
             return 0, "it has no finished game yet"
-        unsaved = _find_unsaved(canonical)
-        if unsaved and (not canonical.exists() or not canonical.stat().st_size):
-            raise PulledDatabaseError(f"{canonical} has no games, but {unsaved.name} may hold them")
         ensure_canonical_schema(canonical)
         merged = _copy_new_games(pulled, canonical)
         missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical)
@@ -225,6 +222,7 @@ def set_aside(db_path: Path, node_dir: Path) -> Path:
     except OSError:
         for path in moved:
             (folder / path.name).rename(path)
+        folder.rmdir()
         raise
     return folder / db_path.name
 

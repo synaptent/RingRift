@@ -235,6 +235,68 @@ def _hide_last_moves(path):
     assert len(_run_sql(path, "SELECT move_json FROM game_moves WHERE game_id = 'a'")) == 5
 
 
+def _free_used_pages(path):
+    """Damage a database: its list of free pages names pages in use. All games stay readable.
+
+    New rows are then written over old ones, without an error.
+    """
+    _run_sql(path, "PRAGMA journal_mode = DELETE")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE gone (value BLOB)")
+        conn.executemany("INSERT INTO gone VALUES (zeroblob(3000))", [()] * 10)
+        conn.execute("DROP TABLE gone")
+    ((page_size,),) = _run_sql(path, "PRAGMA page_size")
+    used = _run_sql(path, "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name IN ('games', 'game_moves')")
+    data = bytearray(path.read_bytes())
+    trunk = (int.from_bytes(data[32:36], "big") - 1) * page_size
+    for i, (page,) in enumerate(used):
+        data[trunk + 8 + 4 * i : trunk + 12 + 4 * i] = page.to_bytes(4, "big")
+    path.write_bytes(data)
+    assert _run_sql(path, "PRAGMA integrity_check(1)") != [("ok",)]
+
+
+def test_damaged_canonical_database_gets_no_games(daemon, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "b.db", {"b": SQUARE8_2P})
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    _free_used_pages(canonical)
+    before = canonical.read_bytes()
+    for _ in range(2):
+        assert "is damaged" in _consolidate(daemon).error
+    assert canonical.read_bytes() == before
+    assert _moves_by_game(canonical) == {"a": _expected(SQUARE8_2P)}
+    assert source.exists()
+
+
+def test_import_stays_if_canonical_has_its_games_but_is_damaged(disk_manager, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _free_used_pages(_make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P}))
+    assert "is damaged" in disk_manager._why_import_stays(source)
+
+
+def test_canonical_database_is_checked_again_only_once_it_changed(tmp_path):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    ensure_canonical_schema(canonical)  # Adds a column, so the next one checks again
+    ensure_canonical_schema(canonical)
+    with patch("app.coordination.canonical_schema.refuse_damaged") as check:
+        ensure_canonical_schema(canonical)
+        check.assert_not_called()
+    _free_used_pages(canonical)
+    with pytest.raises(sqlite3.DatabaseError, match="is damaged"):
+        ensure_canonical_schema(canonical)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_empty_canonical_database_keeps_its_wal(tmp_path, missing):
+    canonical = tmp_path / "canonical_square8_2p.db"
+    if not missing:
+        canonical.touch()
+    wal = tmp_path / "canonical_square8_2p.db-wal"
+    wal.write_bytes(b"games")
+    with pytest.raises(sqlite3.DatabaseError, match="may hold them"):
+        ensure_canonical_schema(canonical)
+    assert wal.read_bytes() == b"games"
+
+
 @pytest.mark.parametrize("damaged", ["import", "canonical"])
 def test_import_stays_if_an_index_hides_moves(daemon, tmp_path, damaged):
     source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})

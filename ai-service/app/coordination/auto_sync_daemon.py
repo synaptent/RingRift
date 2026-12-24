@@ -99,6 +99,7 @@ from app.coordination.handler_base import (
     HealthCheckResult,
     CoordinatorStatus,
 )
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_integrity import (
     IntegrityStatus,
     check_sqlite_integrity,
@@ -236,6 +237,7 @@ class AutoSyncDaemon(
 
         self.node_id = socket.gethostname()
         self._sync_stats = SyncStats()
+        self._reported_damage: dict[Path, tuple[int, ...]] = {}
         self._progress = SyncProgress()  # December 2025: Real-time sync progress tracking
         self._sync_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
@@ -1795,13 +1797,17 @@ class AutoSyncDaemon(
                     )
                     # It stays there: its games may still be readable, and without canonical,
                     # the next pull would make a new one with the games of one node only
-                    # Emit verification failed event
-                    fire_and_forget(
-                        self._emit_sync_verification_failed(
-                            db_path.name,
-                            f"Integrity check failed: {errors[:2]}",
+                    # Emit verification failed event, once until the file changes, as others
+                    # slow down for a while at each of them
+                    version = import_version(db_path)
+                    if self._reported_damage.get(db_path) != version:
+                        self._reported_damage[db_path] = version
+                        fire_and_forget(
+                            self._emit_sync_verification_failed(
+                                db_path.name,
+                                f"Integrity check failed: {errors[:2]}",
+                            )
                         )
-                    )
 
             except (OSError, sqlite3.Error) as e:
                 # Database may be locked or in use - not necessarily corrupted
