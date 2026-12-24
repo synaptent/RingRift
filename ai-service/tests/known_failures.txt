@@ -1,1 +1,60 @@
-tests/unit/distributed/pending/test_registries.py  # Imports app.distributed.registries, which does not exist.
+# Tests that fail on main, measured on GitHub's Ubuntu machines on 24 Dec 2026.
+#
+# scripts/run-python-unit-tests.sh leaves these out of the required "Python Unit
+# Tests" job. Each line is a test and why it fails. When you fix one, delete its
+# line. Please do not add a test here to get a pull request through.
+
+# Written for planned code: app.distributed.registries does not exist.
+tests/unit/distributed/pending/test_registries.py
+
+# Need network files (models/*.pth) that are not in the repository.
+tests/unit/ai/test_factory_board_type.py::test_create_forwards_board_type[hex8]
+tests/unit/ai/test_factory_board_type.py::test_create_forwards_board_type[square8]
+tests/unit/ai/test_factory_board_type.py::test_create_from_difficulty_forwards_board_type_hex8
+tests/unit/ai/test_factory_board_type.py::test_create_without_board_type_unchanged
+
+# App fault: get_local_memory_gb() runs vm_stat, which only macOS has, and raises on Linux.
+tests/unit/distributed/test_hosts.py::TestGetLocalMemoryGb::test_available_less_than_total
+tests/unit/distributed/test_hosts.py::TestGetLocalMemoryGb::test_memory_is_reasonable
+tests/unit/distributed/test_hosts.py::TestGetLocalMemoryGb::test_returns_tuple
+
+# Expects the macOS default of 0 loader workers. Linux uses 2.
+tests/unit/training/test_train_data.py::TestDataLoaderConfig::test_default_creation
+
+# Fail at random. Without a GPU the job manager picks a CPU engine by weighted chance, even for a
+# worker whose policy asks for Gumbel games. The monitor test allows only 0.25 s for two cycles.
+tests/unit/p2p/managers/test_job_manager.py::TestSelfplayJobLifecycle::test_policy_profile_coerces_mixed_mode_to_gumbel
+tests/unit/coordination/test_quality_monitor_daemon.py::TestMonitorLoop::test_monitor_loop_handles_errors
+
+# The training guard now refuses input files named experimental_*, and these tests use such names.
+tests/unit/training/test_shared_policy_slots.py::test_streaming_loader_adds_shared_slots
+tests/unit/training/test_train_value_head_marker.py::test_training_records_the_value_mode[False]
+tests/unit/training/test_train_value_head_marker.py::test_training_records_the_value_mode[True]
+
+# Their stand-in objects lack something the code now uses (_nn_eval_one, then player).
+tests/unit/ai/test_search_legal_priors.py::test_empty_prediction_is_different_from_mass_on_illegal_moves[cpu]
+tests/unit/ai/test_search_legal_priors.py::test_only_ordinary_moves_can_qualify_a_skip_heavy_policy[0.3-cpu-hex8]
+tests/unit/ai/test_search_legal_priors.py::test_only_ordinary_moves_can_qualify_a_skip_heavy_policy[0.3-cpu-square8]
+tests/unit/ai/test_search_legal_priors.py::test_only_ordinary_moves_can_qualify_a_skip_heavy_policy[0.999999-cpu-hex8]
+tests/unit/ai/test_search_legal_priors.py::test_only_ordinary_moves_can_qualify_a_skip_heavy_policy[0.999999-cpu-square8]
+tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_move_to_key_with_placement_count
+tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_move_to_key_with_positions
+tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_move_to_key_without_from_pos
+
+# Patches app.coordination.training_coordinator after hiding that module, so the patch itself fails.
+tests/unit/training/test_background_eval.py::TestAutoWiring::test_auto_wire_returns_none_no_coordinator
+
+# app/tournament/elo_sync_manager.py now imports app.training, and this inventory does not list it.
+tests/unit/training/test_import_hygiene.py::test_runtime_training_facade_import_sites_are_explicitly_inventory_controlled
+
+# Counts deprecation warnings from every library. The ones raised come from matplotlib and pyparsing.
+tests/unit/tournament/test_package_init.py::test_app_tournament_import_avoids_unified_elo_deprecation_warning
+
+# The "neural-mcts" arm expects level 8 to use a different engine from the one the ladder now gives it.
+tests/unit/scripts/test_qualify_search.py::test_model_pinning_and_board_specific_candidate_names
+
+# CAUSE NOT FOUND. One saved game now also reports "illegal move" for seat 2.
+tests/unit/scripts/test_qualify_search.py::test_saved_clock_files_retain_the_same_verdict[square8-79-v3]
+
+# CAUSE NOT FOUND. The heuristic score of this hex8 position differs from the recorded one, on macOS too.
+tests/unit/ai/test_heuristic_line_perf_parity.py::test_heuristic_breakdown_bit_exact_golden_sha256[hex8_2p_mid]

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Run one part of the ai-service tests that no other required check runs.
 #
-# Usage: scripts/run-python-unit-tests.sh PART PARTS   (for example: 1 4)
+# Usage: scripts/run-python-unit-tests.sh PART PARTS   (for example: 1 5)
 #
 # Test files are found, not listed, so new ones are included automatically. Each
 # file runs in its own process: one file's crash, hang or leftover global state
-# cannot affect another. Tests in ai-service/tests/known_failures.txt are left
-# out by name; the rest of their file still runs.
+# cannot affect another. On GitHub each also gets an empty /tmp and a network with
+# only loopback, because app code keeps shared state at fixed paths under /tmp.
+# Tests in ai-service/tests/known_failures.txt are left out by name; the rest of
+# their file still runs.
 set -euo pipefail
 
 part=$1 parts=$2
@@ -16,6 +18,19 @@ KNOWN=tests/known_failures.txt
 LOGS=$(mktemp -d)
 export KNOWN LOGS
 
+isolated() {
+  if [ -z "${GITHUB_ACTIONS:-}" ]; then
+    "$@"
+    return
+  fi
+  # Making a namespace needs root; setpriv then goes back to the normal user.
+  # shellcheck disable=SC2016
+  sudo -E env "PATH=$PATH" "HOME=$HOME" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" unshare --mount --net \
+    sh -c 'mount -t tmpfs tmpfs /tmp && ip link set lo up &&
+      exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups "$@"' sh "$@"
+}
+export -f isolated
+
 run_file() {
   local file=$1 log="$LOGS/${1//\//__}" status=0 started=$SECONDS id
   local -a skip=()
@@ -23,7 +38,7 @@ run_file() {
     [ "$id" = "$file" ] && return # The whole file is listed.
     [[ $id == "$file::"* ]] && skip+=("--deselect=$id")
   done < "$KNOWN"
-  timeout -k 5 300 python -m pytest "$file" -q -p no:cacheprovider \
+  isolated timeout -k 5 300 python -m pytest "$file" -q -p no:cacheprovider \
     -m "not slow and not integration and not gpu and not mcts" \
     ${skip[@]+"${skip[@]}"} > "$log" 2>&1 < /dev/null || status=$?
   # 5 means that every test in the file was left out by its marker or by name.

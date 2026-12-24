@@ -10,10 +10,10 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 5
       matrix:
         round: [1, 2, 3]
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-node
@@ -24,22 +24,4 @@ jobs:
           python-version: '3.11'
       - run: |
           git show-ref --verify --quiet refs/heads/main || git branch main
-          scripts/run-python-unit-tests.sh ${{ matrix.part }} 4
-  diagnose:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      PYTHONPATH: .
-      RINGRIFT_FORCE_CPU: '1'
-    defaults:
-      run:
-        working-directory: ai-service
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-python-ai
-        with:
-          python-version: '3.11'
-      - run: |
-          python -W always -c "import app.tournament" 2>&1 | grep Warning | sort | uniq -c | sort -rn | head -20
-          python -m pytest -q -vv --tb=long -p no:cacheprovider tests/unit/scripts/test_qualify_search.py -k "pinning or v3" 2>&1 | tail -150 || true
-          python -m pytest -q -vv --tb=long -p no:cacheprovider tests/unit/ai/test_heuristic_line_perf_parity.py -k "hex8_2p_mid" 2>&1 | tail -60 || true
+          scripts/run-python-unit-tests.sh ${{ matrix.part }} 5
