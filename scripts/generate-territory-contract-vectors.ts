@@ -338,7 +338,8 @@ function blockedRotation(): ContractTestVector[] {
       state = next;
     }
   }
-  assert.equal(state.winner, 4);
+  // Seat 4 is the last with rings, and still needs three rounds (R172).
+  assert.equal(state.winner, undefined);
   return output;
 }
 

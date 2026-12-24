@@ -196,7 +196,9 @@ export function advanceGameForCurrentPlayer(
     const lpsState = hooks.getLpsState();
     updateLpsTracking(lpsState, {
       currentPlayer: gameState.currentPlayer,
-      activePlayers: gameState.players.map((p) => p.playerNumber),
+      activePlayers: gameState.players
+        .map((p) => p.playerNumber)
+        .filter((pn) => hooks.hasMaterialForPlayer(pn)),
       hasRealAction: hooks.hasAnyRealActionForPlayer(gameState.currentPlayer),
     });
     // State was mutated in place - persist it back
