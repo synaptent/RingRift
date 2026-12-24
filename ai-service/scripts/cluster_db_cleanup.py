@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cluster-wide database cleanup: find and delete databases with no valid move data.
+Database cleanup: remove games with no play recorded, and report databases without games.
 
 This script understands ALL ways a RingRift database can have move data:
 1. GameReplayDB with game_moves table
@@ -8,12 +8,13 @@ This script understands ALL ways a RingRift database can have move data:
 3. Various database naming patterns
 
 SAFEGUARDS:
-- Never deletes canonical_*.db files unless --include-canonical is specified
-- Creates backups before deletion
-- Dry-run by default (use --execute to actually delete)
+- Never changes canonical_*.db files unless --include-canonical is specified
+- Never moves or deletes a database. An empty one may have just been created for a first game
+- Games are only removed one by one, after their records are saved beside the database
+- Other computers (--cluster) can only be scanned, never cleaned
+- Dry-run by default (use --execute to remove games)
 - Detailed audit log before any deletion
-- Size limits: won't delete DBs > 1GB without --force-large
-- Confirms before each cluster node deletion
+- Size limits: won't change DBs > 1GB without --force-large
 
 Usage:
     # Scan locally (dry run)
@@ -27,9 +28,6 @@ Usage:
 
     # Scan entire cluster
     python scripts/cluster_db_cleanup.py --cluster --scan
-
-    # Cleanup entire cluster
-    python scripts/cluster_db_cleanup.py --cluster --execute
 
     # Include canonical DBs in cleanup (DANGEROUS)
     python scripts/cluster_db_cleanup.py --execute --include-canonical
@@ -68,6 +66,7 @@ from scripts.cleanup_games_without_moves import (
     _connect as _connect_replay_db,
     cleanup_orphan_games,
 )
+from scripts.cleanup_useless_replay_dbs import _replay_inventory
 
 # Size threshold for "large" databases (1GB)
 LARGE_DB_THRESHOLD = 1024 * 1024 * 1024
@@ -95,6 +94,7 @@ class DatabaseInfo:
     games_with_moves: int = 0
     games_without_moves: int = 0
     total_moves: int = 0
+    removable_games: int = 0
 
     # Metadata
     board_types: dict = field(default_factory=dict)
@@ -133,11 +133,10 @@ def _nonempty_sidecars(db_path: Path) -> list[str]:
 
 def audit_database(db_path: Path) -> DatabaseInfo:
     """
-    Audit a database using the batch 6 safe rule (cleanup_orphan_games).
+    Audit a database using the rule of cleanup_games_without_moves.py.
 
-    A database is recommended for deletion only if it was read completely,
-    has no -wal or -journal content, is a recognized RingRift layout, and
-    either holds no games or every game meets the batch 6 orphan rule.
+    A database counts as empty only if it was read completely, has no -wal or
+    -journal content, is a recognized RingRift layout, and holds no data.
     """
     info = DatabaseInfo(
         path=str(db_path),
@@ -225,13 +224,18 @@ def audit_database(db_path: Path) -> DatabaseInfo:
         info.recommendation = "skip"
         return info
 
-    removable = orphan_result.games_deleted
+    removable = info.removable_games = orphan_result.games_deleted
     if info.total_games == 0:
+        try:
+            _, reason = _replay_inventory(db_path.resolve())
+        except (OSError, sqlite3.Error, ValueError) as e:
+            reason = str(e)
+        if reason:
+            info.error = reason
+            info.recommendation = "skip"
+            return info
         info.error = "Empty database (0 games) with recognized RingRift layout"
-        info.recommendation = "delete"
-    elif removable == info.total_games:
-        info.error = f"{removable} removable orphan games (all games meet batch 6 rule)"
-        info.recommendation = "delete"
+        info.recommendation = "empty"
     elif removable > 0:
         info.error = f"{removable} removable orphan games ({info.total_games - removable} games retained)"
         info.recommendation = "filter"
@@ -280,43 +284,9 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes:.1f}PB"
 
 
-def delete_database(db_path: Path, backup: bool = True) -> tuple[bool, str]:
-    """
-    Delete a database with optional backup.
-    Refuses files with non-empty -wal or -journal sidecars and never unlinks them.
-    Returns (success, message).
-    """
-    if not db_path.exists():
-        return False, "File not found"
-
-    sidecars = _nonempty_sidecars(db_path)
-    if sidecars:
-        return False, f"Refused: non-empty sidecar present ({', '.join(sidecars)})"
-
-    try:
-        if backup:
-            backup_name = f"{db_path.name}.deleted_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            backup_path = db_path.parent / backup_name
-            db_path.rename(backup_path)
-            message = f"Moved to backup: {backup_name}"
-        else:
-            db_path.unlink()
-            message = "Deleted"
-
-        # Never delete -wal or -journal sidecars; only clean an orphan -shm.
-        wal = Path(f"{db_path}-wal")
-        shm = Path(f"{db_path}-shm")
-        if shm.exists() and not wal.exists():
-            shm.unlink()
-
-        return True, message
-    except OSError as e:
-        return False, f"Error: {e}"
-
-
 def cleanup_database(db_path: Path, dry_run: bool = True) -> tuple[str, int]:
     """
-    Clean orphan games from a database (filter mode) using batch 6's safe rule.
+    Remove games without any play, using the rule of cleanup_games_without_moves.py.
     Returns (action, games_removed).
     """
     sidecars = _nonempty_sidecars(db_path)
@@ -350,7 +320,7 @@ def run_local_scan(
     logger.info(f"Found {len(databases)} databases to scan...")
 
     results = []
-    to_delete = []
+    empty = []
     to_filter = []
     skipped_canonical = []
     skipped_large = []
@@ -370,7 +340,9 @@ def run_local_scan(
         total_size += info.size_bytes
 
         # Apply safeguards
-        if info.recommendation in ["delete", "filter"]:
+        if info.recommendation == "empty":
+            empty.append(info)
+        elif info.recommendation == "filter":
             if info.is_canonical and not include_canonical:
                 skipped_canonical.append(info)
                 continue
@@ -378,14 +350,11 @@ def run_local_scan(
                 skipped_large.append(info)
                 continue
 
-            if info.recommendation == "delete":
-                to_delete.append(info)
-            else:
-                to_filter.append(info)
+            to_filter.append(info)
 
         # Print status
         if verbose or info.recommendation != "keep" or info.error:
-            emoji = {"delete": "🗑️", "filter": "🧹", "keep": "✅", "skip": "⚠️"}.get(
+            emoji = {"empty": "📭", "filter": "🧹", "keep": "✅", "skip": "⚠️"}.get(
                 info.recommendation, "❓"
             )
             print(f"\n{emoji} {db_path.name}")
@@ -415,34 +384,24 @@ def run_local_scan(
     print(f"Games without moves: {total_without_moves:,}")
     print(f"Total size: {format_size(total_size)}")
     print()
-    print(f"To DELETE (>=90% empty): {len(to_delete)}")
-    print(f"To FILTER (<90% empty): {len(to_filter)}")
-    print(f"To KEEP: {len(databases) - len(to_delete) - len(to_filter) - len(skipped_canonical) - len(skipped_large)}")
+    print(f"Without games (left alone): {len(empty)}")
+    print(f"To FILTER (some games without any play): {len(to_filter)}")
+    print(f"To KEEP: {len(databases) - len(to_filter) - len(skipped_canonical) - len(skipped_large)}")
     if skipped_canonical:
         print(f"SKIPPED (canonical, use --include-canonical): {len(skipped_canonical)}")
     if skipped_large:
         print(f"SKIPPED (>1GB, use --force-large): {len(skipped_large)}")
-
-    # List what would be deleted
-    if to_delete:
-        print(f"\n{'=' * 60}")
-        print(f"DATABASES TO DELETE ({len(to_delete)}):")
-        print("=" * 60)
-        for info in to_delete:
-            print(f"  🗑️  {Path(info.path).name}: {info.total_games} games, {info.percent_empty:.1f}% empty, {format_size(info.size_bytes)}")
-            if info.is_canonical:
-                print(f"      ⚠️  CANONICAL - will be deleted!")
 
     if to_filter:
         print(f"\n{'=' * 60}")
         print(f"DATABASES TO FILTER ({len(to_filter)}):")
         print("=" * 60)
         for info in to_filter:
-            print(f"  🧹 {Path(info.path).name}: {info.games_without_moves}/{info.total_games} games to remove")
+            print(f"  🧹 {Path(info.path).name}: {info.removable_games}/{info.total_games} games to remove")
 
     # Execute if requested
     if execute:
-        if not to_delete and not to_filter:
+        if not to_filter:
             print("\nNo cleanup needed.")
             return 0
 
@@ -450,16 +409,7 @@ def run_local_scan(
         print("EXECUTING CLEANUP")
         print("=" * 60)
 
-        deleted_count = 0
         filtered_count = 0
-
-        for info in to_delete:
-            success, message = delete_database(Path(info.path), backup=True)
-            if success:
-                deleted_count += 1
-                print(f"  ✓ Deleted: {Path(info.path).name} - {message}")
-            else:
-                print(f"  ✗ Failed: {Path(info.path).name} - {message}")
 
         for info in to_filter:
             action, removed = cleanup_database(Path(info.path), dry_run=False)
@@ -469,7 +419,7 @@ def run_local_scan(
             else:
                 print(f"  ✗ Failed: {Path(info.path).name} - {action}")
 
-        print(f"\nCleanup complete: {deleted_count} databases deleted, {filtered_count} games filtered")
+        print(f"\nCleanup complete: {filtered_count} games filtered")
     else:
         print("\n[DRY RUN] Use --execute to actually perform cleanup")
 
@@ -483,7 +433,7 @@ def run_local_scan(
                 "games_with_moves": total_with_moves,
                 "games_without_moves": total_without_moves,
                 "total_size_bytes": total_size,
-                "to_delete": len(to_delete),
+                "empty": len(empty),
                 "to_filter": len(to_filter),
                 "skipped_canonical": len(skipped_canonical),
                 "skipped_large": len(skipped_large),
@@ -504,12 +454,15 @@ path, node = sys.argv[1], sys.argv[2]
 info = {"path": path, "node": node, "read_complete": False, "has_sidecar": False}
 try:
     info["size_bytes"] = os.path.getsize(path)
-    sidecars = [s for s in ("-wal", "-journal") if os.path.exists(path + s) and os.path.getsize(path + s) > 0]
+    sidecars = [s for s in ("-wal", "-journal", "-shm") if os.path.lexists(path + s)]
     if sidecars:
         info["has_sidecar"] = True
-        info["error"] = "Non-empty sidecar present: " + ", ".join(sidecars)
+        info["error"] = "Sidecar present: " + ", ".join(sidecars)
     else:
-        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        # Some SQLite builds add files beside a closed WAL database, even when reading.
+        with open(path, "rb") as f:
+            immutable = "&immutable=1" if f.read(20)[18:] == b"\\x02\\x02" else ""
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro" + immutable, uri=True, timeout=10)
         cur = conn.cursor()
         tables = {r[0].lower() for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"games", "game_moves"} <= tables:
@@ -647,13 +600,14 @@ def run_cluster_scan(
         and not info.get("error")
         and not info.get("has_sidecar")
         and info.get("total_games", 0) == 0
+        and info.get("total_moves", 0) == 0
     )
 
     print(f"\n{'=' * 60}")
     print("CLUSTER SUMMARY")
     print("=" * 60)
     print(f"Total databases scanned: {total_dbs}")
-    print(f"Useless databases (100% empty): {useless_dbs}")
+    print(f"Databases without any games or moves: {useless_dbs}")
 
     if json_output:
         output = {
@@ -673,28 +627,28 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Safeguards:
-  - Dry-run by default (use --execute to actually delete)
+  - Dry-run by default (use --execute to remove games)
   - Canonical databases protected (use --include-canonical to include)
   - Large databases (>1GB) protected (use --force-large to include)
-  - Backups created before deletion
+  - Databases are never moved or deleted; removed games are saved to a file first
+  - Other computers can only be scanned
 
 Examples:
   python scripts/cluster_db_cleanup.py --scan                    # Local dry run
   python scripts/cluster_db_cleanup.py --scan --verbose          # Detailed local scan
   python scripts/cluster_db_cleanup.py --execute                 # Local cleanup
   python scripts/cluster_db_cleanup.py --cluster --scan          # Scan all nodes
-  python scripts/cluster_db_cleanup.py --cluster --execute       # Cleanup all nodes
   python scripts/cluster_db_cleanup.py --execute --include-canonical  # Include canonical
 """,
     )
     parser.add_argument("--scan", action="store_true", default=True,
                         help="Scan and report (default action)")
     parser.add_argument("--execute", action="store_true",
-                        help="Actually perform cleanup (creates backups)")
+                        help="Actually perform the local cleanup")
     parser.add_argument("--cluster", action="store_true",
-                        help="Scan/cleanup all cluster nodes via SSH")
-    parser.add_argument("--path", type=str, default="data/games",
-                        help="Local path to scan (default: data/games)")
+                        help="Scan all cluster nodes via SSH (report only)")
+    parser.add_argument("--path", type=str,
+                        help="Scan only this local path (default: the usual data/games and logs/cmaes folders)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Show all databases, not just problematic ones")
     parser.add_argument("--include-canonical", action="store_true",
@@ -718,8 +672,8 @@ Examples:
         )
     else:
         # Local scan paths
-        paths = [
-            Path(args.path),
+        paths = [Path(args.path)] if args.path else [
+            Path("data/games"),
             AI_SERVICE_DIR / "data" / "games",
             AI_SERVICE_DIR / "logs" / "cmaes",
             AI_SERVICE_DIR.parent / "data" / "games",

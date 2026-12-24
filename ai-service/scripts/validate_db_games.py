@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate games in training databases and optionally delete invalid ones.
+"""Validate games in training databases. Reports only; never deletes a game.
 
 This script validates games stored in SQLite databases by attempting to replay
 their move sequences. Games that cannot be replayed are marked as invalid.
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.models import BoardType, Move, MoveType
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.generate_data import create_initial_state
+from scripts.cleanup_games_without_moves import _connect
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -30,19 +31,6 @@ DELETE_REFUSED_MESSAGE = (
 
 class _CouldNotCheckError(Exception):
     """Raised when a game cannot be read or prepared for rules-engine replay."""
-
-
-def _connect_readonly(db_path: Path) -> sqlite3.Connection:
-    uri = db_path.resolve().as_uri()
-    conn = sqlite3.connect(f"{uri}?mode=ro", uri=True)
-    try:
-        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-    except sqlite3.OperationalError:
-        conn.close()
-        if any(Path(f"{db_path.resolve()}{suffix}").exists() for suffix in ("-wal", "-journal")):
-            raise
-        conn = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
-    return conn
 
 
 def get_game_moves(conn: sqlite3.Connection, game_id: str) -> list[dict]:
@@ -260,7 +248,7 @@ def validate_database(
 
     engine = DefaultRulesEngine()
 
-    with closing(_connect_readonly(Path(db_path))) as conn:
+    with closing(_connect(Path(db_path), dry_run=True)) as conn:
         cur = conn.cursor()
 
         cur.execute("SELECT COUNT(*) FROM games")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import sqlite3
+import subprocess
 import sys
 import types
 from contextlib import closing
@@ -13,7 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts import cluster_db_cleanup as cleanup
+from app.db.game_replay import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType
+from app.training.initial_state import create_initial_state
+from scripts import (
+    cleanup_useless_replay_dbs as whole_file,
+    cluster_db_cleanup as cleanup,
+)
 
 
 def _create_normalized_db(db_path: Path, extra_sql: str = "") -> Path:
@@ -175,29 +183,6 @@ def test_local_scan_refuses_db_missing_move_json_column(tmp_path: Path) -> None:
 # --- Fault (b): non-empty -wal or -journal must be refused ---
 
 
-@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
-@pytest.mark.parametrize("backup", [True, False])
-def test_delete_database_refuses_nonempty_wal_or_journal(tmp_path: Path, suffix: str, backup: bool) -> None:
-    db = _create_normalized_db(tmp_path / f"active{suffix.replace('-', '_')}.db")
-    sidecar = Path(f"{db}{suffix}")
-    sidecar_payload = b"WAL-OR-JOURNAL-CONTAINING-NEWEST-GAMES"
-    sidecar.write_bytes(sidecar_payload)
-    db_before = db.read_bytes()
-
-    info = cleanup.audit_database(db)
-    assert info.recommendation == "skip"
-    assert info.error
-
-    ok, msg = cleanup.delete_database(db, backup=backup)
-    assert not ok
-    assert msg
-    assert db.exists()
-    assert db.read_bytes() == db_before
-    assert sidecar.exists()
-    assert sidecar.read_bytes() == sidecar_payload
-    assert list(tmp_path.glob("*.deleted_*")) == []
-
-
 def test_real_sqlite_uncheckpointed_wal_is_refused(tmp_path: Path) -> None:
     db = _create_normalized_db(tmp_path / "live_wal.db")
     conn = sqlite3.connect(db)
@@ -212,8 +197,6 @@ def test_real_sqlite_uncheckpointed_wal_is_refused(tmp_path: Path) -> None:
 
         info = cleanup.audit_database(db)
         assert info.recommendation == "skip"
-        ok, _ = cleanup.delete_database(db, backup=True)
-        assert not ok
         assert db.exists() and wal.exists()
         assert cleanup.run_local_scan([tmp_path], execute=True) == 0
         assert _game_ids(db, "games") == {"wal_game"}
@@ -297,7 +280,7 @@ def test_cluster_scan_unread_remote_db_kept_and_reported(
     assert rc == 0
 
     out = capsys.readouterr().out
-    assert "Useless databases (100% empty): 0" in out
+    assert "Databases without any games or moves: 0" in out
     assert not any(cmd.strip().startswith("mv ") for cmd in commands)
 
     report = json.loads(report_path.read_text())
@@ -386,10 +369,10 @@ def test_empty_file_and_missing_games_table_are_never_deleted(tmp_path: Path, wi
         assert Path(f"{no_games_db}-wal").read_bytes() == b"NON-EMPTY-WAL-DATA"
 
 
-# --- Wanted behaviour: truly empty recognized layout and all-orphan DBs can be deleted ---
+# --- Wanted behaviour: a DB without games is left alone; games without play are saved, then removed ---
 
 
-def test_local_scan_deletes_empty_recognized_layout_and_all_orphan_db_and_writes_json(tmp_path: Path) -> None:
+def test_local_scan_leaves_empty_db_and_removes_orphans_and_writes_json(tmp_path: Path) -> None:
     empty_recognized = _create_normalized_db(tmp_path / "empty_recognized.db")
     all_orphans = _create_normalized_db(
         tmp_path / "all_orphans.db",
@@ -403,18 +386,18 @@ def test_local_scan_deletes_empty_recognized_layout_and_all_orphan_db_and_writes
         "INSERT INTO games VALUES ('o3', 'square8', 2, 10, 'now', 'completed', 'selfplay', NULL);",
     )
 
-    assert cleanup.audit_database(empty_recognized).recommendation == "delete"
-    assert cleanup.audit_database(all_orphans).recommendation == "delete"
-    assert cleanup.audit_database(canonical_orphans).recommendation == "delete"
+    assert cleanup.audit_database(empty_recognized).recommendation == "empty"
+    assert cleanup.audit_database(all_orphans).recommendation == "filter"
+    assert cleanup.audit_database(canonical_orphans).recommendation == "filter"
 
     report_path = tmp_path / "report.json"
     rc = cleanup.run_local_scan([tmp_path], execute=True, json_output=report_path)
     assert rc == 0
 
-    assert not empty_recognized.exists()
-    assert not all_orphans.exists()
-    assert len(list(tmp_path.glob("empty_recognized.db.deleted_*"))) == 1
-    assert len(list(tmp_path.glob("all_orphans.db.deleted_*"))) == 1
+    assert _game_ids(empty_recognized) == set()
+    assert _game_ids(all_orphans) == set()
+    saved = list(tmp_path.glob("all_orphans.db.removed-*.json"))
+    assert len(saved) == 1 and '"o1"' in saved[0].read_text() and '"o2"' in saved[0].read_text()
     # Canonical protected by default
     assert canonical_orphans.exists()
     assert _game_ids(canonical_orphans, "games") == {"o3"}
@@ -422,6 +405,86 @@ def test_local_scan_deletes_empty_recognized_layout_and_all_orphan_db_and_writes
     report = json.loads(report_path.read_text())
     assert "timestamp" in report
     assert report["summary"]["total_databases"] == 3
-    assert report["summary"]["to_delete"] == 2
+    assert report["summary"]["empty"] == report["summary"]["to_filter"] == 1
     assert report["summary"]["skipped_canonical"] == 1
     assert len(report["databases"]) == 3
+
+
+def test_path_option_limits_the_cleanup_to_that_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    orphan = "INSERT INTO games VALUES ('o', 'square8', 2, 10, 'now', 'completed', 'selfplay', NULL);"
+    usual = tmp_path / "service" / "data" / "games"
+    chosen = tmp_path / "chosen"
+    for folder in (usual, chosen):
+        folder.mkdir(parents=True)
+        _create_normalized_db(folder / "x.db", orphan)
+    monkeypatch.setattr(cleanup, "AI_SERVICE_DIR", tmp_path / "service")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["cluster_db_cleanup.py", "--execute", "--path", "chosen"])
+    assert cleanup.main() == 0
+    assert _game_ids(usual / "x.db") == {"o"}
+    assert _game_ids(chosen / "x.db") == set()
+
+
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_a_program_can_save_its_first_game_after_the_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    path = tmp_path / "new.db"
+    db = GameReplayDB(str(path), journal_mode=mode)  # Holds no connection between calls.
+    assert cleanup.run_local_scan([tmp_path], execute=True, include_canonical=True) == 0
+    monkeypatch.setattr(whole_file, "find_dbs", lambda: [path.resolve()])
+    monkeypatch.setattr(sys, "argv", ["cleanup"])
+    whole_file.main()
+    start = state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+    moves = []
+    for _ in range(8):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        moves.append(
+            legal[0]
+            if legal
+            else GameEngine.synthesize_bookkeeping_move(
+                GameEngine.get_phase_requirement(state, state.current_player), state
+            )
+        )
+        state = GameEngine.apply_move(state, moves[-1])
+    db.store_game("first", start, state, moves)
+    db.close()
+    with GameReplayDB(str(path)) as reopened:
+        assert len(reopened.get_moves("first")) == 8
+
+
+def test_remote_moves_without_games_do_not_count_as_empty(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    info = {"read_complete": True, "total_games": 0, "games_with_moves": 0, "total_moves": 24}
+
+    class FakeClient:
+        def run(self, cmd: str, timeout: int = 30) -> _FakeSSHResult:
+            return _FakeSSHResult(0, stdout="/data/x.db\n" if "find " in cmd else json.dumps(info))
+
+    _install_fake_cluster(monkeypatch, {"node-1": _FakeNode("node-1")}, lambda _name: FakeClient())
+    assert cleanup.run_cluster_scan() == 0
+    assert "Databases without any games or moves: 0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_remote_scan_reads_a_closed_database_without_adding_files(tmp_path: Path, mode: str) -> None:
+    db = _create_normalized_db(
+        tmp_path / "o'brien x.db",
+        "INSERT INTO games VALUES ('o', 'square8', 2, 10, 'now', 'completed', 'selfplay', NULL);",
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(f"PRAGMA journal_mode={mode}")
+    for suffix in ("-wal", "-shm"):
+        Path(f"{db}{suffix}").unlink(missing_ok=True)
+    before = db.read_bytes()
+    run = subprocess.run(
+        [sys.executable, "-c", cleanup._REMOTE_AUDIT_SCRIPT, str(db), "node"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info = json.loads(run.stdout)
+    assert info["read_complete"] and info["total_games"] == 1 and info["games_with_moves"] == 0
+    assert [p.name for p in tmp_path.iterdir()] == [db.name]
+    assert db.read_bytes() == before
