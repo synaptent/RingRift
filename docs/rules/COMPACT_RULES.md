@@ -367,6 +367,7 @@ Two cases:
        - Choose **any contiguous segment** of `requiredLen` positions within `L`.
        - Collapse exactly those `requiredLen` markers to `P`'s collapsed spaces.
        - **No rings are eliminated**.
+     - The free option is a deliberate reward for building a longer line.
 
 Collapsed spaces are permanent: they cannot hold stacks or markers and act as obstacles for movement and capture.
 
@@ -470,6 +471,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 For player `P`:
 
 - Let `P.eliminatedRingsTotal` be the total number of rings credited to `P` as eliminated (through line costs, regions and their cost, landing on a marker, forced elimination, recovery costs, stack-strikes, and stalemate conversion of rings in hand).
+- Rings `P` pays as a cost count too. This is deliberate: a sacrifice also moves `P` closer to this victory.
 - If `P.eliminatedRingsTotal ≥ victoryThreshold`, `P` wins.
 - `victoryThreshold` = round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)
   - Simplified: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
@@ -538,7 +540,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
 1. Convert any rings in hand for each player into **eliminated rings** for that player.
 2. Compute the following ranking, in order:
    1. **Most collapsed spaces** controlled.
-   2. If tied, **most eliminated rings** (including rings converted from hand in step 1).
+   2. If tied, **most eliminated rings** (including rings converted from hand in step 1). This deliberately rewards holding rings back.
    3. If still tied, **most markers** on the board.
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.

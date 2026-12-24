@@ -304,6 +304,7 @@ order **you choose**:
        - Collapse **exactly lineLength** consecutive markers of your choice
          within the line to your territory.
        - **No rings are eliminated**.
+     - The free option is your reward for building a longer line.
 
 After each line is processed, lines may still remain; you repeat until there are no more eligible lines.
 
@@ -378,8 +379,10 @@ Your eliminated‑rings total includes:
   - Forced elimination when blocked,
   - Recovery (the buried ring you pay, and the ring a stack-strike removes).
 
-Your own rings count for you when you eliminate them. If an opponent
-eliminates your rings, they count for that opponent.
+Your own rings count for you when you eliminate them, including every ring you
+pay as a cost. That is a deliberate trade-off: paying weakens you on the board
+but brings you closer to this win. If an opponent eliminates your rings, they
+count for that opponent.
 
 It does **not** include:
 
@@ -513,7 +516,7 @@ When this happens:
 2. The **winner** is determined by the following ordered tiebreakers:
    1. Most collapsed spaces (territory).
    2. If tied: most eliminated rings (including hand‑to‑eliminated
-      conversion).
+      conversion). This rewards holding rings back.
    3. If still tied: most markers on the board.
    4. If still tied: the tied player who most recently completed a turn action
       (placement, movement, capture, recovery slide, line or territory

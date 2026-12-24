@@ -210,6 +210,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Removed from the board or from `ringsInHand`.
     - Credited to a **causing player** `P` as part of `P.eliminatedRingsTotal`.
   - Eliminated rings from any color (including self-elimination) contribute to the causing player's elimination total. The causing player is always the player whose turn it is; stalemate conversion credits each player with their own hand.
+  - **Rings you pay count for you.** Every ring P pays as a cost (line, region, marker landing, forced elimination or recovery) moves P closer to P's own elimination victory. This is deliberate: a sacrifice also scores (Section 12.8).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 5–7, 9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9.2, 11–13, 15.4 Q6, Q11–Q12.
 
 - **[RR-CANON-R061] Ring-elimination victory threshold.**
@@ -848,6 +849,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
       - P chooses Option 1 or Option 2:
         - **Option 1 (max Territory):** collapse **all len** markers in the line and then eliminate one ring from a controlled stack as above.
         - **Option 2 (ring preservation):** choose any contiguous subsegment of length requiredLen within the line; collapse exactly those requiredLen markers; eliminate **no** rings.
+      - The free Option 2 is a deliberate reward for building a longer line than required, and gives P a real choice between territory and rings (Section 12.8).
       - This choice between Option 1 and Option 2 is always an explicit,
         player-visible decision (typically via `choose_line_option`); engines
         must not silently default to either option for overlength lines.
@@ -1017,7 +1019,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Convert all rings in hand for each player into eliminated rings credited to that player.
     - Rank players by, in order:
       1. Most collapsed spaces (Territory).
-      2. If tied, most eliminated rings (including converted rings in hand).
+      2. If tied, most eliminated rings (including converted rings in hand). Counting rings in hand is a deliberate reward for holding them back (Section 12.8).
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
@@ -1223,7 +1225,7 @@ The Complete and Compact Rules now agree with this document on all of the points
 
 ## 12. Ambiguities and Underspecified Behaviors
 
-Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 lists a question that is still open.
+Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 lists a question that is still open, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
 
 ### 12.1 Forced elimination reachability
 
@@ -1275,6 +1277,14 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 - **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later.
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
 - **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
+
+### 12.8 Deliberate trade-offs
+
+These can look like oversights. They are intended, and engines must not "correct" them.
+
+- **Rings you pay score for you (RR-CANON-R060, R061).** Every cost paid in rings also counts towards the payer's elimination victory. Paying weakens you on the board and brings you closer to winning by elimination.
+- **A longer line can be taken for free (RR-CANON-R122).** The reward for building past the required length is a choice: all the territory for one ring, or the required length for nothing.
+- **Rings in hand count at a stalemate (RR-CANON-R173).** Rings held back give up board presence during play. In return they count as eliminated rings if the game ends in a stalemate, ahead of markers in the tiebreak order.
 
 ---
 
