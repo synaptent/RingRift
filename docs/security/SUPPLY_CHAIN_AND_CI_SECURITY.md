@@ -105,11 +105,11 @@ In addition, two separate scheduled workflows define nightly jobs:
 - [`orchestrator-soak-nightly.yml`](../../.github/workflows/orchestrator-soak-nightly.yml) – **Orchestrator Invariant Soak (nightly)**
 - [`ai-healthcheck-nightly.yml`](../../.github/workflows/ai-healthcheck-nightly.yml) – **AI Self-Play Healthcheck (Nightly)**
 
-The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **TS↔Python replay parity** jobs that run on PRs touching engine code paths:
+The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **TS↔Python replay parity** jobs that run on every PR:
 
-- `replay-parity-check` (**"TS↔Python Replay Parity" job**) – Generates fresh 2P canonical games and runs TS↔Python replay parity validation via `scripts/check_ts_python_replay_parity.py --fail-on-divergence`. **Required for engine-touching PRs.**
-- `replay-parity-check-3p` (**"TS↔Python Replay Parity (3-player)" job**) – Same as above for 3-player games. **Required for engine-touching PRs.**
-- `replay-parity-check-4p` (**"TS↔Python Replay Parity (4-player)" job**) – Same as above for 4-player games. **Required for engine-touching PRs.**
+- `replay-parity-check` (**"TS↔Python Replay Parity" job**) – Generates fresh 2P canonical games and runs TS↔Python replay parity validation via `scripts/check_ts_python_replay_parity.py --fail-on-divergence`. **Runs on every PR.**
+- `replay-parity-check-3p` (**"TS↔Python Replay Parity (3-player)" job**) – Same as above for 3-player games. **Runs on every PR.**
+- `replay-parity-check-4p` (**"TS↔Python Replay Parity (4-player)" job**) – Same as above for 4-player games. **Runs on every PR.**
 - `extended-parity-check` (**"Extended Parity Check (Non-Blocking)" job**) – Runs parity check on all available DBs (scan mode). Non-blocking, only runs for PRs to `main`.
 
 - **Lint & type safety**

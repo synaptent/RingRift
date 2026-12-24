@@ -15,6 +15,7 @@ import secrets
 import zlib
 import threading
 import time
+from functools import partial
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -68,6 +69,7 @@ except ImportError:  # pragma: no cover
     HAS_MODEL_CACHE = False
     _clear_model_cache = None  # type: ignore[assignment]
 
+from .ai import turn_guard
 from .ai.descent_ai import DescentAI
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
@@ -1833,12 +1835,13 @@ async def _get_ai_move(
             ensemble_size = vote.ensemble_size
         else:
             ai = await _move_ai(request, slot, ai_type, config, digest)
+            choose = partial(turn_guard.select_move, ai) if config.turn_guard else ai.select_move
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
                 with selection_deadline(think_time_ms):
                     move = await asyncio.wait_for(
-                        slot.run(ai.select_move, request.game_state),
+                        slot.run(choose, request.game_state),
                         timeout=selection_timeout,
                     )
             except asyncio.TimeoutError:
