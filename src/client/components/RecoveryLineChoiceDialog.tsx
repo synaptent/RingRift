@@ -48,9 +48,11 @@ export function RecoveryLineChoiceDialog({
         </h2>
         <p id="recovery-choice-description" className="text-soft">
           {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
-          {severalLines ? 'This slide makes more than one line. Pick the one to claim. ' : ''}
+          {severalLines ? 'This slide makes more than one line. Pick one to claim. ' : ''}
           {ordered[0].recoveryOption === 2
-            ? 'Claim part of the line for free, or all of it for one of your buried rings.'
+            ? severalLines
+              ? 'Part of a longer line is free. A whole line costs one of your buried rings.'
+              : 'Claim part of the line for free, or all of it for one of your buried rings.'
             : 'It costs one of your buried rings. Pick the stack to take it from.'}
         </p>
       </div>
