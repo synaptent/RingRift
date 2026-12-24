@@ -638,6 +638,13 @@ def train_model(
         num_players=num_players,
     )
 
+    # Input exclusions apply even when freshness and quality checks are disabled.
+    from app.training.training_exclusions import check_training_input
+
+    for source_path in data_path if isinstance(data_path, list) else [data_path]:
+        if source_path:
+            check_training_input(source_path)
+
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):
         data_path_str = data_path[0] if data_path else ""

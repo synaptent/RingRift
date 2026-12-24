@@ -120,6 +120,11 @@ class RingRiftDataset(Dataset):
         self.num_heuristic_features: int = 0
 
         if os.path.exists(data_path):
+            from app.training.training_exclusions import check_training_input
+
+            # The dataset is also used to verify experimental exports offline.
+            # The trainer separately rejects analysis-only paths before setup.
+            check_training_input(data_path, analysis_read=True)
             try:
                 # Load data and cache arrays in memory. NPZ files don't support
                 # true mmap (they're zip files), so each array access would
@@ -1327,6 +1332,9 @@ class StreamingRingRiftDataset(Dataset):
             logger.error("h5py required for streaming datasets. Install with: pip install h5py")
             return
 
+        from app.training.training_exclusions import check_training_input
+
+        check_training_input(data_path, hdf5=True)
         try:
             # Open HDF5 file in read mode (keeps file handle open for lazy reads)
             self._h5_file = h5py.File(data_path, 'r')
@@ -1504,6 +1512,10 @@ def convert_npz_to_hdf5(
         logger.error(f"Source NPZ not found: {npz_path}")
         return False
 
+    from app.training.training_exclusions import check_original, check_training_input
+
+    check_training_input(npz_path)
+    check_original(hdf5_path)
     logger.info(f"Converting {npz_path} to HDF5 format...")
 
     try:
@@ -1520,6 +1532,9 @@ def convert_npz_to_hdf5(
 
         # Create HDF5 file
         with h5py.File(hdf5_path, 'w') as h5f:
+            if "game_ids" in data:
+                h5f.create_dataset("game_ids", data=data["game_ids"].astype(str).astype(object),
+                                   dtype=h5py.string_dtype(encoding="utf-8"))
             # Core arrays with chunking for efficient streaming (avoid 0-length chunks on empty NPZ)
             feat_shape = data['features'].shape
             feat_chunks = (min(chunk_size, n_samples), *feat_shape[1:]) if n_samples > 0 else None

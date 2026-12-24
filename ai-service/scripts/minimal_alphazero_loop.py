@@ -417,12 +417,21 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     if len(npz_files) <= 1:
         return None
 
+    from app.training.training_exclusions import check_original, check_training_input
+
+    check_original(output_path)
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
+    sample_count = 0
     for npz_file in npz_files:
+        check_training_input(npz_file)
         with np.load(str(npz_file), allow_pickle=True) as data:  # trusted local training data
+            rows = len(data["features"])
+            sample_count += rows
             for key in data.files:
                 value = data[key]
+                if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
+                    raise ValueError("Incomplete game IDs in combined training data")
                 if hasattr(value, "shape") and len(value.shape) > 0:
                     arrays.setdefault(key, []).append(value)
                 else:
@@ -430,6 +439,8 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
 
     merged: dict[str, np.ndarray] = {}
     for key, values in arrays.items():
+        if key == "game_ids" and (len(values) != len(npz_files) or sum(map(len, values)) != sample_count):
+            raise ValueError("Incomplete game IDs in combined training data")
         merged[key] = np.concatenate(values) if len(values) > 1 else values[0]
     for key, value in scalars.items():
         if key not in merged:
@@ -576,7 +587,11 @@ def _restore_input_receipts(
     for entry in receipt.get("inputs", []):
         name = Path(entry["path"]).name
         if not name.startswith("iter_"):
-            continue  # supplemental paths cannot use this prefix
+            old_path = Path(entry["path"])
+            if not old_path.is_absolute() or old_path != old_path.resolve():
+                raise ValueError(f"Ambiguous supplemental input identity: {old_path}")
+            remember(str(old_path), entry["sha256"])
+            continue  # external files are identified by their full path
         match = re.fullmatch(r"iter_([0-9]+)\.npz", name)
         if match is None:
             raise ValueError(f"Invalid iteration receipt: {name}")
@@ -616,6 +631,9 @@ def _resume_quality_history(
         # matching timed observation before adopting their current bytes.
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError(f"Ambiguous quality history for {path}")
+        from app.training.training_exclusions import check_training_input
+
+        check_training_input(path)
         digest = _digest_file(path)
         if path.name in expected and expected[path.name] != digest:
             raise ValueError(f"Changed quality history input: {path}")
@@ -678,6 +696,9 @@ def _publish_fresh_npz(staged: Path, live: Path) -> None:
             if len(data["features"]) == 0:
                 raise ValueError(f"Empty training file: {live.name}")
 
+    from app.training.training_exclusions import check_original
+
+    check_original(live)
     publish_npz(live, staged.replace, validate, archive_existing=True)
 
 
@@ -685,10 +706,19 @@ def _prepare_training_data(
     current: Path, iteration: int, window: int, completed: set[int], supplemental: Path | None,
     expected: dict[str, str],
 ) -> tuple[Path, dict[str, Any]]:
+    from app.training.training_exclusions import check_training_input
+
     inputs = _training_inputs(current, iteration, window, completed, supplemental)
-    records = [{"path": str(path), "sha256": _digest_file(path)} for path in inputs]
+    for path in inputs:
+        check_training_input(path)
+    records = [{"path": str(path.resolve()), "sha256": _digest_file(path)} for path in inputs]
     for path, record in zip(inputs, records):
-        if path.parent != current.parent or path == current:
+        if path.parent != current.parent:
+            key = str(path.resolve())
+            if key in expected and expected[key] != record["sha256"]:
+                raise ValueError(f"Supplemental input changed since first use: {path}")
+            continue
+        if path == current:
             continue
         if path.name not in expected:
             raise ValueError(f"Unverified historical input: {path}")
@@ -702,10 +732,13 @@ def _prepare_training_data(
             result = _combine_npz_files(inputs, staged)
             if result is None or result[0] != staged or result[1] <= 0:
                 raise ValueError("Expected a fresh non-empty combination")
+            if any(_digest_file(p) != rec["sha256"] for p, rec in zip(inputs, records)):
+                raise ValueError("Training input changed during combination")
+            check_training_input(staged)
             _publish_fresh_npz(staged, selected)
     logger.info("Training %s on %s", selected.name, [p.name for p in inputs])
     return selected, {
-        "inputs": records, "path": str(selected), "sha256": _digest_file(selected),
+        "inputs": records, "path": str(selected.resolve()), "sha256": _digest_file(selected),
         "iteration_sha256": records[inputs.index(current)]["sha256"],
     }
 
@@ -1643,6 +1676,16 @@ def main() -> None:
             f"[3/5] Train (epochs={epochs}, bs={batch_size}, lr={effective_lr:.1e}, "
             f"scheduler={train_lr_scheduler})"
         )
+        # These are observations at the trainer boundary, not a claim that
+        # the child successfully restored the requested checkpoint.
+        def verify_inputs() -> None:
+            if (_digest_file(train_npz) != data_receipt["sha256"]
+                    or _digest_file(best) != selfplay_identity["best"]
+                    or _digest_file(jpath) != data_receipt["jsonl_sha256"]):
+                raise ValueError("Training input or parent changed at trainer boundary")
+
+        verify_inputs()
+        data_receipt["requested_parent"] = {"path": str(best.resolve()), "sha256": selfplay_identity["best"]}
         target_stats = _summarize_training_targets(train_npz)
         with tempfile.TemporaryDirectory(dir=mdir) as tmp:
             new_candidate = Path(tmp) / cpath.name
@@ -1659,6 +1702,7 @@ def main() -> None:
                 rank_dist_weight=args.rank_dist_weight,
                 gradient_clip_max_norm=args.gradient_clip_max_norm,
             )
+            verify_inputs()
             if "error" not in ti:
                 if (new_candidate.is_symlink() or not new_candidate.is_file()
                         or new_candidate.stat().st_size == 0 or new_candidate.stat().st_nlink > 1):
@@ -1666,6 +1710,7 @@ def main() -> None:
                 else:
                     with new_candidate.open("rb") as model:
                         os.fsync(model.fileno())
+                    data_receipt["candidate_sha256"] = _digest_file(new_candidate)
                     new_candidate.replace(cpath)
         ti["target_stats"] = target_stats
         ti["training_data"] = data_receipt
@@ -1771,6 +1816,12 @@ def main() -> None:
             "quality": not args.skip_quality_gate, "seat_wins": selfplay_seat_wins,
             "revision": _git_sha,
         }
+        def verify_models() -> None:
+            if (_digest_file(cpath) != data_receipt["candidate_sha256"]
+                    or _digest_file(best) != selfplay_identity["best"]):
+                raise ValueError("Candidate or parent changed during evaluation")
+
+        verify_models()
         eval_ckpt_path = wdir / f"iter_{it:03d}_eval_{_resume_key(identity)}.json"
         ti["evaluation_identity"] = identity
         ev = staged_evaluate(str(cpath), str(best), eval_budget,
@@ -1814,6 +1865,7 @@ def main() -> None:
 
         # 5. PROMOTE / REJECT — decision comes from staged evaluation
         wr = ev["win_rate"]
+        verify_models()
         promoted = ev.get("decision") == "promote" and not quality_blocked
         if promoted:
             promos += 1
@@ -1896,6 +1948,9 @@ def main() -> None:
         if promoted:
             with cpath.open("rb") as src, atomic_write(best, mode="wb", sync=True) as dst:
                 shutil.copyfileobj(src, dst)
+                dst.flush()
+                if _digest_file(Path(dst.name)) != data_receipt["candidate_sha256"]:
+                    raise ValueError("Candidate changed during promotion")
         eval_ckpt_path.unlink(missing_ok=True)
         skipped.unlink(missing_ok=True)
         if verdict is not None and not quality_blocked:
@@ -1908,6 +1963,10 @@ def main() -> None:
         # the next plateau detection (every 10 iterations) sees this entry
         # without a disk re-read.
         metrics_history.append(metrics)
+        for item in data_receipt["inputs"]:
+            used = Path(item["path"])
+            if used.parent != npath.parent.resolve():
+                expected[str(used.resolve())] = item["sha256"]
         if not quality_blocked:
             completed.add(it)
             expected[npath.name] = data_receipt["iteration_sha256"]
