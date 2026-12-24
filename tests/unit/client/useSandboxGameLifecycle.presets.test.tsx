@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { QUICK_START_PRESETS } from '../../../src/client/components/SandboxGameConfig';
+import { QUICK_START_PRESETS } from '../../../src/client/config/quickStartPresets';
 import {
   useSandboxGameLifecycle,
   type GameLifecycleDeps,

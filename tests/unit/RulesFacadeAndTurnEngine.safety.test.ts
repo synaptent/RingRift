@@ -345,6 +345,7 @@ describe('TurnEngine safety regressions', () => {
     };
 
     const lpsState: LpsTrackingState = {
+      counts: new Map(),
       roundIndex: 5,
       currentRoundActorMask: new Map(),
       currentRoundFirstPlayer: 1,

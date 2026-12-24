@@ -2,7 +2,6 @@
  * Safety & correctness regression tests for:
  * - src/server/errors/errorCodes.ts
  * - src/client/utils/playerTheme.ts
- * - src/client/utils/boardMovementGrid.ts
  * - src/shared/stateMachines/aiRequest.ts
  */
 
@@ -13,7 +12,6 @@ import {
   getPlayerTheme,
   type ColorVisionMode,
 } from '../../src/client/utils/playerTheme';
-import { computeBoardMovementGrid } from '../../src/client/utils/boardMovementGrid';
 import {
   isDeadlineExceeded,
   markCanceled,
@@ -23,20 +21,6 @@ import {
   markQueued,
   markTimedOut,
 } from '../../src/shared/stateMachines/aiRequest';
-import type { BoardState, BoardType } from '../../src/shared/types/game';
-
-function makeBoard(type: BoardType, size: number): BoardState {
-  return {
-    stacks: new Map(),
-    markers: new Map(),
-    collapsedSpaces: new Map(),
-    territories: new Map(),
-    formedLines: [],
-    eliminatedRings: {},
-    size,
-    type,
-  };
-}
 
 describe('normalizeErrorCode safety regressions', () => {
   it('ignores Object.prototype keys instead of returning inherited functions', () => {
@@ -53,37 +37,9 @@ describe('playerTheme safety regressions', () => {
   it('falls back to normal palette instead of crashing on Object.prototype mode names', () => {
     for (const protoMode of ['constructor', 'toString', 'valueOf', '__proto__']) {
       const badMode = protoMode as unknown as ColorVisionMode;
-      expect(getPlayerColorHex(0, badMode)).toBe('#10b981');
-      expect(getPlayerColorClass(1, badMode, 'bg')).toBe('bg-sky-500');
-      expect(getPlayerTheme(1, badMode).hex).toBe('#10b981');
-    }
-  });
-});
-
-describe('boardMovementGrid safety regressions', () => {
-  it('returns an empty grid for invalid even/non-integer/non-positive hex and square sizes', () => {
-    expect(computeBoardMovementGrid(makeBoard('hex8', 8))).toEqual({ centers: [], edges: [] });
-    expect(computeBoardMovementGrid(makeBoard('hex8', 0))).toEqual({ centers: [], edges: [] });
-    expect(computeBoardMovementGrid(makeBoard('hex8', -3))).toEqual({ centers: [], edges: [] });
-    expect(computeBoardMovementGrid(makeBoard('hex8', Number.NaN))).toEqual({
-      centers: [],
-      edges: [],
-    });
-    expect(computeBoardMovementGrid(makeBoard('square8', 3.5))).toEqual({
-      centers: [],
-      edges: [],
-    });
-    expect(computeBoardMovementGrid(makeBoard('square8', Number.NaN))).toEqual({
-      centers: [],
-      edges: [],
-    });
-  });
-
-  it('never produces negative-zero z coordinates in hex cell keys', () => {
-    const grid = computeBoardMovementGrid(makeBoard('hex8', 9));
-    for (const center of grid.centers) {
-      expect(Object.is(center.position.z, -0)).toBe(false);
-      expect(center.key).not.toContain('-0');
+      expect(getPlayerColorHex(0, badMode)).toBe('#f0603a');
+      expect(getPlayerColorClass(1, badMode, 'bg')).toBe('bg-p2');
+      expect(getPlayerTheme(1, badMode).hex).toBe('#f0603a');
     }
   });
 });

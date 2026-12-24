@@ -180,7 +180,7 @@ def test_win_declared_before_the_last_payment_keeps_the_stored_winner(finished_4
 
 
 def test_only_seat_with_material_left_has_won(finished_4p) -> None:
-    """Old records also stop once nobody else has a ring left, mid-turn."""
+    """Old records also stop once nobody else has a ring left, without the three rounds (R172)."""
     initial, moves, _ = finished_4p
     state = initial
     for move in moves:
@@ -200,10 +200,16 @@ def test_only_seat_with_material_left_has_won(finished_4p) -> None:
         player.rings_in_hand = 0
         player.eliminated_rings = 5
 
-    resolved, reason = resolve_multiplayer_outcome(alone, seat, 4)
-    assert reason is None
-    assert resolved.winner == seat
-    assert resolve_multiplayer_outcome(alone, seat % 4 + 1, 4) == (None, "undecided")
+    for phase in (GamePhase.LINE_PROCESSING, GamePhase.RING_PLACEMENT):
+        alone.current_phase = phase
+        resolved, reason = resolve_multiplayer_outcome(alone, seat, 4)
+        assert reason is None
+        assert (resolved.winner, resolved.game_status) == (seat, GameStatus.COMPLETED)
+        assert alone.game_status == GameStatus.ACTIVE
+        assert resolve_multiplayer_outcome(alone, seat % 4 + 1, 4) == (None, "undecided")
+    # With one opposing ring left there is no such win.
+    alone.players[seat % 4].rings_in_hand = 1
+    assert resolve_multiplayer_outcome(alone, seat, 4) == (None, "undecided")
 
 
 def test_out_of_range_stored_winner_is_skipped(finished_4p) -> None:

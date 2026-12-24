@@ -26,14 +26,14 @@ export class RegisterPage {
     this.page = page;
 
     // Initialize locators
-    this.heading = page.getByRole('heading', { name: /create your account/i });
+    this.heading = page.getByRole('heading', { name: /create an account/i });
     this.emailInput = page.getByLabel('Email');
     this.usernameInput = page.getByLabel('Username');
     this.passwordInput = page.getByLabel('Password', { exact: true });
     this.confirmPasswordInput = page.getByLabel('Confirm password');
     this.createAccountButton = page.getByRole('button', { name: /create account/i });
-    this.loginLink = page.getByRole('link', { name: /log in/i });
-    this.sandboxLink = page.getByRole('link', { name: /play local sandbox game/i });
+    this.loginLink = page.getByRole('main').getByRole('link', { name: 'Sign in', exact: true });
+    this.sandboxLink = page.getByRole('link', { name: 'Play', exact: true });
     this.errorMessage = page.locator('.text-red-300');
   }
 
@@ -115,7 +115,7 @@ export class RegisterPage {
   async registerAndWaitForHome(email: string, username: string, password: string): Promise<void> {
     await this.register(email, username, password);
     await this.page.waitForURL('**/', { timeout: 30_000 });
-    await expect(this.page.getByRole('button', { name: /logout/i })).toBeVisible({
+    await expect(this.page.getByRole('button', { name: /sign out/i })).toBeVisible({
       timeout: 10_000,
     });
   }

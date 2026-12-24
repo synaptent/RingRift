@@ -170,7 +170,7 @@ test.describe('E2E Helpers Smoke Tests', () => {
 
       const gamePage = new GamePage(page);
       await expect(gamePage.boardView).toBeVisible();
-      await expect(gamePage.connectionStatus).toContainText('Connection: Connected');
+      await gamePage.assertConnected();
     });
   });
 
@@ -190,7 +190,7 @@ test.describe('E2E Helpers Smoke Tests', () => {
       await goToHome(page);
 
       // The root route is the public landing page regardless of authentication.
-      await expect(page.getByRole('heading', { name: 'RingRift', exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'RingRift', exact: true })).toBeVisible();
     });
 
     test('goToSandbox navigates to sandbox pre-game page', async ({ page }) => {
@@ -198,7 +198,7 @@ test.describe('E2E Helpers Smoke Tests', () => {
 
       // Heading is asserted inside goToSandbox; here we also sanity-check
       // that the sandbox pre-game controls are present.
-      await expect(page.getByRole('button', { name: /Launch(?: Local)? Game/i })).toBeVisible({
+      await expect(page.getByRole('button', { name: 'Start game' })).toBeVisible({
         timeout: 10_000,
       });
     });

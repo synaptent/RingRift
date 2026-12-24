@@ -103,7 +103,7 @@ describe('SandboxContext', () => {
       expect(result.current.config).toEqual({
         numPlayers: 2,
         boardType: 'square8',
-        playerTypes: ['human', 'human', 'ai', 'ai'],
+        playerTypes: ['human', 'ai', 'ai', 'ai'],
         aiDifficulties: [
           DEFAULT_AI_DIFFICULTY,
           DEFAULT_AI_DIFFICULTY,
@@ -301,7 +301,7 @@ describe('SandboxContext', () => {
       expect(originalConfig).toEqual({
         numPlayers: 2,
         boardType: 'square8',
-        playerTypes: ['human', 'human', 'ai', 'ai'],
+        playerTypes: ['human', 'ai', 'ai', 'ai'],
         aiDifficulties: [
           DEFAULT_AI_DIFFICULTY,
           DEFAULT_AI_DIFFICULTY,
@@ -706,7 +706,7 @@ describe('SandboxContext', () => {
           state.currentPlayer = 2;
           expect(advance(1000)).toBeNull();
           expect(advance(service ? 37000 : 8000)).toBeNull();
-          expect(advance(1000)).toMatch(/Potential AI stall/);
+          expect(advance(1000)).toMatch(/taking longer than it should/);
           state.currentPlayer = 1;
           expect(advance(1000)).toBeNull();
         }
@@ -717,7 +717,7 @@ describe('SandboxContext', () => {
         expect(advance(60000)).toBeNull();
         state.currentPlayer = 2;
         expect(advance(1000)).toBeNull();
-        expect(advance(9000)).toMatch(/Potential AI stall/);
+        expect(advance(9000)).toMatch(/taking longer than it should/);
         state.gameStatus = 'completed';
         expect(advance(1000)).toBeNull();
       });
@@ -725,10 +725,10 @@ describe('SandboxContext', () => {
       it('restarts the window on recorded progress by the same AI, even on a mutable board', () => {
         const { state, advance } = watch('human');
         state.currentPlayer = 2;
-        expect(advance(9000)).toMatch(/Potential AI stall/);
+        expect(advance(9000)).toMatch(/taking longer than it should/);
         state.moveHistory.push(1);
         expect(advance(1000)).toBeNull();
-        expect(advance(9000)).toMatch(/Potential AI stall/);
+        expect(advance(9000)).toMatch(/taking longer than it should/);
       });
 
       it('preserves independent diagnostics during a healthy AI handoff', () => {
@@ -744,7 +744,7 @@ describe('SandboxContext', () => {
       it('retires the old warning and progress when returning to setup', () => {
         const { state, advance, result } = watch('human');
         state.currentPlayer = 2;
-        expect(advance(9000)).toMatch(/Potential AI stall/);
+        expect(advance(9000)).toMatch(/taking longer than it should/);
         act(() => result.current.resetSandboxEngine());
         expect(result.current.sandboxLastProgressAt).toBeNull();
         expect(result.current.sandboxStallWarning).toBeNull();
@@ -816,7 +816,7 @@ describe('SandboxContext', () => {
       it('does not carry progress or a warning to a replacement board', () => {
         const { state, advance, create, result } = watch('human');
         state.currentPlayer = 2;
-        expect(advance(9000)).toMatch(/Potential AI stall/);
+        expect(advance(9000)).toMatch(/taking longer than it should/);
         act(() => {
           create();
         });

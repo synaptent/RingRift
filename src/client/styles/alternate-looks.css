@@ -1,0 +1,312 @@
+/* ==========================================================================
+   Poster and Chart, the two looks a player can choose instead of Tabletop.
+
+   Each supplies its own values for the variables in looks.css, by night and by
+   day. The colours of the first two players were measured against the board, so
+   that neither stands out more than the other.
+   ========================================================================== */
+
+/* The capitals of League Spartan sit high in their line; this centres them. */
+@font-face {
+  font-family: 'League Spartan';
+  src: url('../assets/fonts/league-spartan-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  ascent-override: 88%;
+  descent-override: 22%;
+}
+
+@font-face {
+  font-family: 'Albert Sans';
+  src: url('../assets/fonts/albert-sans-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Alegreya Sans';
+  src: url('../assets/fonts/alegreya-sans-latin-500-normal.woff2') format('woff2');
+  font-weight: 100 599;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Alegreya Sans';
+  src: url('../assets/fonts/alegreya-sans-latin-700-normal.woff2') format('woff2');
+  font-weight: 600 799;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Alegreya Sans';
+  src: url('../assets/fonts/alegreya-sans-latin-900-normal.woff2') format('woff2');
+  font-weight: 800 900;
+  font-display: swap;
+}
+
+/* --- Poster: a printed game board. Flat rings, square corners, big type. --- */
+
+html[data-look='poster'] {
+  --font-sans: 'Albert Sans', system-ui, sans-serif;
+  --font-display: 'League Spartan', 'Albert Sans', system-ui, sans-serif;
+
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
+
+  --color-ground: #24408e;
+  --color-deep: #1a2f6b;
+  --color-raised: #34509f;
+  --color-line: #7f95cf;
+  --color-ink: #ffffff;
+  --color-soft: #d3dcf3;
+  --color-accent: #ffb400;
+  --color-accent-hover: #ffc433;
+  --color-accent-edge: #8a5a00;
+  --color-on-accent: #15120e;
+  --color-track: #ece9e4;
+  --color-rim: #ffffff;
+
+  --color-wood: #ffffff;
+  --color-wood-light: #ffffff;
+  --color-wood-deep: #ffffff;
+  --color-wood-edge: #ffffff;
+  --color-cell: #ece9e4;
+  --color-cell-edge: #ece9e4;
+  --color-cell-shade: #dcd7cf;
+  --color-on-wood: #15120e;
+  --color-mark: #15120e;
+
+  --color-p1: #24408e;
+  --color-p1-side: #182c64;
+  --color-p1-shine: #6f87c9;
+  --color-p1-hole: #101e45;
+  --color-on-p1: #ffffff;
+  --color-p2: #ffb400;
+  --color-p2-side: #b07c00;
+  --color-p2-shine: #ffd87a;
+  --color-p2-hole: #6b4b00;
+  --color-on-p2: #15120e;
+  --color-p3: #c8321f;
+  --color-p3-side: #8c2013;
+  --color-p3-shine: #e98475;
+  --color-p3-hole: #5a130a;
+  --color-on-p3: #ffffff;
+  --color-p4: #5fb8a5;
+  --color-p4-side: #37806f;
+  --color-p4-shine: #a5dccf;
+  --color-p4-hole: #1f4d43;
+  --color-on-p4: #15120e;
+}
+
+html.light[data-look='poster'] {
+  --color-ground: #ffffff;
+  --color-deep: #dfe5f4;
+  --color-raised: #eef1f9;
+  --color-line: #8d99b8;
+  --color-ink: #15120e;
+  --color-soft: #4d483f;
+  --color-accent: #24408e;
+  --color-accent-hover: #2f50ab;
+  --color-accent-edge: #182c64;
+  --color-on-accent: #ffffff;
+  --color-track: #ffffff;
+  --color-rim: transparent;
+}
+
+/* --- Chart: a sea chart. The board is water, stacks are islands with contours. --- */
+
+html[data-look='chart'] {
+  --font-sans: 'Alegreya Sans', system-ui, sans-serif;
+  --font-display: 'Alegreya Sans', system-ui, sans-serif;
+
+  --color-ground: #16283f;
+  --color-deep: #0f1c2e;
+  --color-raised: #243d5c;
+  --color-line: #4f7096;
+  --color-ink: #f6f1df;
+  --color-soft: #bccdd8;
+  --color-accent: #f8df7c;
+  --color-accent-hover: #ffeb9c;
+  --color-accent-edge: #7d6a1c;
+  --color-on-accent: #1d2f4f;
+  --color-track: #b9e3e0;
+  --color-rim: #b9e3e0;
+
+  --color-wood: #8fd0cf;
+  --color-wood-light: #8fd0cf;
+  --color-wood-deep: #8fd0cf;
+  --color-wood-edge: #8fd0cf;
+  --color-cell: #b9e3e0;
+  --color-cell-edge: #5fb0b0;
+  --color-cell-shade: #4a9a9c;
+  --color-on-wood: #1d2f4f;
+  --color-mark: #1d2f4f;
+  --color-land: #f8df7c;
+
+  --color-p1: #972767;
+  --color-p1-side: #6a1746;
+  --color-p1-shine: #cf7ba9;
+  --color-p1-hole: #430c2b;
+  --color-on-p1: #ffffff;
+  --color-p2: #193ba1;
+  --color-p2-side: #102770;
+  --color-p2-shine: #7f95dc;
+  --color-p2-hole: #0a1845;
+  --color-on-p2: #ffffff;
+  --color-p3: #d9521d;
+  --color-p3-side: #96350f;
+  --color-p3-shine: #f0a07f;
+  --color-p3-hole: #5c1f08;
+  --color-on-p3: #ffffff;
+  --color-p4: #3d4f23;
+  --color-p4-side: #263214;
+  --color-p4-shine: #8fa36f;
+  --color-p4-hole: #171f0b;
+  --color-on-p4: #ffffff;
+}
+
+html.light[data-look='chart'] {
+  --color-ground: #8fd0cf;
+  --color-deep: #b9e3e0;
+  --color-raised: #f8e7a0;
+  --color-line: #4a9a9c;
+  --color-ink: #1d2f4f;
+  --color-soft: #2c4560;
+  --color-accent: #972767;
+  --color-accent-hover: #a93a79;
+  --color-accent-edge: #6a1746;
+  --color-on-accent: #ffffff;
+  --color-track: #ffffff;
+  --color-rim: transparent;
+}
+
+/* The app's older colour names follow from the ones above. */
+html:is([data-look='poster'], [data-look='chart']) {
+  --color-slate-50: var(--color-ink);
+  --color-slate-100: var(--color-ink);
+  --color-slate-200: color-mix(in oklab, var(--color-ink) 60%, var(--color-soft));
+  --color-slate-300: var(--color-soft);
+  --color-slate-400: var(--color-soft);
+  --color-slate-500: var(--color-soft);
+  --color-slate-600: var(--color-line);
+  --color-slate-700: color-mix(in oklab, var(--color-line) 55%, var(--color-raised));
+  --color-slate-800: var(--color-raised);
+  --color-slate-900: var(--color-deep);
+  --color-slate-950: var(--color-ground);
+
+  --color-emerald-50: var(--color-ink);
+  --color-emerald-100: var(--color-ink);
+  --color-emerald-200: color-mix(in oklab, var(--color-accent) 40%, var(--color-ink));
+  --color-emerald-300: color-mix(in oklab, var(--color-accent) 70%, var(--color-ink));
+  --color-emerald-400: color-mix(in oklab, var(--color-accent) 85%, var(--color-ink));
+  --color-emerald-500: var(--color-accent);
+  --color-emerald-600: var(--color-accent-edge);
+  --color-emerald-700: var(--color-accent-edge);
+  --color-emerald-800: color-mix(in oklab, var(--color-accent) 40%, var(--color-ground));
+  --color-emerald-900: color-mix(in oklab, var(--color-accent) 25%, var(--color-ground));
+  --color-emerald-950: color-mix(in oklab, var(--color-accent) 12%, var(--color-ground));
+
+  --color-sky-50: var(--color-ink);
+  --color-sky-100: var(--color-ink);
+  --color-sky-200: color-mix(in oklab, var(--color-line) 15%, var(--color-ink));
+  --color-sky-300: color-mix(in oklab, var(--color-line) 25%, var(--color-ink));
+  --color-sky-400: color-mix(in oklab, var(--color-line) 35%, var(--color-ink));
+  --color-sky-500: var(--color-line);
+  --color-sky-600: color-mix(in oklab, var(--color-line) 60%, black);
+  --color-sky-700: color-mix(in oklab, var(--color-line) 45%, black);
+  --color-sky-800: color-mix(in oklab, var(--color-line) 50%, var(--color-ground));
+  --color-sky-900: color-mix(in oklab, var(--color-line) 30%, var(--color-ground));
+  --color-sky-950: color-mix(in oklab, var(--color-line) 15%, var(--color-ground));
+}
+
+@layer base {
+  html:is([data-look='poster'], [data-look='chart']) :focus-visible {
+    outline-color: var(--color-ink);
+  }
+
+  html[data-look='poster'] :is(h1, h2) {
+    font-weight: 800;
+    letter-spacing: -0.025em;
+  }
+
+  /* Figures of one height, because this game is full of scores. */
+  html[data-look='chart'] {
+    font-feature-settings: 'lnum';
+  }
+
+  html[data-look='chart'] body {
+    font-size: 1.0625rem;
+    font-weight: 500;
+  }
+
+  html[data-look='chart'] :is(h1, h2, h3) {
+    font-weight: 900;
+  }
+}
+
+/* The board stays pale at night, so its own focus mark stays dark. */
+html:is([data-look='poster'], [data-look='chart']) .board-space:focus-visible {
+  outline-color: var(--color-on-wood);
+  box-shadow: 0 0 0 4px #fff;
+}
+
+/* Where a jump lands is white, like every other space on offer. */
+html:is([data-look='poster'], [data-look='chart']) .decision-pulse-capture::before {
+  background: rgb(255 255 255 / 75%);
+}
+
+/* Poster: whoever's turn it is, their colour fills the panel that says what to do. */
+html[data-look='poster'] .game-table-guide {
+  --color-ground: var(--turn);
+  --color-ink: var(--on-turn);
+  --color-soft: color-mix(in oklab, var(--on-turn) 92%, var(--turn));
+  --color-raised: color-mix(in oklab, var(--on-turn) 14%, var(--turn));
+  --color-line: color-mix(in oklab, var(--on-turn) 40%, var(--turn));
+  --color-accent: var(--on-turn);
+  --color-accent-hover: color-mix(in oklab, var(--on-turn) 85%, var(--turn));
+  --color-accent-edge: color-mix(in oklab, var(--on-turn) 45%, var(--turn));
+  --color-on-accent: var(--turn);
+  --color-slate-100: var(--on-turn);
+  --color-slate-200: var(--on-turn);
+  --color-slate-300: var(--on-turn);
+  --color-slate-600: color-mix(in oklab, var(--on-turn) 30%, var(--turn));
+  --color-slate-700: color-mix(in oklab, var(--on-turn) 20%, var(--turn));
+  --color-slate-800: color-mix(in oklab, var(--on-turn) 14%, var(--turn));
+  --color-red-300: var(--on-turn);
+
+  background: var(--turn);
+  color: var(--on-turn);
+  transition: background-color 250ms;
+}
+
+/* Chart: the same words stand on a piece of land. */
+html[data-look='chart'] .game-table-guide {
+  --color-raised: var(--color-deep);
+
+  background: var(--panel);
+  border-radius: var(--radius-2xl);
+}
+
+html[data-look='chart'] {
+  --panel: #243d5c;
+}
+
+html.light[data-look='chart'] {
+  --panel: #f8df7c;
+  --color-slate-700: var(--color-deep);
+}
+
+html:is([data-look='poster'], [data-look='chart']) .game-table-guide {
+  padding: 0.75rem 1rem;
+}
+
+@media (min-width: 64rem) {
+  html:is([data-look='poster'], [data-look='chart']) .game-table-guide {
+    align-self: stretch;
+    padding: 1.5rem;
+  }
+}

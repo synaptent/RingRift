@@ -10,11 +10,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
     return (
       <div
         ref={ref}
-        className={clsx(
-          'rounded-2xl border border-slate-700 bg-slate-900/70 shadow-lg',
-          padded && 'p-5',
-          className
-        )}
+        className={clsx('rounded-2xl bg-slate-900', padded && 'p-5', className)}
         {...props}
       />
     );

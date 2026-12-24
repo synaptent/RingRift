@@ -5,7 +5,6 @@ import {
   toVictoryViewModel,
   type VictoryViewModel,
   type PlayerFinalStatsViewModel,
-  type PlayerViewModel,
 } from '../adapters/gameViewModels';
 import {
   TeachingOverlay,
@@ -24,12 +23,15 @@ import {
 import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
+import { useLook } from '../contexts/ThemeContext';
 import type { GameReview } from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
-import { getPlayerIndicatorPatternClass, getPlayerTheme } from '../utils/playerTheme';
+import { MarkerArt, RingArt, StackArt } from './board/pieces';
+import { BOARD_CHOICES } from './BoardPicker';
+import type { ColorVisionMode } from '../utils/playerTheme';
 
 /**
  * Status of a pending rematch request.
@@ -130,368 +132,127 @@ interface VictoryModalProps {
   sessionRecord?: VictoryModalSessionRecord | null;
 }
 
-/**
- * Confetti particle component for celebration effect
- */
-function ConfettiParticles() {
-  const confettiEmojis = ['🎉', '🎊', '✨', '⭐', '🌟', '💫', '🏆', '👑'];
-
-  return (
-    <>
-      {confettiEmojis.map((emoji, index) => (
-        <span key={index} className={`confetti-particle confetti-${index + 1}`} aria-hidden="true">
-          {emoji}
-        </span>
-      ))}
-    </>
-  );
-}
-
-/**
- * Animated trophy display for victory celebration
- */
-function AnimatedTrophy({
-  victoryCondition,
-  animate = true,
+/** The winner's rings. For a win on this screen they drop into place, one by one. */
+function WinnersStack({
+  rings,
+  drop,
+  mode,
 }: {
-  victoryCondition: GameResult['reason'];
-  animate?: boolean;
+  rings: readonly number[];
+  drop: boolean;
+  mode: ColorVisionMode;
 }) {
-  const getTrophyEmoji = () => {
-    switch (victoryCondition) {
-      case 'ring_elimination':
-        return '🏆';
-      case 'territory_control':
-        return '🏰';
-      case 'last_player_standing':
-        return '👑';
-      case 'timeout':
-        return '⏰';
-      case 'resignation':
-        return '🏳️';
-      case 'abandonment':
-        return '🚪';
-      case 'draw':
-        return '🤝';
-      case 'game_completed':
-        return '🧱';
-      default:
-        return '🏆';
-    }
-  };
-
+  const look = useLook();
+  if (look !== 'tabletop') {
+    return (
+      <svg viewBox="-50 -50 100 100" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
+        <g className={drop ? 'result-ring-drop' : undefined}>
+          <StackArt rings={rings} mode={mode} showHeight={false} />
+        </g>
+      </svg>
+    );
+  }
   return (
-    <div className="flex justify-center mb-2">
-      <span
-        className={animate ? 'trophy-animate text-6xl celebrating' : 'text-6xl'}
-        role="img"
-        aria-label="trophy"
-      >
-        {getTrophyEmoji()}
-      </span>
-    </div>
+    <svg viewBox="-46 -46 92 92" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
+      <ellipse cx={4} cy={35} rx={40} ry={9} fill="#000" opacity={0.22} />
+      {[...rings].reverse().map((player, i) => (
+        <g
+          key={i}
+          className={drop ? 'result-ring-drop' : undefined}
+          style={drop ? { animationDelay: `${i * 140}ms` } : undefined}
+        >
+          <RingArt y={18 - i * 19} player={player} mode={mode} />
+        </g>
+      ))}
+    </svg>
   );
 }
 
 const PLACE_NAMES = ['', '1st', '2nd', '3rd', '4th'];
 
-/**
- * Final statistics table component
- */
-function FinalStatsTable({
+/** The two scores that can win a game, one row per player, with the places when there are any. */
+function FinalScores({
   stats,
-  winner,
+  decidedBy,
+  ringTarget,
+  territoryTarget,
 }: {
   stats: PlayerFinalStatsViewModel[];
-  winner?: PlayerViewModel | undefined;
+  decidedBy: VictoryViewModel['decidedBy'];
+  ringTarget: number | undefined;
+  territoryTarget: number | undefined;
 }) {
   const { colorVisionMode } = useAccessibility();
-  const patternClassesForPlayer = (playerNumber: number) =>
-    colorVisionMode === 'normal'
-      ? ''
-      : `${getPlayerIndicatorPatternClass(playerNumber)} text-black/30`;
-  const playerHex = (playerNumber: number) => getPlayerTheme(playerNumber, colorVisionMode).hex;
-
-  // By final place when there is one, otherwise winner first, then rings eliminated
-  const sortedStats = [...stats].sort((a, b) => {
-    if (a.place !== undefined && b.place !== undefined) return a.place - b.place;
-    if (a.isWinner && !b.isWinner) return -1;
-    if (!a.isWinner && b.isWinner) return 1;
-    return b.ringsEliminated - a.ringsEliminated;
-  });
-  const showPlaces = stats.length > 0 && stats.every((stat) => stat.place !== undefined);
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full">
-        <thead>
-          <tr className="bg-slate-700 text-slate-100">
-            {showPlaces && <th className="px-4 py-2 text-left">Place</th>}
-            <th className="px-4 py-2 text-left">Player</th>
-            <th className="px-4 py-2 text-center">Rings on Board</th>
-            <th className="px-4 py-2 text-center">Rings Eliminated</th>
-            <th className="px-4 py-2 text-center">Territory</th>
-            <th className="px-4 py-2 text-center">Moves</th>
-          </tr>
-        </thead>
-        <tbody>
-          {sortedStats.map((stat) => (
-            <tr
-              key={stat.player.playerNumber}
-              className={`border-b border-slate-600 ${
-                winner?.playerNumber === stat.player.playerNumber
-                  ? 'bg-yellow-900/30 font-semibold'
-                  : 'bg-slate-800/50'
-              }`}
-            >
-              {showPlaces && (
-                <td className="px-4 py-3 text-slate-200">
-                  {PLACE_NAMES[stat.place ?? 0]}
-                  {stat.placeNote && ` (${stat.placeNote})`}
-                </td>
-              )}
-              <td className="px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <div
-                    className={`w-4 h-4 rounded-full border border-slate-400 ${patternClassesForPlayer(
-                      stat.player.playerNumber
-                    )}`}
-                    style={{
-                      backgroundColor: playerHex(stat.player.playerNumber),
-                    }}
-                  />
-                  <span className="text-slate-100">
-                    {stat.player.username || `Player ${stat.player.playerNumber}`}
-                  </span>
-                  {stat.isWinner && <span className="text-yellow-500">👑</span>}
-                </div>
-              </td>
-              <td className="px-4 py-3 text-center text-slate-200">{stat.ringsOnBoard}</td>
-              <td className="px-4 py-3 text-center text-slate-200">{stat.ringsEliminated}</td>
-              <td className="px-4 py-3 text-center text-slate-200">{stat.territorySpaces}</td>
-              <td className="px-4 py-3 text-center text-slate-200">{stat.totalMoves}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+  const rows = [...stats].sort((a, b) =>
+    a.place !== undefined && b.place !== undefined
+      ? a.place - b.place
+      : Number(b.isWinner) - Number(a.isWinner)
   );
-}
-
-/**
- * Victory breakdown component explaining why the winner won
- */
-function VictoryBreakdown({
-  gameResult,
-  winner,
-  playerCount,
-  ringThreshold,
-  territoryMinimum,
-  lpsRoundsRequired = 3,
-}: {
-  gameResult: GameResult | null;
-  winner?: PlayerFinalStatsViewModel | undefined;
-  playerCount: number;
-  /** Rings needed for an elimination win (GameState.victoryThreshold), when known. */
-  ringThreshold?: number | undefined;
-  /** Minimum territory for a territory win (territoryVictoryMinimum), when known. */
-  territoryMinimum?: number | undefined;
-  /** Consecutive rounds required for Last Player Standing. */
-  lpsRoundsRequired?: number | undefined;
-}) {
-  if (!gameResult) return null;
-
-  const { reason, finalScore } = gameResult;
-  const winnerNum = winner?.player.playerNumber;
-
-  const getBreakdownContent = () => {
-    switch (reason) {
-      case 'ring_elimination': {
-        if (!winnerNum) return null;
-        const winnerEliminated = finalScore.ringsEliminated[winnerNum] ?? 0;
-        const totalEliminated = Object.values(finalScore.ringsEliminated).reduce(
-          (a, b) => a + b,
-          0
-        );
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-green-400">
-              <span className="text-xl">💀</span>
-              <span className="font-medium">Ring Elimination Victory</span>
-            </div>
-            <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} reached the ring elimination target
-              {ringThreshold ? ` of ${ringThreshold} rings` : ''}. Every ring a player eliminates
-              counts toward their total, whatever its colour.
-            </p>
-            <div className="flex gap-4 text-sm">
-              <div className="bg-slate-700/50 px-3 py-1 rounded">
-                <span className="text-slate-400">Rings eliminated: </span>
-                <span className="text-green-400 font-semibold">{winnerEliminated}</span>
-              </div>
-              {totalEliminated > winnerEliminated && (
-                <div className="bg-slate-700/50 px-3 py-1 rounded">
-                  <span className="text-slate-400">Total eliminated: </span>
-                  <span className="text-slate-200">{totalEliminated}</span>
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      }
-
-      case 'territory_control': {
-        if (!winnerNum) return null;
-        const allTerritories = Object.entries(finalScore.territorySpaces)
-          .map(([num, spaces]) => ({ player: parseInt(num), spaces }))
-          .sort((a, b) => b.spaces - a.spaces);
-
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-blue-400">
-              <span className="text-xl">🏰</span>
-              <span className="font-medium">Territory Control Victory</span>
-            </div>
-            <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} held at least{' '}
-              {territoryMinimum ? `${territoryMinimum} territory spaces` : 'the territory target'}{' '}
-              and more territory than all opponents combined.
-            </p>
-            <div className="flex flex-wrap gap-2 text-sm">
-              {allTerritories.map(({ player, spaces }, idx) => (
-                <div
-                  key={player}
-                  className={`px-3 py-1 rounded ${
-                    player === winnerNum
-                      ? 'bg-blue-900/50 border border-blue-600'
-                      : 'bg-slate-700/50'
-                  }`}
-                >
-                  <span className="text-slate-400">P{player}: </span>
-                  <span
-                    className={
-                      player === winnerNum ? 'text-blue-400 font-semibold' : 'text-slate-200'
-                    }
-                  >
-                    {spaces} cells
-                  </span>
-                  {idx === 0 && player === winnerNum && (
-                    <span className="ml-1 text-yellow-400">👑</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-      }
-
-      case 'last_player_standing': {
-        // Under LPS the other players usually still have rings; they simply had
-        // no real move (placement, movement or capture) on their turns.
-        const blockedOpponents = Math.max(playerCount - 1, 0);
-
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-purple-400">
-              <span className="text-xl">👑</span>
-              <span className="font-medium">Last Player Standing</span>
-            </div>
-            <p className="text-slate-300 text-sm">
-              {winner?.player.username || `Player ${winnerNum}`} was the only player able to make a
-              real move (placement, movement or capture) for {lpsRoundsRequired} consecutive full
-              rounds, or every opponent ran out of rings.
-            </p>
-            <div className="bg-slate-700/50 px-3 py-1 rounded text-sm inline-block">
-              <span className="text-slate-400">Opponents with no real move: </span>
-              <span className="text-purple-400 font-semibold">{blockedOpponents}</span>
-            </div>
-          </div>
-        );
-      }
-
-      case 'timeout':
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-orange-400">
-              <span className="text-xl">⏰</span>
-              <span className="font-medium">Victory by Timeout</span>
-            </div>
-            <p className="text-slate-300 text-sm">An opponent ran out of time on their clock.</p>
-          </div>
-        );
-
-      case 'resignation':
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-slate-400">
-              <span className="text-xl">🏳️</span>
-              <span className="font-medium">Victory by Resignation</span>
-            </div>
-            <p className="text-slate-300 text-sm">An opponent resigned from the game.</p>
-          </div>
-        );
-
-      case 'abandonment':
-        if (!winnerNum) return null;
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-red-400">
-              <span className="text-xl">🚪</span>
-              <span className="font-medium">Victory by Abandonment</span>
-            </div>
-            <p className="text-slate-300 text-sm">An opponent left the game without resigning.</p>
-          </div>
-        );
-
-      case 'draw':
-        return (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-slate-300">
-              <span className="text-xl">🤝</span>
-              <span className="font-medium">Game Drawn</span>
-            </div>
-            <p className="text-slate-300 text-sm">The game ended in a draw - no clear winner.</p>
-          </div>
-        );
-
-      default:
-        return null;
-    }
-  };
-
-  const content = getBreakdownContent();
-  if (!content) return null;
-
-  return <div className="bg-slate-800/70 rounded-lg p-4 border border-slate-600/50">{content}</div>;
-}
-
-/**
- * Game summary component
- */
-function GameSummary({ summary }: { summary: VictoryViewModel['gameSummary'] }) {
-  if (!summary) return null;
+  const showPlaces = stats.length > 0 && stats.every((stat) => stat.place !== undefined);
+  const number = (deciding: boolean) =>
+    `py-2 text-right font-display text-xl tabular-nums ${
+      deciding ? 'font-bold text-slate-100' : 'text-slate-300'
+    }`;
+  const target = (n: number | undefined) =>
+    n === undefined ? null : (
+      <span className="block text-sm font-normal text-slate-400">{n} wins</span>
+    );
 
   return (
-    <div className="bg-slate-800/50 rounded-lg p-4 space-y-2 text-sm text-slate-200">
-      <div className="flex justify-between">
-        <span className="text-slate-400">Board Type:</span>
-        <span className="font-semibold">{summary.boardType}</span>
-      </div>
-      <div className="flex justify-between">
-        <span className="text-slate-400">Total Turns:</span>
-        <span className="font-semibold">{summary.totalTurns}</span>
-      </div>
-      <div className="flex justify-between">
-        <span className="text-slate-400">Players:</span>
-        <span className="font-semibold">{summary.playerCount}</span>
-      </div>
-      {summary.isRated && (
-        <div className="flex justify-between">
-          <span className="text-slate-400">Game Type:</span>
-          <span className="font-semibold text-purple-400">Rated</span>
-        </div>
-      )}
-    </div>
+    <table className="w-full text-base">
+      <caption className="sr-only">Final scores</caption>
+      <thead>
+        <tr className="border-b border-slate-600 align-bottom text-slate-300">
+          {showPlaces && (
+            <th scope="col" className="w-14 py-2 text-left font-medium">
+              Place
+            </th>
+          )}
+          <th scope="col" className="py-2 text-left font-medium">
+            Player
+          </th>
+          <th scope="col" className="w-24 py-2 text-right font-medium">
+            Rings out
+            {target(ringTarget)}
+          </th>
+          <th scope="col" className="w-24 py-2 text-right font-medium">
+            Territory
+            {target(territoryTarget)}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((stat) => (
+          <tr key={stat.player.playerNumber} className="border-b border-slate-700 last:border-0">
+            {showPlaces && (
+              <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>
+            )}
+            <th scope="row" className="py-2 text-left font-medium text-slate-100">
+              <span className="flex items-center gap-2">
+                <svg viewBox="-18 -18 36 36" className="w-6 shrink-0" aria-hidden="true">
+                  <MarkerArt player={stat.player.playerNumber} mode={colorVisionMode} />
+                </svg>
+                <span className="min-w-0 break-words">
+                  {stat.player.username || `Player ${stat.player.playerNumber}`}
+                  {stat.isWinner && <span className="sr-only"> (winner)</span>}
+                  {showPlaces && stat.placeNote && (
+                    <span className="block text-sm font-normal text-slate-400">
+                      {stat.placeNote}
+                    </span>
+                  )}
+                </span>
+              </span>
+            </th>
+            <td className={number(stat.isWinner && decidedBy === 'rings')}>
+              {stat.ringsEliminated}
+            </td>
+            <td className={number(stat.isWinner && decidedBy === 'territory')}>
+              {stat.territorySpaces}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -502,101 +263,68 @@ function formatSummaryDuration(durationMs: number): string {
   const seconds = totalSeconds % 60;
 
   if (hours > 0) {
-    return `${hours}h ${minutes}m ${seconds}s`;
+    return `${hours} h ${minutes} min`;
   }
   if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
+    return `${minutes} min ${seconds} s`;
   }
-  return `${seconds}s`;
+  return `${seconds} s`;
 }
 
 function formatThinkTime(durationMs: number): string {
-  if (durationMs >= 1000) {
-    return `${(durationMs / 1000).toFixed(1)}s`;
-  }
-  return `${Math.max(0, Math.round(durationMs))}ms`;
+  return durationMs < 100 ? 'under 0.1 s' : `${(durationMs / 1000).toFixed(1)} s`;
 }
 
-function SandboxMatchSummary({
+/** Everything that is nice to know but decided nothing. */
+function GameFacts({
+  summary,
+  stats,
   gameDurationMs,
   aiAverageThinkTimeMsByPlayer,
   sessionRecord,
-  players,
 }: {
+  summary: VictoryViewModel['gameSummary'];
+  stats: PlayerFinalStatsViewModel[];
   gameDurationMs?: number | null;
   aiAverageThinkTimeMsByPlayer: VictoryModalProps['aiAverageThinkTimeMsByPlayer'];
   sessionRecord?: VictoryModalSessionRecord | null;
-  players: Pick<Player, 'playerNumber' | 'username'>[];
 }) {
-  const aiTimingEntries = Object.entries(aiAverageThinkTimeMsByPlayer ?? {})
-    .map(([playerNumber, averageMs]) => ({
-      playerNumber: Number(playerNumber),
-      averageMs,
-    }))
-    .filter((entry) => Number.isFinite(entry.averageMs))
-    .sort((a, b) => a.playerNumber - b.playerNumber);
-
-  const playerNameByNumber = new Map(
-    players.map((player) => [
-      player.playerNumber,
-      player.username || `Player ${player.playerNumber}`,
-    ])
-  );
-
-  if (gameDurationMs === null && aiTimingEntries.length === 0 && !sessionRecord) {
-    return null;
+  const board =
+    BOARD_CHOICES.find(({ value }) => value === summary.boardType)?.name ?? summary.boardType;
+  const facts: [string, string][] = [
+    ['Board', board],
+    ['Turns', String(summary.totalTurns)],
+  ];
+  if (summary.isRated) facts.push(['Rated', 'Yes']);
+  if (gameDurationMs !== null && gameDurationMs !== undefined) {
+    facts.push(['Length', formatSummaryDuration(gameDurationMs)]);
+  }
+  for (const { player } of stats) {
+    const average = aiAverageThinkTimeMsByPlayer?.[player.playerNumber];
+    if (average === undefined || !Number.isFinite(average)) continue;
+    const label =
+      player.username === 'Computer'
+        ? 'Computer’s average think'
+        : `${player.username || `Player ${player.playerNumber}`}, average think`;
+    facts.push([label, formatThinkTime(average)]);
+  }
+  if (sessionRecord) {
+    facts.push(['Your games so far', `${sessionRecord.wins} won, ${sessionRecord.losses} lost`]);
   }
 
   return (
-    <div className="bg-slate-800/50 rounded-lg p-4 space-y-3 text-sm text-slate-200">
-      {gameDurationMs !== null && gameDurationMs !== undefined && (
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-400">Game duration:</span>
-          <span className="font-semibold">{formatSummaryDuration(gameDurationMs)}</span>
+    <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+      {facts.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-slate-300">{label}</dt>
+          <dd className="text-right font-medium text-slate-100">{value}</dd>
         </div>
-      )}
-
-      {aiTimingEntries.length === 1 && (
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-400">AI avg think time:</span>
-          <span className="font-semibold">{formatThinkTime(aiTimingEntries[0].averageMs)}</span>
-        </div>
-      )}
-
-      {aiTimingEntries.length > 1 && (
-        <div className="space-y-1">
-          <div className="text-slate-400">AI avg think time:</div>
-          <div className="space-y-1">
-            {aiTimingEntries.map((entry) => (
-              <div
-                key={entry.playerNumber}
-                className="flex items-center justify-between gap-4 text-sm"
-              >
-                <span className="text-slate-300">
-                  {playerNameByNumber.get(entry.playerNumber) ?? `Player ${entry.playerNumber}`}
-                </span>
-                <span className="font-semibold">{formatThinkTime(entry.averageMs)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {sessionRecord && (
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-slate-400">Session:</span>
-          <span className="font-semibold">
-            {sessionRecord.wins}W-{sessionRecord.losses}L
-          </span>
-        </div>
-      )}
-    </div>
+      ))}
+    </dl>
   );
 }
 
-/**
- * Hook to calculate countdown time remaining
- */
+/** Seconds left until a deadline. */
 function useCountdown(deadline: number): number {
   const [tick, refresh] = useReducer((value: number) => value + 1, 0);
   const seconds = msToDisplaySeconds(deadline - Date.now()) ?? 0;
@@ -613,9 +341,6 @@ function useCountdown(deadline: number): number {
   return seconds;
 }
 
-/**
- * Rematch section component
- */
 function RematchSection({
   rematchStatus,
   onCancelRematchCheck,
@@ -637,10 +362,10 @@ function RematchSection({
   // Keep keyboard focus on the same button throughout the opponent check.
   if (onRematch && !onRequestRematch) {
     return (
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        {onCancelRematchCheck && <span role="status">Checking AI opponents…</span>}
-        <Button type="button" size="lg" onClick={onCancelRematchCheck ?? onRematch}>
-          {onCancelRematchCheck ? 'Cancel check' : 'Play Again'}
+      <div className="space-y-2">
+        {onCancelRematchCheck && <p role="status">Checking the computer players…</p>}
+        <Button type="button" size="lg" fullWidth onClick={onCancelRematchCheck ?? onRematch}>
+          {onCancelRematchCheck ? 'Stop' : 'Play again'}
         </Button>
       </div>
     );
@@ -651,52 +376,36 @@ function RematchSection({
     return null;
   }
 
-  // Rematch request was accepted - show redirect message
+  const ask = (
+    <Button type="button" size="lg" fullWidth onClick={onRequestRematch}>
+      Ask for a rematch
+    </Button>
+  );
+
   if (rematchStatus?.status === 'accepted') {
-    return (
-      <div className="px-6 py-3 bg-green-900/50 border border-green-600 rounded-lg text-green-200 text-center">
-        Rematch on! Joining new game...
-      </div>
-    );
+    return <p role="status">Rematch on. Joining the new game…</p>;
   }
 
-  // Rematch request was declined
   if (rematchStatus?.status === 'declined') {
-    return (
-      <div className="px-6 py-3 bg-red-900/50 border border-red-600 rounded-lg text-red-200 text-center">
-        Rematch declined
-      </div>
-    );
+    return <p role="status">The rematch was declined.</p>;
   }
 
-  // Rematch request expired
   if (rematchStatus?.status === 'expired' || (rematchStatus?.isPending && countdown <= 0)) {
     return (
-      <div className="flex flex-col items-center gap-2">
-        <div className="px-4 py-2 bg-slate-700/50 border border-slate-600 rounded-lg text-slate-300 text-sm">
-          Rematch offer expired
-        </div>
-        <Button type="button" size="lg" onClick={onRequestRematch}>
-          Play Again?
-        </Button>
+      <div className="space-y-2">
+        <p role="status">The rematch offer ran out.</p>
+        {ask}
       </div>
     );
   }
 
-  // Pending rematch request from another player
+  // An offer from another player
   if (rematchStatus?.isPending && !rematchStatus.isRequester && rematchStatus.requestId) {
     const requestId = rematchStatus.requestId;
     return (
-      <div className="flex flex-col items-center gap-3">
-        <div className="text-center">
-          <p className="text-slate-200 font-medium">
-            {rematchStatus.requesterUsername || 'Your opponent'} wants a rematch!
-          </p>
-          <p className="text-sm text-slate-400">
-            {countdown > 0 ? `${countdown}s remaining` : 'Expired'}
-          </p>
-        </div>
-        <div className="flex gap-3">
+      <div className="space-y-2">
+        <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
+        <div className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"
@@ -709,7 +418,7 @@ function RematchSection({
           <Button
             type="button"
             size="lg"
-            variant="danger"
+            variant="secondary"
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
@@ -717,190 +426,113 @@ function RematchSection({
             Decline
           </Button>
         </div>
+        <p className="text-sm text-slate-400">{countdown} s left to answer</p>
       </div>
     );
   }
 
-  // Current user has a pending rematch request
   if (rematchStatus?.isPending && rematchStatus.isRequester) {
     return (
-      <div className="flex flex-col items-center gap-2">
-        <div className="px-6 py-3 bg-slate-700/50 border border-slate-600 rounded-lg text-slate-200 text-center">
-          <p className="font-medium">Waiting for opponent...</p>
-          <p className="text-sm text-slate-400">
-            {countdown > 0 ? `${countdown}s remaining` : 'Expired'}
-          </p>
-        </div>
+      <div>
+        <p role="status">Rematch offered. Waiting for an answer…</p>
+        <p className="text-sm text-slate-400">{countdown} s left</p>
       </div>
     );
   }
 
-  // No pending request - show request button
-  return (
-    <Button type="button" size="lg" onClick={onRequestRematch}>
-      Play Again?
-    </Button>
-  );
+  return ask;
 }
 
-/**
- * Training submission section component (January 2026).
- * Allows users to submit their winning games against AI for training.
- */
-function TrainingSubmissionSection({
+/** A player's own win against the computer can be saved for others to replay. */
+function ShareReplay({
   onSubmit,
   state,
 }: {
   onSubmit: () => Promise<void>;
   state: TrainingSubmissionState;
 }) {
-  // Already submitted successfully
   if (state.wasSubmitted) {
     return (
-      <div className="bg-green-900/30 border border-green-600/50 rounded-lg px-4 py-3 text-center">
-        <div className="flex items-center justify-center gap-2 text-green-400">
-          <span className="text-lg">&#10003;</span>
-          <span className="font-medium">Replay saved</span>
-        </div>
-        <p className="text-sm text-green-300/80 mt-1">
-          {state.availabilityNote ?? 'Game saved for replay review. It stays out of AI training.'}
-        </p>
-      </div>
-    );
-  }
-
-  // Submission error
-  if (state.error) {
-    return (
-      <div className="bg-red-900/30 border border-red-600/50 rounded-lg px-4 py-3 text-center">
-        <div className="flex items-center justify-center gap-2 text-red-400">
-          <span className="text-lg">&#x2717;</span>
-          <span className="font-medium">Submission failed</span>
-        </div>
-        <p className="text-sm text-red-300/80 mt-1">{state.error}</p>
-        <button
-          type="button"
-          onClick={onSubmit}
-          disabled={state.isSubmitting}
-          className="mt-2 px-3 py-1 text-sm bg-red-800/50 hover:bg-red-800/70 rounded text-red-200"
-        >
-          Try Again
-        </button>
-      </div>
-    );
-  }
-
-  if (!state.isAvailable && state.availabilityNote) {
-    return (
-      <div className="bg-slate-800/70 border border-slate-600/60 rounded-lg px-4 py-3 text-center">
-        <div className="flex items-center justify-center gap-2 text-slate-200">
-          <span className="text-lg">&#9432;</span>
-          <span className="font-medium">Replay sharing unavailable</span>
-        </div>
-        <p className="text-sm text-slate-300 mt-1">{state.availabilityNote}</p>
-      </div>
-    );
-  }
-
-  // Show submission button
-  return (
-    <div className="bg-blue-900/20 border border-blue-600/30 rounded-lg px-4 py-3 text-center">
-      <p className="text-sm text-blue-200/80 mb-2">
-        Share the moves and result with the replay service for review? Human games stay out of AI
-        training.
+      <p role="status">
+        Replay saved.{' '}
+        {state.availabilityNote ?? 'Others can replay it. It stays out of AI training.'}
       </p>
-      <button
+    );
+  }
+
+  if (!state.error && !state.isAvailable) {
+    return <p>{state.availabilityNote}</p>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {state.error ? (
+        <p role="alert">The replay was not saved. {state.error}</p>
+      ) : (
+        <p>Save the moves and result so others can replay them. They stay out of AI training.</p>
+      )}
+      <Button
         type="button"
+        size="sm"
+        variant="secondary"
         onClick={onSubmit}
         disabled={state.isSubmitting}
-        className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-          state.isSubmitting
-            ? 'bg-blue-800/50 text-blue-300/50 cursor-not-allowed'
-            : 'bg-blue-600 hover:bg-blue-500 text-white'
-        }`}
       >
-        {state.isSubmitting ? (
-          <span className="flex items-center gap-2">
-            <span className="animate-spin">&#8987;</span>
-            Submitting...
-          </span>
-        ) : (
-          'Share this win for review'
-        )}
-      </button>
-    </div>
-  );
-}
-
-function ShareChallengeButton() {
-  const {
-    copy: handleShare,
-    copied,
-    manualLink,
-  } = useLinkCopy(CHALLENGE_PATH, {
-    share: { title: 'Play RingRift against AI', text: 'Try your own game of RingRift against AI.' },
-  });
-
-  return (
-    <>
-      <Button type="button" variant="secondary" size="lg" onClick={handleShare}>
-        {copied ? 'Link Copied!' : 'Share an AI Practice Link'}
+        {state.isSubmitting ? 'Saving…' : state.error ? 'Try again' : 'Save the replay'}
       </Button>
-      {manualLink && (
-        <div role="status" className="order-last w-full text-sm text-slate-200">
-          <label>
-            Select and copy this link
-            <input
-              className="w-full min-w-0 rounded bg-slate-900 p-2"
-              value={manualLink}
-              readOnly
-              onFocus={(event) => event.currentTarget.select()}
-            />
-          </label>
-        </div>
-      )}
-    </>
-  );
-}
-
-/**
- * Share result to social platforms
- */
-function ShareResultButtons({ title }: { title: string }) {
-  const text = `${title} on RingRift — a strategy game with self-improving AI`;
-  const url = 'https://ringrift.ai';
-
-  return (
-    <div className="flex gap-2 justify-center">
-      <a
-        href={`https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-sm transition-colors"
-      >
-        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-        </svg>
-        Post
-      </a>
-      <a
-        href={`https://www.reddit.com/submit?title=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-sm transition-colors"
-      >
-        <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm5.01 4.744c.688 0 1.25.561 1.25 1.249a1.25 1.25 0 0 1-2.498.056l-2.597-.547-.8 3.747c1.824.07 3.48.632 4.674 1.488.308-.309.73-.491 1.207-.491.968 0 1.754.786 1.754 1.754 0 .716-.435 1.333-1.01 1.614a3.111 3.111 0 0 1 .042.52c0 2.694-3.13 4.87-7.004 4.87-3.874 0-7.004-2.176-7.004-4.87 0-.183.015-.366.043-.534A1.748 1.748 0 0 1 4.028 12c0-.968.786-1.754 1.754-1.754.463 0 .898.196 1.207.49 1.207-.883 2.878-1.43 4.744-1.487l.885-4.182a.342.342 0 0 1 .14-.197.35.35 0 0 1 .238-.042l2.906.617a1.214 1.214 0 0 1 1.108-.701zM9.25 12C8.561 12 8 12.562 8 13.25c0 .687.561 1.248 1.25 1.248.687 0 1.248-.561 1.248-1.249 0-.688-.561-1.249-1.249-1.249zm5.5 0c-.687 0-1.248.561-1.248 1.25 0 .687.561 1.248 1.249 1.248.688 0 1.249-.561 1.249-1.249 0-.687-.562-1.249-1.25-1.249zm-5.466 3.99a.327.327 0 0 0-.231.094.33.33 0 0 0 0 .463c.842.842 2.484.913 2.961.913.477 0 2.105-.056 2.961-.913a.361.361 0 0 0 .029-.463.33.33 0 0 0-.464 0c-.547.533-1.684.73-2.512.73-.828 0-1.979-.196-2.512-.73a.326.326 0 0 0-.232-.095z" />
-        </svg>
-        Share
-      </a>
     </div>
   );
 }
 
-/**
- * Victory Modal Component
- */
+const SITE_URL = 'https://ringrift.ai';
+
+function ShareGame() {
+  const { copy, copied, manualLink } = useLinkCopy(CHALLENGE_PATH, {
+    share: { title: 'Play RingRift', text: 'Try a game of RingRift against the computer.' },
+  });
+  const text = 'I just played RingRift, a strategy board game with rings.';
+  const link = 'font-bold underline underline-offset-4';
+
+  return (
+    <div className="space-y-2">
+      <p>Tell a friend. The link opens a game against the computer, with no account needed.</p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Button type="button" size="sm" variant="secondary" onClick={copy}>
+          {copied ? 'Link copied' : 'Share a link'}
+        </Button>
+        <a
+          className={link}
+          target="_blank"
+          rel="noopener noreferrer"
+          href={`https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(SITE_URL)}`}
+        >
+          Post on X
+        </a>
+        <a
+          className={link}
+          target="_blank"
+          rel="noopener noreferrer"
+          href={`https://www.reddit.com/submit?title=${encodeURIComponent(text)}&url=${encodeURIComponent(SITE_URL)}`}
+        >
+          Post on Reddit
+        </a>
+      </div>
+      {manualLink && (
+        <label role="status" className="block">
+          Select and copy this link
+          <input
+            className="mt-1 w-full min-w-0 rounded-lg border border-slate-500 bg-slate-900 p-2"
+            value={manualLink}
+            readOnly
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+/** Who won, why, the final scores, and what to do next. */
 export function VictoryModal({
   isOpen,
   gameResult,
@@ -938,6 +570,7 @@ export function VictoryModal({
   // must not restart the replay or rewind the selected step.
   const [review, setReview] = useState<(() => Promise<GameReview>) | null>(null);
   const backToResult = useCallback(() => setReview(null), []);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   // Reset per-session impression tracking whenever the modal closes.
   useEffect(() => {
@@ -960,7 +593,6 @@ export function VictoryModal({
         currentUserId,
         isDismissed: false,
         colorVisionMode,
-        gameEndExplanation,
       });
 
     if (!vm || !vm.isVisible) {
@@ -1040,14 +672,23 @@ export function VictoryModal({
       currentUserId,
       isDismissed: false,
       colorVisionMode,
-      gameEndExplanation,
     });
 
   if (!effectiveViewModel || !effectiveViewModel.isVisible) {
     return null;
   }
 
-  if (review && onReview) return <GameReviewDialog load={review} onBack={backToResult} />;
+  if (review && onReview)
+    return (
+      <GameReviewDialog
+        load={review}
+        onBack={backToResult}
+        nameOf={(seat) =>
+          effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
+            .username || `Player ${seat}`
+        }
+      />
+    );
 
   const effectiveExplanation = gameEndExplanation ?? null;
 
@@ -1103,8 +744,17 @@ export function VictoryModal({
     }
   }
 
-  const { title, description, finalStats, winner, gameSummary, userWon, userLost, isDraw } =
-    effectiveViewModel;
+  const {
+    title,
+    description,
+    decidedBy,
+    finalStats,
+    winner,
+    gameSummary,
+    userWon,
+    isDraw,
+    ending,
+  } = effectiveViewModel;
 
   const teachingWeirdStateContext: WeirdStateOverlayContext | null =
     surfaceableWeirdStateInfo &&
@@ -1154,9 +804,18 @@ export function VictoryModal({
     });
   };
 
-  const { ending } = effectiveViewModel;
-  const showConfetti =
-    !effectiveReducedMotion && !isDraw && effectiveGameResult?.reason !== 'abandonment';
+  const stack = winner
+    ? Array<number>(3).fill(winner.playerNumber)
+    : isDraw
+      ? finalStats.map(({ player }) => player.playerNumber).slice(0, 3)
+      : [];
+  const showShareReplay =
+    onSubmitForTraining &&
+    trainingSubmission &&
+    (trainingSubmission.isAvailable ||
+      trainingSubmission.wasSubmitted ||
+      !!trainingSubmission.error ||
+      !!trainingSubmission.availabilityNote);
 
   return (
     <>
@@ -1165,112 +824,77 @@ export function VictoryModal({
         onClose={onClose}
         labelledBy="victory-title"
         describedBy="victory-description"
+        initialFocusRef={titleRef}
         closeOnBackdropClick={false}
-        backdropClassName={`bg-black/70 backdrop-blur-sm ${
-          effectiveReducedMotion ? '' : 'modal-backdrop-animate'
-        }`.trim()}
-        className="w-full max-w-3xl mx-4 max-h-[94dvh] overflow-y-auto"
+        backdropClassName="bg-black/60"
+        className="mx-3 w-full max-w-xl"
       >
-        {/* Confetti particles for celebration */}
-        {showConfetti && <ConfettiParticles />}
-
         <div
-          className={`victory-modal bg-slate-900 border border-slate-700 rounded-xl shadow-2xl w-full p-6 space-y-6 relative overflow-hidden ${
-            effectiveReducedMotion ? '' : 'modal-content-animate'
-          }`.trim()}
+          className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
           data-testid="victory-modal"
         >
-          {/* Shimmer effect overlay for victories */}
-          {showConfetti && (
-            <div
-              className="absolute top-0 left-0 right-0 bottom-0 w-full h-full victory-shimmer pointer-events-none rounded-xl"
-              aria-hidden="true"
-            />
-          )}
-
-          {/* Header with celebration animation */}
-          <div className="text-center space-y-2 relative z-10">
-            {/* Animated Trophy */}
-            <AnimatedTrophy
-              victoryCondition={effectiveGameResult?.reason ?? 'ring_elimination'}
-              animate={!effectiveReducedMotion}
-            />
-
-            <h1
-              id="victory-title"
-              className={`text-4xl font-bold ${!effectiveReducedMotion ? 'winner-text-animate' : ''} ${
-                userWon
-                  ? 'text-green-400 winner-glow'
-                  : userLost
-                    ? 'text-red-400'
-                    : 'text-slate-100'
-              }`}
-            >
-              {title}
-            </h1>
-            <p
-              id="victory-description"
-              className={`text-slate-300 text-lg ${!effectiveReducedMotion ? 'winner-text-animate' : ''}`}
-              style={!effectiveReducedMotion ? { animationDelay: '300ms' } : undefined}
-            >
-              {description}
-            </p>
-            {surfaceableWeirdStateInfo && weirdStateTeachingTopic && (
-              <div className="mt-2">
-                <button
-                  type="button"
-                  onClick={handleWeirdStateHelpClick}
-                  className="text-sm text-sky-300 hover:text-sky-200 underline decoration-dotted"
+          <div className="min-h-0 space-y-5 overflow-y-auto px-5 pt-5 pb-4 sm:px-7 sm:pt-7">
+            <div className="flex items-center gap-4 sm:gap-6">
+              {stack.length > 0 && (
+                <WinnersStack
+                  rings={stack}
+                  drop={userWon && !effectiveReducedMotion}
+                  mode={colorVisionMode}
+                />
+              )}
+              <div className="min-w-0 space-y-1">
+                <h1
+                  id="victory-title"
+                  ref={titleRef}
+                  tabIndex={-1}
+                  className="font-display text-4xl font-bold break-words text-slate-100 outline-none sm:text-5xl"
                 >
-                  What happened?
-                </button>
+                  {title}
+                </h1>
+                <p id="victory-description" className="text-lg leading-snug">
+                  {description}
+                </p>
+                {surfaceableWeirdStateInfo && weirdStateTeachingTopic && (
+                  <button
+                    type="button"
+                    onClick={handleWeirdStateHelpClick}
+                    className="min-h-9 font-bold underline underline-offset-4"
+                  >
+                    What happened?
+                  </button>
+                )}
               </div>
-            )}
-          </div>
+            </div>
 
-          {/* Victory Breakdown - explains why the winner won */}
-          <div className={`${!effectiveReducedMotion ? 'stats-animate' : ''} relative z-10`.trim()}>
-            <VictoryBreakdown
-              gameResult={effectiveGameResult}
-              winner={finalStats.find((s) => s.isWinner)}
-              playerCount={gameSummary.playerCount}
-              ringThreshold={gameState?.victoryThreshold ?? ending?.ringThreshold}
-              territoryMinimum={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
-              lpsRoundsRequired={
-                gameState?.lpsRoundsRequired ??
-                gameState?.rulesOptions?.lpsRoundsRequired ??
-                ending?.lpsRoundsRequired ??
-                3
-              }
+            <FinalScores
+              stats={finalStats}
+              decidedBy={decidedBy}
+              ringTarget={gameState?.victoryThreshold ?? ending?.ringThreshold}
+              territoryTarget={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
             />
+
+            <details className="group">
+              <summary className="min-h-9 cursor-pointer py-1 font-display font-bold hover:underline">
+                More about this game
+              </summary>
+              <div className="space-y-5 pt-2">
+                <GameFacts
+                  summary={gameSummary}
+                  stats={finalStats}
+                  gameDurationMs={gameDurationMs}
+                  aiAverageThinkTimeMsByPlayer={aiAverageThinkTimeMsByPlayer}
+                  sessionRecord={sessionRecord}
+                />
+                {showShareReplay && (
+                  <ShareReplay onSubmit={onSubmitForTraining} state={trainingSubmission} />
+                )}
+                <ShareGame />
+              </div>
+            </details>
           </div>
 
-          <div className={`${!effectiveReducedMotion ? 'stats-animate' : ''} relative z-10`.trim()}>
-            <SandboxMatchSummary
-              gameDurationMs={gameDurationMs}
-              aiAverageThinkTimeMsByPlayer={aiAverageThinkTimeMsByPlayer}
-              sessionRecord={sessionRecord}
-              players={players ?? finalStats.map(({ player }) => player)}
-            />
-          </div>
-
-          {/* Statistics Table with staggered animation */}
-          <div className={`${!effectiveReducedMotion ? 'stats-animate' : ''} relative z-10`.trim()}>
-            <FinalStatsTable stats={finalStats} winner={winner} />
-          </div>
-
-          {/* Game Details with staggered animation */}
-          <div
-            className={`${!effectiveReducedMotion ? 'summary-animate' : ''} relative z-10`.trim()}
-          >
-            <GameSummary summary={gameSummary} />
-          </div>
-
-          {/* Rematch section */}
-          {(onRematch || onRequestRematch) && (
-            <div
-              className={`${!effectiveReducedMotion ? 'buttons-animate' : ''} flex justify-center relative z-10`.trim()}
-            >
+          <div className="space-y-3 border-t border-slate-700 px-5 py-4 sm:px-7">
+            {(onRematch || onRequestRematch) && (
               <RematchSection
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}
@@ -1279,35 +903,12 @@ export function VictoryModal({
                 onAcceptRematch={onAcceptRematch}
                 onDeclineRematch={onDeclineRematch}
               />
-            </div>
-          )}
-
-          {/* Training submission section (January 2026) - for human wins against AI in sandbox */}
-          {onSubmitForTraining &&
-            trainingSubmission &&
-            (trainingSubmission.isAvailable ||
-              trainingSubmission.wasSubmitted ||
-              !!trainingSubmission.error ||
-              !!trainingSubmission.availabilityNote) && (
-              <div
-                className={`${!effectiveReducedMotion ? 'buttons-animate' : ''} relative z-10`.trim()}
-              >
-                <TrainingSubmissionSection
-                  onSubmit={onSubmitForTraining}
-                  state={trainingSubmission}
-                />
-              </div>
             )}
-
-          {/* Action Buttons with staggered animation */}
-          <div
-            className={`${!effectiveReducedMotion ? 'buttons-animate' : ''} flex flex-col items-center gap-3 relative z-10`.trim()}
-          >
-            <div className="flex gap-3 justify-center flex-wrap">
+            <div className="flex flex-wrap gap-2 *:flex-auto">
               {onReview && (
                 <Button
                   type="button"
-                  size="lg"
+                  variant="secondary"
                   onClick={() => {
                     onCancelRematchCheck?.();
                     setReview(() => onReview);
@@ -1316,17 +917,13 @@ export function VictoryModal({
                   Review game
                 </Button>
               )}
-              <Button type="button" size="lg" onClick={onReturnToLobby}>
-                Return to Lobby
+              <Button type="button" variant="secondary" onClick={onClose}>
+                See the board
               </Button>
-
-              <ShareChallengeButton />
-
-              <Button type="button" variant="secondary" size="lg" onClick={onClose}>
-                Close
+              <Button type="button" variant="secondary" onClick={onReturnToLobby}>
+                {isSandbox ? 'Change the game' : 'Back to lobby'}
               </Button>
             </div>
-            <ShareResultButtons title={title} />
           </div>
         </div>
       </Dialog>

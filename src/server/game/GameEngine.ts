@@ -1,4 +1,5 @@
 import {
+  isLastPlayerWithRings,
   startsNextTurn,
   trackTurnStartLps,
   hasRealActionAtTurnStart,
@@ -200,6 +201,8 @@ export class GameEngine {
    */
   private readonly replayMode: boolean;
   private recovering = false;
+  /** Recorded moves still to come during recovery. */
+  private recordedMovesLeft = 0;
   private resolvingBlockedMoves = false;
 
   /**
@@ -1111,7 +1114,8 @@ export class GameEngine {
       // had real actions for the required number of full rounds.
       if (startsNextTurn(this.gameState, fullMove)) {
         const lpsWinner = this.lastPlayerStandingWinnerAtTurnStart();
-        if (lpsWinner !== undefined) {
+        // An older recording may go on past a win: see isLastPlayerWithRings.
+        if (lpsWinner !== undefined && this.recordedMovesLeft === 0) {
           const elapsed = this.recovering
             ? 0
             : this.clockManager.stopTimerAndGetElapsed(fullMove.player);
@@ -1312,6 +1316,7 @@ export class GameEngine {
           move.player !== this.gameState.currentPlayer
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
+        this.recordedMovesLeft = moves.length - index - 1;
         const result = await this.makeMove(move);
         if (!result.success || this.gameState.moveHistory.length !== index + 1) {
           throw new Error(
@@ -1324,6 +1329,7 @@ export class GameEngine {
       }
     } finally {
       this.recovering = false;
+      this.recordedMovesLeft = 0;
     }
     return terminal;
   }
@@ -1344,7 +1350,9 @@ export class GameEngine {
       if (s.winner !== result.winner || replayed.winner !== result.winner)
         throw new Error('Recorded winner disagrees with replay');
     } else {
-      if (!['timeout', 'resignation', 'abandonment'].includes(result.reason))
+      const olderLastPlayerWin =
+        result.reason === 'last_player_standing' && isLastPlayerWithRings(s, result.winner);
+      if (!olderLastPlayerWin && !['timeout', 'resignation', 'abandonment'].includes(result.reason))
         throw new Error('Recorded result requires a terminal replay');
       if (result.reason !== 'abandonment' && result.winner === undefined)
         throw new Error('Missing winner for host result');

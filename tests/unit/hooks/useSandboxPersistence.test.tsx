@@ -268,7 +268,7 @@ describe('useSandboxPersistence', () => {
       expect(mockGetPendingCount).not.toHaveBeenCalled();
       expect(mockStoreGame).not.toHaveBeenCalled();
       expect(GameSyncService.start).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('Game saved locally', expect.anything());
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
       rerender(true);
       expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
       expect(mockStoreGame).not.toHaveBeenCalled();
@@ -412,8 +412,7 @@ describe('useSandboxPersistence', () => {
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(result.current.pendingLocalGames).toBe(3);
       expect(toast.success).toHaveBeenCalledWith(
-        'Game saved locally (will sync when server available)',
-        expect.anything()
+        'Game saved on this device. It joins your account when the connection is back.'
       );
       expect(toast.error).not.toHaveBeenCalled();
     });

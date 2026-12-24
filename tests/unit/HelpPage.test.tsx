@@ -6,6 +6,11 @@ import { WelcomeBanner } from '../../src/client/components/WelcomeBanner';
 import { getTeachingContent, TEACHING_TOPICS } from '../../src/client/components/TeachingOverlay';
 import HelpPage from '../../src/client/pages/HelpPage';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 function openHelp(path = '/help') {
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -81,15 +86,15 @@ describe('Help and rules navigation', () => {
     const user = userEvent.setup();
     openHelp();
     await user.type(screen.getByRole('textbox'), 'buried rings');
-    await user.click(screen.getByRole('link', { name: /Recovery Action/i }));
+    await user.click(screen.getByRole('link', { name: /Coming back with a marker/ }));
     const lesson = within(screen.getByRole('dialog'));
-    expect(lesson.getByRole('heading', { name: 'Recovery Action' })).toBeVisible();
-    expect(lesson.getByText(/have buried rings inside/i)).toBeVisible();
-    expect(lesson.getByText(/stack-strike/i)).toBeVisible();
+    expect(lesson.getByRole('heading', { name: 'Coming back with a marker' })).toBeVisible();
+    expect(lesson.getByText(/one of your rings is buried inside a stack/)).toBeVisible();
+    expect(lesson.getByText(/Sliding onto a stack/)).toBeVisible();
     await user.click(lesson.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox')).toHaveValue('buried rings');
-    expect(screen.getByRole('link', { name: /Recovery Action/i })).toBeVisible();
+    expect(screen.getByRole('link', { name: /Coming back with a marker/ })).toBeVisible();
   });
 
   it('labels each topic link with the lesson title', () => {
@@ -130,11 +135,11 @@ describe('Help and rules navigation', () => {
   it('can open and close a topic from the keyboard', async () => {
     const user = userEvent.setup();
     openHelp();
-    const link = screen.getByRole('link', { name: /chain capture/i });
+    const link = screen.getByRole('link', { name: /Jumping again/ });
     link.focus();
     expect(link).toHaveFocus();
     await user.keyboard('{Enter}');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Chain Capture');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Jumping again');
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox')).toBeInTheDocument();

@@ -361,6 +361,8 @@ export interface UseBackendBoardHandlersReturn {
   confirmPendingRingPlacement: () => void;
   /** Cancel the pending ring placement */
   clearPendingRingPlacement: () => void;
+  /** Change how many rings the pending placement holds */
+  choosePlacementCount: (count: number) => void;
 }
 
 /**
@@ -608,6 +610,28 @@ export function useBackendBoardHandlers(
       (validMoves ?? []).filter((move) => move.type === 'place_ring').map((move) => move.to)
     );
   }, [setSelected, setValidTargets, validMoves]);
+
+  // Change how many rings the pending placement holds. A taller stack has to
+  // travel further, so the landings change with it.
+  const choosePlacementCount = useCallback(
+    (count: number) => {
+      if (
+        !gameState ||
+        !pendingRingPlacement?.placeMovesAtPos.some((m) => (m.placementCount ?? 1) === count)
+      )
+        return;
+      setPendingRingPlacement({ ...pendingRingPlacement, currentCount: count });
+      setValidTargets(
+        computeValidLandingsWithCaptures(
+          gameState.board,
+          pendingRingPlacement.position,
+          gameState.currentPlayer,
+          count
+        )
+      );
+    },
+    [gameState, pendingRingPlacement, setValidTargets]
+  );
 
   // Close the ring placement prompt
   const closeRingPlacementPrompt = useCallback(() => {
@@ -860,21 +884,9 @@ export function useBackendBoardHandlers(
         // Case 1: Clicking on same position as pending placement - increment count
         if (pendingRingPlacement && pendingRingPlacement.positionKey === posKey) {
           const counts = pendingRingPlacement.placeMovesAtPos.map((m) => m.placementCount ?? 1);
-          const newCount =
-            counts[(counts.indexOf(pendingRingPlacement.currentCount) + 1) % counts.length];
-          setPendingRingPlacement({
-            ...pendingRingPlacement,
-            currentCount: newCount,
-          });
-          // Update valid landing positions based on new stack height
-          // Includes both simple movement and capture targets
-          const landings = computeValidLandingsWithCaptures(
-            board,
-            pendingRingPlacement.position,
-            gameState.currentPlayer,
-            newCount
+          choosePlacementCount(
+            counts[(counts.indexOf(pendingRingPlacement.currentCount) + 1) % counts.length]
           );
-          setValidTargets(landings);
           return;
         }
 
@@ -1344,6 +1356,7 @@ export function useBackendBoardHandlers(
       pendingChoice,
       onRespondToChoice,
       pendingRingPlacement,
+      choosePlacementCount,
       setPendingRingPlacement,
     ]
   );
@@ -1535,6 +1548,7 @@ export function useBackendBoardHandlers(
     closeTerritoryRegionPrompt,
     confirmPendingRingPlacement,
     clearPendingRingPlacement,
+    choosePlacementCount,
   };
 }
 

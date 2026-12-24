@@ -107,7 +107,7 @@ export function RingPlacementCountDialog({
               setValue(e.target.value);
               setError(null);
             }}
-            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+            className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-ink placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
           />
           {error && (
             <p className="text-sm text-red-300" role="alert">

@@ -71,6 +71,10 @@ export interface InvalidMoveFeedbackConfig {
 export interface InvalidMoveFeedbackResult {
   /** The position key that should be shaking (null if none) */
   shakingCellKey: string | null;
+  /** Why the last press did nothing, for a few seconds afterwards */
+  invalidMoveMessage: string | null;
+  /** Forget the last reason, because the game has moved on */
+  clearInvalidMoveMessage: () => void;
   /** Trigger invalid move feedback for a position with a reason */
   triggerInvalidMove: (position: Position, reason: InvalidMoveReason) => void;
   /** Clear any active shake animation */
@@ -108,36 +112,36 @@ export interface AnalyzeInvalidMoveOptions {
 export function getReasonExplanation(reason: InvalidMoveReason): string {
   switch (reason) {
     case 'not_your_turn':
-      return "It's not your turn yet";
+      return 'It is not your turn yet.';
     case 'game_not_active':
-      return 'The game has ended';
+      return 'The game is over.';
     case 'spectator':
-      return 'Spectators cannot make moves';
+      return 'You are watching this game, so you cannot move.';
     case 'disconnected':
-      return 'Reconnecting to server...';
+      return 'Your connection dropped. You can move again once it is back.';
     case 'empty_cell_in_movement':
-      return 'Select a stack to move, not an empty cell';
+      return 'There is no stack there. Press a stack with your ring on top.';
     case 'must_slide_marker':
-      return 'You have no stacks. Click one of your markers to slide it';
+      return 'You have no stacks left. Press one of your markers to slide it.';
     case 'opponent_stack':
-      return "You cannot move your opponent's pieces";
+      return 'You can only move a stack with your ring on top.';
     case 'out_of_range':
-      return 'This cell is too far away';
+      return 'That stack cannot land there. Press a marked space.';
     case 'blocked_path':
-      return 'The path to this cell is blocked';
+      return 'Something is in the way.';
     case 'invalid_placement_position':
-      return 'Rings cannot be placed here';
+      return 'You cannot place a ring there. Press a marked space.';
     case 'stack_on_stack_not_allowed':
-      return 'Cannot place rings on existing stacks right now';
+      return 'You cannot place a ring on that stack. Press a marked space.';
     case 'no_valid_moves_from_here':
-      return 'No valid moves available from this position';
+      return 'That stack cannot move. Pick another one.';
     case 'must_move_forced_stack':
-      return 'You must move the highlighted stack';
+      return 'You have to move the marked stack.';
     case 'chain_capture_must_continue':
-      return 'You must continue the chain capture';
+      return 'You have to keep jumping. Press a marked space.';
     case 'unknown':
     default:
-      return 'Invalid move';
+      return 'You cannot do that now.';
   }
 }
 
@@ -250,6 +254,9 @@ export function analyzeInvalidMove(
 // Hook: useInvalidMoveFeedback
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Long enough to read one short sentence. */
+const MESSAGE_MS = 4000;
+
 /**
  * Hook for providing enhanced invalid move feedback with animations and toasts
  */
@@ -261,7 +268,9 @@ export function useInvalidMoveFeedback(
     Number.isFinite(shakeDurationMs) && shakeDurationMs >= 0 ? shakeDurationMs : 400;
 
   const [shakingCellKey, setShakingCellKey] = useState<string | null>(null);
+  const [invalidMoveMessage, setInvalidMoveMessage] = useState<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const messageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sound = useSoundOptional();
 
   // Clear any existing timeout
@@ -274,6 +283,13 @@ export function useInvalidMoveFeedback(
 
   // Ensure pending shake timeout is cleared on unmount
   useEffect(() => clearExistingTimeout, [clearExistingTimeout]);
+  const clearInvalidMoveMessage = useCallback(() => setInvalidMoveMessage(null), []);
+  useEffect(
+    () => () => {
+      if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
+    },
+    []
+  );
 
   // Clear shake state
   const clearShake = useCallback(() => {
@@ -301,7 +317,11 @@ export function useInvalidMoveFeedback(
       }, safeShakeDurationMs);
 
       // Show toast notification
-      if (showToast) {
+      if (!showToast) {
+        setInvalidMoveMessage(explanation);
+        if (messageTimeoutRef.current) clearTimeout(messageTimeoutRef.current);
+        messageTimeoutRef.current = setTimeout(() => setInvalidMoveMessage(null), MESSAGE_MS);
+      } else {
         // Use a consistent toast ID to prevent duplicate toasts
         toast.error(explanation, {
           id: 'invalid-move',
@@ -324,6 +344,8 @@ export function useInvalidMoveFeedback(
 
   return {
     shakingCellKey,
+    invalidMoveMessage,
+    clearInvalidMoveMessage,
     triggerInvalidMove,
     clearShake,
     getReasonExplanation,

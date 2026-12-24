@@ -570,7 +570,7 @@ Decision and timer consistency across reconnects:
   - The fresh `choiceDeadline`.
   - Any `decision_phase_timeout_warning` events that arrive after reconnect.
 - `BackendGameHost` passes the reconciled `effectiveTimeRemainingMs` and `isServerCapped` flags into both:
-  - `GameHUD` (for high-level “time pressure” cues).
+  - `GameTable` (for high-level “time pressure” cues).
   - `ChoiceDialog` (for the per-decision countdown and auto-resolve hints).
 
 These behaviours are exercised end-to-end by:
@@ -591,7 +591,7 @@ Spectators do **not** participate in `PlayerConnectionState` as players; they at
 
 - Spectator behaviour is enforced at multiple layers:
   - UI:
-    - `GameHUD` receives `isSpectator` via the `HUDViewModel` and shows a prominent “Spectator Mode” banner and spectator count.
+    - `GameTable` receives `isSpectator` via the `HUDViewModel` and shows a prominent “Spectator Mode” banner and spectator count.
     - `BoardView` receives `isSpectator={true}` and hides/blocks interactive controls.
     - The selection panel renders “Moves disabled while spectating.”.
     - A small “Spectating” chip and “Back to lobby” button in `BackendGameHost` allow clean exit.

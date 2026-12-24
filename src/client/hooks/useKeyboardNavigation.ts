@@ -406,10 +406,10 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
  * Maps player number to Tailwind classes for focus rings.
  */
 export const PLAYER_FOCUS_RING_CLASSES: Record<number, string> = {
-  1: 'ring-emerald-400',
-  2: 'ring-sky-400',
-  3: 'ring-amber-400',
-  4: 'ring-fuchsia-400',
+  1: 'ring-p1-shine',
+  2: 'ring-p2-shine',
+  3: 'ring-p3-shine',
+  4: 'ring-p4-shine',
 };
 
 /**

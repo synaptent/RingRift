@@ -668,7 +668,7 @@
       }
     },
     "forced_elimination.vectors.json": {
-      "sha256": "4b8a2dbbf15e628bcd9f00d42b1c0b5af2015cb4a611abe861c7885ecb9f566a",
+      "sha256": "9dd75a68caababea9269c93801c17533e9dccd325d3d004f574742d50a7b8a8d",
       "actions": {
         "forced_elimination.rotation.skip_eliminated.square8": {
           "tsValid": true,
@@ -856,10 +856,10 @@
           "tsValid": true,
           "tsNext": {
             "currentPlayer": 4,
-            "currentPhase": "game_over",
-            "gameStatus": "completed",
-            "stateHash": "0:game_over:completed:0#1:0:18:0|2:0:18:0|3:0:18:0|4:7:10:0#7,7:4:1:1###rings-v2:square8:4:-:-#7,7=4",
-            "winner": 4,
+            "currentPhase": "ring_placement",
+            "gameStatus": "active",
+            "stateHash": "4:ring_placement:active:0#1:0:18:0|2:0:18:0|3:0:18:0|4:7:10:0#7,7:4:1:1###rings-v2:square8:0:-:-#7,7=4",
+            "winner": null,
             "mustMove": null,
             "chain": null,
             "linePayment": false,
@@ -2244,7 +2244,7 @@
       }
     },
     "recovery_action.vectors.json": {
-      "sha256": "1377ae96b5ae9d782a54e1c8b1111f0198eac9069702adb07e0aa08ebf650c29",
+      "sha256": "3c29156cda7f135980da999595609cc400c3262eca59313828d8c0ab231d1f80",
       "actions": {}
     },
     "territory.vectors.json": {

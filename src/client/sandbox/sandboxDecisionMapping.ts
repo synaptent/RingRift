@@ -93,6 +93,9 @@ export function mapPendingDecisionToPlayerChoice(
       } else if (eliminationContext === 'forced') {
         eliminationPrompt =
           'Forced elimination: You must eliminate your ENTIRE CAP from a controlled stack.';
+      } else if (eliminationContext === 'recovery') {
+        eliminationPrompt =
+          'Recovery cost: You must extract ONE buried ring from an eligible stack.';
       } else {
         eliminationPrompt =
           'Territory cost: You must eliminate your ENTIRE CAP from an eligible stack outside the region.';
@@ -117,8 +120,9 @@ export function mapPendingDecisionToPlayerChoice(
             (opt.eliminationFromStack && opt.eliminationFromStack.totalHeight) ||
             (stack ? stack.stackHeight : capHeight || 1);
 
-          // Per RR-CANON-R122: line costs 1 ring; territory/forced costs entire cap
-          const ringsToEliminate = eliminationContext === 'line' ? 1 : capHeight;
+          // Per RR-CANON-R113/R114/R122: line and recovery cost 1 ring; territory/forced costs entire cap
+          const ringsToEliminate =
+            eliminationContext === 'line' || eliminationContext === 'recovery' ? 1 : capHeight;
 
           return {
             stackPosition: pos,

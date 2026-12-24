@@ -113,15 +113,11 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
       aria-labelledby="waiting-heading"
       className="mx-auto max-w-lg px-4 py-6 sm:py-12"
     >
-      <div className="rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-lg sm:p-7">
-        <p className="text-sm font-medium text-emerald-300">
-          {boardLabel}
-          {current && (current.allowSpectators ? ' · Public game' : ' · Private game')}
-        </p>
-        <h1 id="waiting-heading" className="mt-1 text-2xl font-bold text-slate-100">
+      <div className="rounded-2xl bg-raised p-5 sm:p-7">
+        <h1 id="waiting-heading" className="text-3xl">
           Waiting for players
         </h1>
-        <p role="status" className="mt-2 text-sm text-slate-300">
+        <p role="status" className="mt-2 text-soft">
           {current && (
             <>
               {players.length} of {current.maxPlayers} seats filled.{' '}
@@ -129,21 +125,26 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
           )}
           Play starts when all seats are filled.
         </p>
-        <ul className="my-4 divide-y divide-slate-700 rounded-lg bg-slate-800 px-3">
+        <p className="mt-2 text-soft">
+          Board: {boardLabel.toLowerCase()}.
+          {current &&
+            (current.allowSpectators ? ' Anyone can watch.' : ' Only the players can see it.')}
+        </p>
+        <ul className="my-4 divide-y divide-line rounded-xl bg-ground px-3">
           {players.map((player) => (
-            <li key={player.id} className="flex items-center justify-between gap-2 py-3 text-sm">
-              <span className="min-w-0 break-words text-slate-100">
+            <li key={player.id} className="flex items-center justify-between gap-2 py-3">
+              <span className="min-w-0 break-words">
                 {player.username}
                 {player.id === userId ? ' (you)' : ''}
               </span>
-              <span className="shrink-0 text-slate-300">
-                {player.type === 'ai' ? 'AI' : player.id === hostId ? 'Host' : 'Player'}
+              <span className="shrink-0 text-soft">
+                {player.type === 'ai' ? 'Computer' : player.id === hostId ? 'Host' : 'Player'}
               </span>
             </li>
           ))}
         </ul>
         {failed && (
-          <p className="text-sm text-amber-200">
+          <p className="text-soft">
             Could not refresh game details.{' '}
             <button className="underline" type="button" onClick={() => setRetry((r) => r + 1)}>
               Retry
@@ -151,24 +152,24 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
           </p>
         )}
         {invite && (
-          <div className="space-y-2 rounded-lg border border-slate-700 p-3">
-            <h2 className="text-sm font-semibold text-slate-200">Invite a player</h2>
-            <p className="select-all break-all text-sm text-slate-300">
+          <div className="space-y-2 rounded-xl bg-ground p-3">
+            <h2 className="text-lg">Invite a player</h2>
+            <p className="select-all break-all text-soft">
               {window.location.origin}/join/{encodeURIComponent(invite)}
             </p>
             <CopyInviteLinkButton inviteCode={invite} />
           </div>
         )}
         {host && !alone && (
-          <p className="mt-4 text-sm text-slate-300">If you leave, the next player becomes host.</p>
+          <p className="mt-4 text-soft">If you leave, the next player becomes host.</p>
         )}
         {error && (
-          <p role="alert" className="mt-3 text-sm text-amber-200">
+          <p role="alert" className="mt-3 text-red-300">
             {error}
           </p>
         )}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-          <Link to="/lobby" className="text-sm text-sky-300 underline">
+          <Link to="/lobby" className="inline-flex min-h-11 items-center underline">
             Back to lobby
           </Link>
           {member && (

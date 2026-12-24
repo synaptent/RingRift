@@ -45,13 +45,15 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
-import { PLAYER_THEMES, type ColorVisionMode } from '../utils/playerTheme';
+import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
+import { namePlayers } from '../components/game/playerNames';
+import { describeGameResult } from '../utils/gameResultText';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // HUD View Model
@@ -245,7 +247,7 @@ export interface HUDViewModel {
   decisionPhase?: HUDDecisionPhaseViewModel | undefined;
   /**
    * Optional high-level banner describing unusual rules states such as
-   * active-no-moves or forced elimination. When present, GameHUD renders
+   * active-no-moves or forced elimination. When present, the turn guide renders
    * a prominent explanation panel above the phase indicator.
    */
   weirdState?: HUDWeirdStateViewModel | undefined;
@@ -264,7 +266,7 @@ export interface HUDViewModel {
    * Victory progress tracking for ring elimination and territory control.
    * Per RR-CANON-R061: Ring elimination victory threshold calculation.
    * Per RR-CANON-R062-v2: Territory victory requires minimum + majority.
-   * Used to surface progress indicators in GameHUD and MobileGameHUD.
+   * Used to surface progress towards winning.
    */
   victoryProgress?:
     | {
@@ -462,7 +464,8 @@ export interface VictoryViewModel {
   isVisible: boolean;
   title: string;
   description: string;
-  titleColorClass: string;
+  /** The score that decided the game, when one did. */
+  decidedBy?: 'rings' | 'territory' | null;
   winner?: PlayerViewModel | undefined;
   finalStats: PlayerFinalStatsViewModel[];
   gameSummary: {
@@ -483,42 +486,9 @@ export interface VictoryViewModel {
 /**
  * Player color palette for consistent theming
  */
-export const PLAYER_COLORS = {
-  1: {
-    ring: 'bg-emerald-400',
-    ringBorder: 'border-emerald-200',
-    marker: 'border-emerald-400',
-    territory: 'bg-emerald-700/85',
-    card: 'bg-emerald-500',
-    hex: '#10b981',
-  },
-  2: {
-    ring: 'bg-sky-600',
-    ringBorder: 'border-sky-300',
-    marker: 'border-sky-500',
-    territory: 'bg-sky-700/85',
-    card: 'bg-sky-500',
-    hex: '#3b82f6',
-  },
-  3: {
-    ring: 'bg-amber-400',
-    ringBorder: 'border-amber-200',
-    marker: 'border-amber-400',
-    territory: 'bg-amber-600/85',
-    card: 'bg-amber-500',
-    hex: '#f59e0b',
-  },
-  4: {
-    ring: 'bg-fuchsia-400',
-    ringBorder: 'border-fuchsia-200',
-    marker: 'border-fuchsia-400',
-    territory: 'bg-fuchsia-700/85',
-    card: 'bg-fuchsia-500',
-    hex: '#d946ef',
-  },
-} as const;
+export const PLAYER_COLORS = PLAYER_THEMES.normal;
 
-const DEFAULT_PLAYER_COLORS = {
+const DEFAULT_PLAYER_COLORS: PlayerTheme = {
   ring: 'bg-slate-300',
   ringBorder: 'border-slate-100',
   marker: 'border-slate-300',
@@ -530,25 +500,11 @@ const DEFAULT_PLAYER_COLORS = {
 export function getPlayerColors(
   playerNumber?: number,
   colorVisionMode?: ColorVisionMode
-): (typeof PLAYER_COLORS)[1] | typeof DEFAULT_PLAYER_COLORS {
+): PlayerTheme {
   if (!playerNumber) return DEFAULT_PLAYER_COLORS;
 
-  // Use color-blind-friendly palette if specified
-  if (colorVisionMode && colorVisionMode !== 'normal') {
-    const theme = PLAYER_THEMES[colorVisionMode]?.[playerNumber as 1 | 2 | 3 | 4];
-    if (theme) {
-      return {
-        ring: theme.ring,
-        ringBorder: theme.ringBorder,
-        marker: theme.marker,
-        territory: theme.territory,
-        card: theme.card,
-        hex: theme.hex,
-      };
-    }
-  }
-
-  return PLAYER_COLORS[playerNumber as keyof typeof PLAYER_COLORS] || DEFAULT_PLAYER_COLORS;
+  const themes = PLAYER_THEMES[colorVisionMode ?? 'normal'] ?? PLAYER_COLORS;
+  return themes[playerNumber] ?? DEFAULT_PLAYER_COLORS;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -671,7 +627,7 @@ function getAIDifficultyInfo(difficulty: number): {
 function getAITypeLabel(aiType?: string): string {
   switch (aiType) {
     case 'local':
-      return 'Weaker local AI';
+      return 'Weaker opponent';
     case 'random':
       return 'Random AI';
     case 'heuristic':
@@ -1348,15 +1304,6 @@ export function deriveBoardDecisionHighlights(
     case 'ring_elimination': {
       // Each option exposes a concrete stackPosition; highlight all such
       // stacks as primary candidates.
-      // RR-DEBUG-2026-01-10: Log ring elimination options for debugging
-      // eslint-disable-next-line no-console
-      console.log('[deriveBoardDecisionHighlights] ring_elimination options:', {
-        optionsCount: pendingChoice.options?.length ?? 0,
-        options: pendingChoice.options?.map((opt) => ({
-          stackPosition: opt.stackPosition,
-          positionKey: opt.stackPosition ? positionToString(opt.stackPosition) : null,
-        })),
-      });
       for (const option of pendingChoice.options) {
         pushPosition(option.stackPosition, 'primary');
       }
@@ -1890,13 +1837,8 @@ function countPlayerMoves(playerNumber: number, gameState: GameState): number {
 export interface ToVictoryViewModelOptions {
   currentUserId?: string | undefined;
   isDismissed?: boolean | undefined;
-  /**
-   * Optional canonical GameEndExplanation used to refine the title/description
-   * copy. When provided, the adapter may select more specific wording based on
-   * uxCopy keys and concept ids while preserving existing behaviour as the
-   * fallback.
-   */
-  gameEndExplanation?: GameEndExplanation | null | undefined;
+  /** The seat of the one person at this screen, when it is not an account's seat. */
+  you?: number | undefined;
   /** Optional color vision mode for accessibility */
   colorVisionMode?: ColorVisionMode | undefined;
 }
@@ -1928,7 +1870,7 @@ export function toVictoryViewModel(
   gameState: GameState | undefined,
   options: ToVictoryViewModelOptions = {}
 ): VictoryViewModel | null {
-  const { currentUserId, isDismissed = false, gameEndExplanation } = options;
+  const { currentUserId, isDismissed = false } = options;
 
   if (!gameResult || isDismissed) {
     return null;
@@ -1939,35 +1881,18 @@ export function toVictoryViewModel(
       ? players.find((p) => p.playerNumber === gameResult.winner)
       : undefined;
 
-  const winnerViewModel =
-    winner && gameState
-      ? toPlayerViewModel(winner, gameState, currentUserId, options.colorVisionMode)
-      : undefined;
-
-  const userWon = !!(currentUserId && winner && winner.id === currentUserId);
-  // Signed-in spectators and sandbox observers can have an account but no seat.
-  const userLost = !!(
-    currentUserId &&
-    winner &&
-    !userWon &&
-    players.some((player) => player.id === currentUserId)
-  );
+  // Signed-in watchers have an account but no seat.
+  const you =
+    options.you ??
+    (currentUserId
+      ? players.find((player) => player.id === currentUserId)?.playerNumber
+      : undefined);
+  const userWon = !!winner && winner.playerNumber === you;
+  const userLost = !!winner && you !== undefined && !userWon;
   const isDraw = gameResult.reason === 'draw';
 
-  // Generate title and description
-  const { title, description, titleColorClass } = getVictoryMessage(
-    gameResult,
-    winner,
-    userWon,
-    userLost,
-    isDraw,
-    gameEndExplanation ?? null,
-    getLpsRoundsRequired(gameState)
-  );
-
-  // Build final stats
-  const finalStats: PlayerFinalStatsViewModel[] = players.map((player) => {
-    const playerVM = gameState
+  const allPlayers = players.map((player) =>
+    gameState
       ? toPlayerViewModel(player, gameState, currentUserId, options.colorVisionMode)
       : {
           id: player.id,
@@ -1979,7 +1904,20 @@ export function toVictoryViewModel(
           ringStats: { inHand: 0, onBoard: 0, eliminated: 0, total: 0 },
           territorySpaces: 0,
           aiInfo: toAIInfoViewModel(player),
-        };
+        }
+  );
+  const named = namePlayers(allPlayers, you);
+  const text = describeGameResult({
+    result: gameResult,
+    players: named,
+    you,
+    gameState,
+    lpsRoundsRequired: getLpsRoundsRequired(gameState),
+  });
+
+  // Build final stats
+  const finalStats: PlayerFinalStatsViewModel[] = players.map((player, index) => {
+    const playerVM = named[index];
 
     const ringsOnBoard = gameState
       ? countRingsOnBoard(player.playerNumber, gameState)
@@ -2035,127 +1973,14 @@ export function toVictoryViewModel(
       territoryMinimum: gameState?.territoryVictoryMinimum,
       lpsRoundsRequired: getLpsRoundsRequired(gameState),
     },
-    title,
-    description,
-    titleColorClass,
-    winner: winnerViewModel,
+    title: text.title,
+    description: text.reason,
+    decidedBy: text.decidedBy,
+    winner: named.find((player) => player.playerNumber === winner?.playerNumber),
     finalStats,
     gameSummary,
     userWon,
     userLost,
     isDraw,
   };
-}
-
-function getVictoryMessage(
-  gameResult: GameResult,
-  winner: Player | undefined,
-  userWon: boolean,
-  userLost: boolean,
-  isDraw: boolean,
-  explanation: GameEndExplanation | null,
-  lpsRoundsRequired: number = DEFAULT_LPS_ROUNDS_REQUIRED
-): { title: string; description: string; titleColorClass: string } {
-  const titleColorClass = userWon ? 'text-green-400' : userLost ? 'text-red-400' : 'text-slate-100';
-
-  if (isDraw) {
-    return {
-      title: '🤝 Draw!',
-      description: 'The game ended in a stalemate with equal positions',
-      titleColorClass,
-    };
-  }
-
-  const winnerName = winner?.username || `Player ${winner?.playerNumber || '?'}`;
-
-  const key = explanation?.uxCopy?.detailedSummaryKey ?? explanation?.uxCopy?.shortSummaryKey ?? '';
-
-  // Prefer more specific copy variants based on uxCopy keys when available.
-  // These keys follow patterns documented in UX_RULES_EXPLANATION_MODEL_SPEC
-  // (e.g., game_end.lps.with_anm_fe.detailed, game_end.structural_stalemate.tiebreak.detailed).
-  if (key.startsWith('game_end.lps.')) {
-    const subject = userWon ? 'You' : winnerName;
-    const verb = userWon ? 'were' : 'was';
-    return {
-      title: '👑 Last Player Standing',
-      description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for ${lpsRoundsRequired} consecutive full rounds of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
-      titleColorClass,
-    };
-  }
-
-  if (key.startsWith('game_end.structural_stalemate.')) {
-    return {
-      title: '🧱 Structural Stalemate',
-      description:
-        'The game reached a structural stalemate: no player had any legal placements, movements, captures, or forced eliminations left. At that point the rules convert any rings in hand to eliminated rings and compute the final score in four steps: first by total Territory spaces, then by eliminated rings (including rings in hand), then by markers, and finally by who took the last real action. The winner is the player highest on this ladder of territory and eliminated rings.',
-      titleColorClass,
-    };
-  }
-
-  if (key.startsWith('game_end.territory_mini_region')) {
-    return {
-      title: `🏰 ${winnerName} Wins!`,
-      description:
-        'Victory by Territory Control after resolving the final disconnected mini-region. Once no further placements, movements, captures, or territory actions were possible, the rules compared Territory spaces, eliminated rings (including rings in hand), and markers to break the tie.',
-      titleColorClass,
-    };
-  }
-
-  // Fallback to legacy reason-based copy when no specific uxCopy key is recognised.
-  switch (gameResult.reason) {
-    case 'ring_elimination':
-      return {
-        title: `🏆 ${winnerName} Wins!`,
-        // RR-CANON-R060/R061: Ring Elimination is threshold-based (depends on player count).
-        description: 'Victory by Ring Elimination: eliminated rings reached the victory threshold.',
-        titleColorClass,
-      };
-    case 'territory_control':
-      return {
-        title: `🏰 ${winnerName} Wins!`,
-        description:
-          'Victory by Territory Control: reached the territory target for this board and player count while holding more territory than all opponents combined.',
-        titleColorClass,
-      };
-    case 'last_player_standing': {
-      const subject = userWon ? 'You' : winnerName;
-      const verb = userWon ? 'were' : 'was';
-      return {
-        title: '👑 Last Player Standing',
-        description: `${subject} ${verb} the only player able to make real moves (placements, movements, or captures) for ${lpsRoundsRequired} consecutive full rounds of turns. The other players either had no real moves or could only perform forced eliminations, which do not count as real moves for Last Player Standing even though they still remove caps and permanently eliminate rings.`,
-        titleColorClass,
-      };
-    }
-    case 'game_completed':
-      return {
-        title: '🧱 Structural Stalemate',
-        description:
-          'The game reached a structural stalemate: no player had any legal placements, movements, captures, or forced eliminations left. At that point the rules convert any rings in hand to eliminated rings and compute the final score in four steps: first by total Territory spaces, then by eliminated rings (including rings in hand), then by markers, and finally by who took the last real action. The winner is the player highest on this ladder of territory and eliminated rings.',
-        titleColorClass,
-      };
-    case 'timeout':
-      return {
-        title: `⏰ ${winnerName} Wins!`,
-        description: 'Victory by opponent timeout',
-        titleColorClass,
-      };
-    case 'resignation':
-      return {
-        title: `${winnerName} Wins!`,
-        description: 'Victory by opponent resignation',
-        titleColorClass,
-      };
-    case 'abandonment':
-      return {
-        title: 'Game Abandoned',
-        description: 'The game was left in an unresolved state',
-        titleColorClass,
-      };
-    default:
-      return {
-        title: `${winnerName} Wins!`,
-        description: 'Game over',
-        titleColorClass,
-      };
-  }
 }

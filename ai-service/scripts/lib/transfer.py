@@ -61,6 +61,9 @@ import gzip
 import hashlib
 import logging
 import os
+import re
+import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -220,6 +223,71 @@ class TransferResult:
         return 0.0
 
 
+def quote_remote_path(path: str) -> str:
+    """Quote a path for a remote shell command, keeping a leading ``~/`` expandable."""
+    if path == "~":
+        return path
+    if path.startswith("~/"):
+        return "~/" + shlex.quote(path[2:])
+    if path.startswith("-"):
+        path = f"./{path}"  # Otherwise commands read it as an option
+    return shlex.quote(path)
+
+
+def _temp_name(name: str) -> str:
+    """Reduce a file name to characters that are safe in a temporary remote path."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def _remote_temp_dir(name: str) -> str:
+    """Name a temporary remote folder; the random part keeps parallel pushes apart."""
+    return f"/tmp/chunked_{_temp_name(name)}_{int(time.time())}_{secrets.token_hex(4)}"
+
+
+# Joins the chunks on the remote node. The paths arrive as arguments, so they are
+# never part of the code.
+_REASSEMBLE_SCRIPT = """
+import hashlib
+import json
+import os
+import sys
+
+chunk_dir, manifest_path, output_path = sys.argv[1:]
+with open(manifest_path) as f:
+    manifest = json.load(f)
+
+os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+
+with open(output_path, "wb") as out:
+    for chunk in manifest["chunks"]:
+        with open(os.path.join(chunk_dir, chunk["name"]), "rb") as cf:
+            out.write(cf.read())
+
+# Verify checksum
+hasher = hashlib.md5()
+with open(output_path, "rb") as f:
+    for block in iter(lambda: f.read(8192), b""):
+        hasher.update(block)
+
+if hasher.hexdigest() == manifest["checksum"]:
+    print("OK")
+else:
+    print("CHECKSUM_MISMATCH")
+    os.remove(output_path)
+"""
+
+
+def _reassemble_command(chunk_dir: str, manifest_name: str, output_path: str) -> str:
+    """Build the remote command that joins uploaded chunks into output_path."""
+    return " ".join([
+        "python3 -c",
+        shlex.quote(_REASSEMBLE_SCRIPT),
+        quote_remote_path(chunk_dir),
+        quote_remote_path(f"{chunk_dir}/{manifest_name}"),
+        quote_remote_path(output_path),
+    ])
+
+
 def compute_checksum(
     filepath: str | Path,
     algorithm: str = "md5",
@@ -288,7 +356,7 @@ def get_remote_checksum(
         *ssh_opts,
         "-p", str(config.ssh_port),
         f"{config.ssh_user}@{host}",
-        f"{cmd} {remote_path} 2>/dev/null | cut -d' ' -f1",
+        f"{cmd} 2>/dev/null < {quote_remote_path(remote_path)} | cut -d' ' -f1",
     ]
 
     try:
@@ -1037,7 +1105,8 @@ def base64_push(
 
             # Ensure remote directory exists and decode file
             remote_dir = str(Path(remote_path).parent)
-            decode_cmd = f"mkdir -p '{remote_dir}' && base64 -d > '{remote_path}'"
+            quoted_path = quote_remote_path(remote_path)
+            decode_cmd = f"mkdir -p {quote_remote_path(remote_dir)} && base64 -d > {quoted_path}"
 
             ssh_cmd = [
                 "ssh",
@@ -1063,7 +1132,7 @@ def base64_push(
                     *ssh_opts,
                     "-p", str(port),
                     f"{config.ssh_user}@{host}",
-                    f"stat -c%s '{remote_path}' 2>/dev/null || stat -f%z '{remote_path}'",
+                    f"stat -c%s {quoted_path} 2>/dev/null || stat -f%z {quoted_path}",
                 ]
                 verify_result = subprocess.run(
                     verify_cmd,
@@ -1172,7 +1241,7 @@ def base64_pull(
                 *ssh_opts,
                 "-p", str(port),
                 f"{config.ssh_user}@{host}",
-                f"base64 '{remote_path}'",
+                f"base64 < {quote_remote_path(remote_path)}",
             ]
 
             result = subprocess.run(
@@ -1616,7 +1685,7 @@ def chunked_push(
         # Split file into chunks
         with open(local_path, "rb") as f:
             for i in range(num_chunks):
-                chunk_name = f"{local_path.stem}.chunk{i:04d}"
+                chunk_name = f"{_temp_name(local_path.stem)}.chunk{i:04d}"
                 chunk_path = temp_path / chunk_name
                 chunk_data = f.read(chunk_size)
                 with open(chunk_path, "wb") as cf:
@@ -1642,18 +1711,18 @@ def chunked_push(
             })
 
         # Write manifest
-        manifest_path = temp_path / f"{local_path.stem}.manifest"
+        manifest_path = temp_path / f"{_temp_name(local_path.stem)}.manifest"
         import json
         with open(manifest_path, "w") as mf:
             json.dump(manifest, mf, indent=2)
 
         # Determine remote temp directory
         remote_basename = Path(remote_path.rstrip("/")).name if not remote_path.endswith("/") else local_path.name
-        remote_temp_dir = f"/tmp/chunked_{remote_basename}_{int(time.time())}"
+        remote_temp_dir = _remote_temp_dir(remote_basename)
 
         # Create remote temp directory
         ssh_opts = config.get_ssh_options()
-        ssh_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {remote_temp_dir}"]
+        ssh_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {quote_remote_path(remote_temp_dir)}"]
         try:
             subprocess.run(ssh_cmd, capture_output=True, timeout=30)
         except Exception as e:
@@ -1703,7 +1772,7 @@ def chunked_push(
                 ] + ssh_opts + [
                     "-p", str(port),
                     f"{config.ssh_user}@{host}",
-                    f"md5sum {remote_temp_dir}/{chunk_path.name} | cut -d' ' -f1"
+                    f"md5sum {quote_remote_path(f'{remote_temp_dir}/{chunk_path.name}')} | cut -d' ' -f1"
                 ]
                 try:
                     verify_result = subprocess.run(
@@ -1728,7 +1797,7 @@ def chunked_push(
                         delete_cmd = ["ssh"] + ssh_opts + [
                             "-p", str(port),
                             f"{config.ssh_user}@{host}",
-                            f"rm -f {remote_temp_dir}/{chunk_path.name}"
+                            f"rm -f {quote_remote_path(f'{remote_temp_dir}/{chunk_path.name}')}"
                         ]
                         subprocess.run(delete_cmd, capture_output=True, timeout=30)
                         time.sleep(2 ** retry)  # Exponential backoff
@@ -1742,7 +1811,7 @@ def chunked_push(
 
             if not chunk_verified:
                 # Clean up remote temp dir
-                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {remote_temp_dir}"]
+                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {quote_remote_path(remote_temp_dir)}"]
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)
 
                 return TransferResult(
@@ -1756,43 +1825,12 @@ def chunked_push(
 
         # Reassemble on remote
         final_remote_path = remote_path if not remote_path.endswith("/") else f"{remote_path}{local_path.name}"
-        reassemble_script = f'''
-import json
-import os
-import hashlib
-
-manifest_path = "{remote_temp_dir}/{local_path.stem}.manifest"
-with open(manifest_path) as f:
-    manifest = json.load(f)
-
-output_path = "{final_remote_path}"
-os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-
-with open(output_path, "wb") as out:
-    for chunk in manifest["chunks"]:
-        chunk_path = "{remote_temp_dir}/" + chunk["name"]
-        with open(chunk_path, "rb") as cf:
-            out.write(cf.read())
-
-# Verify checksum
-hasher = hashlib.md5()
-with open(output_path, "rb") as f:
-    for chunk in iter(lambda: f.read(8192), b""):
-        hasher.update(chunk)
-
-if hasher.hexdigest() == manifest["checksum"]:
-    print("OK")
-else:
-    print("CHECKSUM_MISMATCH")
-    os.remove(output_path)
-'''
-
-        reassemble_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"python3 -c '{reassemble_script}'"]
+        reassemble_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", _reassemble_command(remote_temp_dir, manifest_path.name, final_remote_path)]
         try:
             result = subprocess.run(reassemble_cmd, capture_output=True, text=True, timeout=120)
             if "OK" in result.stdout:
                 # Clean up remote temp dir
-                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {remote_temp_dir}"]
+                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {quote_remote_path(remote_temp_dir)}"]
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)
 
                 duration = time.time() - start_time
@@ -1946,12 +1984,12 @@ def chunked_push_progressive(
             if not remote_path.endswith("/")
             else local_path.name
         )
-        remote_temp_dir = f"/tmp/chunked_{remote_basename}_{int(time.time())}"
+        remote_temp_dir = _remote_temp_dir(remote_basename)
 
         ssh_cmd = (
             ["ssh"]
             + ssh_opts
-            + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {remote_temp_dir}"]
+            + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {quote_remote_path(remote_temp_dir)}"]
         )
         try:
             subprocess.run(ssh_cmd, capture_output=True, timeout=30, check=True)
@@ -1991,7 +2029,7 @@ def chunked_push_progressive(
                 "-p",
                 str(port),
                 f"{config.ssh_user}@{host}",
-                f"md5sum '{remote_temp_dir}/{chunk_name}' 2>/dev/null | cut -d' ' -f1",
+                f"md5sum {quote_remote_path(f'{remote_temp_dir}/{chunk_name}')} 2>/dev/null | cut -d' ' -f1",
             ]
         )
         try:
@@ -2022,7 +2060,7 @@ def chunked_push_progressive(
 
         with open(local_path, "rb") as f:
             for i in range(num_chunks):
-                chunk_name = f"{local_path.stem}.chunk{i:04d}"
+                chunk_name = f"{_temp_name(local_path.stem)}.chunk{i:04d}"
                 chunk_path = temp_path / chunk_name
 
                 # Read chunk data
@@ -2101,7 +2139,7 @@ def chunked_push_progressive(
             )
 
         # All chunks verified - write manifest and reassemble
-        manifest_path = temp_path / f"{local_path.stem}.manifest"
+        manifest_path = temp_path / f"{_temp_name(local_path.stem)}.manifest"
         with open(manifest_path, "w") as mf:
             json.dump(manifest, mf, indent=2)
 
@@ -2125,37 +2163,6 @@ def chunked_push_progressive(
             if not remote_path.endswith("/")
             else f"{remote_path}{local_path.name}"
         )
-        reassemble_script = f'''
-import json
-import os
-import hashlib
-
-manifest_path = "{remote_temp_dir}/{local_path.stem}.manifest"
-with open(manifest_path) as f:
-    manifest = json.load(f)
-
-output_path = "{final_remote_path}"
-os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-
-with open(output_path, "wb") as out:
-    for chunk in manifest["chunks"]:
-        chunk_path = "{remote_temp_dir}/" + chunk["name"]
-        with open(chunk_path, "rb") as cf:
-            out.write(cf.read())
-
-# Verify final checksum
-hasher = hashlib.md5()
-with open(output_path, "rb") as f:
-    for block in iter(lambda: f.read(8192), b""):
-        hasher.update(block)
-
-if hasher.hexdigest() == manifest["checksum"]:
-    print("OK")
-else:
-    print("CHECKSUM_MISMATCH")
-    os.remove(output_path)
-'''
-
         reassemble_cmd = (
             ["ssh"]
             + ssh_opts
@@ -2163,7 +2170,7 @@ else:
                 "-p",
                 str(port),
                 f"{config.ssh_user}@{host}",
-                f"python3 -c '{reassemble_script}'",
+                _reassemble_command(remote_temp_dir, manifest_path.name, final_remote_path),
             ]
         )
         try:
@@ -2179,7 +2186,7 @@ else:
                         "-p",
                         str(port),
                         f"{config.ssh_user}@{host}",
-                        f"rm -rf {remote_temp_dir}",
+                        f"rm -rf {quote_remote_path(remote_temp_dir)}",
                     ]
                 )
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)

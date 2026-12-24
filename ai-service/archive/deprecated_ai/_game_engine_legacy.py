@@ -93,6 +93,8 @@ from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
 from .rules.core import count_rings_in_play_for_player, get_effective_line_length
 from .rules.completed_turns import explicit_turns, record_explicit_action
+from .rules.lps_counts import LpsCount, advance_counts, reported_seat
+from .rules.turn_history import did_current_turn_include_recovery_slide
 from .rules.generators import (
     CaptureGenerator,
     LineGenerator,
@@ -604,8 +606,11 @@ class GameEngine:
             recorded_replay: True only when replaying a recorded game (parity
                 checker, replay DB, history validation). Lets an old blocked
                 skip_placement replay as no_placement_action (RR-CANON-R075,
-                user decision of 21 Dec 2026). Never set for live play.
+                user decision of 21 Dec 2026), and lets a recording go on past
+                a last-player win. Never set for live play.
         """
+        if recorded_replay:
+            game_state = GameEngine.before_last_player_win(game_state)
         if move.type in (MoveType.RESIGN, MoveType.TIMEOUT):
             from app.rules.recorded_departure import apply_recorded_departure, enabled
             if enabled(game_state):
@@ -734,6 +739,7 @@ class GameEngine:
         # game's LPS mask, so last-player-standing fired after one blocked
         # turn instead of three full rounds. Give the new state its own copies.
         new_state.lps_current_round_actor_mask = dict(game_state.lps_current_round_actor_mask)
+        new_state.lps_counts = dict(game_state.lps_counts)
         if game_state.chain_capture_state is not None:
             new_state.chain_capture_state = game_state.chain_capture_state.model_copy(deep=True)
 
@@ -1471,41 +1477,22 @@ class GameEngine:
                 game_state.current_phase = GamePhase.GAME_OVER
                 return
 
-        # 3. Early Last-Player-Standing (R172): if exactly one player has stacks
-        # on the board AND all other players have ZERO total rings (board + hand),
-        # that player wins immediately. This matches TS VictoryAggregate.evaluateVictory
-        # early-LPS check (lines 342-363).
-        #
-        # A player's rings on board includes ALL their rings, even if buried
-        # in stacks controlled by other players.
-        #
-        # Note: We only trigger this when there ARE stacks on board. If no stacks
-        # exist, we fall through to the bare-board stalemate logic which handles
-        # global structural terminality.
-        players_with_stacks = set()
-        for stack in game_state.board.stacks.values():
-            players_with_stacks.add(stack.controlling_player)
-
-        # Only consider Early LPS when exactly one player has stacks
-        if len(players_with_stacks) == 1:
-            stack_owner = next(iter(players_with_stacks))
-            # Check if ALL other players have no material (total rings = 0)
-            # This includes rings in hand AND rings on board (even if buried)
-            others_have_material = False
-            for p in game_state.players:
-                if p.player_number == stack_owner:
-                    continue
-                total_rings = count_rings_in_play_for_player(game_state, p.player_number)
-                if total_rings > 0:
-                    others_have_material = True
-                    break
-
-            if not others_have_material:
-                game_state.game_status = GameStatus.COMPLETED
-                game_state.winner = stack_owner
-                game_state.current_player = stack_owner  # TS parity: winner stays current
-                game_state.current_phase = GamePhase.GAME_OVER
-                return
+        # 3. The last player with rings still needs three rounds (R172). Only the
+        # optional explicit-v2 recording rules end the game at once.
+        if explicit_turns(game_state):
+            owners = {stack.controlling_player for stack in game_state.board.stacks.values()}
+            if len(owners) == 1:
+                stack_owner = next(iter(owners))
+                if not any(
+                    count_rings_in_play_for_player(game_state, p.player_number) > 0
+                    for p in game_state.players
+                    if p.player_number != stack_owner
+                ):
+                    game_state.game_status = GameStatus.COMPLETED
+                    game_state.winner = stack_owner
+                    game_state.current_player = stack_owner  # TS parity: winner stays current
+                    game_state.current_phase = GamePhase.GAME_OVER
+                    return
 
         # 4. Round-based LPS victory (R172) is evaluated at the START of each
         # interactive turn via _maybe_apply_lps_victory_at_turn_start(...)
@@ -3202,6 +3189,34 @@ class GameEngine:
         return bool(GameEngine._has_valid_captures(game_state, player_number))
 
     @staticmethod
+    def before_last_player_win(game_state: GameState) -> GameState:
+        """
+        The position just before a last-player win (R172) ended the game, or
+        the state itself if the game is not over or ended in another way.
+
+        Older recordings can go on past such a win: their three rounds were
+        counted from one seat only, so the win could come a round later.
+        """
+        winner = game_state.winner
+        if (
+            game_state.game_status != GameStatus.COMPLETED
+            or winner is None
+            or explicit_turns(game_state)
+            or game_state.lps_consecutive_exclusive_player != winner
+            or game_state.lps_consecutive_exclusive_rounds < getattr(game_state, 'lps_rounds_required', 3)
+        ):
+            return game_state
+        before = game_state.model_copy(update={
+            "game_status": GameStatus.ACTIVE,
+            "winner": None,
+            "current_player": winner,
+            "current_phase": GamePhase.RING_PLACEMENT,
+        })
+        other_ending = before.model_copy(deep=True)
+        GameEngine._check_victory(other_ending)
+        return before if other_ending.game_status == GameStatus.ACTIVE else game_state
+
+    @staticmethod
     def _maybe_apply_lps_victory_at_turn_start(game_state: GameState) -> None:
         """
         Apply round-based LPS victory (RR-CANON-R172) at the START of an
@@ -3277,12 +3292,10 @@ class GameEngine:
         Update last-player-standing (R172) round tracking for the current
         player.
 
-        This mirrors the TS lpsTracking.ts updateLpsTracking() helper by:
-        - Tracking currentRoundFirstPlayer to detect round boundaries.
-        - Starting a new cycle when: (a) first round, or (b) the previous
-          round's first player dropped out (no longer has material).
-        - Finalizing a round only when we cycle BACK to the first player.
-        - Recording whether the current player has any real actions.
+        One count runs from each starting seat (see ``app.rules.lps_counts``),
+        as in the TS lpsTracking.ts updateLpsTracking() helper. The single-value
+        ``lps_*`` fields report one of them: the one that can win on this turn,
+        or else the longest.
         """
         if game_state.game_status != GameStatus.ACTIVE:
             return
@@ -3304,70 +3317,38 @@ class GameEngine:
         if not active_players:
             return
 
-        active_set = set(active_players)
-        mask = game_state.lps_current_round_actor_mask
         current = game_state.current_player
-
-        if current not in active_set:
+        if current not in active_players:
             # Current player has no material; they're not part of LPS tracking
             return
 
         first = game_state.lps_current_round_first_player
+        counts = game_state.lps_counts
+        if not counts and first is not None:
+            # State saved before counts were kept per seat.
+            counts = {
+                first: LpsCount(
+                    tuple(game_state.lps_current_round_actor_mask.items()),
+                    game_state.lps_consecutive_exclusive_rounds,
+                    game_state.lps_consecutive_exclusive_player,
+                )
+            }
 
-        # Detect if we're starting a new cycle:
-        # - First round (first is None)
-        # - Previous round's first player dropped out (no longer in active_set)
-        starting_new_cycle = (first is None) or (first not in active_set)
-
-        if starting_new_cycle:
-            # Either first round or previous round leader dropped out.
-            # Start a new cycle and clear exclusivePlayerForCompletedRound.
-            game_state.lps_round_index += 1
-            game_state.lps_current_round_first_player = current
-            mask.clear()
-            game_state.lps_exclusive_player_for_completed_round = None
-            # Only reset consecutive tracking if the exclusive player also
-            # dropped out. If the exclusive player is still active, they
-            # should continue counting toward LPS victory even though the
-            # round structure changed (e.g., opponent lost all material).
-            excl = game_state.lps_consecutive_exclusive_player
-            if excl is None or excl not in active_set:
-                game_state.lps_consecutive_exclusive_rounds = 0
-                game_state.lps_consecutive_exclusive_player = None
-        elif current == first and len(mask) > 0:
-            # Cycled back to first player - finalize the previous round.
-            # Determine if exactly one active player had real actions.
-            true_players = [pid for pid in active_players if mask.get(pid, False)]
-            exclusive_player: int | None = None
-            if len(true_players) == 1:
-                exclusive_player = true_players[0]
-            game_state.lps_exclusive_player_for_completed_round = exclusive_player
-
-            # Track consecutive exclusive rounds for the same player
-            if exclusive_player is not None:
-                if exclusive_player == game_state.lps_consecutive_exclusive_player:
-                    # Same player remains exclusive - increment count
-                    game_state.lps_consecutive_exclusive_rounds += 1
-                else:
-                    # Different player is now exclusive - reset and start counting
-                    game_state.lps_consecutive_exclusive_player = exclusive_player
-                    game_state.lps_consecutive_exclusive_rounds = 1
-            else:
-                # No exclusive player this round - reset consecutive tracking
-                game_state.lps_consecutive_exclusive_rounds = 0
-                game_state.lps_consecutive_exclusive_player = None
-
-            # Start new round
-            game_state.lps_round_index += 1
-            mask.clear()
-            game_state.lps_current_round_first_player = current
-
-        # Record whether the current player has real actions in this round.
         has_real_action = GameEngine._has_real_action_for_player(
             game_state,
             current,
         )
-        mask[current] = has_real_action
+        counts = advance_counts(counts, current, active_players, has_real_action)
+        seat = reported_seat(counts, current, first)
+        reported = counts[seat]
+        if seat != first or seat == current:
+            game_state.lps_round_index += 1
+        game_state.lps_counts = counts
+        game_state.lps_current_round_first_player = seat
+        game_state.lps_current_round_actor_mask = dict(reported.turns)
+        game_state.lps_exclusive_player_for_completed_round = reported.player
+        game_state.lps_consecutive_exclusive_rounds = reported.rounds
+        game_state.lps_consecutive_exclusive_player = reported.player
 
     @staticmethod
     def _get_forced_elimination_moves(game_state: GameState, player_number: int) -> list[Move]:
@@ -3508,12 +3489,7 @@ class GameEngine:
         use the recovery self-elimination context (RR-CANON-R114) for any
         disconnected regions created by the recovery slide.
         """
-        for move in reversed(game_state.move_history):
-            if move.player != player_number:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(game_state, player_number)
 
     @staticmethod
     def _get_territory_processing_moves(

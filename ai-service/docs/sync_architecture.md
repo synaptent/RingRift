@@ -305,7 +305,7 @@ health = daemon.health_check()
 ### Status Endpoint
 
 ```bash
-curl http://localhost:8790/status | jq '.sync'
+curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status | jq '.sync'
 ```
 
 ---
