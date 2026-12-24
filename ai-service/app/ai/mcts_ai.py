@@ -47,7 +47,7 @@ from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
-from .position_history import begin_search, earlier_frames, search_key
+from .position_history import begin_search, earlier_frames, search_key, time_left
 from .tt_key import tt_key
 from .mcts_tree import (
     MCTSNode,
@@ -501,6 +501,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._mp_value_ref: float = 0.0
         self._mp_num_players: int | None = None
         self._mp_reuse_ok: bool = True
+        self._history_seconds: float = 0.0  # of this move, spent before the search
 
     def get_last_search_root(self) -> MCTSNode | None:
         """Return the root node from the most recent legacy search.
@@ -778,7 +779,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
-        begin_search(self.neural_net, game_state)
+        self._history_seconds = begin_search(self.neural_net, game_state)
         if num_players <= 2 or self.neural_net is None:
             return True
         use_hex_nn = (
@@ -903,7 +904,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         root.to_move_is_root = game_state.current_player == self.player_number
 
         board_type = game_state.board.type
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)
@@ -2314,7 +2315,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._maybe_seed_root_priors(root, game_state)
         root.to_move_is_root = game_state.current_player == self.player_number
 
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)

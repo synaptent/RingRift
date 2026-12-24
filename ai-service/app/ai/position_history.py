@@ -53,11 +53,24 @@ def fill(frame: np.ndarray, length: int, mode: str) -> list[np.ndarray]:
     return [frame if mode == "copies" else np.zeros_like(frame)] * length
 
 
-def begin_search(network: Any, state: Any) -> None:
-    """Tell a network that can use it where this search starts."""
+# A move still gets this much of its time when rebuilding took nearly all of it.
+MIN_SEARCH_SECONDS = 0.05
+
+
+def begin_search(network: Any, state: Any) -> float:
+    """Tell a network that can use it where this search starts.
+
+    Returns the seconds spent on finding the positions before it: 0.0 unless
+    the network is given real earlier positions.
+    """
     begin = getattr(network, "begin_search", None)
-    if callable(begin):
-        begin(state)
+    spent = begin(state) if callable(begin) else None
+    return spent if isinstance(spent, float) else 0.0
+
+
+def time_left(limit: float, spent: float) -> float:
+    """A search's seconds after ``spent`` of them went on the earlier positions."""
+    return max(min(limit, MIN_SEARCH_SECONDS), limit - spent) if spent else limit
 
 
 def earlier_frames(network: Any, state: Any, frame: np.ndarray) -> list[np.ndarray] | None:
