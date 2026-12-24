@@ -16,6 +16,7 @@ import { TeachingOverlay } from '../TeachingOverlay';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
+  describeChain,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -156,6 +157,7 @@ export function BackendTurnGuide({
             move.type === 'place_ring' && positionToString(move.to) === positionToString(selected)
         ),
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
+      chain: describeChain(validMoves, board),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
     });
