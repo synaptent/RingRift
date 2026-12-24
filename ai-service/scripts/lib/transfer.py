@@ -234,6 +234,17 @@ def quote_remote_path(path: str) -> str:
     return shlex.quote(path)
 
 
+def _is_plain_remote_path(path: str) -> bool:
+    """Check that a path means the same to scp and rsync whether or not a shell reads it.
+
+    Older versions of both pass the path to a remote shell, and newer ones take it
+    literally, so no quoting is right for every node.
+    """
+    return not path.startswith("-") and bool(
+        re.fullmatch(r"~?[A-Za-z0-9_@%+=:,./-]*", path)
+    )
+
+
 def _temp_name(name: str) -> str:
     """Reduce a file name to characters that are safe in a temporary remote path."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", name)
@@ -395,11 +406,21 @@ def scp_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local file not found: {local_path}",
+            method="scp",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
             method="scp",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -419,7 +440,7 @@ def scp_push(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -500,7 +521,17 @@ def scp_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
+            method="scp",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -517,7 +548,7 @@ def scp_pull(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -599,11 +630,21 @@ def rsync_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local path not found: {local_path}",
+            method="rsync",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
             method="rsync",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -736,7 +777,17 @@ def rsync_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
+            method="rsync",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -1601,6 +1652,21 @@ def robust_push(
     )
 
 
+def _push_single(
+    local_path: Path,
+    host: str,
+    port: int,
+    remote_path: str,
+    config: TransferConfig,
+) -> TransferResult:
+    """Push a file too small to split: with SCP, or base64 for paths SCP cannot take."""
+    if _is_plain_remote_path(remote_path):
+        return scp_push(local_path, host, port, remote_path, config)
+    if remote_path.endswith("/"):
+        remote_path += local_path.name
+    return base64_push(local_path, host, port, remote_path, config)
+
+
 def chunked_push(
     local_path: str | Path,
     host: str,
@@ -1667,9 +1733,8 @@ def chunked_push(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push (single)"
         return result
 
@@ -1937,9 +2002,8 @@ def chunked_push_progressive(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push_progressive (single)"
         return result
 
