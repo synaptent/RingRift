@@ -70,7 +70,7 @@ import type { AIFallbackMeta, PositionEvaluationPayload } from '../../shared/typ
 import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
 import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
-import { serializeBoardState } from '../../shared/engine/contracts/serialization';
+import { toClientState } from './clientState';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
 import {
@@ -511,16 +511,13 @@ export class GameSession {
           // Send empty array to prevent stale/incorrect moves from being displayed.
           const validMoves: Move[] = [];
 
-          const transportState = {
-            ...intermediateState,
-            board: serializeBoardState(intermediateState.board),
-          };
+          const transportState = toClientState(intermediateState);
 
           const payload = {
             type: 'game_update' as const,
             data: {
               gameId: this.gameId,
-              gameState: transportState as unknown as GameState,
+              gameState: transportState,
               validMoves,
             },
             timestamp: new Date().toISOString(),
@@ -1466,10 +1463,7 @@ export class GameSession {
         type: 'game_over',
         data: {
           gameId: this.gameId,
-          gameState: {
-            ...updatedState,
-            board: serializeBoardState(updatedState.board),
-          } as unknown as GameState,
+          gameState: toClientState(updatedState),
           gameResult: result.gameResult,
         },
         timestamp: new Date().toISOString(),
@@ -1515,20 +1509,14 @@ export class GameSession {
             ? this.gameEngine.getValidMoves(updatedState.currentPlayer)
             : [];
 
-          // Serialize board Maps to plain objects for JSON transport while keeping
-          // all other GameState fields intact. The client's hydrateBoardState()
-          // reconstructs Maps from the plain objects.
-          const transportState = {
-            ...updatedState,
-            board: serializeBoardState(updatedState.board),
-          };
+          const transportState = toClientState(updatedState);
 
           const aiFallback = this.getAIFallbackMeta();
           const payload = {
             type: 'game_update' as const,
             data: {
               gameId: this.gameId,
-              gameState: transportState as unknown as GameState,
+              gameState: transportState,
               validMoves,
               ...((decisionMeta || aiFallback) && {
                 meta: {
