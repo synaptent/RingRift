@@ -20,7 +20,7 @@ import time
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
 from . import fast_turn_search as fts
 from .base import BaseAI
-from .turn_budget import active_deadline, check_search_cancelled, search_cancelled
+from .turn_budget import active_deadline, cancel_flag, check_search_cancelled
 from .turn_tactics import _moves_for
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ class TurnRaceAI(BaseAI):
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         try:
             line, found, after = core.think(encoded, seconds, self.weights[state.board.type],
-                                            seed=self.rng.getrandbits(32), cancelled=search_cancelled,
+                                            seed=self.rng.getrandbits(32), cancelled=cancel_flag(),
                                             **self.search_options)
         finally:
             check_search_cancelled()  # as in the other players: nobody waits for the answer

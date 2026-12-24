@@ -1196,25 +1196,18 @@ void attack_order(const Geometry& G, const State& s, int player, Moves& moves) {
 
 typedef std::chrono::steady_clock Clock;
 
-// A caller that can cancel a search: asked every 20 ms, in the searching thread.
-typedef int (*Asked)();
-struct Cancel { Asked asked; Clock::time_point next; bool yes; };
-thread_local Cancel cancel = {nullptr, Clock::time_point(), false};
+// Set by the caller from another thread to cancel the search of this thread. Read
+// directly: asking Python would wait for its interpreter lock each time.
+thread_local const int* cancel = nullptr;
 
 struct Cancellable {
-  explicit Cancellable(Asked asked) { cancel = {asked, Clock::now(), false}; }
-  ~Cancellable() { cancel.asked = nullptr; }
+  explicit Cancellable(const int* flag) { cancel = flag; }
+  ~Cancellable() { cancel = nullptr; }
 };
 
 // The time to compare with a deadline: once cancelled, every deadline has passed.
 Clock::time_point clock_now() {
-  Clock::time_point t = Clock::now();
-  if (!cancel.asked) return t;
-  if (!cancel.yes && t >= cancel.next) {
-    cancel.yes = cancel.asked() != 0;
-    cancel.next = Clock::now() + std::chrono::milliseconds(20);
-  }
-  return cancel.yes ? Clock::time_point::max() : t;
+  return cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED) ? Clock::time_point::max() : Clock::now();
 }
 
 enum Verdict { NO_WIN = 0, WIN = 1, UNKNOWN = 2 };
@@ -1380,7 +1373,6 @@ u64 position_key(const State& s) {
   for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) add((u64)(uint8_t)s.rows[i][k] + 7);
   return h;
 }
-
 
 // Static value of a position at the start of a turn, for the player to move:
 // weights times these terms, each the mover's number minus the opponent's.
@@ -2147,10 +2139,10 @@ int rt_terms(const RtState* in, float* out) {
 
 // Chooses a whole turn for the player to move. Returns the number of steps
 // written to `line`, or -1 when not modelled. `cancelled` may be null; once it
-// returns something else than 0 the search ends, and its turn is not worth playing.
+// is not 0 the search ends, and its turn is not worth playing.
 int rt_think(const RtState* in, double seconds, int max_expansions, uint64_t seed, const float* weights,
              double explore, int64_t inner_nodes, int root_width, int width, RtMove* line, int room, RtThink* out,
-             RtState* after, int (*cancelled)()) {
+             RtState* after, const int* cancelled) {
   Cancellable scope(cancelled);
   try {
     Config C;
