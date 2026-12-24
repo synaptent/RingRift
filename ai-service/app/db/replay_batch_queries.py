@@ -16,6 +16,7 @@ from .replay_serialization import (
     _deserialize_move,
     _deserialize_state,
     _move_from_columns,
+    _short_reason,
 )
 
 logger = logging.getLogger("app.db.game_replay")
@@ -114,12 +115,17 @@ class ReplayBatchQueriesMixin:
         return results
 
     def get_moves_batch(self, game_ids: list[str]) -> dict[str, list[Move]]:
-        """Get moves for multiple games in a single query."""
+        """Get moves for multiple games in a single query.
+
+        A game whose moves can't be read is left out of the result, logged, and kept
+        with the reason in unreadable_games. A game without moves has an empty list.
+        """
         if not game_ids:
             return {}
 
         unique_ids = list(dict.fromkeys(game_ids))
         results: dict[str, list[Move]] = {game_id: [] for game_id in unique_ids}
+        unreadable: dict[str, str] = {}
         with self._get_conn() as conn:
             if self._has_move_json_column:
                 for chunk in _iter_chunks(unique_ids):
@@ -134,9 +140,13 @@ class ReplayBatchQueriesMixin:
                         chunk,
                     ).fetchall()
                     for row in rows:
-                        results[row["game_id"]].append(_deserialize_move(row["move_json"]))
+                        if row["game_id"] in unreadable:
+                            continue
+                        try:
+                            results[row["game_id"]].append(_deserialize_move(row["move_json"]))
+                        except ValidationError as exc:
+                            unreadable[row["game_id"]] = _short_reason(exc)
             elif self._has_column_schema:
-                failed_games: set[str] = set()
                 for chunk in _iter_chunks(unique_ids):
                     placeholders = ",".join("?" * len(chunk))
                     rows = conn.execute(
@@ -151,18 +161,29 @@ class ReplayBatchQueriesMixin:
 
                     for row in rows:
                         game_id = row["game_id"]
-                        if game_id in failed_games:
+                        if game_id in unreadable:
                             continue
                         move = _move_from_columns(row)
                         if move is not None:
                             results[game_id].append(move)
                         else:
-                            results[game_id] = []
-                            failed_games.add(game_id)
+                            unreadable[game_id] = (
+                                f"move {row['move_number']} has no usable type, player or position"
+                            )
 
-            games_without_moves = [game_id for game_id in unique_ids if not results[game_id]]
+            games_without_moves = [game_id for game_id in unique_ids if not results[game_id] and game_id not in unreadable]
             if games_without_moves:
-                self._get_moves_batch_from_inline_json(conn, games_without_moves, results)
+                self._get_moves_batch_from_inline_json(conn, games_without_moves, results, unreadable)
+
+        if unreadable:
+            for game_id in unreadable:
+                del results[game_id]
+            self.unreadable_games.update(unreadable)
+            game_id, reason = next(iter(unreadable.items()))
+            logger.warning(
+                "%s: left out %d games whose moves can't be read (%d so far), such as %s: %s",
+                self._db_path, len(unreadable), len(self.unreadable_games), game_id, reason,
+            )
 
         return results
 
@@ -171,6 +192,7 @@ class ReplayBatchQueriesMixin:
         conn: sqlite3.Connection,
         game_ids: list[str],
         results: dict[str, list[Move]],
+        unreadable: dict[str, str],
     ) -> None:
         """Fallback: get moves from inline JSON for multiple games."""
         if "moves" not in (getattr(self, "_schema_columns", None) or set()):
@@ -199,10 +221,10 @@ class ReplayBatchQueriesMixin:
                     for move_dict in moves_data:
                         if isinstance(move_dict, str):
                             results[game_id].append(_deserialize_move(move_dict))
-                        elif isinstance(move_dict, dict):
+                        else:
                             results[game_id].append(Move.model_validate(move_dict))
                 except (json.JSONDecodeError, ValidationError) as exc:
-                    logger.debug("Failed to parse inline moves for game %s: %s", game_id, exc)
+                    unreadable[game_id] = _short_reason(exc)
 
     def get_move_probs_batch(
         self,

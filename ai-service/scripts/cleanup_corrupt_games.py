@@ -136,6 +136,7 @@ def analyze_move_corruption(db_path: str, sample_size: int = 1000) -> dict:
         "games_with_moves": 0,
         "corrupt_games": 0,
         "valid_games": 0,
+        "unreadable_games": 0,
         "corrupt_by_type": {},
         "sample_corrupt_ids": [],
         "sample_valid_ids": [],
@@ -185,6 +186,7 @@ def analyze_move_corruption(db_path: str, sample_size: int = 1000) -> dict:
             if count > 0:
                 logger.info(f"  {board_type.value} {num_players}p: checked {count} games")
 
+    stats["unreadable_games"] = len(db.unreadable_games)
     return stats
 
 
@@ -426,6 +428,7 @@ def export_valid_games(
             if hasattr(source_db, "close"):
                 source_db.close()
 
+    skipped += len(source_db.unreadable_games)
     logger.info(f"Total: exported {exported}, skipped {skipped}")
     return exported
 
@@ -464,6 +467,7 @@ def main():
         print(f"Games with moves: {stats['games_with_moves']}")
         print(f"Corrupt games: {stats['corrupt_games']}")
         print(f"Valid games: {stats['valid_games']}")
+        print(f"Games whose moves can't be read: {stats['unreadable_games']}")
         if stats["corrupt_by_type"]:
             print("\nCorrupt by type:")
             for k, v in sorted(stats["corrupt_by_type"].items()):

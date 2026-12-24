@@ -285,6 +285,12 @@ def _merge_single_db(
                     f"[merge_game_dbs] ERROR: Failed to merge game {original_game_id} "
                     f"from {src_label}: {e}"
                 )
+        if src_db.unreadable_games:
+            stats["errors"] += len(src_db.unreadable_games)
+            print(
+                f"[merge_game_dbs] ERROR: Left out {len(src_db.unreadable_games)} games "
+                f"whose moves can't be read from {src_label}"
+            )
     finally:
         with contextlib.suppress(Exception):
             if hasattr(src_db, "close"):

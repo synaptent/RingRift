@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 from app.db.game_replay_writer import GameWriter
 from app.db.replay_batch_queries import ReplayBatchQueriesMixin
 from app.db.replay_serialization import (
+    UnreadableMovesError,
     _compress_json,
     _compute_state_hash,
     _decompress_json,
@@ -43,6 +44,7 @@ from app.db.replay_serialization import (
     _move_from_columns,
     _serialize_move,
     _serialize_state,
+    _short_reason,
     _simple_hash as _simple_hash,
 )
 from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
@@ -413,6 +415,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         # Track whether database has been closed
         self._closed = False
+
+        # Games that get_moves_batch and the iterators left out, with the reason
+        self.unreadable_games: dict[str, str] = {}
 
         # Cache for games table column names (avoids PRAGMA calls on every query)
         self._schema_columns: set[str] | None = None
@@ -1707,6 +1712,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         Returns:
             List of Move objects
+
+        Raises:
+            UnreadableMovesError: If the game has moves that can't be read
         """
         with self._get_conn() as conn:
             if self._has_move_json_column:
@@ -1731,7 +1739,10 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                     ).fetchall()
 
                 if rows:
-                    return [_deserialize_move(row["move_json"]) for row in rows]
+                    try:
+                        return [_deserialize_move(row["move_json"]) for row in rows]
+                    except ValidationError as e:
+                        raise UnreadableMovesError(game_id, _short_reason(e)) from e
             elif self._has_column_schema:
                 # Column-based schema fallback
                 if end is None:
@@ -1762,8 +1773,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                         if move is not None:
                             moves.append(move)
                         else:
-                            # Can't reconstruct this move - game is unusable
-                            return []
+                            raise UnreadableMovesError(
+                                game_id, f"move {row['move_number']} has no usable type, player or position"
+                            )
                     return moves
 
             # Fallback: read from inline games.moves JSON column
@@ -1819,17 +1831,14 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 if isinstance(move_dict, str):
                     # Already JSON string
                     result.append(_deserialize_move(move_dict))
-                elif isinstance(move_dict, dict):
+                else:
                     # Dict - validate directly
                     result.append(Move.model_validate(move_dict))
-                else:
-                    logger.warning(f"Unknown move format in game {game_id}: {type(move_dict)}")
 
             return result
 
         except (json.JSONDecodeError, ValidationError) as e:
-            logger.warning(f"Failed to parse inline moves for game {game_id}: {e}")
-            return []
+            raise UnreadableMovesError(game_id, _short_reason(e)) from e
 
     # =========================================================================
     # Heuristic Features Methods (v18)
@@ -2284,7 +2293,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 initial_state = initial_states.get(game_id)
                 if initial_state is None:
                     continue
-                moves = moves_map.get(game_id, [])
+                if game_id not in moves_map:
+                    continue  # Can't be read; see unreadable_games
+                moves = moves_map[game_id]
                 yield game_meta, initial_state, moves
 
     def iterate_games_with_probs(
@@ -2324,7 +2335,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 initial_state = initial_states.get(game_id)
                 if initial_state is None:
                     continue
-                moves = moves_map.get(game_id, [])
+                if game_id not in moves_map:
+                    continue  # Can't be read; see unreadable_games
+                moves = moves_map[game_id]
                 move_probs = probs_map.get(game_id, {})
                 yield game_meta, initial_state, moves, move_probs
 

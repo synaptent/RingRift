@@ -6,6 +6,8 @@ import gzip
 import json
 import sqlite3
 
+from pydantic import ValidationError
+
 from app.models import GameState, Move, MoveType, Position
 
 
@@ -50,6 +52,23 @@ def _serialize_move(move: Move) -> str:
             move_type=move.type.value,
         )
     return move.model_dump_json(by_alias=True)
+
+
+class UnreadableMovesError(ValueError):
+    """A game has moves that can't be read. It is not a game without moves."""
+
+    def __init__(self, game_id: str, reason: object):
+        super().__init__(f"The moves of game {game_id} can't be read: {reason}")
+        self.game_id = game_id
+
+
+def _short_reason(error: Exception) -> str:
+    """Say in one line why a stored move was refused."""
+    if isinstance(error, ValidationError):
+        first = error.errors(include_url=False)[0]
+        where = ".".join(map(str, first["loc"]))
+        return f"{where}: {first['msg']}" if where else first["msg"]
+    return str(error)
 
 
 def _deserialize_move(json_str: str) -> Move:

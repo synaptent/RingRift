@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash, _serialize_state
+from app.db.replay_serialization import UnreadableMovesError
 from app.db.replay_serialization import _decompress_json, _deserialize_state, _simple_hash
 from app.models import GameState, Move
 from app.rules.core import hash_game_state, legacy_game_fingerprint
@@ -104,7 +105,16 @@ def validate_game(
         )
 
     # Get all moves
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return ValidationResult(
+            game_id=game_id,
+            valid=False,
+            total_moves=0,
+            validated_moves=0,
+            error=str(e),
+        )
     if not moves:
         return ValidationResult(
             game_id=game_id,

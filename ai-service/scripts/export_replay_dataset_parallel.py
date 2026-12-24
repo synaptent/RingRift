@@ -190,6 +190,9 @@ def load_games_from_db(
             if max_games is not None and total_loaded >= max_games:
                 break
 
+        if strict_sources and db.unreadable_games:
+            raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
+
         if max_games is not None and total_loaded >= max_games:
             break
 
