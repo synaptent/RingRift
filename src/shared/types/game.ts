@@ -503,7 +503,9 @@ export interface Move {
   recoveryMode?: 'line' | 'fallback' | 'stack_strike';
   /**
    * For Option 2 recovery slides: specific positions to collapse (subset of
-   * the formed line). When omitted, defaults to collapsing all markers.
+   * the formed line). For Option 1: the whole chosen line, only when the slide
+   * completes several (RR-CANON-R112). When omitted, defaults to collapsing
+   * all markers.
    */
   collapsePositions?: Position[];
   /**

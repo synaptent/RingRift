@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useLayoutEffect, useRef, useSta
 export type Theme = 'dark' | 'light';
 
 /** Tabletop is the standard look. The styles are in styles/looks.css and alternate-looks.css. */
-export const LOOKS = ['tabletop', 'poster', 'chart'] as const;
+export const LOOKS = ['tabletop', 'poster', 'chart', 'notebook'] as const;
 export type Look = (typeof LOOKS)[number];
 
 interface ThemeContextValue {

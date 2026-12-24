@@ -23,6 +23,7 @@ const lookRingNames: Record<Look, readonly [string, string]> = {
   tabletop: ['orange', 'teal'],
   poster: ['blue', 'yellow'],
   chart: ['plum', 'blue'],
+  notebook: ['blue', 'rust'],
 };
 
 /** Colour-vision palettes replace the look's own piece colours. */

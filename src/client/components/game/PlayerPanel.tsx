@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import clsx from 'clsx';
 import type { PlayerViewModel } from '../../adapters/gameViewModels';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
@@ -91,12 +92,13 @@ export function PlayerPanel({
       aria-label={player.username}
       aria-current={player.isCurrentPlayer ? 'true' : undefined}
       className={clsx(
-        'grid gap-x-4 rounded-xl bg-deep px-3 lg:rounded-2xl lg:px-4',
+        'player-panel grid gap-x-4 rounded-xl bg-deep px-3 lg:rounded-2xl lg:px-4',
         compact
           ? 'grid-cols-2 gap-y-0.5 py-1.5 lg:gap-y-1.5 lg:py-3'
           : 'gap-y-1.5 py-2.5 max-lg:grid-cols-2 lg:gap-y-2.5 lg:py-4',
         player.isCurrentPlayer && 'shadow-[inset_0_0_0_3px_var(--color-ink)]'
       )}
+      style={{ '--seat': face } as CSSProperties}
       data-testid={`player-panel-${player.playerNumber}`}
     >
       <div className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2">
