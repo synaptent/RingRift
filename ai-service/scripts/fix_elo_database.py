@@ -13,6 +13,9 @@ Usage:
     python scripts/fix_elo_database.py --recalculate      # Recalculate all ratings
     python scripts/fix_elo_database.py --fix-all          # Do everything
 
+--deduplicate removes a row only if its id and result, or all of its columns, are those of another
+row. It lists matches that look alike otherwise, and keeps them.
+
 --recalculate and --fix-all refuse, and change nothing, if a match does not say which model
 played and one of its names has stood for several models (see app/training/elo_rebuild.py).
 They also stop if results would be lost that are not in the match history, such as imported
@@ -22,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import io
 import sqlite3
 import sys
@@ -35,6 +37,15 @@ from typing import Optional
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.training.elo_aliases import parse_match_metadata
+from app.training.elo_match_layout import (
+    epoch_seconds,
+    get_match_id,
+    get_participants,
+    has_text_id,
+    iso_timestamp,
+    match_columns,
+)
 from app.training.elo_rebuild import RebuildReport, copy_database, rebuild_ratings
 
 DEFAULT_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
@@ -112,116 +123,118 @@ def analyze_database(db_path: Path) -> dict:
 
 
 def deduplicate_matches(db_path: Path, dry_run: bool = False) -> int:
-    """Remove duplicate matches, keeping one representative per unique game.
+    """Remove copies of a match, and list the matches that only look like copies.
 
-    Uses a signature of (participant_a, participant_b, winner, board_type, num_players,
-    rounded_timestamp) to identify duplicates.
+    Two rows are one match if they have the same id and the same result, or if every column
+    is the same (except a row number). The row that knows most about its players stays.
     """
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        columns = match_columns(conn, needs_match_id=False)
+        compared = [name for name in columns if name != "id" or has_text_id(columns)]
+        names = ", ".join(f'"{name}"' for name in compared)
+        copies: dict[tuple, list[tuple[int, dict]]] = defaultdict(list)
+        for number, *values in conn.execute(f"SELECT rowid, {names} FROM match_history ORDER BY rowid"):
+            row = dict(zip(compared, values, strict=True))
+            match_id = row.get("game_id") or row.get("id")
+            same = (match_id, *_describe(row)) if match_id else tuple(values)
+            copies[same].append((number, row))
 
-    print("Analyzing matches for deduplication...")
+        surplus = []
+        alike: dict[tuple, list[str]] = defaultdict(list)
+        ids: dict[str, list[tuple]] = defaultdict(list)
+        for rows in copies.values():
+            kept, row = max(rows, key=lambda item: (_count_known(item[1]), -item[0]))
+            surplus.extend(number for number, _ in rows if number != kept)
+            match_id = row.get("game_id") or row.get("id")
+            alike[(*_describe(row), _get_second(row))].append(match_id or f"row {kept}, no id")
+            if match_id:
+                ids[match_id].append(_describe(row))
+        print(f"Found {len(surplus)} duplicate matches to remove")
 
-    # Get all matches
-    cur.execute("""
-        SELECT id, participant_a, participant_b, winner, board_type, num_players,
-               timestamp, game_id
-        FROM match_history
-        ORDER BY timestamp
-    """)
-    matches = cur.fetchall()
+        unsure = {key: found for key, found in alike.items() if len(found) > 1}
+        if unsure:
+            print(f"KEPT {sum(map(len, unsure.values()))} matches with the same players, result and "
+                  "second as another, because they can be different games:")
+            for (players, winner, _, board, count, second), found in unsure.items():
+                print(f"  {' vs '.join(players)}, winner {winner or 'none'}, {board} {count}p, "
+                      f"time {second}: {', '.join(found)}")
+        reused = {match_id: found for match_id, found in ids.items() if len(found) > 1}
+        if reused:
+            print(f"KEPT the matches of {len(reused)} ids that stand for several results:")
+            for match_id, found in reused.items():
+                print(f"  {match_id}: {len(found)} results")
 
-    # Group by signature
-    signatures = defaultdict(list)
-    for match in matches:
-        match_id, p_a, p_b, winner, board, players, ts, _game_id = match
-        # Round timestamp to nearest second for grouping
-        # Handle both Unix timestamp (float) and ISO format (string)
-        if ts:
-            if isinstance(ts, str):
-                # ISO format timestamp - extract seconds portion
-                try:
-                    from datetime import datetime
-                    dt = datetime.fromisoformat(ts.replace('Z', '+00:00'))
-                    rounded_ts = int(dt.timestamp())
-                except (ValueError, TypeError):
-                    rounded_ts = hash(ts) % 1000000000  # Fallback hash
-            else:
-                rounded_ts = int(ts)
+        if dry_run:
+            print("DRY RUN - no changes made")
         else:
-            rounded_ts = 0
-        sig = f"{p_a}|{p_b}|{winner}|{board}|{players}|{rounded_ts}"
-        signatures[sig].append(match_id)
+            conn.executemany("DELETE FROM match_history WHERE rowid = ?", [(number,) for number in surplus])
+            conn.execute("COMMIT")
+    return len(surplus)
 
-    # Find IDs to delete (keep first of each group)
-    ids_to_delete = []
-    for _sig, match_ids in signatures.items():
-        if len(match_ids) > 1:
-            # Keep the first one, delete the rest
-            ids_to_delete.extend(match_ids[1:])
 
-    print(f"Found {len(ids_to_delete)} duplicate matches to remove")
+def _describe(row: dict) -> tuple:
+    """Get the players, result, board and number of players of a match."""
+    try:
+        players = tuple(map(str, get_participants(row)))
+    except ValueError:
+        players = (str(row.get("participant_ids")),)
+    order = row.get("rankings") if len(players) > 2 else None  # Of the players behind the winner
+    return players, row.get("winner") or row.get("winner_id"), order, row.get("board_type"), row.get("num_players")
 
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return len(ids_to_delete)
 
-    # Delete duplicates in batches
-    if ids_to_delete:
-        batch_size = 1000
-        for i in range(0, len(ids_to_delete), batch_size):
-            batch = ids_to_delete[i:i+batch_size]
-            placeholders = ",".join("?" * len(batch))
-            cur.execute(f"DELETE FROM match_history WHERE id IN ({placeholders})", batch)
-            print(f"Deleted batch {i//batch_size + 1}: {len(batch)} matches")
+def _get_second(row: dict) -> str:
+    try:
+        return iso_timestamp(int(epoch_seconds(row["timestamp"])))
+    except (KeyError, OverflowError, TypeError, ValueError):
+        return str(row.get("timestamp"))
 
-        conn.commit()
 
-    conn.close()
-    return len(ids_to_delete)
+def _count_known(row: dict) -> tuple[int, int]:
+    """Count for how many players a row has the hash of the model, and how many columns are filled."""
+    return len(parse_match_metadata(row.get("metadata"))[1]), sum(value is not None for value in row.values())
 
 
 def add_game_ids(db_path: Path, dry_run: bool = False) -> int:
-    """Add unique game_ids to matches that don't have one."""
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    """Give each match without an id the one by which merges know it.
 
-    # Find matches without game_id
-    cur.execute("""
-        SELECT id, participant_a, participant_b, timestamp
-        FROM match_history
-        WHERE game_id IS NULL OR game_id = ''
-    """)
-    matches = cur.fetchall()
-
-    print(f"Found {len(matches)} matches without game_id")
-
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return len(matches)
-
-    # Generate unique game_ids based on content hash
-    updated = 0
-    for match_id, p_a, p_b, ts in matches:
-        # Create deterministic game_id from match content
-        content = f"{p_a}|{p_b}|{ts}|{match_id}"
-        game_id = hashlib.sha256(content.encode()).hexdigest()[:16]
-
-        cur.execute(
-            "UPDATE match_history SET game_id = ? WHERE id = ?",
-            (game_id, match_id)
-        )
-        updated += 1
-
-        if updated % 10000 == 0:
-            conn.commit()
-            print(f"Updated {updated} matches...")
-
-    conn.commit()
-    conn.close()
-    return updated
+    So copies of the match on other nodes are still recognized. Rows that EloService
+    saved have their id in the column `id`.
+    """
+    with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+        columns = match_columns(conn, needs_match_id=False)
+        if "game_id" not in columns:
+            print("The match ids are in the column id")
+            return 0
+        conn.row_factory = sqlite3.Row
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        known = {match_id for (match_id,) in conn.execute("SELECT game_id FROM match_history") if match_id}
+        added, left = [], 0
+        for row in map(dict, conn.execute(
+            "SELECT rowid AS number, * FROM match_history WHERE game_id IS NULL OR game_id = ''"
+        )):
+            if row.get("id") and isinstance(row["id"], str):
+                continue
+            try:
+                match_id = get_match_id(row)
+            except (KeyError, OverflowError, TypeError, ValueError):
+                match_id = None  # No players or time
+            if match_id is None or match_id in known:
+                left += 1
+                continue
+            known.add(match_id)
+            added.append((match_id, row["number"]))
+        print(f"Found {len(added)} matches to give an id")
+        if left:
+            print(f"KEPT {left} without one: damaged, or the same players, board and time as another")
+        if dry_run:
+            print("DRY RUN - no changes made")
+        else:
+            conn.executemany("UPDATE match_history SET game_id = ? WHERE rowid = ?", added)
+            conn.execute("COMMIT")
+    return len(added)
 
 
 def print_report(report: RebuildReport, unchanged: str) -> None:

@@ -543,7 +543,7 @@ class DatabaseSyncManager(SyncManagerBase):
                             atomic_copy(tmp_path, self.db_path)
                             result = True
 
-                        tmp_path.unlink()
+                        tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
                         return result
 
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:

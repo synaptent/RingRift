@@ -397,14 +397,13 @@ OPTIONS = [["--recalculate"], ["--fix-all"], ["--deduplicate", "--recalculate"],
 
 
 def play_twice_and_duplicate(tmp_path: Path, *names: str) -> Path:
-    """Two matches, one of them saved twice, and one without a game id."""
+    """Two matches, one of them without an id and saved twice."""
     db = tmp_path / "elo.db"
     database = EloDatabase(db)
-    for number in range(2):
+    for number in range(3):
         database.record_match_and_update([*names], [0, 1], *BOARD, "t", game_id=f"g{number}")
     change(db, "UPDATE match_history SET timestamp = 1000 * rowid")
-    database.record_match_and_update([*names], [0, 1], *BOARD, "t", game_id="again")
-    change(db, "UPDATE match_history SET timestamp = 1000, game_id = NULL WHERE game_id = 'again'")
+    change(db, "UPDATE match_history SET timestamp = 1000, game_id = NULL WHERE game_id != 'g1'")
     return db
 
 
