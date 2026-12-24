@@ -9,7 +9,7 @@ echo "🔧 Setting up RingRift AI Service..."
 # Stop unless the given Python is new enough; the required packages can't be installed on older ones
 require_python_311() {
     "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' && return
-    echo "❌ RingRift's AI service needs Python 3.11 or newer. $1 is $("$1" --version 2>&1)."
+    echo "❌ RingRift's AI service needs Python 3.11 or newer. $1 is $("$1" --version 2>/dev/null || echo missing)."
     echo "$2"
     exit 1
 }
@@ -34,7 +34,8 @@ fi
 # Activate virtual environment
 echo "🔌 Activating virtual environment..."
 source venv/bin/activate
-require_python_311 python "Please rename the folder venv, then run ./setup.sh again."
+# By its path: if this Python was removed, the name alone would find the system's
+require_python_311 venv/bin/python "Please rename the folder venv, then run ./setup.sh again."
 echo "✅ Using $(python --version)"
 
 # Upgrade pip

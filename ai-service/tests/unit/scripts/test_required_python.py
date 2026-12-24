@@ -38,6 +38,29 @@ def _old_python(path: Path) -> None:
 
 
 @pytest.mark.parametrize("script", ["setup.sh", "run.sh"])
+def test_the_scripts_stop_if_the_python_of_the_environment_was_removed(tmp_path, script):
+    """The name python alone would then find another one and go on."""
+    shutil.copy(AI_SERVICE / script, tmp_path)
+    (tmp_path / "venv/bin").mkdir(parents=True)
+    (tmp_path / "venv/bin/activate").write_text("")
+    (tmp_path / "venv/bin/python").symlink_to(tmp_path / "removed")
+    # Each call of pip or python by its name is noted and does nothing
+    calls = tmp_path / "calls"
+    for name in ("pip", "python"):
+        tool = tmp_path / "bin" / name
+        tool.parent.mkdir(exist_ok=True)
+        tool.write_text(f'#!/bin/bash\necho "{name} $*" >> "{calls}"\n')
+        tool.chmod(0o755)
+    env = {"PATH": f"{tmp_path}/bin:{Path(sys.executable).parent}:{os.environ['PATH']}"}
+
+    result = subprocess.run(["bash", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 1, result.stdout
+    assert "rename the folder venv" in result.stdout
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "run.sh"])
 @pytest.mark.parametrize("has_venv", [False, True])
 def test_the_scripts_stop_on_an_older_python(tmp_path, script, has_venv):
     if script == "run.sh" and not has_venv:
