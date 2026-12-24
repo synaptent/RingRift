@@ -140,6 +140,7 @@ from scripts.p2p.mixins.http_session_mixin import HttpSessionMixin
 from scripts.p2p.mixins.initialization_phases_mixin import InitializationPhasesMixin
 from scripts.p2p.mixins.peer_discovery_mixin import PeerDiscoveryMixin
 from scripts.p2p.mixins.process_management_mixin import ProcessManagementMixin
+from scripts.p2p.access_policy import AUTO_HOST
 from scripts.p2p.mixins.relay_command_execution_mixin import RelayCommandExecutionMixin
 from scripts.p2p.mixins.runtime_lifecycle_mixin import RuntimeLifecycleMixin
 from scripts.p2p.mixins.state_persistence_mixin import StatePersistenceMixin
@@ -245,7 +246,7 @@ class P2POrchestrator(
     def __init__(
         self,
         node_id: str,
-        host: str = "0.0.0.0",
+        host: str = AUTO_HOST,
         port: int = DEFAULT_PORT,
         known_peers: list[str] | None = None,
         relay_peers: list[str] | None = None,
@@ -253,7 +254,7 @@ class P2POrchestrator(
         advertise_host: str | None = None,
         advertise_port: int | None = None,
         auth_token: str | None = None,
-        require_auth: bool = False,
+        require_auth: bool = True,  # Kept for callers; a token is always required
         storage_type: str = "auto",  # "disk", "ramdrive", or "auto"
         sync_to_disk_interval: int = 300,  # Sync ramdrive to disk every N seconds
     ):

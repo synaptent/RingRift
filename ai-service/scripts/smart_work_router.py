@@ -37,6 +37,8 @@ from typing import Optional
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 # Try to import node policies (graceful fallback if not available)
 try:
     from app.coordination.node_policies import get_best_work_type, is_work_allowed
@@ -108,7 +110,7 @@ def http_post(url: str, data: dict, timeout: int = 30) -> dict | None:
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode('utf-8'),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **cluster_auth_headers()},
             method="POST"
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:

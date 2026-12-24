@@ -350,6 +350,8 @@ class Move(BaseModel):
     # Recovery mode: which success criterion was met (RR-CANON-R112)
     # "line" (a), "fallback" (b1), or "stack_strike" (b2)
     recovery_mode: Optional[str] = Field(None, alias="recoveryMode")
+    # Option 2: the markers to collapse. Option 1: the whole chosen line, only when
+    # the slide completes several (RR-CANON-R112).
     collapse_positions: Optional[tuple[Position, ...]] = Field(
         default=None, alias="collapsePositions"
     )
@@ -900,6 +902,17 @@ class AIConfig(BaseModel):
             "'heuristic' (fastest, ~100ms), 'nn' (most accurate, ~1-2s), "
             "'hybrid' (heuristic for phases + NN for final selection, ~300ms). "
             "Only used when use_gpu_tree=True."
+        ),
+    )
+    gumbel_network_tree: bool = Field(
+        default=False,
+        description=(
+            "Gumbel MCTS with use_gpu_tree and a network only. True: search a "
+            "real-rules tree below every root move and plan enough simulations "
+            "to use the whole think time, whatever RINGRIFT_GUMBEL_TREE_SEARCH, "
+            "_TREE_PRIOR, _ROOT_WIDTH, _SIGMA and _RANK_NOISE say. Hex8 "
+            "2-player levels 9-10 use it with gpu_tree_eval_mode 'nn'. False: "
+            "those settings and their defaults apply."
         ),
     )
 

@@ -38,7 +38,7 @@ def trace_cpu_captures(seed: int):
     state = initial_state
 
     GPU_BOOKKEEPING = {'skip_capture', 'skip_recovery', 'no_placement_action',
-                       'no_movement_action', 'no_line_action', 'no_territory_action', 'process_line'}
+                       'no_movement_action', 'no_line_action', 'no_territory_action'}
 
     print(f"Seed {seed}: {len(game_dict['moves'])} moves")
     print("="*60)

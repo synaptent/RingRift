@@ -30,7 +30,7 @@ def test_gpu_run_games_max_moves_is_move_count_limit() -> None:
     )
 
     max_moves = 5
-    results = runner.run_games(max_moves=max_moves)
+    results = runner.run_games(allow_early_cutoff=True, max_moves=max_moves)
 
     assert len(results["status"]) == runner.batch_size
     assert len(results["move_counts"]) == runner.batch_size

@@ -6,6 +6,8 @@ registration glue used during startup.
 """
 from __future__ import annotations
 
+from app.config.cluster_auth import load_cluster_auth_token, set_process_cluster_auth_token
+from scripts.p2p.access_policy import AUTO_HOST, resolve_bind_hosts
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.startup_infrastructure import *  # noqa: F401,F403
 from scripts.p2p.startup_infrastructure import (  # noqa: F401
@@ -113,27 +115,21 @@ class InitializationPhasesMixin(P2PMixinBase):
         self._validate_and_fix_advertise_host()
         self.advertise_port = advertise_port if advertise_port is not None else self._infer_advertise_port()
 
-        # Auth token resolution
-        env_token = (os.environ.get(AUTH_TOKEN_ENV, "")).strip()
-        token_from_arg = (auth_token or "").strip()
-        token = token_from_arg or env_token
+        # At boot Tailscale can come up after this service does.
+        if host == AUTO_HOST:
+            _wait_for_tailscale_ip(timeout_seconds=90, interval_seconds=1.0)
+        self.bind_hosts = resolve_bind_hosts(host)
 
-        if not token:
-            token_file = (os.environ.get(AUTH_TOKEN_FILE_ENV, "")).strip()
-            # Only read from explicitly-configured file path (env var), no auto-discovery.
-            # Auto-discovery caused all cluster POST requests to be rejected with 401
-            # because only the coordinator had the token file on disk.
-            if token_file:
-                try:
-                    token = Path(token_file).read_text().strip()
-                except Exception as e:  # noqa: BLE001
-                    logger.info(f"Auth: failed to read {AUTH_TOKEN_FILE_ENV}={token_file}: {e}")
-
-        self.auth_token = token.strip()
-        self.require_auth = bool(require_auth)
-        if self.require_auth and not self.auth_token:
+        # Auth token resolution. The orchestrator can run jobs, accept files and
+        # update code, so it never starts without a token (Dec 2026).
+        # Helpers in this process that have no orchestrator reference load it too.
+        set_process_cluster_auth_token(auth_token)
+        self.auth_token = load_cluster_auth_token()
+        self.require_auth = True
+        if not self.auth_token:
             raise ValueError(
-                f"--require-auth set but {AUTH_TOKEN_ENV}/{AUTH_TOKEN_FILE_ENV}/--auth-token is empty"
+                f"no cluster auth token: set {AUTH_TOKEN_FILE_ENV} (preferred), "
+                f"{AUTH_TOKEN_ENV} or --auth-token. The orchestrator does not start without one."
             )
 
         # Quorum manager setup
@@ -901,10 +897,7 @@ class InitializationPhasesMixin(P2PMixinBase):
         logger.info(f"Known peers: {self.known_peers}")
         if self.relay_peers:
             logger.info(f"Relay peers (forced relay mode): {list(self.relay_peers)}")
-        if self.auth_token:
-            logger.info(f"Auth: enabled via {AUTH_TOKEN_ENV}")
-        else:
-            logger.info(f"Auth: disabled (set {AUTH_TOKEN_ENV} to enable)")
+        logger.info(f"Auth: token required, listening on {self.bind_hosts}")
 
         # Hybrid transport
         self.hybrid_transport: HybridTransport | None = None

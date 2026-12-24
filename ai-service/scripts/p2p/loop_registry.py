@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import aiohttp
 from aiohttp import ClientTimeout
+from app.config.cluster_auth import cluster_auth_headers
+from scripts.p2p.network_utils import NetworkUtils
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -1657,6 +1659,12 @@ def _register_udp_discovery(
             try:
                 host, port_str = peer_addr.rsplit(":", 1)
                 port = int(port_str)
+                # Anyone on the local network can answer the broadcast, and a
+                # heartbeat carries the cluster token. Accept only a literal
+                # Tailscale address: a crafted name could redirect the request.
+                if not NetworkUtils.is_tailscale_address(host):
+                    logger.debug(f"[UdpDiscovery] Ignoring peer outside Tailscale: {peer_addr}")
+                    return
                 safe_create_task(
                     orchestrator._send_heartbeat_to_peer(host, port),
                     name=f"udp_discover_{peer_addr}",
@@ -1666,7 +1674,7 @@ def _register_udp_discovery(
 
         udp_discovery = UdpDiscoveryLoop(
             get_node_id=lambda: orchestrator.node_id,
-            get_host=lambda: orchestrator.host or "0.0.0.0",
+            get_host=lambda: orchestrator.advertise_host,
             get_port=lambda: orchestrator.port,
             get_known_peers=_get_known_peer_addrs_for_udp,
             add_peer=_add_peer_from_udp_discovery,
@@ -1843,7 +1851,7 @@ def _register_evaluation_worker(
             url = f"{leader_url}/work/claim_evaluation?node_id={node_id}&capabilities={caps_str}"
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(url, timeout=ClientTimeout(total=30)) as resp:
+                    async with session.get(url, headers=cluster_auth_headers(), timeout=ClientTimeout(total=30)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             if data.get("status") == "claimed":
@@ -1862,7 +1870,7 @@ def _register_evaluation_worker(
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url,
+                        url, headers=cluster_auth_headers(),
                         json={"job_id": job_id, "results": results},
                         timeout=ClientTimeout(total=30),
                     ) as resp:
@@ -1880,7 +1888,7 @@ def _register_evaluation_worker(
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url,
+                        url, headers=cluster_auth_headers(),
                         json={"job_id": job_id, "error": error},
                         timeout=ClientTimeout(total=30),
                     ) as resp:
