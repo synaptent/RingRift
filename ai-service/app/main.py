@@ -3468,10 +3468,14 @@ def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig
     The level's own network is checked before this point. Only a request that
     names MCTS itself can still meet a wrong file: it plays without the network
     and the response reports requested_neural_net_unavailable. Scripts call
-    _create_ai_instance, which stops.
+    _create_ai_instance, which stops. MaxN and BRS stop on their first move
+    unless told otherwise, which only this function does.
     """
     try:
-        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+        ai = _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+        if ai_type in (AIType.MAXN, AIType.BRS):
+            ai.require_trained_network = False
+        return ai
     except LinkedModelCorruptionError:
         raise
     except ModelCorruptionError:
