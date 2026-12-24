@@ -264,15 +264,15 @@ _LOCK_TIMEOUT = 120.0  # Seconds to wait for another program that copies the sam
 _BACKUP_TIMEOUT = 30.0  # Seconds to wait for a locked database
 # Rewritten as a whole by their programs, so a newer version replaces the older one
 _STATE_SUFFIXES = (".json", ".npz", ".pt")
-# Tables whose rows are the record of something played, and what identifies a row besides its key
-_RECORD_TABLES = (
-    "games", "game_moves", "game_initial_state", "game_records", "games_quarantined",
-    "holdout_games", "match_history", "ai_type_match_history", "gauntlet_results", "gauntlet_matches",
-    "ab_test_games", "experiment_results",
-)  # fmt: skip
-_FIXED_COLUMNS = {
-    "board_type", "num_players", "created_at", "played_at", "recorded_at", "reserved_at", "timestamp",
-    "match_id", "run_id", "model_id", "baseline_id", "test_id", "experiment_id", "metric", "move_json",
+# A database table with one of these words in its name is a record of something played ...
+_RECORD_WORDS = ("game", "move", "match", "result")
+# ... except for these: findings, places and values worked out from the games
+_OTHER_TABLES = {"orphaned_games", "game_locations", "synced_games", "game_fingerprints", "game_nnue_features"}
+# What GameReplayDB and the parity check write when a game has ended or been checked
+_CHANGING_COLUMNS = {
+    "completed_at", "game_status", "winner", "termination_reason", "total_moves", "total_turns", "duration_ms",
+    "source", "metadata_json", "quality_score", "quality_category", "engine_mode", "opponent_type",
+    "opponent_model_id", "parity_status", "parity_checked_at", "parity_divergence_move",
 }  # fmt: skip
 
 
@@ -309,25 +309,33 @@ def _stream_continues(new_stream, old_stream) -> bool:
             return False
 
 
-def _keeps_records(conn: sqlite3.Connection, table: str) -> bool:
-    """Whether every row of old.table is also in main.table, with the same fixed columns."""
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _keeps_records(conn: sqlite3.Connection, name: str) -> bool:
+    """Whether old.table has nothing that is missing from main.table.
+
+    Every row must still be there, and every value in it. Only _CHANGING_COLUMNS may
+    get another value. When in doubt the answer is False, which costs one more copy.
+    """
+    table = _quoted(name)
     old_columns, new_columns = (
         {row[1]: row[5] for row in conn.execute(f"PRAGMA {schema}.table_info({table})")} for schema in ("old", "main")
     )
-    if not old_columns:
-        return True
-    if not new_columns:
+    if old_columns.keys() - new_columns.keys():
         return conn.execute(f"SELECT 1 FROM old.{table} LIMIT 1").fetchone() is None
-    compared = [name for name, in_key in old_columns.items() if in_key] or ["rowid"]
-    compared += sorted(_FIXED_COLUMNS & old_columns.keys() & new_columns.keys() - set(compared))
-    same_row = " AND ".join(f"new.{name} IS old_row.{name}" for name in compared)
-    return (
-        conn.execute(
-            f"SELECT 1 FROM old.{table} AS old_row "
-            f"WHERE NOT EXISTS (SELECT 1 FROM main.{table} AS new WHERE {same_row}) LIMIT 1"
-        ).fetchone()
-        is None
-    )
+    key = [_quoted(column) for column, in_key in old_columns.items() if in_key] or ["rowid"]
+    kept = [f"new.{column} IS was.{column}" for column in key]
+    for column in old_columns:
+        value = _quoted(column)
+        same = "IS NOT NULL" if column in _CHANGING_COLUMNS else f"IS was.{value}"
+        kept.append(f"(was.{value} IS NULL OR new.{value} {same})")
+    lost_row = conn.execute(
+        f"SELECT 1 FROM old.{table} AS was WHERE NOT EXISTS "
+        f"(SELECT 1 FROM main.{table} AS new WHERE {' AND '.join(kept)}) LIMIT 1"
+    ).fetchone()
+    return lost_row is None
 
 
 def _database_continues(new_path: Path, old_path: Path) -> bool:
@@ -337,7 +345,12 @@ def _database_continues(new_path: Path, old_path: Path) -> bool:
         with closing(sqlite3.connect(_sqlite_ro_uri(new_path), uri=True, timeout=5.0)) as conn:
             # immutable: leaves no -wal or -shm file next to the old database
             conn.execute("ATTACH DATABASE ? AS old", (f"{_sqlite_ro_uri(old_path)}&immutable=1",))
-            return all(_keeps_records(conn, table) for table in _RECORD_TABLES)
+            tables = {row[0] for row in conn.execute("SELECT name FROM old.sqlite_master WHERE type = 'table'")}
+            return all(
+                _keeps_records(conn, table)
+                for table in tables - _OTHER_TABLES
+                if any(word in table.lower() for word in _RECORD_WORDS)
+            )
     except (sqlite3.Error, OSError):
         return False
 

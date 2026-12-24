@@ -62,6 +62,11 @@ def _read_game_rows(db_path: Path) -> dict[str, str]:
         conn.close()
 
 
+def _read_ids(db_path: Path) -> list[str]:
+    with closing(sqlite3.connect(db_path)) as conn:
+        return [row[0] for row in conn.execute("SELECT game_id FROM games")]
+
+
 def _write_gzip_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wb") as f:
@@ -883,6 +888,31 @@ RECORD_CASES = {
         "INSERT INTO game_moves VALUES ('g', 0, 'a')",
         "UPDATE game_moves SET move_json = 'c'",
     ),
+    "moves table made again without its rows": (
+        "CREATE TABLE moves (id INTEGER PRIMARY KEY, game_id TEXT)",
+        "INSERT INTO moves VALUES (1, 'g')",
+        "DELETE FROM moves",
+    ),
+    "same number, other game": (
+        "CREATE TABLE moves (id INTEGER PRIMARY KEY, game_id TEXT)",
+        "INSERT INTO moves VALUES (1, 'g')",
+        "UPDATE moves SET game_id = 'h'",
+    ),
+    "moves inside the game emptied": (
+        "CREATE TABLE games (game_id TEXT PRIMARY KEY, moves_json TEXT)",
+        "INSERT INTO games VALUES ('g', '[1, 2]')",
+        "UPDATE games SET moves_json = NULL",
+    ),
+    "column gone": (
+        "CREATE TABLE games (game_id TEXT PRIMARY KEY, canonical_history TEXT)",
+        "INSERT INTO games VALUES ('g', '[1, 2]')",
+        "ALTER TABLE games DROP COLUMN canonical_history",
+    ),
+    "result gone": (
+        "CREATE TABLE games (game_id TEXT PRIMARY KEY, winner INTEGER)",
+        "INSERT INTO games VALUES ('g', 1)",
+        "UPDATE games SET winner = NULL",
+    ),
 }
 
 
@@ -965,6 +995,30 @@ def test_unexpected_error_does_not_end_the_background_copy(tmp_path: Path) -> No
         assert second_time.wait(timeout=5)
     finally:
         syncer.stop(final_sync=False)
+
+
+def test_games_from_game_replay_db_keep_one_copy(tmp_path: Path) -> None:
+    """The real tables: a game is checked later, and another one is added."""
+    from app.db.game_replay import SCHEMA_SQL
+
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+    insert = (
+        "INSERT INTO games (game_id, board_type, num_players, created_at, game_status, total_moves, total_turns, "
+        "schema_version) VALUES (?, 'square8', 2, 'monday', 'active', 0, 0, 1)"
+    )
+    with closing(sqlite3.connect(src / "a.db", isolation_level=None)) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.execute(insert, ("g1",))
+        assert syncer.sync_now() is True
+        conn.execute("UPDATE games SET game_status = 'completed', winner = 1, total_moves = 9, parity_status = 'passed'")
+        conn.execute(insert, ("g2",))
+        assert syncer.sync_now() is True
+
+    assert [p.name for p in dst.iterdir()] == ["a.db"]
+    assert set(_read_ids(dst / "a.db")) == {"g1", "g2"}
 
 
 def test_overlapping_source_and_target_never_copy_onto_self_or_copies_of_copies(
