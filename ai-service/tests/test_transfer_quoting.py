@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -2132,6 +2133,33 @@ def test_killed_process_holding_lock_does_not_block_next_replacement(remote_home
 
     assert asyncio.run(push_database(src, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
     assert rows_in(target) == [("a",), ("b",)]
+
+
+def test_linked_folder_and_home_folder_use_the_same_lock(remote_home, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(remote_home))
+    (tmp_path / "link").symlink_to(remote_home)
+    locks = {remote_database._lock_path(f"{folder}/x.db") for folder in (remote_home, tmp_path / "link", "~")}
+    assert locks == {remote_home.resolve() / ".x.db-lock"}
+
+
+def test_copy_that_vanishes_during_the_wait_leaves_the_old_database(remote_home, tmp_path):
+    """Two senders with the same content share the name of the copy, and the first one moves it."""
+    target = remote_home / "x.db"
+    with closing(sqlite3.connect(target)) as conn:
+        conn.execute("CREATE TABLE ratings (name TEXT)")  # Without a games table there is nothing to compare
+    before = target.read_bytes()
+    staged = _make_games_db(tmp_path / "staged.db", {"a": 10})
+
+    with open(remote_home / ".x.db-lock", "ab") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(replace_database, staged, target)
+            time.sleep(0.5)
+            staged.unlink()
+            fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+            with pytest.raises(DatabaseReplacementRefusedError, match=CANNOT_CHECK_PREFIX):
+                waiting.result()
+    assert target.read_bytes() == before
 
 
 @needs_rsync

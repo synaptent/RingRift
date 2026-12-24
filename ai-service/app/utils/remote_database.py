@@ -159,6 +159,8 @@ def _replace_locked(staged: str, target: str) -> str | None:
                 if remaining <= 0:
                     return f"{CANNOT_CHECK_PREFIX} timed out waiting for lock on {target}"
                 time.sleep(min(0.05, remaining))
+        if not os.path.isfile(staged):  # Another sender with the same content may have used it
+            return f"{CANNOT_CHECK_PREFIX} the copy is gone"
         refusal = check_database_replacement(staged, target)
         if refusal is not None:
             return refusal
