@@ -29,7 +29,7 @@ from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
 from .mcts_tree import _move_key as _semantic_move_key
-from .position_history import begin_search, search_key
+from .position_history import begin_search, search_key, time_left
 from .tt_key import tt_key
 from .turn_budget import check_search_cancelled
 from .bounded_transposition_table import BoundedTranspositionTable
@@ -300,6 +300,7 @@ class DescentAI(BaseAI):
         self._mp_value_ref: float = 0.0
         self._mp_num_players: int | None = None
         self._mp_search_active: bool = False
+        self._history_seconds: float = 0.0  # of this move, spent before the search
 
         # Progressive widening parameters for large boards. We store only a
         # bounded tail of unexpanded moves to keep TT entries small.
@@ -738,7 +739,7 @@ class DescentAI(BaseAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
-        begin_search(self.neural_net, game_state)
+        self._history_seconds = begin_search(self.neural_net, game_state)
         if num_players <= 2 or not self.neural_net:
             return
         ref = mover_value_reference(self.neural_net.evaluate_batch, game_state)
@@ -822,7 +823,7 @@ class DescentAI(BaseAI):
             # Difficulty 1: 0.1s, Difficulty 10: 2.0s
             time_limit = 0.1 + (self.config.difficulty * 0.2)
 
-        end_time = time.time() + time_limit
+        end_time = time.time() + time_left(time_limit, self._history_seconds)
 
         self._limit_kept_root(self._get_state_key(game_state))
 
@@ -921,7 +922,7 @@ class DescentAI(BaseAI):
             # Difficulty 1: 0.1s, Difficulty 10: 2.0s
             time_limit = 0.1 + (self.config.difficulty * 0.2)
 
-        end_time = time.time() + time_limit
+        end_time = time.time() + time_left(time_limit, self._history_seconds)
 
         # Create mutable state once for the entire search
         mutable_state = MutableGameState.from_immutable(game_state)
