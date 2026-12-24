@@ -85,6 +85,8 @@ def run_game(
         ai = ais[current]
 
         try:
+            if hasattr(model_ai, "observe_position"):
+                model_ai.observe_position(state)
             move = ai.select_move(state)
         except (ValueError, RuntimeError, AttributeError):
             # AI error - if model errors, it loses; if baseline errors, model wins
