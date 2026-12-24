@@ -1,0 +1,70 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { TerritoryRegionChoiceDialog } from '../../../src/client/components/TerritoryRegionChoiceDialog';
+
+const option = (regionId: string, spaces?: { x: number; y: number }[], size = spaces?.length) => ({
+  regionId,
+  size: size ?? 0,
+  representativePosition: { x: 0, y: 0 },
+  moveId: `move-${regionId}`,
+  ...(spaces && { spaces }),
+});
+
+const small = option('small', [{ x: 5, y: 0 }]);
+const big = option('big', [
+  { x: 5, y: 0 },
+  { x: 6, y: 0 },
+  { x: 6, y: 1 },
+]);
+
+describe('TerritoryRegionChoiceDialog', () => {
+  it('shows and names the spaces of each area', () => {
+    render(
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={[small, big]}
+        boardType="square8"
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    );
+
+    const first = screen.getByRole('button', { name: /^1 space ?: f8$/ });
+    const second = screen.getByRole('button', { name: /^3 spaces ?: f8, g8, g7$/ });
+    const marked = (button: HTMLElement) =>
+      within(button).getByTestId('spaces-picture').querySelectorAll('[data-marked]').length;
+    expect([marked(first), marked(second)]).toEqual([1, 3]);
+  });
+
+  it('claims the area that was picked, or goes back to the board', () => {
+    const onConfirm = jest.fn();
+    const onClose = jest.fn();
+    render(
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={[small, big]}
+        onClose={onClose}
+        onConfirm={onConfirm}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^3 spaces/ }));
+    expect(onConfirm).toHaveBeenCalledWith(big);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the board' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('still offers the areas when their spaces are not known', () => {
+    render(
+      <TerritoryRegionChoiceDialog
+        isOpen
+        options={[option('a', undefined, 4), option('b', undefined, 7)]}
+        onClose={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: '4 spaces' })).toBeInTheDocument();
+    expect(screen.queryByTestId('spaces-picture')).not.toBeInTheDocument();
+  });
+});

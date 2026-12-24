@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import {
   goToSandbox,
+  openGameTools,
+  rememberDeveloperMode,
   registerAndLogin,
   startSharedDeviceGame,
   startComputerGame,
@@ -50,13 +52,12 @@ test.describe('Sandbox host E2E', () => {
       // Sanity-check core backend game UI elements.
       await expect(gamePage.boardView).toBeVisible();
       await gamePage.assertConnected();
-      await expect(gamePage.turnIndicator).toBeVisible();
+      await expect(gamePage.turnGuide).toBeVisible();
     } else {
       // Fallback: remain on /sandbox with a local ClientSandboxEngine-backed
-      // game. We should still see a playable board and the sandbox touch
-      // controls panel.
+      // game. We should still see a playable board and what to do next.
       await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
     }
   });
 
@@ -89,10 +90,13 @@ test.describe('Sandbox host E2E', () => {
 
     await expect(gamePage.boardView).toBeVisible();
     await gamePage.assertConnected();
-    await expect(gamePage.turnIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).toBeVisible();
   });
 
-  test('sandbox rules lab loads a curated territory scenario in Debug mode', async ({ page }) => {
+  test('sandbox rules lab loads a curated territory scenario with developer tools on', async ({
+    page,
+  }) => {
+    await rememberDeveloperMode(page);
     // Navigate to the sandbox pre-game setup.
     await goToSandbox(page);
 
@@ -111,12 +115,13 @@ test.describe('Sandbox host E2E', () => {
     const board = page.getByTestId('board-view');
     await expect(board).toBeVisible({ timeout: 30_000 });
 
-    // Scenario and overlay diagnostics are deliberately exposed in Debug mode.
-    await page.getByRole('button', { name: /Debug/i }).click();
+    // Overlay diagnostics are only shown with developer tools on.
+    await openGameTools(page);
+    await page.getByLabel('Show developer tools').check();
 
     // Open the Scenario Picker and load a curated scenario with stored
-    // territory-region data so BoardView's Debug overlay has real input.
-    await page.getByRole('button', { name: /Load Scenario/i }).click();
+    // territory-region data so BoardView's diagnostic overlay has real input.
+    await page.getByRole('button', { name: 'Load a position' }).click();
     const dialog = page.getByRole('dialog', { name: /Load Scenario/i });
     await expect(dialog).toBeVisible({
       timeout: 10_000,
@@ -129,11 +134,11 @@ test.describe('Sandbox host E2E', () => {
     await territoryScenarioCard.getByRole('button', { name: 'Load', exact: true }).click();
 
     // The preceding board remains visible while the new scenario awaits consent.
-    const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+    const choice = page.getByRole('dialog', { name: 'Choose your opponent' });
     const loaded = page.getByRole('heading', { name: 'Scenario: Territory Victory Setup' });
     await expect(choice.or(loaded)).toBeVisible();
     if (await choice.isVisible()) {
-      await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+      await choice.getByRole('button', { name: 'Play a weaker opponent' }).click();
     }
     await expect(board).toBeVisible({ timeout: 30_000 });
 

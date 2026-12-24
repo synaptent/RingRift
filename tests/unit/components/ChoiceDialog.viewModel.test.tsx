@@ -67,7 +67,6 @@ describe('ChoiceDialog with explicit view model', () => {
     // Uses provided view model copy instead of defaults.
     expect(screen.getByText('Custom Line Order Title')).toBeInTheDocument();
     expect(screen.getByText(/Custom line ordering description/)).toBeInTheDocument();
-    expect(screen.getByText(/Custom short label/i)).toBeInTheDocument();
 
     const options = screen.getAllByRole('option');
     expect(options).toHaveLength(2);

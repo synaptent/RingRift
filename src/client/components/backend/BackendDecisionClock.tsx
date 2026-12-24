@@ -11,12 +11,16 @@ import {
   useGameStateAnnouncements,
   type GameStateAnnouncementOptions,
 } from '../ScreenReaderAnnouncer';
-import { BackendGameSidebar, type BackendGameSidebarProps } from './BackendGameSidebar';
+import type { ChoiceViewModel } from '../../adapters/choiceViewModels';
+import { ChoiceDialog, type ChoiceDialogProps } from '../ChoiceDialog';
+import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
 
-type ClockProps = Pick<
-  BackendGameSidebarProps,
-  'pendingChoiceView' | 'reconciledDecisionTimeRemainingMs' | 'isDecisionServerCapped'
->;
+interface ClockProps {
+  choiceViewModel: ChoiceViewModel | undefined;
+  timeRemainingMs: number | null;
+  /** The server gave less time than this screen had counted on. */
+  isServerCapped: boolean;
+}
 
 type CurrentDecision = Pick<
   BackendDecisionUIState,
@@ -59,9 +63,9 @@ export function BackendDecisionClock({ children }: React.PropsWithChildren) {
     timeoutWarning: decisionPhaseTimeoutWarning,
   });
   const clock: ClockProps = {
-    pendingChoiceView,
-    reconciledDecisionTimeRemainingMs: effectiveTimeRemainingMs ?? choiceTimeRemainingMs ?? null,
-    isDecisionServerCapped: isServerCapped,
+    choiceViewModel: pendingChoiceView?.viewModel,
+    timeRemainingMs: effectiveTimeRemainingMs ?? choiceTimeRemainingMs ?? null,
+    isServerCapped,
   };
   return (
     <Decision.Provider value={decision}>
@@ -73,29 +77,40 @@ export function BackendDecisionClock({ children }: React.PropsWithChildren) {
 export function DecisionAnnouncements(
   props: Omit<GameStateAnnouncementOptions, 'timeRemaining' | 'announce'>
 ) {
-  const { reconciledDecisionTimeRemainingMs } = useClock();
+  const { timeRemainingMs } = useClock();
   const { queue, announce, removeAnnouncement } = useGameAnnouncements();
   useGameStateAnnouncements({
     ...props,
     announce,
-    timeRemaining: reconciledDecisionTimeRemainingMs,
+    timeRemaining: timeRemainingMs,
   });
   return <ScreenReaderAnnouncer queue={queue} onAnnouncementSpoken={removeAnnouncement} />;
 }
 
-export function TimedGameSidebar(props: Omit<BackendGameSidebarProps, keyof ClockProps>) {
-  const clock = useClock();
-  const { hudViewModel } = props;
-  const phase = hudViewModel.decisionPhase;
-  const hud = phase?.showCountdown
-    ? {
-        ...hudViewModel,
-        decisionPhase: {
-          ...phase,
-          timeRemainingMs: clock.reconciledDecisionTimeRemainingMs ?? phase.timeRemainingMs,
-          isServerCapped: clock.isDecisionServerCapped,
-        },
-      }
-    : hudViewModel;
-  return <BackendGameSidebar {...props} {...clock} hudViewModel={hud} />;
+/** The turn guide with the time left for a choice, if the player has one to make. */
+export function TimedTurnGuide({
+  timed,
+  timeoutAction,
+  children,
+  ...props
+}: Omit<TurnGuidePanelProps, 'countdownMs'> & {
+  timed: boolean;
+  timeoutAction?: string | undefined;
+}) {
+  const { timeRemainingMs } = useClock();
+  return (
+    <TurnGuidePanel {...props} countdownMs={timed ? timeRemainingMs : null}>
+      {timed && timeoutAction && (
+        <p className="text-soft">If time runs out, the game will {timeoutAction}.</p>
+      )}
+      {children}
+    </TurnGuidePanel>
+  );
+}
+
+export function TimedChoiceDialog(
+  props: Omit<ChoiceDialogProps, 'choiceViewModel' | 'timeRemainingMs' | 'isServerCapped'>
+) {
+  const { choiceViewModel, ...time } = useClock();
+  return <ChoiceDialog {...props} {...time} choiceViewModel={choiceViewModel} />;
 }

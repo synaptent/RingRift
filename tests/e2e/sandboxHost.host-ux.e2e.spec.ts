@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import {
   goToSandbox,
   assertNoErrors,
+  openGameTools,
+  rememberDeveloperMode,
   waitForMoveLog,
   startSharedDeviceGame,
   startComputerGame,
@@ -15,7 +17,7 @@ import {
  *
  * - Backend creation attempt + local sandbox fallback.
  * - Human vs AI sandbox flow (local engine) with AI response.
- * - Touch controls panel overlay toggles (valid targets + movement grid).
+ * - Switching the marked spaces and guide lines on and off.
  * - Stall warning and "Copy AI trace" diagnostics banner.
  *
  * These tests intentionally run mostly unauthenticated, since /sandbox is
@@ -47,7 +49,7 @@ test.describe('sandbox host @host-ux', () => {
     await expect(page).toHaveURL(/\/sandbox/);
 
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
 
     await assertNoErrors(page);
 
@@ -119,17 +121,18 @@ test.describe('sandbox host @host-ux', () => {
     // Player 1 is a person and Player 2 is the computer.
     await startComputerGame(page, 2);
 
-    // Local sandbox game should start on /sandbox with board + touch controls.
+    // Local sandbox game should start on /sandbox with the board and what to do next.
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
 
     const boardView = page.getByTestId('board-view');
 
     // Human makes a simple move by tapping any central cell then a highlighted target.
     const sourceCell = boardView.locator('button[data-x="3"][data-y="3"]').first();
     await sourceCell.click();
+    await expect(sourceCell).toHaveAttribute('aria-pressed', 'true');
 
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout: 25_000,
@@ -138,7 +141,8 @@ test.describe('sandbox host @host-ux', () => {
     const firstTarget = page.locator(validTargetSelector).first();
     await firstTarget.click();
 
-    // After the human move, the sandbox event log should show activity.
+    // After the human move, the game log should show activity.
+    await openGameTools(page);
     await waitForMoveLog(page, 30_000);
 
     // Allow time for the local AI (Player 2) to respond, then look for a P2
@@ -151,9 +155,7 @@ test.describe('sandbox host @host-ux', () => {
     await page.unroute('**/api/games');
   });
 
-  test('touch controls panel toggles valid targets and movement grid overlays', async ({
-    page,
-  }) => {
+  test('More switches the marked spaces and the guide lines on and off', async ({ page }) => {
     // Force local sandbox path for deterministic overlays.
     await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
@@ -172,34 +174,37 @@ test.describe('sandbox host @host-ux', () => {
     const board = page.getByTestId('board-view');
 
     await expect(board).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
 
     // Click a cell to create a selection and valid targets.
     const sourceCell = board.locator('button[data-x="0"][data-y="0"]').first();
     await sourceCell.click();
+    await expect(sourceCell).toHaveAttribute('aria-pressed', 'true');
 
-    const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+    const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
     await page.waitForSelector(validTargetSelector, {
       state: 'visible',
       timeout: 25_000,
     });
 
-    // Movement grid overlay should be rendered initially.
-    await expect(board.locator('svg')).toHaveCount(1);
-
-    const validTargetsToggle = page.getByLabel('Show valid targets');
-    const movementGridToggle = page.getByLabel('Show movement grid');
+    await openGameTools(page);
+    const validTargetsToggle = page.getByLabel('Mark the spaces I can use');
+    const movementGridToggle = page.getByLabel('Draw the lines stacks move along');
 
     await expect(validTargetsToggle).toBeChecked();
-    await expect(movementGridToggle).toBeChecked();
+    // The guide lines start off, so the board shows only what can be played.
+    await expect(movementGridToggle).not.toBeChecked();
+    await expect(page.getByTestId('movement-grid')).toHaveCount(0);
 
     // Hide valid targets: highlight class should disappear but board remains.
     await validTargetsToggle.click();
     await expect(page.locator(validTargetSelector)).toHaveCount(0);
 
-    // Hide movement grid: SVG overlay should be removed.
+    // Show the guide lines, then hide them again.
     await movementGridToggle.click();
-    await expect(board.locator('svg')).toHaveCount(0);
+    await expect(page.getByTestId('movement-grid')).toBeVisible();
+    await movementGridToggle.click();
+    await expect(page.getByTestId('movement-grid')).toHaveCount(0);
 
     await page.unroute('**/api/games');
   });
@@ -207,6 +212,7 @@ test.describe('sandbox host @host-ux', () => {
   test('shows stall warning banner and AI trace diagnostics via test-only helper', async ({
     page,
   }) => {
+    await rememberDeveloperMode(page);
     // Ensure we are running against a local sandbox host.
     await page.route('**/api/games', (route) => {
       if (route.request().method() === 'POST') {
@@ -223,10 +229,11 @@ test.describe('sandbox host @host-ux', () => {
     await startSharedDeviceGame(page);
 
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('turn-guide')).toBeVisible({ timeout: 15_000 });
 
     // AI trace controls are an explicit developer diagnostic surface.
-    await page.getByRole('button', { name: /Debug/i }).click();
+    await openGameTools(page);
+    await page.getByLabel('Show developer tools').check();
 
     // Use the test-only helper exposed by SandboxContext in non-production
     // builds to seed a stall warning and AI trace payload.

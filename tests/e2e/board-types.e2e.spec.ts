@@ -53,7 +53,7 @@ test.describe('Board Type E2E Tests', () => {
       await gamePage.clickFirstValidTarget();
 
       // Move should be logged
-      await expect(gamePage.gameLogSection).toBeVisible();
+      await gamePage.assertPlayerMoveLogged(1);
     });
   });
 
@@ -101,7 +101,7 @@ test.describe('Board Type E2E Tests', () => {
       await gamePage.clickFirstValidTarget();
 
       // Move should be reflected in game log
-      await expect(gamePage.gameLogSection).toBeVisible();
+      await gamePage.assertPlayerMoveLogged(1);
     });
   });
 
@@ -146,7 +146,7 @@ test.describe('Board Type E2E Tests', () => {
       await gamePage.clickFirstValidTarget();
 
       // Move should be logged
-      await expect(gamePage.gameLogSection).toBeVisible();
+      await gamePage.assertPlayerMoveLogged(1);
     });
 
     test('hexagonal board movement respects hex adjacency', async ({ page }) => {
@@ -163,8 +163,7 @@ test.describe('Board Type E2E Tests', () => {
       await page.waitForTimeout(3000);
 
       // Continue making moves if still player's turn
-      const turnIndicator = gamePage.turnIndicator;
-      const turnText = await turnIndicator.textContent();
+      const turnText = await gamePage.turnGuide.textContent();
 
       if (turnText?.toLowerCase().includes('your turn')) {
         await gamePage.clickFirstValidTarget();

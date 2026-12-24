@@ -20,21 +20,21 @@ test('teaching scenarios ask before starting with a weaker opponent', async ({ p
   await page.goto('/sandbox');
   await page.getByRole('button', { name: 'More options' }).click();
   const setup = page.getByRole('button', { name: 'Browse saved positions' });
-  const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const choose = page.getByRole('dialog', { name: 'Choose your opponent' });
   const load = async () => {
     await setup.click();
     await page.getByRole('button', { name: 'Load', exact: true }).first().click();
     await expect(choose).toBeVisible({ timeout: 5000 });
-    await expect(choose).toContainText('weaker local AI');
+    await expect(choose).toContainText('weaker opponent');
   };
   await load();
   await page.keyboard.press('Escape');
   await expect(choose).toHaveCount(0);
   await expect(setup).toBeVisible();
   await load();
-  await choose.getByRole('button', { name: /Play with weaker local AI/ }).click();
-  await expect(page.getByRole('button', { name: 'Reset Scenario' })).toBeVisible();
-  await expect(page.getByText('Weaker local AI', { exact: true }).first()).toBeVisible();
+  await choose.getByRole('button', { name: /Play a weaker opponent/ }).click();
+  await expect(page.getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
+  await expect(page.getByText('Weaker opponent', { exact: true }).first()).toBeVisible();
   expect(probes.map((url) => url.searchParams.get('numPlayers'))).toEqual(['2', '2']);
   expect(moves).toEqual([]);
 });
@@ -73,7 +73,7 @@ test('slow opponent check can be cancelled with the keyboard before a game start
     release();
   }
   await start.click();
-  const dialog = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const dialog = page.getByRole('dialog', { name: 'Choose your opponent' });
   await expect(dialog).toHaveCount(1);
   expect(requests).toBe(2);
   await page.keyboard.press('Escape');
@@ -92,10 +92,10 @@ test('a direct AI preset asks exactly once and starts only after consent', async
     return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox?preset=sq8-1h-1ai');
-  const choose = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const choose = page.getByRole('dialog', { name: 'Choose your opponent' });
   await expect(choose).toBeVisible();
   await expect(page.getByTestId('board-view')).toHaveCount(0);
-  await choose.getByRole('button', { name: 'Play with weaker local AI' }).click();
+  await choose.getByRole('button', { name: 'Play a weaker opponent' }).click();
   await expect(page.getByTestId('board-view')).toBeVisible();
   await expect(choose).toHaveCount(0);
   expect(checks).toBe(1);

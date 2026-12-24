@@ -118,6 +118,23 @@ function getPositionDescription(moveData: Record<string, unknown>): string {
 // Sub-Components
 // ═══════════════════════════════════════════════════════════════════════════
 
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m7 4 6 6-6 6" />
+    </svg>
+  );
+}
+
 interface MoveItemProps {
   move: GameHistoryMove;
 }
@@ -138,13 +155,12 @@ function MoveItem({ move }: MoveItemProps) {
   if (isAutoResolved && move.autoResolved) {
     const reason = move.autoResolved.reason;
 
-    let reasonDisplay: string;
-    if (reason === 'timeout') reasonDisplay = 'timeout';
-    else if (reason === 'disconnected') reasonDisplay = 'disconnect';
-    else if (reason === 'fallback') reasonDisplay = 'fallback move';
-    else reasonDisplay = reason;
-
-    const baseLabel = `Auto-resolved (${reasonDisplay})`;
+    const baseLabel =
+      reason === 'timeout'
+        ? 'Chosen by the game: time ran out'
+        : reason === 'disconnected'
+          ? 'Chosen by the game: connection lost'
+          : 'Chosen by the game';
     autoResolvedText = baseLabel;
 
     const detailParts: string[] = [];
@@ -156,16 +172,16 @@ function MoveItem({ move }: MoveItemProps) {
     }
 
     if (detailParts.length > 0) {
-      autoResolvedAriaLabel = `${baseLabel} – ${detailParts.join(' ')} decision`;
+      autoResolvedAriaLabel = `${baseLabel} (${detailParts.join(' ')})`;
     } else {
       autoResolvedAriaLabel = baseLabel;
     }
   }
 
   return (
-    <div className="border-b border-slate-700/50 last:border-b-0">
+    <div className="border-b border-line/50 last:border-b-0">
       <div
-        className={`px-3 py-2 flex items-center gap-2 ${hasDetails ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}
+        className={`flex min-h-11 flex-wrap items-center gap-x-3 px-3 py-1.5 ${hasDetails ? 'cursor-pointer hover:bg-raised' : ''}`}
         onClick={() => hasDetails && setExpanded((prev) => !prev)}
         role={hasDetails ? 'button' : undefined}
         tabIndex={hasDetails ? 0 : undefined}
@@ -177,15 +193,15 @@ function MoveItem({ move }: MoveItemProps) {
         }}
       >
         {/* Move Number */}
-        <span className="text-xs font-mono text-slate-500 w-8">#{move.moveNumber}</span>
+        <span className="w-7 text-right text-soft tabular-nums">{move.moveNumber}.</span>
 
         {/* Player */}
-        <span className="text-xs font-semibold text-blue-400 w-16 truncate" title={move.playerName}>
+        <span className="max-w-32 truncate font-bold" title={move.playerName}>
           {move.playerName}
         </span>
 
         {/* Move Type + Auto-resolve badge (if present) */}
-        <div className="text-xs text-slate-300 flex-1 flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="truncate">{action ?? formatMoveType(move.moveType)}</span>
           {autoResolvedText && (
             <Badge
@@ -201,25 +217,23 @@ function MoveItem({ move }: MoveItemProps) {
 
         {/* Position (if available) */}
         {positionDesc && (
-          <span className="text-xs text-slate-400 hidden sm:inline">{positionDesc}</span>
+          <span className="hidden text-sm text-soft sm:inline lg:hidden">{positionDesc}</span>
         )}
 
         {/* Timestamp */}
-        <span className="text-[10px] text-slate-500">{formatTimestamp(move.timestamp)}</span>
+        <span className="text-sm text-soft tabular-nums">{formatTimestamp(move.timestamp)}</span>
 
         {/* Expand indicator */}
-        {hasDetails && <span className="text-slate-500 text-xs">{expanded ? '▼' : '▶'}</span>}
+        {hasDetails && <Chevron open={expanded} />}
       </div>
 
       {/* Expanded details */}
       {expanded && hasDetails && (
-        <div className="px-3 py-2 bg-slate-800/30 text-xs">
+        <div className="bg-raised px-3 py-2 text-sm">
           {action && (move.moveData.from != null || move.moveData.to != null) && (
-            <p className="mb-1 text-slate-300">
-              Stored coordinates are placeholders for this action.
-            </p>
+            <p className="mb-1">Stored coordinates are placeholders for this action.</p>
           )}
-          <pre className="text-slate-400 overflow-x-auto whitespace-pre-wrap">
+          <pre className="overflow-x-auto whitespace-pre-wrap text-soft">
             {JSON.stringify(move.moveData, null, 2)}
           </pre>
         </div>
@@ -464,12 +478,12 @@ export function GameHistoryPanel({
 
   return (
     <div
-      className={`border border-slate-700 rounded-lg bg-slate-900/70 overflow-hidden ${className}`}
+      className={`overflow-hidden rounded-xl bg-deep ${className}`}
       data-testid="game-history-panel"
     >
       {/* Header */}
       <button
-        className="w-full px-4 py-3 flex items-center justify-between bg-slate-800/50 hover:bg-slate-800/70 transition-colors"
+        className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 font-display font-bold hover:bg-raised"
         onClick={() => {
           // Keep the previous board off screen until the refresh is accepted.
           if (collapsed && gameId) setLoading(true);
@@ -478,11 +492,15 @@ export function GameHistoryPanel({
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-slate-200">Move History</span>
-          {history && <span className="text-xs text-slate-400">({history.totalMoves} moves)</span>}
-        </div>
-        <span className="text-slate-400">{collapsed ? '▶' : '▼'}</span>
+        <span>
+          Every move, with times
+          {history && (
+            <span className="ml-2 font-sans font-normal text-soft">
+              {history.totalMoves} {history.totalMoves === 1 ? 'move' : 'moves'}
+            </span>
+          )}
+        </span>
+        <Chevron open={!collapsed} />
       </button>
 
       {/* Content */}
@@ -495,24 +513,24 @@ export function GameHistoryPanel({
         >
           {/* Terminal result summary, when available */}
           {history?.result && !loading && !error && (
-            <div className="px-4 py-2 border-b border-slate-700/50 bg-slate-900/60 text-xs text-slate-200 flex items-center justify-between">
-              <span className="font-semibold">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
+              <span className="font-bold">
                 Result: {formatVictoryReason(history.result.reason)}
               </span>
               {history.result.winner !== undefined && history.result.winner !== null && (
-                <span className="text-slate-400">Winner: P{history.result.winner}</span>
+                <span className="text-soft">Won by player {history.result.winner}</span>
               )}
             </div>
           )}
 
           {/* Backend replay entry point for finished games */}
           {history && history.result && history.moves.length > 0 && !loading && !error && (
-            <div className="px-4 py-3 border-b border-slate-700/50 bg-slate-900/50 space-y-2">
+            <div className="grid gap-2 border-b border-line/50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">Replay this game</span>
+                <span className="font-bold">Replay this game</span>
                 <button
                   type="button"
-                  className="px-2 py-1 text-[11px] rounded bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="min-h-11 rounded-xl bg-raised px-4 font-display font-bold hover:bg-line disabled:cursor-not-allowed disabled:opacity-55"
                   onClick={handleToggleReplay}
                   disabled={replayLoading}
                   data-testid="open-replay-button"
@@ -524,15 +542,13 @@ export function GameHistoryPanel({
               {(replayOpen || replayLoading) && (
                 <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
                   {replayLoading && (
-                    <div role="status" className="text-[11px] text-slate-400">
+                    <div role="status" className="text-soft">
                       Preparing replay…
                     </div>
                   )}
 
                   {replayError && !replayLoading && (
-                    <div className="text-[11px] text-red-400">
-                      Replay unavailable: {replayError}
-                    </div>
+                    <div className="text-red-300">Replay unavailable: {replayError}</div>
                   )}
 
                   {!replayLoading && !replayError && replayRecord && (
@@ -550,9 +566,8 @@ export function GameHistoryPanel({
 
                       {replayGameState && (
                         <div className="flex flex-col md:flex-row gap-3">
-                          <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip border-t border-slate-800 pt-3 md:border-t-0 md:border-r md:pr-3">
+                          <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip pt-3">
                             <BoardView
-                              fitParent
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
                               showCoordinateLabels={replayGameState.boardType === 'square8'}
@@ -581,18 +596,17 @@ export function GameHistoryPanel({
 
           {/* Loading state */}
           {loading && (
-            <div className="px-4 py-8 text-center">
-              <div className="animate-spin w-6 h-6 border-2 border-slate-600 border-t-blue-500 rounded-full mx-auto mb-2"></div>
-              <span className="text-xs text-slate-400">Loading history...</span>
-            </div>
+            <p role="status" className="px-3 py-4 text-soft">
+              Loading the moves…
+            </p>
           )}
 
           {/* Error state */}
           {error && !loading && (
-            <div className="px-4 py-6 text-center">
-              <div className="text-red-400 text-sm mb-2">⚠ {error}</div>
+            <div className="grid justify-items-start gap-1 px-3 py-3">
+              <p className="text-red-300">{error}</p>
               <button
-                className="text-xs text-blue-400 hover:text-blue-300 underline"
+                className="min-h-11 font-bold underline underline-offset-4"
                 onClick={() => {
                   // Clear previous history and error, then trigger a refetch.
                   setHistory(null);
@@ -607,14 +621,12 @@ export function GameHistoryPanel({
 
           {/* Empty state */}
           {!loading && !error && history && history.moves.length === 0 && (
-            <div className="px-4 py-6 text-center text-slate-400 text-sm">
-              No moves recorded yet.
-            </div>
+            <div className="px-3 py-4 text-soft">No moves recorded yet.</div>
           )}
 
           {/* Move list */}
           {!loading && !error && history && history.moves.length > 0 && (
-            <div className="divide-y divide-slate-700/30">
+            <div>
               {history.moves.map((move) => (
                 <MoveItem key={`${move.moveNumber}-${move.playerId}`} move={move} />
               ))}

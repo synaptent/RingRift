@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { goToSandbox, waitForSandboxPreset } from './helpers/test-utils';
+import { goToSandbox, openGameTools, waitForSandboxPreset } from './helpers/test-utils';
 import { LoginPage, RegisterPage } from './pages';
 
 async function mockSiteStats(page: Page): Promise<void> {
@@ -161,9 +161,7 @@ test.describe('Visual Regression Tests', () => {
 
       await selectFirstEmptyPlacement(page);
 
-      const validTargets = page
-        .getByTestId('board-view')
-        .locator('button[class*="outline-emerald"]');
+      const validTargets = page.getByTestId('board-view').locator('.valid-move-cell');
       await expect(validTargets.first()).toBeVisible({ timeout: 25_000 });
 
       // Wait a bit for highlights to render
@@ -193,12 +191,6 @@ test.describe('Visual Regression Tests', () => {
 
       const hudArea = page.getByTestId('game-hud');
 
-      const notice = hudArea.getByTestId('sandbox-local-only-banner');
-      await expect(notice).toContainText('Guest auto-saves stay in this browser.');
-      await expect(notice).toContainText(
-        'Online AI moves and analysis may send your position to the server.'
-      );
-
       await expect(hudArea).toHaveScreenshot('game-hud.png');
     });
 
@@ -209,15 +201,7 @@ test.describe('Visual Regression Tests', () => {
       // Make a move to populate the event log
       await placeRingOnFirstEmptyCell(page);
 
-      // Open advanced panels to reveal the event log in sandbox mode.
-      const advancedPanels = page.getByTestId('sandbox-advanced-sidebar-panels');
-      const advancedPanelsOpen = await advancedPanels.evaluate(
-        (element) => (element as HTMLDetailsElement).open
-      );
-      if (!advancedPanelsOpen) {
-        await advancedPanels.locator('summary').click();
-      }
-      await expect(advancedPanels).toHaveAttribute('open', '', { timeout: 10_000 });
+      await openGameTools(page);
 
       const gameLogSection = page.locator('text=/Game log/i').locator('..').locator('..');
       await expect(gameLogSection).toHaveScreenshot('game-event-log.png');
@@ -255,19 +239,6 @@ test.describe('Visual Regression Tests', () => {
       const boardView = page.getByTestId('board-view');
       await expect(boardView).toHaveScreenshot('sandbox-local-board.png');
     });
-
-    test('sandbox touch controls panel', async ({ page }) => {
-      await goToSandbox(page);
-
-      await startSquare8Tutorial(page);
-
-      // Wait for board to be ready
-      await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
-
-      const touchControls = page.getByTestId('sandbox-touch-controls');
-      await expect(touchControls).toBeVisible({ timeout: 10_000 });
-      await expect(touchControls).toHaveScreenshot('sandbox-touch-controls.png');
-    });
   });
 
   test.describe('Hex Board Screenshots', () => {
@@ -285,9 +256,7 @@ test.describe('Visual Regression Tests', () => {
       await goToSandbox(page, '/sandbox?preset=learn-basics-hex8');
       await selectFirstEmptyPlacement(page);
 
-      const validTargets = page
-        .getByTestId('board-view')
-        .locator('button[class*="outline-emerald"]');
+      const validTargets = page.getByTestId('board-view').locator('.valid-move-cell');
       await expect(validTargets.first()).toBeVisible({ timeout: 25_000 });
       await page.waitForTimeout(500);
 
@@ -354,15 +323,12 @@ test.describe('Mobile Viewport Visual Tests', () => {
     await startSquare8Tutorial(page);
 
     await expect(page.getByTestId('board-view')).toBeVisible();
-    await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible();
-    // Capture a real change in the active player's clock, independent of runner speed.
-    const human = page.getByTitle('Player 1 (current turn)', { exact: true });
-    const opponent = page.getByTitle('Player 2', { exact: true }).filter({ hasText: 'P2:' });
-    await expect(human).toContainText('P1: 15:00');
-    await expect(opponent).toContainText('P2: 15:00');
+    await expect(page.getByTestId('turn-guide')).toBeVisible();
+    // Capture a real change in the player's clock, independent of runner speed.
+    const clock = page.getByTestId('player-clock-1');
+    await expect(clock).toHaveText('15:00');
     await page.clock.setFixedTime(new Date(start.getTime() + 2_000));
-    await expect(human).toContainText('P1: 14:58');
-    await expect(opponent).toContainText('P2: 15:00');
+    await expect(clock).toHaveText('14:58');
     await expect(page).toHaveScreenshot('mobile-game-board.png', {
       fullPage: true,
     });

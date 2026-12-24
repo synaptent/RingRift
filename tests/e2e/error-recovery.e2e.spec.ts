@@ -139,7 +139,7 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
     await network.disconnect();
-    await expect(gamePage.connectionStatus).not.toContainText('Connection: Connected');
+    await gamePage.assertDisconnected();
     await expect(gamePage.boardView).toBeVisible();
     network.restore();
     await gamePage.assertConnected();
@@ -154,7 +154,7 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
     await network.disconnect();
-    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    await gamePage.assertDisconnected();
     network.restore();
     await gamePage.assertConnected();
   });
@@ -194,19 +194,18 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
 
     // The canonical phase indicator is present before the timeout is
     // scheduled; a separate PlayerChoice banner is not required here.
-    await gamePage.assertPhase('Line Formed!');
+    await gamePage.assertPhase('line_processing');
 
     // Stay offline through the decision deadline, within the reconnect
     // window. The move can be published after a further 30s payment choice.
     await network.disconnect();
-    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    await gamePage.assertDisconnected();
     await page.waitForTimeout(shortTimeoutMs + 1_000);
     network.restore();
     await gamePage.reloadAndWait();
-    await expect(gamePage.recentMovesSection).toBeAttached({ timeout: 45_000 });
+    await gamePage.assertRecentMovesVisible(45_000);
     await gamePage.assertMoveLogged(/processed \d+ lines?|line processing/i);
-    await expect(gamePage.phaseIndicator).not.toContainText('Line Formed!');
-    await expect(gamePage.phaseIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).not.toHaveAttribute('data-phase', 'line_processing');
   });
 });
 
