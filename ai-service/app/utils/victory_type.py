@@ -210,6 +210,14 @@ def derive_victory_type(
         )
         return rings_in_hand + rings_on_board
 
+    # A last-player win (RR-CANON-R172) needs a move to make. With no stacks and nothing
+    # to place, the game was a stalemate (R173), even if the winner had just been alone.
+    if not game_state.board.stacks:
+        from app.game_engine import GameEngine
+
+        if not GameEngine._has_any_legal_placement_on_bare_board(game_state, winner):
+            return ("stalemate", derive_stalemate_tiebreaker(game_state))
+
     # If canonical LPS tracking says the winner was exclusive for a completed
     # round, treat it as LPS.
     if game_state.lps_exclusive_player_for_completed_round == winner:

@@ -32,6 +32,7 @@ from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine, PhaseRequirementType
 from app.models import BoardState, BoardType, GameState, Move, MoveType, Position
 from app.training.initial_state import create_initial_state
+from app.utils.victory_type import derive_victory_type
 
 # Import canonical export module for GPU->canonical translation (December 2025)
 try:
@@ -759,12 +760,22 @@ def import_game(
         )
         return False
 
+    victory_type = game_record.get("victory_type")
+    termination_reason = game_record.get("termination_reason", victory_type)
+    if final_state.winner is not None:
+        # The simulator stops at the winning record. The replay finishes the turn, as the rules
+        # do, and can reach the ring threshold there. The reason must fit the stored position.
+        victory_type, _ = derive_victory_type(final_state)
+        termination_reason = (
+            f"status:completed:{victory_type}" if "termination_reason" in game_record else victory_type
+        )
+
     # Prepare metadata
     metadata = {
         "source": f"gpu_import:{source_file}",
         "original_game_id": game_record.get("game_id"),
-        "termination_reason": game_record.get("termination_reason", game_record.get("victory_type")),
-        "victory_type": game_record.get("victory_type"),
+        "termination_reason": termination_reason,
+        "victory_type": victory_type,
         "engine_mode": game_record.get("engine_mode", "gpu_heuristic"),
         "batch_id": game_record.get("batch_id"),
         "device": game_record.get("device"),
