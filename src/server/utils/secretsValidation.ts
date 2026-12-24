@@ -23,6 +23,16 @@ export const PLACEHOLDER_SECRETS = new Set<string>([
   'change-this-refresh-secret',
   'changeme',
   'CHANGEME',
+  // JWT placeholders from .env.production.example and .env.staging.example
+  'REPLACE_WITH_48_CHAR_MINIMUM_SECRET',
+  'REPLACE_WITH_DIFFERENT_48_CHAR_SECRET',
+  '<STAGING_JWT_SECRET_REPLACE_ME>',
+  '<STAGING_JWT_REFRESH_SECRET_REPLACE_ME>',
+  // Values that our demo script and load test guide once gave for local .env files
+  'dev-jwt-secret-for-local-demo-only-32chars',
+  'dev-refresh-secret-for-local-demo-32chars',
+  'dev-jwt-secret-for-local-testing-only-32chars',
+  'dev-refresh-secret-for-local-testing-32chars',
   // Common dev defaults
   'dev-access-token-secret',
   'dev-refresh-token-secret',
