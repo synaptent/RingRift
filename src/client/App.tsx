@@ -21,6 +21,7 @@ const SandboxGameHost = lazy(() =>
 );
 const ChainPuzzlePage = lazy(() => import('./pages/ChainPuzzlePage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
+const FriendPage = lazy(() => import('./pages/FriendPage'));
 const JoinByInvitePage = lazy(() => import('./pages/JoinByInvitePage'));
 const GameHistoryPage = lazy(() => import('./pages/GameHistoryPage'));
 const PlayerProfilePage = lazy(() => import('./pages/PlayerProfilePage'));
@@ -130,9 +131,9 @@ function App() {
             position="top-center"
             toastOptions={{
               style: {
-                background: '#1e293b',
-                color: '#fff',
-                border: '1px solid #334155',
+                background: 'var(--color-raised)',
+                color: 'var(--color-ink)',
+                border: '2px solid var(--color-line)',
               },
             }}
           />
@@ -164,6 +165,7 @@ function App() {
               <Route path="/verify-email" element={<VerifyEmailPage />} />
               {/* Public sandbox route (no auth required) */}
               <Route path="/sandbox" element={<SandboxGameHost />} />
+              <Route path="/friend" element={<FriendPage />} />
               <Route path="/puzzles" element={<ChainPuzzlePage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/help/:topic" element={<HelpPage />} />
@@ -171,6 +173,16 @@ function App() {
               <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
               {/* Public spectator route (read-only, backend host) */}
               <Route path="/spectate/:gameId" element={<BackendGameHostRoute />} />
+
+              {/* A game has its own page frame, so that the board keeps the room */}
+              <Route
+                path="/game/:gameId"
+                element={
+                  <ProtectedRoute>
+                    <BackendGameHostRoute />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Protected routes - wrapped in ProtectedRoute for graceful auth transition */}
               <Route
@@ -181,7 +193,6 @@ function App() {
                 }
               >
                 <Route path="lobby" element={<LobbyPage />} />
-                <Route path="game/:gameId" element={<BackendGameHostRoute />} />
                 <Route path="profile" element={<ProfilePage />} />
                 <Route path="history" element={<GameHistoryPage />} />
                 <Route path="leaderboard" element={<LeaderboardPage />} />

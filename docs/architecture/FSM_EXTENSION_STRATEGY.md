@@ -156,7 +156,7 @@ This document tracks the FSM extension roadmap, now largely complete.
 - `toFSMDecisionSurfaceViewModel()` transforms FSM orchestration results for HUD consumption
 - `extractFSMTelemetryFields()` prepares low-cardinality metrics for telemetry emission
 - Replay harness emits FSM action traces (`fsm.actions`, `fsm.nextPhase`, `fsm.nextPlayer`) for each step
-- TeachingOverlay accepts optional `fsmContext` prop for dynamic FSM-aware tips
+- The turn guide (`src/client/components/game/turnGuide.ts`) says what to do in each phase. Help cards explain the rule and do not repeat the current state
 
 ### Phase 6: Testing & Fixtures (P2) ✅ COMPLETE
 

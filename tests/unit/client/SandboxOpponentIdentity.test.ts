@@ -34,8 +34,8 @@ describe('consent and displayed sandbox opponent identity', () => {
     await ask(players[1].id);
     await ask(players[0].id);
     expect(confirm).toHaveBeenCalledTimes(2);
-    expect(confirm.mock.calls[0][0]).toContain('Level 9 is unavailable for Player 2.');
-    expect(confirm.mock.calls[1][0]).toContain('Level 9 is unavailable for Player 1.');
+    expect(confirm.mock.calls[0][0]).toContain('Player 2 (level 9) is not answering');
+    expect(confirm.mock.calls[1][0]).toContain('Player 1 (level 9) is not answering');
     expect(JSON.stringify(confirm.mock.calls)).not.toContain('sandbox-');
   });
 
@@ -56,7 +56,7 @@ describe('consent and displayed sandbox opponent identity', () => {
     await ask(players[0].id);
     expect(confirm).toHaveBeenCalledTimes(1);
     await ask(players[1].id);
-    expect(confirm.mock.calls[1][0]).toContain('Level 9 is unavailable for Player 1.');
+    expect(confirm.mock.calls[1][0]).toContain('Player 1 (level 9) is not answering');
   });
 
   it('identifies the affected seat in the modal before accepting a substitution', async () => {
@@ -72,7 +72,7 @@ describe('consent and displayed sandbox opponent identity', () => {
       game.cancelPendingAI();
       await expect(pending).rejects.toThrow();
       expect(dialog).not.toBeNull();
-      expect(message).toContain('Level 9 is unavailable for Player 2.');
+      expect(message).toContain('Player 2 (level 9) is not answering');
       expect(message).not.toContain(players[1].id);
       expect(game.getGameState().players[1].aiProfile?.mode).toBe('service');
     } finally {
@@ -103,7 +103,7 @@ describe('consent and displayed sandbox opponent identity', () => {
       lastHeartbeatAt: null,
       isSpectator: false,
     });
-    expect(players[0].aiInfo.aiTypeLabel).toBe('Weaker local AI');
+    expect(players[0].aiInfo.aiTypeLabel).toBe('Weaker opponent');
     expect(players[0].aiInfo.difficulty).toBeUndefined();
     expect(players[0].aiInfo.difficultyLabel).toBeUndefined();
     expect(players[1].aiInfo.difficulty).toBe(8);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
 import type { BoardState, Position } from '../../../src/shared/types/game';
@@ -36,6 +36,25 @@ describe('BoardView accessibility announcements', () => {
 
     const announcement = screen.getByRole('status');
     expect(announcement).toHaveTextContent('Piece selected. 2 valid moves available');
+  });
+
+  it.each([
+    ['ArrowUp', -1],
+    ['ArrowDown', 1],
+  ])('%s reaches the next row from every space of a hex board', (key, step) => {
+    render(<BoardView boardType="hex8" board={{ ...emptyBoard(), size: 9, type: 'hex8' }} />);
+    const spaces = [...screen.getByTestId('board-view').querySelectorAll('button')];
+    expect(spaces).toHaveLength(61);
+
+    for (const space of spaces) {
+      act(() => space.focus());
+      fireEvent.keyDown(space, { key });
+      const row = Number(space.dataset.x);
+      const last = row === step * 4;
+      expect(Number((document.activeElement as HTMLElement).dataset.x)).toBe(
+        last ? row : row + step
+      );
+    }
   });
 
   it('supports keyboard navigation and help shortcut', async () => {

@@ -24,18 +24,18 @@ it('focuses a free slide and labels each distinct segment and payment with board
       }) as Move
   );
   render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
-  const free = screen.getByRole('button', { name: /free.*b5.*e5/i });
+  const free = screen.getByRole('button', { name: /b5.*e5 for free/ });
   await waitFor(() => expect(free).toHaveFocus());
   for (const [i, name] of [
-    /extract.*a8/i,
-    /extract.*h1/i,
-    /free.*b5.*e5/i,
-    /free.*c5.*f5/i,
+    /pay.*a8/i,
+    /pay.*h1/i,
+    /b5.*e5 for free/,
+    /c5.*f5 for free/,
   ].entries()) {
     fireEvent.click(screen.getByRole('button', { name }));
     expect(onChoose).toHaveBeenLastCalledWith(choices[i]);
   }
-  fireEvent.click(screen.getByText('Cancel'));
+  fireEvent.click(screen.getByText('Back to the board'));
   expect(onChoose).toHaveBeenLastCalledWith(null);
   expect(onChoose).toHaveBeenCalledTimes(5);
 });

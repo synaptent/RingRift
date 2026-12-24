@@ -20,6 +20,7 @@ import { createHistoryEntry } from '../../shared/engine';
 import { createInitialGameState } from '../../shared/engine/initialState';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BOARD_CONFIGS } from '../../shared/engine';
+import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 
 /**
  * Interface for accessing and modifying game state from the sandbox engine.
@@ -242,13 +243,21 @@ export function rebuildSnapshotsFromMoveHistory(
 
   try {
     // Create a fresh initial state matching the fixture's configuration.
+    // Recover pre-swap player identities when reconstructing from a post-swap finalState
+    // without an explicit startState, so replaying swap_sides does not double-swap them.
+    const swapSidesCount = moveHistory.filter((m) => m.type === 'swap_sides').length;
+    const basePlayers =
+      swapSidesCount % 2 === 1
+        ? applySwapSidesIdentitySwap(finalState.players)
+        : finalState.players;
+
     // We use the final state's metadata (boardType, players, timeControl, etc.)
     // but with an empty board and no moves.
     const initialState = createInitialGameState(
       finalState.id,
       finalState.boardType,
       // Reset player state to initial values
-      finalState.players.map((p) => ({
+      basePlayers.map((p) => ({
         ...p,
         ringsInHand:
           finalState.rulesOptions?.ringsPerPlayer ??
@@ -264,10 +273,14 @@ export function rebuildSnapshotsFromMoveHistory(
 
     // Mark the game as active (createInitialGameState sets it to 'waiting').
     // A known start position with no moves of its own (a scenario's recorded
-    // start, or the game's existing initial snapshot) is replayed from as is.
+    // start, or the game's existing initial snapshot) is replayed from as is,
+    // promoting 'waiting' to 'active' so processTurn accepts recorded moves.
     let currentState: GameState =
       startState && startState.moveHistory.length === 0
-        ? cloneGameState(startState)
+        ? {
+            ...cloneGameState(startState),
+            gameStatus: startState.gameStatus === 'waiting' ? 'active' : startState.gameStatus,
+          }
         : {
             ...initialState,
             gameStatus: 'active',

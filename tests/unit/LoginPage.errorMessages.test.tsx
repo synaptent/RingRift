@@ -35,7 +35,7 @@ async function submitLogin() {
   );
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@example.com' } });
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Secret123' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Login' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
   await waitFor(() => expect(mockLogin).toHaveBeenCalledTimes(1));
 }
 
@@ -101,11 +101,11 @@ describe('LoginPage error messages', () => {
     mockLogin.mockRejectedValue(new Error(''));
     await submitLogin();
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Login failed. Please check your credentials and try again.'
+      'Could not sign in. Check your email and password, then try again.'
     );
   });
 
-  it('shows "Logging in…" and a disabled button while pending, then re-enables it after a failure', async () => {
+  it('shows "Signing in…" and a disabled button while pending, then re-enables it after a failure', async () => {
     let rejectLogin: (reason: Error) => void = () => undefined;
     mockLogin.mockReturnValue(
       new Promise<void>((_resolve, reject) => {
@@ -113,12 +113,12 @@ describe('LoginPage error messages', () => {
       })
     );
     await submitLogin();
-    const pendingButton = screen.getByRole('button', { name: 'Logging in…' });
+    const pendingButton = screen.getByRole('button', { name: 'Signing in…' });
     expect(pendingButton).toBeDisabled();
 
     rejectLogin(serverError(401, 'AUTH_INVALID_CREDENTIALS', 'Invalid credentials'));
 
-    const button = await screen.findByRole('button', { name: 'Login' });
+    const button = await screen.findByRole('button', { name: 'Sign in' });
     expect(button).toBeEnabled();
     expect(screen.getByRole('alert').textContent).toBe(
       'Invalid email or password. Please try again.'
@@ -128,7 +128,7 @@ describe('LoginPage error messages', () => {
   it('shows no error and re-enables the button after a successful login', async () => {
     mockLogin.mockResolvedValue(undefined);
     await submitLogin();
-    const button = await screen.findByRole('button', { name: 'Login' });
+    const button = await screen.findByRole('button', { name: 'Sign in' });
     expect(button).toBeEnabled();
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -141,7 +141,7 @@ describe('LoginPage error messages', () => {
     await submitLogin();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Login' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(mockLogin).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });

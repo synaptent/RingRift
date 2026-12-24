@@ -761,7 +761,7 @@ This section identifies the likely producer and consumers of `GameEndExplanation
 
 Primary consumers:
 
-- **HUD** (e.g. [`src/client/components/GameHUD.tsx`](../src/client/components/GameHUD.tsx)) – can show compact "Why the game ended" banners using `uxCopy.shortSummaryKey`, `uxCopy.badgeKey`, and `rulesContextTags`.
+- **HUD** (e.g. [`src/client/components/game/GameTable.tsx`](../src/client/components/game/GameTable.tsx)) – can show compact "Why the game ended" banners using `uxCopy.shortSummaryKey`, `uxCopy.badgeKey`, and `rulesContextTags`.
 - **VictoryModal** (e.g. [`src/client/components/VictoryModal.tsx`](../src/client/components/VictoryModal.tsx)) – can render full explanations using `uxCopy.detailedSummaryKey`, tiebreak visualisations from `tiebreakSteps`, and links from `rulesReferences` and `teachingLinks`.
 - **TeachingOverlay** (e.g. [`src/client/components/TeachingOverlay.tsx`](../src/client/components/TeachingOverlay.tsx)) – can use `teachingLinks` and `nextActions` to recommend scenario flows.
 - **Sandbox / replay tools** – can surface `GameEndExplanation` alongside controls, and use `debug` to show technical details when needed.
@@ -784,7 +784,7 @@ The following tasks are out of scope for this document but should be created and
    - Ensure sandbox engine tests and parity fixtures can assert on explanation contents.
 
 3. **Update HUD and VictoryModal:**
-   - Refactor [`src/client/components/GameHUD.tsx`](../src/client/components/GameHUD.tsx) and [`src/client/components/VictoryModal.tsx`](../src/client/components/VictoryModal.tsx) to consume `GameEndExplanation` instead of re-deriving weird-state explanations.
+   - Refactor [`src/client/components/game/GameTable.tsx`](../src/client/components/game/GameTable.tsx) and [`src/client/components/VictoryModal.tsx`](../src/client/components/VictoryModal.tsx) to consume `GameEndExplanation` instead of re-deriving weird-state explanations.
    - Add specific UI affordances for LPS, structural stalemate, and mini-region endings (using `tiebreakSteps`, `weirdStateContext`, and `teachingLinks`).
 
 4. **Extend teaching flows:**

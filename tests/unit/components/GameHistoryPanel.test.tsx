@@ -250,7 +250,7 @@ describe('GameHistoryPanel', () => {
     const badge = await waitFor(() => screen.getByTestId('auto-resolved-badge'));
 
     expect(badge).toBeInTheDocument();
-    expect(badge).toHaveTextContent('Auto-resolved (timeout)');
+    expect(badge).toHaveTextContent('Chosen by the game: time ran out');
 
     // There should be exactly one auto-resolve badge even though we have two moves
     const allBadges = screen.getAllByTestId('auto-resolved-badge');
@@ -258,11 +258,11 @@ describe('GameHistoryPanel', () => {
   });
 
   it.each([
-    { reason: 'timeout', expected: 'Auto-resolved (timeout)' },
-    { reason: 'disconnected', expected: 'Auto-resolved (disconnect)' },
-    { reason: 'fallback', expected: 'Auto-resolved (fallback move)' },
+    { reason: 'timeout', expected: 'Chosen by the game: time ran out' },
+    { reason: 'disconnected', expected: 'Chosen by the game: connection lost' },
+    { reason: 'fallback', expected: 'Chosen by the game' },
     // Unknown reasons should be surfaced verbatim.
-    { reason: 'custom_reason' as any, expected: 'Auto-resolved (custom_reason)' },
+    { reason: 'custom_reason' as any, expected: 'Chosen by the game' },
   ])('maps auto-resolve reason %s to a readable label', async ({ reason, expected }) => {
     const move = createMove({
       autoResolved: {
@@ -306,8 +306,8 @@ describe('GameHistoryPanel', () => {
     render(<GameHistoryPanel gameId="game-aria-auto-resolve" />);
 
     const badge = await waitFor(() => screen.getByTestId('auto-resolved-badge'));
-    expect(badge).toHaveTextContent('Auto-resolved (timeout)');
-    expect(badge).toHaveAttribute('aria-label', expect.stringContaining('line reward decision'));
+    expect(badge).toHaveTextContent('Chosen by the game: time ran out');
+    expect(badge).toHaveAttribute('aria-label', expect.stringContaining('line reward'));
   });
 
   it('does not render an auto-resolve badge when no moves are auto-resolved', async () => {
@@ -372,7 +372,7 @@ describe('GameHistoryPanel', () => {
 
       expect(screen.getByText(expectedLabel)).toBeInTheDocument();
 
-      const winnerText = screen.queryByText(/Winner: P/i);
+      const winnerText = screen.queryByText(/Won by player/);
       if (expectWinner) {
         expect(winnerText).toBeInTheDocument();
       } else {
@@ -447,7 +447,7 @@ describe('GameHistoryPanel', () => {
         expect(screen.getByText(/move history is incomplete or invalid/i)).toBeVisible();
         expect(screen.queryByText('Invalid page')).toBeNull();
         expect(screen.queryByTestId('open-replay-button')).toBeNull();
-        expect(screen.queryByText(/Winner: P1/)).toBeNull();
+        expect(screen.queryByText(/Won by player 1/)).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
         expect(await screen.findByText('Player One')).toBeVisible();
         expect(mockGetGameHistory.mock.calls).toEqual([
@@ -492,7 +492,7 @@ describe('GameHistoryPanel', () => {
           render(<GameHistoryPanel gameId="mine" onError={onError} />);
         });
         expect(screen.queryByText('Other room')).not.toBeInTheDocument();
-        expect(screen.queryByText(/Winner: P2/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Won by player 2/)).not.toBeInTheDocument();
         expect(screen.queryByText(/Result: Timeout/)).not.toBeInTheDocument();
         expect(screen.queryByText(/\(1 moves\)/)).not.toBeInTheDocument();
         expect(screen.queryByTestId('open-replay-button')).not.toBeInTheDocument();
@@ -584,7 +584,7 @@ describe('GameHistoryPanel', () => {
           fireEvent.click(button);
         });
       };
-      const toggle = () => click(screen.getByRole('button', { name: /Move History/i }));
+      const toggle = () => click(screen.getByRole('button', { name: /Every move, with times/ }));
       const play = () => click(screen.getByTestId('open-replay-button'));
       async function open() {
         mockGetGameHistory.mockResolvedValueOnce(timeline());
@@ -670,7 +670,7 @@ describe('GameHistoryPanel', () => {
         act(() => {
           jest.advanceTimersByTime(14999);
         });
-        expect(screen.getByText('Loading history...')).toBeVisible();
+        expect(screen.getByText('Loading the moves…')).toBeVisible();
         await act(async () => {
           jest.advanceTimersByTime(1);
         });
@@ -745,7 +745,7 @@ describe('GameHistoryPanel', () => {
             await act(async () => {
               if (why === 'unmount') page.unmount();
               else if (why === 'collapse')
-                fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+                fireEvent.click(screen.getByRole('button', { name: /Every move, with times/ }));
               else
                 page.rerender(
                   <GameHistoryPanel
@@ -758,7 +758,7 @@ describe('GameHistoryPanel', () => {
             expect(signal?.aborted).toBe(true);
             await act(async () => {
               if (why === 'collapse')
-                fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+                fireEvent.click(screen.getByRole('button', { name: /Every move, with times/ }));
               if (kind === 'list') list.resolve(history('Old'));
               else details.reject(new Error('obsolete metadata'));
               jest.advanceTimersByTime(16000);
@@ -778,7 +778,7 @@ describe('GameHistoryPanel', () => {
       await screen.findByText('Player One');
       for (let i = 0; i < 20; i++) view.rerender(panel());
       expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText('Loading history...')).not.toBeInTheDocument();
+      expect(screen.queryByText('Loading the moves…')).not.toBeInTheDocument();
       expect(screen.getByText('Player One')).toBeInTheDocument();
     });
 
@@ -836,7 +836,7 @@ describe('GameHistoryPanel', () => {
       const view = render(panel('1'));
       view.rerender(panel('2'));
       expect(mockGetGameHistory).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('button', { name: /Move History/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Every move, with times/ }));
       await screen.findByText('Player One');
       expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
     });
@@ -874,7 +874,7 @@ describe('GameHistoryPanel', () => {
     render(<GameHistoryPanel gameId="loading-game" />);
 
     // Immediately after render, the loading state should be visible.
-    expect(screen.getByText('Loading history...')).toBeInTheDocument();
+    expect(screen.getByText('Loading the moves…')).toBeInTheDocument();
 
     // Now resolve the history and wait for the move row to appear.
     resolveHistory!({
@@ -944,7 +944,7 @@ describe('GameHistoryPanel', () => {
     expect(mockGetGameHistory).not.toHaveBeenCalled();
 
     // Click header to expand, which should trigger fetch.
-    const headerButton = screen.getByRole('button', { name: /Move History/i });
+    const headerButton = screen.getByRole('button', { name: /Every move, with times/ });
     fireEvent.click(headerButton);
 
     await waitFor(() => {
@@ -1102,7 +1102,7 @@ describe('GameHistoryPanel', () => {
 
     // Backend replay panel and playback controls should be visible
     expect(await screen.findByTestId('backend-replay-panel')).toBeInTheDocument();
-    expect(screen.getByText('History Playback')).toBeInTheDocument();
+    expect(screen.getByText('Look back')).toBeInTheDocument();
 
     // Wait until replay snapshots have been reconstructed so the board + move
     // list are rendered. This implies hasSnapshots === true and the scrubber
@@ -1110,7 +1110,7 @@ describe('GameHistoryPanel', () => {
     await screen.findByTestId('move-history');
 
     // Initial label should show that we are at the end of the game (move 2 / 2)
-    expect(screen.getByText('Move 2 / 2')).toBeInTheDocument();
+    expect(screen.getByText('Move 2 of 2')).toBeInTheDocument();
   }
 
   it('clears the opening highlight and follows steps back to the final action', async () => {
@@ -1125,7 +1125,7 @@ describe('GameHistoryPanel', () => {
     expect(active()).toEqual([]);
     fireEvent.click(screen.getByLabelText('Step forward'));
     expect(active()).toEqual([rows[0]]);
-    fireEvent.click(screen.getByText('Return to Live'));
+    fireEvent.click(screen.getByText('Back to the game'));
     expect(active()).toEqual([rows[1]]);
   });
 
@@ -1136,7 +1136,7 @@ describe('GameHistoryPanel', () => {
     fireEvent.change(scrubber, { target: { value: '1' } });
 
     await waitFor(() => {
-      expect(screen.getByText('Move 1 / 2')).toBeInTheDocument();
+      expect(screen.getByText('Move 1 of 2')).toBeInTheDocument();
     });
   });
 
