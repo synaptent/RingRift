@@ -23,6 +23,8 @@ from app.db.replay_serialization import _decompress_json, _deserialize_move
 from app.utils.sqlite_utils import connect_safe
 
 _GAME_TABLES = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
+# Tables of GameReplayDB that aren't copied, but can hold rows of a game
+_OTHER_GAME_TABLES = ("game_choices", "game_history_entries", "game_nnue_features")
 
 # The trigger wants moves before their game, and the foreign key wants the game first.
 # So a merge drops it and puts it back, all in one transaction.
@@ -42,6 +44,10 @@ END
 
 class LostMovesError(RuntimeError):
     """A canonical database has games whose moves were lost."""
+
+
+class LongerGameLeftError(sqlite3.IntegrityError):
+    """Rows left under a game's id, without the game itself, hold more moves than its new copy."""
 
 
 @contextmanager
@@ -206,12 +212,45 @@ def ensure_canonical_schema(db_path: Path) -> None:
         conn.commit()
 
 
+def _last_state(conn: sqlite3.Connection, game_id: str) -> int:
+    """Return the number of the last move with a stored state, or -1 if there is none."""
+    last = -1
+    for table in ("game_state_snapshots", "game_history_entries"):
+        if _columns(conn, table):
+            query = f"SELECT COALESCE(MAX(move_number), -1) FROM {table} WHERE game_id = ?"
+            last = max(last, conn.execute(query, (game_id,)).fetchone()[0])
+    return last
+
+
+def _remove_left_rows(source: sqlite3.Connection, target: sqlite3.Connection, game_id: str) -> None:
+    """Remove the rows a target has for a game that it didn't have, so they don't mix with the copy."""
+    left_moves = 0
+    if "move_json" in _columns(target, "game_moves"):
+        for (move,) in target.execute("SELECT move_json FROM game_moves WHERE game_id = ?", (game_id,)):
+            with suppress(ValidationError):
+                _deserialize_move(move)
+                left_moves += 1
+    # A state holds the history of all moves up to it, even where the moves were lost
+    left_state = _last_state(target, game_id)
+    if left_moves or left_state >= 0:
+        new_moves = len(read_moves(source, game_id))
+        if left_moves > new_moves or left_state > max(new_moves - 1, _last_state(source, game_id)):
+            raise LongerGameLeftError(
+                f"rows left under this id hold {max(left_moves, left_state + 1)} moves, "
+                f"more than the {new_moves} of the new copy. Both stay where they are"
+            )
+    for table in _GAME_TABLES + _OTHER_GAME_TABLES:
+        if _columns(target, table):
+            target.execute(f"DELETE FROM {table} WHERE game_id = ?", (game_id,))
+
+
 def copy_game_data(source: sqlite3.Connection, target: sqlite3.Connection, game_id: str) -> None:
-    """Copy a game's moves, states and players, as far as the target has the columns.
+    """Copy a new game's moves, states and players, as far as the target has the columns.
 
     Raises sqlite3.Error if anything can't be copied, so that the caller can leave the
     game out rather than keep part of it.
     """
+    _remove_left_rows(source, target, game_id)
     for table in _GAME_TABLES:
         target_columns = _columns(target, table)
         source_columns = [row[1] for row in source.execute(f"PRAGMA table_info({table})")]
@@ -222,7 +261,7 @@ def copy_game_data(source: sqlite3.Connection, target: sqlite3.Connection, game_
         if not rows:
             continue
         placeholders = ",".join("?" * len(rows[0]))
-        # REPLACE, as orphan rows of a game left out earlier may be in the way
+        # REPLACE, as a source without primary keys may have a row twice
         target.executemany(
             f"INSERT OR REPLACE INTO {table} ({columns}) VALUES ({placeholders})",
             [tuple(row) for row in rows],

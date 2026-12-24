@@ -655,7 +655,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                         raise
                     target_conn.execute("ROLLBACK TO merge_game")
                     target_conn.execute("RELEASE merge_game")
-                    logger.debug(f"[ComprehensiveConsolidation] Insert error for {game_id}: {e}")
+                    logger.warning(f"[ComprehensiveConsolidation] Left out game {game_id}: {e}")
                     stats["invalid"] += 1
 
             target_conn.execute(CREATE_MOVES_TRIGGER)
