@@ -14,14 +14,15 @@
 import { useState, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
+import { z } from 'zod';
 import type {
   MatchmakingPreferences,
-  MatchmakingStatus,
   MatchFoundPayload,
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../../shared/types/websocket';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { MatchmakingJoinPayloadSchema } from '../../shared/validation/websocketSchemas';
 import { useAuth } from '../contexts/AuthContext';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 
@@ -65,6 +66,21 @@ export interface MatchmakingActions {
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
 const JOIN_TIMEOUT_MS = 30_000;
+const UNCONFIRMED_SEARCH =
+  'Could not confirm matchmaking. Check your games before searching again.';
+
+function hasMessage(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+// Only explicit membership can confirm or end a search. Display details
+// are independent and may be absent even when the ticket is valid.
+const queueStatusSchema = z.object({
+  inQueue: z.boolean(),
+  queuePosition: z.number().int().positive().nullable().catch(null),
+  estimatedWaitTime: z.number().finite().nonnegative().nullable().catch(null),
+  searchCriteria: MatchmakingJoinPayloadSchema.shape.preferences.nullable().catch(null),
+});
 
 interface Search {
   socket: Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -156,17 +172,23 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         };
         // Transport connection precedes server-side queue admission. Keep
         // other launches disabled until confirmation, then wait without a cap.
-        search.deadline = setTimeout(
-          () =>
-            ended('Could not confirm matchmaking. Check your games before searching again.', true),
-          JOIN_TIMEOUT_MS
-        );
-        socket.on('connect_error', (err) => ended(`Connection error: ${err.message}`));
+        search.deadline = setTimeout(() => ended(UNCONFIRMED_SEARCH, true), JOIN_TIMEOUT_MS);
+        socket.on('connect_error', (err) => {
+          if (!active()) return;
+          ended(
+            hasMessage(err?.message)
+              ? `Connection error: ${err.message}`
+              : 'Connection failed. Check your games before searching again.'
+          );
+        });
         socket.on('disconnect', () =>
           ended('Disconnected. Start a new search to rejoin the queue.')
         );
-        socket.on('matchmaking-status', (status: MatchmakingStatus) => {
+        socket.on('matchmaking-status', (payload: unknown) => {
           if (!active()) return;
+          const parsed = queueStatusSchema.safeParse(payload);
+          if (!parsed.success) return;
+          const status = parsed.data;
           clearTimeout(search.deadline);
           if (!status.inQueue) return ended('Search ended. You can start a new search.');
           setState((prev) => ({
@@ -202,8 +224,10 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           if (autoNavigate) navigate(`/game/${gameId}`);
         });
         socket.on('error', (payload) => {
-          if (payload.event === 'matchmaking:join' || payload.event === 'matchmaking:leave')
-            ended(payload.message);
+          if (!active()) return;
+          if (payload?.event === 'matchmaking:join' || payload?.event === 'matchmaking:leave') {
+            ended(hasMessage(payload.message) ? payload.message : UNCONFIRMED_SEARCH);
+          }
         });
         socket.emit('matchmaking:join', { preferences });
       } catch {
