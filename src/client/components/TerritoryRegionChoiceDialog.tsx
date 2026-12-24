@@ -17,6 +17,8 @@ export interface TerritoryRegionChoiceDialogProps {
   isOpen: boolean;
   options: TerritoryRegionOption[];
   boardType?: BoardType | undefined;
+  /** Why an area can be claimed, such as "nobody has a stack inside". */
+  reasonFor?: ((spaces: Position[] | undefined) => string | null) | undefined;
   onClose: () => void;
   onConfirm: (option: TerritoryRegionOption) => void;
 }
@@ -26,6 +28,7 @@ export function TerritoryRegionChoiceDialog({
   isOpen,
   options,
   boardType,
+  reasonFor,
   onClose,
   onConfirm,
 }: TerritoryRegionChoiceDialogProps) {
@@ -71,6 +74,11 @@ export function TerritoryRegionChoiceDialog({
                       })
                     )
                     .join(', ')}
+                </span>
+              )}
+              {reasonFor?.(option.spaces) && (
+                <span className="block font-normal text-soft">
+                  Claimable because {reasonFor(option.spaces)}.
                 </span>
               )}
             </span>

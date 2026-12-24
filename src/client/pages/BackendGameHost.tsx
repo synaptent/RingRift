@@ -29,7 +29,7 @@ import { ChatPanel } from '../components/game/ChatPanel';
 import { GameTable } from '../components/game/GameTable';
 import { GameTopBar } from '../components/game/GameTopBar';
 import { namePlayers } from '../components/game/playerNames';
-import type { OptionalStep } from '../components/game/turnGuide';
+import { whoIsMissing, type OptionalStep } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
 import { GameResult, Position, positionToString } from '../../shared/types/game';
 import {
@@ -1186,6 +1186,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         isOpen={!!territoryRegionPrompt}
         options={territoryRegionPrompt?.options ?? []}
         boardType={boardType}
+        reasonFor={(spaces) =>
+          whoIsMissing(
+            gameState.board,
+            spaces,
+            (seat) =>
+              hudViewModel.players.find((p) => p.playerNumber === seat)?.username ??
+              `Player ${seat}`
+          )
+        }
         onClose={closeTerritoryRegionPrompt}
         onConfirm={handleConfirmTerritoryRegion}
       />

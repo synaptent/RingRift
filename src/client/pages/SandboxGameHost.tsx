@@ -46,7 +46,10 @@ import {
   DECLINE_LABEL,
   describeLandings,
   describeLastTurn,
+  areasOnOffer,
   getTurnGuide,
+  whoIsMissing,
+  whyClaimable,
   type OptionalStep,
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
@@ -2154,6 +2157,7 @@ export const SandboxGameHost: React.FC = () => {
         placementTargets.some((to) => positionToString(to) === positionToString(selected)),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
       optionalStep,
+      claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
     });
 
     return (
@@ -2618,6 +2622,9 @@ export const SandboxGameHost: React.FC = () => {
         isOpen={!!sandboxTerritoryRegionPrompt}
         options={sandboxTerritoryRegionPrompt?.options ?? []}
         boardType={boardTypeValue}
+        reasonFor={(spaces) =>
+          sandboxGameState && whoIsMissing(sandboxGameState.board, spaces, nameOf)
+        }
         onClose={closeTerritoryRegionPrompt}
         onConfirm={confirmTerritoryRegionPrompt}
       />

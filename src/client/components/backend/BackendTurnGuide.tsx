@@ -16,9 +16,11 @@ import { TeachingOverlay } from '../TeachingOverlay';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
+  areasOnOffer,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
+  whyClaimable,
   type OptionalStep,
   type TurnGuide,
 } from '../game/turnGuide';
@@ -158,6 +160,7 @@ export function BackendTurnGuide({
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
+      claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
     });
   })();
 
