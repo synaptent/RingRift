@@ -727,8 +727,8 @@ const STALEMATE_BODY =
 
 /**
  * True when a single player owns every ring that is still in hand or on the board.
- * The engine ends such a game at once. That is a known engine difference: the
- * rules ask for the usual three rounds (RR-CANON-R172).
+ * Such a game still needs three rounds (RR-CANON-R172), except under the
+ * explicit-v2 recording rules and in games saved before December 2026.
  */
 function onlyOnePlayerHasRings(gameState: GameState): boolean {
   const owners = new Set<number>();
