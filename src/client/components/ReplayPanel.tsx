@@ -463,29 +463,23 @@ function AccountReplayPanel({
     (moves: readonly Move[], targetIndex: number) => {
       if (!onAnimationChange) return;
 
-      const move = moves[targetIndex - 1];
-      if (!move) {
-        onAnimationChange(null);
+      // Recorded passes can have placeholder coordinates. Keep the latest
+      // real target in the displayed prefix without replaying its flight.
+      for (let i = targetIndex - 1; i >= 0; i--) {
+        const move = moves[i];
+        if (!move?.to || positionlessMoveLabel(move.type)) continue;
+
+        onAnimationChange({
+          type: getAnimationTypeFromMove(move),
+          ...(move.from ? { from: move.from } : {}),
+          to: move.to,
+          playerNumber: move.player,
+          id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
+          ...(i < targetIndex - 1 ? { settled: true } : {}),
+        });
         return;
       }
-
-      const from = move.from;
-      const to = move.to;
-
-      if (!to || positionlessMoveLabel(move.type)) {
-        onAnimationChange(null);
-        return;
-      }
-
-      const animation: MoveAnimationData = {
-        type: getAnimationTypeFromMove(move),
-        ...(from ? { from } : {}),
-        to,
-        playerNumber: move.player,
-        id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
-      };
-
-      onAnimationChange(animation);
+      onAnimationChange(null);
     },
     [onAnimationChange, panelId]
   );
