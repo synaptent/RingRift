@@ -40,11 +40,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import logging
+import os
+import posixpath
+import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -298,51 +303,70 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
     try:
         import boto3
         s3 = boto3.client("s3")
+        model = getattr(getattr(s3, "meta", None), "service_model", None)
+        if model is not None:
+            supports_if_match = "IfMatch" in model.operation_model("PutObject").input_shape.members
+        else:
+            put_fn = getattr(s3, "put_object", None)
+            supports_if_match = put_fn is not None and any(
+                n == "IfMatch" or p.kind == inspect.Parameter.VAR_KEYWORD for n, p in inspect.signature(put_fn).parameters.items()
+            )
 
-        # List database files in S3
         response = s3.list_objects_v2(Bucket=S3_BUCKET, Prefix=S3_PREFIX)
-        db_keys = [
-            obj["Key"] for obj in response.get("Contents", [])
-            if obj["Key"].endswith(".db")
-        ]
+        db_objects = [obj for obj in response.get("Contents", []) if obj["Key"].endswith(".db")]
+        logger.info(f"Found {len(db_objects)} databases in S3")
 
-        logger.info(f"Found {len(db_keys)} databases in S3")
-
-        for key in db_keys:
+        for obj in db_objects:
+            key = obj["Key"]
+            temp_path: Path | None = None
             try:
-                # Download to temp file
+                etag, expected_size = obj.get("ETag"), obj.get("Size")
+                if not etag or expected_size is None:
+                    head = s3.head_object(Bucket=S3_BUCKET, Key=key)
+                    etag = etag or head.get("ETag")
+                    expected_size = head.get("ContentLength") if expected_size is None else expected_size
+                if not etag:
+                    raise RuntimeError("missing ETag")
+
                 with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
                     temp_path = Path(f.name)
 
                 s3.download_file(S3_BUCKET, key, str(temp_path))
+                if expected_size is not None and temp_path.stat().st_size != expected_size:
+                    raise RuntimeError(f"download size mismatch: expected {expected_size}, got {temp_path.stat().st_size}")
 
-                # Clean up
-                orphan_count, total = count_orphan_games(temp_path)
+                orphan_count, total = _inspect(temp_path, dry_run)
                 if orphan_count > 0:
                     logger.info(f"  s3://{S3_BUCKET}/{key}: {orphan_count}/{total} orphans")
-                    removed, remaining = cleanup_database(temp_path, dry_run)
-                    stats.orphans_found += orphan_count
-                    stats.orphans_removed += removed
-                    stats.games_preserved += remaining
 
-                    if not dry_run and removed > 0:
-                        # Re-upload cleaned database
+                if not dry_run and orphan_count > 0:
+                    if supports_if_match:
+                        with open(temp_path, "rb") as body:
+                            s3.put_object(Bucket=S3_BUCKET, Key=key, Body=body, IfMatch=etag)
+                    else:
+                        current_etag = s3.head_object(Bucket=S3_BUCKET, Key=key).get("ETag")
+                        if current_etag != etag:
+                            raise RuntimeError(f"ETag changed before upload ({etag} != {current_etag})")
                         s3.upload_file(str(temp_path), S3_BUCKET, key)
-                        logger.info(f"    Uploaded cleaned {key}")
+                    logger.info(f"    Uploaded cleaned {key}")
 
+                stats.orphans_found += orphan_count
+                if not dry_run:
+                    stats.orphans_removed += orphan_count
+                stats.games_preserved += total - orphan_count
                 stats.databases_processed += 1
 
-                # Clean up temp file
-                temp_path.unlink()
-
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 stats.errors.append(f"{key}: {e}")
                 logger.warning(f"  Error processing {key}: {e}")
+            finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
 
     except ImportError:
         stats.errors.append("boto3 not installed - skipping S3")
         logger.warning("boto3 not installed - skipping S3 cleanup")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         stats.errors.append(str(e))
         logger.error(f"S3 error: {e}")
 
@@ -352,66 +376,97 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
 def cleanup_owc(dry_run: bool = True) -> CleanupStats:
     """Clean up orphan games from OWC drive on mac-studio."""
     stats = CleanupStats(location="owc", dry_run=dry_run)
-
-    # Find databases on OWC via SSH
     ssh_cmd = ["ssh", "-o", "ConnectTimeout=10", f"armand@{OWC_HOST}"]
-    find_cmd = f"find {OWC_PATH} -name '*.db' -type f 2>/dev/null"
+    find_cmd = f"find {shlex.quote(OWC_PATH)} -name '*.db' -type f 2>/dev/null"
+    stat_py = (
+        "import os,sys; p=sys.argv[1]; s=os.stat(p); "
+        "w=os.path.getsize(p+'-wal') if os.path.exists(p+'-wal') else -1; "
+        "j=os.path.getsize(p+'-journal') if os.path.exists(p+'-journal') else -1; "
+        "print(s.st_size, s.st_mtime_ns, w, j)"
+    )
+    commit_py = (
+        "import os,sys; p,t,os_,om,ow,oj,us=sys.argv[1:8]; ts=os.stat(t).st_size; s=os.stat(p); "
+        "w=os.path.getsize(p+'-wal') if os.path.exists(p+'-wal') else -1; "
+        "j=os.path.getsize(p+'-journal') if os.path.exists(p+'-journal') else -1; "
+        "ts==int(us) or sys.exit('upload size mismatch'); "
+        "(s.st_size==int(os_) and s.st_mtime_ns==int(om)) or sys.exit('original changed'); "
+        "(w<=0 and j<=0 and (int(ow)>=0 or w<0) and (int(oj)>=0 or j<0)) or sys.exit('sidecar appeared'); "
+        "os.replace(t, p)"
+    )
 
     try:
-        result = subprocess.run(
-            ssh_cmd + [find_cmd],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-
+        result = subprocess.run([*ssh_cmd, find_cmd], capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
             stats.errors.append(f"SSH to {OWC_HOST} failed")
             logger.warning(f"Cannot reach OWC drive on {OWC_HOST}")
             return stats
 
-        db_paths = [p.strip() for p in result.stdout.strip().split("\n") if p.strip()]
+        db_paths = [p for p in result.stdout.splitlines() if p.strip()]
         logger.info(f"Found {len(db_paths)} databases on OWC")
 
         for remote_path in db_paths:
+            temp_path: Path | None = None
+            remote_tmp: str | None = None
             try:
-                # Download to temp file
+                q_remote = shlex.quote(remote_path)
+                probe = subprocess.run([*ssh_cmd, f"python3 -c {shlex.quote(stat_py)} {q_remote}"], capture_output=True, text=True, timeout=30)
+                if probe.returncode != 0:
+                    raise RuntimeError(f"remote stat failed: {probe.stderr.strip() or probe.returncode}")
+                orig_size, orig_mtime, orig_wal, orig_journal = map(int, probe.stdout.strip().split())
+                if orig_wal > 0 or orig_journal > 0:
+                    raise RuntimeError("non-empty -wal or -journal sidecar present")
+
                 with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
                     temp_path = Path(f.name)
+                dl = subprocess.run(["scp", f"armand@{OWC_HOST}:{q_remote}", str(temp_path)], capture_output=True, text=True, timeout=120)
+                if dl.returncode != 0:
+                    raise RuntimeError(f"scp download failed (rc={dl.returncode})")
+                if temp_path.stat().st_size != orig_size:
+                    raise RuntimeError(f"download size mismatch: expected {orig_size}, got {temp_path.stat().st_size}")
 
-                scp_cmd = ["scp", f"armand@{OWC_HOST}:{remote_path}", str(temp_path)]
-                subprocess.run(scp_cmd, capture_output=True, timeout=120)
-
-                # Clean up
-                orphan_count, total = count_orphan_games(temp_path)
+                orphan_count, total = _inspect(temp_path, dry_run)
+                remote_dir, remote_name = posixpath.split(remote_path)
                 if orphan_count > 0:
-                    db_name = Path(remote_path).name
-                    logger.info(f"  owc:{db_name}: {orphan_count}/{total} orphans")
-                    removed, remaining = cleanup_database(temp_path, dry_run)
-                    stats.orphans_found += orphan_count
-                    stats.orphans_removed += removed
-                    stats.games_preserved += remaining
+                    logger.info(f"  owc:{remote_name}: {orphan_count}/{total} orphans")
 
-                    if not dry_run and removed > 0:
-                        # Re-upload cleaned database
-                        upload_cmd = ["scp", str(temp_path), f"armand@{OWC_HOST}:{remote_path}"]
-                        subprocess.run(upload_cmd, capture_output=True, timeout=120)
-                        logger.info(f"    Uploaded cleaned {db_name}")
+                if not dry_run and orphan_count > 0:
+                    remote_tmp = posixpath.join(remote_dir, f".{remote_name}.cleanup.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+                    q_tmp = shlex.quote(remote_tmp)
+                    upload_size = temp_path.stat().st_size
+                    up = subprocess.run(["scp", str(temp_path), f"armand@{OWC_HOST}:{q_tmp}"], capture_output=True, text=True, timeout=120)
+                    if up.returncode != 0:
+                        raise RuntimeError(f"scp upload failed (rc={up.returncode})")
+                    # A writer could still start between the last check and the rename, so the archive must be closed.
+                    commit_args = f"{q_remote} {q_tmp} {orig_size} {orig_mtime} {orig_wal} {orig_journal} {upload_size}"
+                    commit = subprocess.run([*ssh_cmd, f"python3 -c {shlex.quote(commit_py)} {commit_args}"], capture_output=True, text=True, timeout=60)
+                    if commit.returncode != 0:
+                        raise RuntimeError(f"remote commit failed: {commit.stderr.strip() or commit.returncode}")
+                    remote_tmp = None
+                    logger.info(f"    Uploaded cleaned {remote_name}")
 
+                stats.orphans_found += orphan_count
+                if not dry_run:
+                    stats.orphans_removed += orphan_count
+                stats.games_preserved += total - orphan_count
                 stats.databases_processed += 1
-
-                # Clean up temp file
-                temp_path.unlink()
 
             except subprocess.TimeoutExpired:
                 stats.errors.append(f"{remote_path}: timeout")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, sqlite3.DatabaseError, subprocess.SubprocessError) as e:
                 stats.errors.append(f"{remote_path}: {e}")
+            finally:
+                if remote_tmp is not None:
+                    try:
+                        subprocess.run([*ssh_cmd, f"rm -f -- {shlex.quote(remote_tmp)}"], capture_output=True, text=True, timeout=30)
+                    except (OSError, subprocess.SubprocessError) as cleanup_err:
+                        logger.warning(f"  Failed to remove remote temp {remote_tmp}: {cleanup_err}")
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
 
     except subprocess.TimeoutExpired:
         stats.errors.append("SSH timeout")
         logger.warning(f"SSH timeout to {OWC_HOST}")
-    except Exception as e:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         stats.errors.append(str(e))
         logger.error(f"OWC error: {e}")
 
