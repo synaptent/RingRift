@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import os
 import sqlite3
 import subprocess
@@ -26,6 +27,11 @@ from typing import TYPE_CHECKING, Any
 from app.core.async_context import fire_and_forget
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
+from app.config.cluster_auth import remote_aria2_command, remote_curl_command
+
+# These names become part of a shell command on another node, and databases can
+# arrive from any node.
+_SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
@@ -342,15 +348,19 @@ class SyncPushMixin(SyncMixinBase):
         bw_limit = f"{self.get_bandwidth_for_node(target['node_id'])}K"
         aria2_cmd = (
             f"mkdir -p $(dirname '{remote_dest}') && "
-            f"which aria2c > /dev/null 2>&1 && "
-            f"aria2c --max-connection-per-server=16 --split=16 "
-            f"--min-split-size=1M --file-allocation=none "
-            f"--max-overall-download-limit={bw_limit} "
-            f"--connect-timeout=10 --timeout=300 --max-tries=3 "
-            f"--retry-wait=5 --auto-file-renaming=false "
-            f"--allow-overwrite=true --check-integrity=false "
-            f"-d $(dirname '{remote_dest}') -o $(basename '{remote_dest}') "
-            f"'{pull_url}'"
+            f"which aria2c > /dev/null 2>&1 && {{ "
+            + remote_aria2_command(
+                "--max-connection-per-server=16 --split=16 "
+                "--min-split-size=1M --file-allocation=none "
+                f"--max-overall-download-limit={bw_limit} "
+                "--connect-timeout=10 --timeout=300 --max-tries=3 "
+                "--retry-wait=5 --auto-file-renaming=false "
+                "--allow-overwrite=true --check-integrity=false",
+                url=pull_url,
+                directory=f"{games_path}/synced",
+                filename=source.name,
+            )
+            + "}"
         )
 
         ssh_cmd = [
@@ -456,6 +466,19 @@ class SyncPushMixin(SyncMixinBase):
             Sync result dict with success, bytes_transferred, duration, error
         """
         start_time = time.time()
+
+        # Checked here, before any transfer method, because all of them put the
+        # name into a remote command.
+        if not _SAFE_FILE_NAME.fullmatch(source.name):
+            logger.warning(f"[AutoSyncDaemon] Not syncing file with unsafe name: {source.name!r}")
+            return {
+                "source": str(source),
+                "target": target["node_id"],
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": 0,
+                "error": f"Unsafe file name: {source.name!r}",
+            }
 
         # NFS optimization: Lambda nodes share storage, no sync needed
         if target.get("is_nfs", False):
@@ -934,9 +957,12 @@ class SyncPushMixin(SyncMixinBase):
 
             # curl with: create dirs, timeout 30min, retry 2x, output to dest
             curl_cmd = (
-                f"mkdir -p $(dirname '{remote_dest}') && "
-                f"curl -sS --fail --retry 2 --max-time 1800 "
-                f"-o '{remote_dest}' '{pull_url}'"
+                f"mkdir -p $(dirname '{remote_dest}') && {{ "
+                + remote_curl_command(
+                    "-sS --fail --retry 2 --max-time 1800 "
+                    f"-o '{remote_dest}' '{pull_url}'"
+                )
+                + "}"
             )
 
             ssh_cmd = [

@@ -41,7 +41,7 @@ class OrchestratorConfig:
     """
 
     # Network
-    host: str = "0.0.0.0"
+    host: str = "auto"  # This machine plus its Tailscale addresses
     port: int = DEFAULT_PORT
 
     # Storage

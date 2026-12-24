@@ -16,6 +16,7 @@ export { sweepExpiredInMemoryRateLimitCounters, __testInMemoryCounters } from '.
 import { logger } from '../utils/logger';
 import { PlayerChoiceResponse, GameState } from '../../shared/types/game';
 import { GameSaveError } from '../game/GameSaveError';
+import { isBeatenSeat } from '../game/seatStatus';
 import { GameSessionManager } from '../game/GameSessionManager';
 import type { RulesResult } from '../game/RulesBackendFacade';
 import { config } from '../config';
@@ -1877,6 +1878,12 @@ export class WebSocketServer {
             return;
           }
 
+          // A beaten player is only watching: nobody waits for them to return.
+          if (player && isBeatenSeat(gameState, player.playerNumber)) {
+            this.playerConnectionStates.delete(`${gameId}:${userId}`);
+            return;
+          }
+
           // Only set up reconnection window for actual players, not spectators
           if (player && !isSpectator) {
             const reconnectionKey = `${gameId}:${userId}`;
@@ -2020,7 +2027,11 @@ export class WebSocketServer {
         lockedSession.getInteractionHandler().cancelAllChoicesForPlayer(playerNumber);
         if (state.gameStatus !== 'active') return;
 
-        const otherHumans = humanPlayers.filter((p) => p.id !== userId);
+        // The seat may have been beaten while its reconnect window was open.
+        if (isBeatenSeat(state, playerNumber)) return;
+        const otherHumans = humanPlayers.filter(
+          (p) => p.id !== userId && !isBeatenSeat(state, p.playerNumber)
+        );
 
         // Against AI only, nobody is waiting on this player: keep the game
         // open so they can rejoin (a closed laptop lid or locked phone used

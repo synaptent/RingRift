@@ -154,6 +154,54 @@ function boardKey(state: GameState) {
 }
 
 describe('GameSession restore after restart', () => {
+  describe('stored move type fallback', () => {
+    const row = {
+      id: 'row-1',
+      gameId: 'fallback',
+      playerId: 'player-1',
+      moveNumber: 1,
+      moveType: 'place_ring' as const,
+      timestamp: new Date(0),
+      position: {},
+    };
+    const data = { id: '', player: 1, type: '', placementCount: 1 };
+
+    it.each([
+      ['object', data],
+      ['JSON', JSON.stringify(data)],
+      ['omitted type', { player: 1 }],
+    ] as const)('rejects a placement with no destination (%s)', async (_, moveData) => {
+      const game = record(row.gameId);
+      game.moves.push({ ...row, moveData });
+      mockGameFindUnique.mockResolvedValue(game);
+      const session = new GameSession(game.id, createMockIo(), {} as never, new Map());
+      try {
+        await expect(session.initialize()).rejects.toThrow('Missing or invalid replay destination');
+      } finally {
+        session.terminate();
+      }
+    });
+
+    it.each([
+      { x: 0, y: 0 },
+      { x: 4, y: 3 },
+    ])('keeps the stored position %j', (to) => {
+      expect(
+        GamePersistenceService.deserializeMove({ ...row, moveData: data, position: { to } })
+      ).toMatchObject({ id: '', type: 'place_ring', to });
+    });
+
+    it('keeps a coordinate-free no-action', () => {
+      expect(
+        GamePersistenceService.deserializeMove({
+          ...row,
+          moveType: 'no_placement_action',
+          moveData: data,
+        }).type
+      ).toBe('no_placement_action');
+    });
+  });
+
   it.each(['expire', 'terminate', 'restart same seat'])(
     'serializes expiry with the live turn and save (%s)',
     async (mode) => {

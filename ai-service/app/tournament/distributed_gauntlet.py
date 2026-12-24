@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.cluster_config import get_host_provider
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -1345,7 +1346,7 @@ class DistributedNNGauntlet:
             timeout = ClientTimeout(total=self.config.timeout_seconds * len(tasks))
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 url = f"http://{host}:{port}/gauntlet/execute"
-                async with session.post(url, json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         return self._parse_batch_response(data)

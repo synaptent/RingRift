@@ -389,7 +389,7 @@ def print_report(nodes: list[NodeStatus]) -> dict[str, Any]:
     # No leader
     if leader == "NONE" or leader.startswith("SPLIT"):
         issues.append(f"🔴 CRITICAL: No P2P leader elected! Cluster coordination disabled.")
-        issues.append(f"   → Run: curl -X POST http://<any-node>:8770/election/reset")
+        issues.append('   → Run: curl -X POST -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://<any-node>:8770/election/reset')
 
     # Idle GPUs
     if idle_gpu:
