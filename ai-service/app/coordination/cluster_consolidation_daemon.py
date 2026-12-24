@@ -33,6 +33,7 @@ Fixes the critical handoff failure between distributed selfplay and training.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
@@ -735,6 +736,12 @@ class ClusterConsolidationDaemon(HandlerBase):
         try:
             target_conn = connect_safe(canonical_db, timeout=SQLITE_MERGE_TIMEOUT, row_factory=None)
 
+            # Temporarily disable enforce_moves_on_insert inside a single transaction
+            # so games can be inserted before game_moves (FK constraint) while
+            # guaranteeing the trigger is restored on rollback or commit.
+            target_conn.execute("BEGIN")
+            target_conn.execute("DROP TRIGGER IF EXISTS enforce_moves_on_insert")
+
             for source_db in synced_dbs:
                 try:
                     source_stats = self._merge_single_db(
@@ -752,11 +759,27 @@ class ClusterConsolidationDaemon(HandlerBase):
                     existing_ids.update(source_stats.get("new_ids", set()))
 
                 except Exception as e:
+                    if not target_conn.in_transaction:
+                        raise
                     logger.debug(f"[ClusterConsolidation] Error merging {source_db}: {e}")
 
+            target_conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS enforce_moves_on_insert
+                AFTER INSERT ON games
+                WHEN NEW.game_status IN ('completed', 'finished')
+                BEGIN
+                    SELECT CASE
+                        WHEN (SELECT COUNT(*) FROM game_moves WHERE game_id = NEW.game_id) < 5
+                        THEN RAISE(ABORT, 'Cannot insert completed game with fewer than 5 moves. Move data must be inserted before completing the game.')
+                    END;
+                END
+            """)
             target_conn.commit()
 
         except Exception as e:
+            if target_conn and target_conn.in_transaction:
+                target_conn.rollback()
+            stats["merged"] = 0
             logger.error(f"[ClusterConsolidation] Merge failed for {config_key}: {e}")
         finally:
             if target_conn:
@@ -797,9 +820,14 @@ class ClusterConsolidationDaemon(HandlerBase):
                 AND game_status IN ('completed', 'finished', 'complete', 'victory')
             """, (board_type, num_players))
 
-            # Get target columns
+            # Get target columns and precompute column mapping before iterating
             target_cursor = target_conn.execute("PRAGMA table_info(games)")
             target_columns = {row[1] for row in target_cursor.fetchall()}
+            source_cols = [desc[0] for desc in cursor.description]
+            common_cols = [c for c in source_cols if c in target_columns]
+            col_indices = [source_cols.index(c) for c in common_cols]
+            placeholders = ",".join("?" * len(common_cols))
+            min_moves_required = max(5, self._daemon_config.min_moves_for_valid)
 
             for row in cursor:
                 stats["scanned"] += 1
@@ -815,56 +843,62 @@ class ClusterConsolidationDaemon(HandlerBase):
                 if total_moves < self._daemon_config.min_moves_for_valid:
                     continue
 
-                # Insert game (only columns that exist in target)
+                # Insert game and related rows atomically via SAVEPOINT
                 try:
-                    source_cols = [desc[0] for desc in cursor.description]
-                    common_cols = [c for c in source_cols if c in target_columns]
-                    col_indices = [source_cols.index(c) for c in common_cols]
-
                     raw_row = list(row)
                     values = [raw_row[i] for i in col_indices]
 
-                    placeholders = ",".join("?" * len(common_cols))
-                    target_conn.execute(
-                        f"INSERT OR IGNORE INTO games ({','.join(common_cols)}) VALUES ({placeholders})",
+                    target_conn.execute("SAVEPOINT merge_game")
+                    inserted = target_conn.execute(
+                        f"INSERT INTO games ({','.join(common_cols)}) VALUES ({placeholders}) "
+                        "ON CONFLICT (game_id) DO NOTHING",
                         values,
                     )
+                    if not inserted.rowcount:
+                        target_conn.execute("RELEASE merge_game")
+                        stats["duplicate"] += 1
+                        continue
 
                     # Copy related tables
                     self._copy_game_data(source_conn, target_conn, game_id)
 
                     # January 2026: Post-insert validation to prevent orphan games
-                    MIN_MOVES_REQUIRED = 5
-                    cursor = target_conn.execute(
+                    move_cursor = target_conn.execute(
                         "SELECT COUNT(*) FROM game_moves WHERE game_id = ?",
                         (game_id,)
                     )
-                    move_count = cursor.fetchone()[0]
+                    move_count = move_cursor.fetchone()[0]
 
-                    if move_count < MIN_MOVES_REQUIRED:
-                        # Delete orphan game - insufficient move data
-                        target_conn.execute("DELETE FROM games WHERE game_id = ?", (game_id,))
+                    if move_count < min_moves_required:
+                        # Roll back orphan game and all related rows copied for it
+                        target_conn.execute("ROLLBACK TO merge_game")
+                        target_conn.execute("RELEASE merge_game")
                         stats["orphans_prevented"] = stats.get("orphans_prevented", 0) + 1
                         logger.debug(
                             f"[ClusterConsolidation] Prevented orphan game {game_id}: "
-                            f"only {move_count} moves (need {MIN_MOVES_REQUIRED})"
+                            f"only {move_count} moves (need {min_moves_required})"
                         )
                         safe_emit_event(
                             "orphan_game_prevented",
                             {
                                 "game_id": game_id,
                                 "move_count": move_count,
-                                "min_required": MIN_MOVES_REQUIRED,
+                                "min_required": min_moves_required,
                                 "source": "cluster_consolidation_daemon",
                             },
                             context="ClusterConsolidation",
                         )
                         continue  # Skip counting as merged
 
+                    target_conn.execute("RELEASE merge_game")
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
                 except sqlite3.Error as e:
+                    if not target_conn.in_transaction:
+                        raise
+                    target_conn.execute("ROLLBACK TO merge_game")
+                    target_conn.execute("RELEASE merge_game")
                     logger.debug(f"[ClusterConsolidation] Insert error for {game_id}: {e}")
 
         except sqlite3.Error as e:
@@ -888,40 +922,41 @@ class ClusterConsolidationDaemon(HandlerBase):
         tables = ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"]
 
         for table in tables:
-            try:
-                # Get target columns
-                target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
-                target_cols = {row[1] for row in target_cursor.fetchall()}
-                if not target_cols:
-                    continue
+            # Get target columns
+            target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
+            target_cols = {row[1] for row in target_cursor.fetchall()}
+            if not target_cols:
+                continue
 
-                # Query source
-                cursor = source_conn.execute(
-                    f"SELECT * FROM {table} WHERE game_id = ?",
-                    (game_id,),
-                )
-                rows = cursor.fetchall()
-                if not rows:
-                    continue
+            if not source_conn.execute(f"PRAGMA table_info({table})").fetchall():
+                continue
 
-                # Filter columns
-                source_cols = [desc[0] for desc in cursor.description]
-                common_cols = [c for c in source_cols if c in target_cols]
-                col_indices = [source_cols.index(c) for c in common_cols]
+            # Query source
+            cursor = source_conn.execute(
+                f"SELECT * FROM {table} WHERE game_id = ?",
+                (game_id,),
+            )
+            rows = cursor.fetchall()
+            if not rows:
+                continue
 
-                # Insert rows
-                filtered_rows = [
-                    tuple(row[i] for i in col_indices)
-                    for row in rows
-                ]
-                placeholders = ",".join("?" * len(common_cols))
-                target_conn.executemany(
-                    f"INSERT OR IGNORE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
-                    filtered_rows,
-                )
+            # Filter columns
+            source_cols = [desc[0] for desc in cursor.description]
+            common_cols = [c for c in source_cols if c in target_cols]
+            col_indices = [source_cols.index(c) for c in common_cols]
+            if not common_cols:
+                continue
 
-            except sqlite3.Error as e:
-                logger.debug(f"[ClusterConsolidation] Error copying {table}: {e}")
+            # Insert rows (REPLACE clears any orphan rows left from earlier failed merges)
+            filtered_rows = [
+                tuple(row[i] for i in col_indices)
+                for row in rows
+            ]
+            placeholders = ",".join("?" * len(common_cols))
+            target_conn.executemany(
+                f"INSERT OR REPLACE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
+                filtered_rows,
+            )
 
     def _ensure_canonical_schema(self, db_path: Path) -> None:
         """Ensure canonical database has correct schema."""
@@ -1007,6 +1042,20 @@ class ClusterConsolidationDaemon(HandlerBase):
                     FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
                 )
             """)
+
+            # Add columns that databases made by earlier versions don't have. Without
+            # move_json, merged games lose where each move was played.
+            for table, column in (
+                ("games", "consolidated_at REAL"),
+                ("game_moves", "turn_number INTEGER"),
+                ("game_moves", "phase TEXT"),
+                ("game_moves", "move_json TEXT"),
+                ("game_moves", "timestamp TEXT"),
+                ("game_moves", "think_time_ms INTEGER"),
+                ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
+            ):
+                with contextlib.suppress(sqlite3.OperationalError):  # Column already exists
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
             # Indexes for performance
             conn.execute("""
