@@ -284,8 +284,8 @@ cmd_status() {
         if health=$(ssh -n -o BatchMode=yes -o ConnectTimeout=3 "$host" \
             "curl -sf --max-time 5 http://127.0.0.1:8765/health" 2>/dev/null); then
             local tasks
-            tasks=$(echo "$health" | sed -n 's/.*"tasks_completed":\s*\([0-9]*\).*/\1/p' || echo "?")
-            log_ok "${host} - Worker running (tasks: ${tasks})"
+            tasks=$(echo "$health" | sed -n 's/.*"tasks_completed":[[:space:]]*\([0-9]*\).*/\1/p')
+            log_ok "${host} - Worker running (tasks: ${tasks:-?})"
         elif timeout 3 ssh -o BatchMode=yes "$host" "pgrep -f cluster_worker.py" &>/dev/null; then
             log_warn "${host} - Worker process running but HTTP not responding"
         elif timeout 3 nc -z "$host" 22 2>/dev/null; then

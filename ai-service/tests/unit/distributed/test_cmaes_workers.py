@@ -9,6 +9,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -23,6 +25,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from app.ai.multi_opponent_fitness import MultiOpponentResult
 from app.config import cluster_auth
@@ -380,9 +384,11 @@ def test_worker_client_keeps_the_token_on_the_private_network(token):
     assert "Authorization" not in sent("100.64.1.1:8765").headers
 
 
-def test_gpu_coordinator_gets_in(worker, monkeypatch, quiet):
-    url = f"http://{LOOPBACK}:{worker('gpu')}"
-    coordinator = gpu_cmaes.DistributedCoordinator([url], games_per_eval=2)
+@pytest.mark.parametrize("written_as", ["{}", "http://{}"])
+def test_gpu_coordinator_gets_in(worker, monkeypatch, quiet, written_as):
+    address = f"{LOOPBACK}:{worker('gpu')}"
+    url = f"http://{address}"
+    coordinator = gpu_cmaes.DistributedCoordinator([written_as.format(address)], games_per_eval=2)
     population = [np.ones(len(gpu_cmaes.WEIGHT_NAMES))] * 2
     assert coordinator.check_workers()[url]["status"] == "healthy"
     assert coordinator.evaluate_population(population)[0] == [0.0, 0.0]
@@ -394,6 +400,7 @@ def test_unified_coordinator_gets_in(worker, monkeypatch, quiet):
     url = f"http://{LOOPBACK}:{worker('unified')}"
     coordinator = unified_cmaes.DistributedCoordinator([url], unified_cmaes.CMAESConfig())
     candidates = [{"w": 1.0}, {"w": 2.0}]
+    assert coordinator.check_workers()[url]["status"] == "healthy"
     assert coordinator.evaluate_candidates(candidates, {"w": 1.0}) == [0.0, 0.0]
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert coordinator.evaluate_candidates(candidates, {"w": 1.0}) == [FITNESS, FITNESS]
@@ -552,7 +559,9 @@ def machine(tmp_path):
             command=$(printf '%s' "$*" | sed 's#/etc/ringrift#{tmp_path}/etc#; s#/tmp/#{tmp_path}/#')
             exec bash -c "$command" """,
         "python": f'echo "python $* file=$RINGRIFT_CLUSTER_AUTH_TOKEN_FILE" >> {log}',
-        "curl": f"case \"$*\" in *http://127.0.0.1:8765/health) echo '{health}';; *) exit 7;; esac",
+        "curl": f"""
+            case "$*" in *http://127.0.0.1:8765/health) ;; *) exit 7;; esac
+            health='{health}'; echo "${{HEALTH:-$health}}" """,
         "pkill": "exit 1",
         "pgrep": "exit 0",
         "sleep": "exec /bin/sleep 0.3",
@@ -613,7 +622,11 @@ def test_cluster_setup_status_asks_on_the_worker(machine):
     """The worker does not answer on the local network."""
     code, output, _ = machine.run("cluster_setup.sh", "status")
     assert code == 0
-    assert output.count("Worker running") == 2  # Both lines of the list
+    assert output.count("Worker running (tasks: 7)") == 2  # Both lines of the list
+
+    for health, tasks in ('{"tasks_completed":12,"memory":{}}', 12), ('{"status":"healthy"}', "?"):
+        _, output, _ = machine.run("cluster_setup.sh", "status", HEALTH=health)
+        assert output.count(f"Worker running (tasks: {tasks})") == 2
 
 
 def test_aws_starter_needs_a_token(machine):
@@ -647,3 +660,115 @@ def test_containers_get_the_token_as_a_file_and_stay_unpublished():
     assert "WORKER_CONTAINER=1" in worker["environment"]
     assert "ports" not in worker
     assert "file" in compose["secrets"]["cluster_auth_token"]
+
+
+# --- The worker image ----------------------------------------------------------
+
+DOCKERFILE = AI_SERVICE / "docker/Dockerfile.cmaes-worker"
+
+# Runs a script as if only some of the packages on this machine were installed
+WITHOUT_PACKAGES = """
+import runpy, sys
+
+class Missing:
+    names = set(sys.argv[1].split(","))
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in self.names:
+            raise ModuleNotFoundError(f"No module named {name!r} in the image", name=name)
+
+sys.meta_path.insert(0, Missing())
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _copy_what_the_image_copies(image: Path) -> None:
+    last_stage = DOCKERFILE.read_text().rpartition("\nFROM ")[2]
+    for line in last_stage.splitlines():
+        if not line.startswith("COPY ") or "--from=" in line:
+            continue
+        _, source, destination = line.split()
+        target = image / destination
+        if source.endswith("/"):
+            shutil.copytree(
+                AI_SERVICE / source,
+                target,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy(AI_SERVICE / source, target)
+
+
+def _packages_missing_from_the_image(tmp_path: Path) -> set[str]:
+    """What is installed here, less what the image installs and all that this needs."""
+    shutil.copy(AI_SERVICE / "requirements.txt", tmp_path)
+    writes_the_list = r"^RUN ((?:cat|echo|sort) .*requirements-worker\.txt.*)$"
+    steps = re.findall(writes_the_list, DOCKERFILE.read_text(), re.M)
+    subprocess.run(["bash", "-ec", "\n".join(steps)], cwd=tmp_path, check=True)
+    lines = (tmp_path / "requirements-worker.txt").read_text().splitlines()
+
+    todo = [Requirement(line.partition(" #")[0]) for line in lines]
+    seen, installed = set(), set()
+    while todo:
+        wanted = todo.pop()
+        name = canonicalize_name(wanted.name)
+        if (name, frozenset(wanted.extras)) in seen:
+            continue
+        seen.add((name, frozenset(wanted.extras)))
+        installed.add(name)
+        try:
+            needs = metadata.requires(name) or []
+        except metadata.PackageNotFoundError:
+            continue
+        for need in map(Requirement, needs):
+            extras = wanted.extras or {""}
+            if need.marker is None or any(need.marker.evaluate({"extra": e}) for e in extras):
+                todo.append(need)
+    return {
+        module
+        for module, owners in metadata.packages_distributions().items()
+        if installed.isdisjoint(map(canonicalize_name, owners))
+    }
+
+
+def test_the_image_has_what_its_worker_imports(tmp_path):
+    """Everything short of building it: the same files, the same packages, a real evaluation."""
+    image = tmp_path / "image"
+    _copy_what_the_image_copies(image)
+    missing = _packages_missing_from_the_image(tmp_path)
+    assert "pytest" in missing
+    port = _free_port()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    log = tmp_path / "log"
+    with log.open("w") as output:
+        process = subprocess.Popen(
+            [
+                *(sys.executable, "-c", WITHOUT_PACKAGES, ",".join(missing)),
+                *("scripts/cluster_worker.py", "--port", str(port)),
+            ],
+            cwd=image,
+            env={**env, cluster_auth.AUTH_TOKEN_ENV: TOKEN},
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        deadline = time.monotonic() + 50
+        while not _accepts(port):
+            assert process.poll() is None and time.monotonic() < deadline, log.read_text()
+            time.sleep(0.1)
+        task = {
+            **TASK,
+            "weights": {"WEIGHT_STACK_CONTROL": 1.0},
+            "games_per_eval": 2,
+            "max_moves": 6,
+            "eval_mode": "initial-only",
+            "record_games": True,
+        }
+        status, answer = _send(port, "POST", "/evaluate", AUTH, task)
+        assert status == 200, log.read_text()
+        assert json.loads(answer)["status"] == "success", answer
+    finally:
+        process.kill()
+        process.wait()

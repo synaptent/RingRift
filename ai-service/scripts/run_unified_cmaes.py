@@ -1243,9 +1243,15 @@ def run_http_worker(config: "CMAESConfig"):
 
         def do_GET(self):
             if self.path == "/health":
+                health = {
+                    "status": "healthy",
+                    "board_type": config.board_type,
+                    "num_players": config.num_players,
+                }
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"OK")
+                self.wfile.write(json.dumps(health).encode())
             else:
                 self.send_error(404)
 

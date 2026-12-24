@@ -335,6 +335,8 @@ class DistributedCoordinator:
         max_moves: int = 2000,
         baseline_weights: dict[str, float] | None = None,
     ):
+        # Workers may be given as host:port
+        worker_urls = [url if "://" in url else f"http://{url}" for url in worker_urls]
         self.worker_urls = worker_urls
         self.board_size = board_size
         self.num_players = num_players
@@ -621,7 +623,7 @@ def main():
     parser.add_argument(
         "--workers",
         type=str,
-        help="Comma-separated worker URLs (e.g., http://host1:8766,http://host2:8766)",
+        help="Comma-separated workers, as host:port or http://host:port",
     )
     parser.add_argument(
         "--generations",
