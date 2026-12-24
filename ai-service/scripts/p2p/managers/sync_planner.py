@@ -1282,7 +1282,6 @@ class SyncPlanner(EventSubscriptionMixin):
         eligible_training_nodes: list[NodeInfo],
         peers_snapshot: dict[str, NodeInfo],
         max_files_per_job: int = 500,
-        low_disk_threshold: float = LOW_DISK_SOURCE_THRESHOLD,
     ) -> tuple[list[DataSyncJob], dict[str, float]]:
         """Plan training sync jobs by comparing file manifests.
 
@@ -1306,7 +1305,7 @@ class SyncPlanner(EventSubscriptionMixin):
                 source_node = self._get_self_info()
             if source_node is not None:
                 disk_pct = float(getattr(source_node, "disk_percent", 0) or 0)
-                if disk_pct >= low_disk_threshold:
+                if disk_pct >= LOW_DISK_SOURCE_THRESHOLD:
                     low_disk_sources[source_id] = round(disk_pct, 1)
 
         for target_node in eligible_training_nodes:
@@ -1375,7 +1374,6 @@ class SyncPlanner(EventSubscriptionMixin):
         get_sync_router: Callable[[], Any] | None = None,
         cluster_manifest: ClusterDataManifest | None = None,
         max_files_per_job: int = 500,
-        low_disk_threshold: float = LOW_DISK_SOURCE_THRESHOLD,
     ) -> dict[str, Any]:
         """Sync selfplay data to training primary nodes.
 
@@ -1392,8 +1390,6 @@ class SyncPlanner(EventSubscriptionMixin):
             get_sync_router: Optional callback to get SyncRouter for quality routing
             cluster_manifest: Optional pre-collected cluster manifest
             max_files_per_job: Maximum files per sync job (default: 500)
-            low_disk_threshold: Disk usage percentage at or above which source
-                nodes are reported as short of space.
 
         Returns:
             Dict with sync results:
@@ -1539,7 +1535,6 @@ class SyncPlanner(EventSubscriptionMixin):
             eligible_training_nodes=eligible_training_nodes,
             peers_snapshot=peers_snapshot,
             max_files_per_job=max_files_per_job,
-            low_disk_threshold=low_disk_threshold,
         )
 
         # Execute sync jobs with concurrency limiting (Jan 2026)

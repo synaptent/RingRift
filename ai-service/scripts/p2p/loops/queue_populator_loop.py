@@ -104,59 +104,22 @@ class QueuePopulatorLoop(BaseLoop):
         # followers to take over during brief heartbeat gaps and add duplicate
         # items to their local (non-authoritative) work queues.
         self._leader_unreachable_threshold: float = 120.0  # seconds before follower takes over
-        self._disk_full_recovery_triggered: bool = False
-        self._last_owc_report_time: float = 0.0
-        self._owc_report_cooldown_seconds: float = 3600.0
 
     async def _on_start(self) -> None:
         """Initialize the QueuePopulator on loop start."""
         import asyncio
         await asyncio.sleep(INITIAL_DELAY)
         logger.info(f"[{self.name}] Starting with {INITIAL_DELAY}s initial delay")
-        self._disk_full_recovery_triggered = False
 
     async def _on_error(self, error: Exception) -> None:
-        """Detect disk-full errors and trigger one report-only OWC check.
-
-        Mar 18, 2026: OWC filling to 100% caused queue_populator to enter a
-        crash loop with 742+ consecutive "disk I/O error" errors. When disk
-        is full and owc_lifecycle_manager.py reports without deleting files,
-        this callback must launch it at most once per outage (with a cooldown)
-        and must not reset the guard on unrelated errors before a cycle
-        actually succeeds.
-        """
+        """Say once what to do when the disk is full. Nothing is deleted automatically."""
         error_msg = str(error).lower()
         is_disk_error = "disk i/o error" in error_msg or "no space left" in error_msg
-
-        if is_disk_error and self._stats.consecutive_errors >= 3:
-            now = time.monotonic()
-            in_cooldown = (
-                self._last_owc_report_time > 0.0
-                and (now - self._last_owc_report_time) < self._owc_report_cooldown_seconds
+        if is_disk_error and self._stats.consecutive_errors == 3:
+            logger.error(
+                f"[{self.name}] The disk seems to be full. The queue continues once there is space. "
+                f"See what takes it with: python scripts/owc_lifecycle_manager.py --status"
             )
-            if not self._disk_full_recovery_triggered and not in_cooldown:
-                self._disk_full_recovery_triggered = True
-                self._last_owc_report_time = now
-                logger.error(
-                    f"[{self.name}] DISK FULL DETECTED after "
-                    f"{self._stats.consecutive_errors} errors. "
-                    f"Launching report-only OWC lifecycle inventory once "
-                    f"(no files will be auto-deleted; manual cleanup required)."
-                )
-                import subprocess
-                try:
-                    subprocess.Popen(
-                        ["python3", "scripts/owc_lifecycle_manager.py",
-                         "--target-free-gb", "500"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    logger.info(
-                        f"[{self.name}] Report-only OWC lifecycle manager launched once; "
-                        f"will not relaunch until disk space recovers."
-                    )
-                except (OSError, ValueError, subprocess.SubprocessError) as e:
-                    logger.error(f"[{self.name}] Failed to launch OWC lifecycle report: {e}")
 
     async def _run_once(self) -> None:
         """Execute one iteration of the queue population loop.
@@ -246,7 +209,6 @@ class QueuePopulatorLoop(BaseLoop):
 
         # Populate the queue (run in sync pool to avoid blocking SQLite operations)
         items_added = await LoopExecutors.run_in_pool("sync", self._populator.populate)
-        self._disk_full_recovery_triggered = False
         t2 = time.time()
         if t2 - t1 > 30:
             logger.warning(f"[{self.name}] populate() took {t2-t1:.1f}s")

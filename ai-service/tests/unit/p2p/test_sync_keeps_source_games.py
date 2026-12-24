@@ -192,7 +192,6 @@ async def test_sync_planner_keeps_source_games_and_reports_low_disk_sources(
             collect_manifest=lambda: manifest,
             execute_sync_job=fake_execute_sync_job,
             cluster_manifest=manifest,
-            low_disk_threshold=80.0,
         )
 
     assert result["success"] is True
