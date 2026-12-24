@@ -20,6 +20,7 @@ jest.mock('../../src/client/components/AILevelAvailability', () => ({
   AILevelAvailability: () => null,
 }));
 jest.mock('../../src/client/hooks/useMatchmaking', () => ({ useMatchmaking: () => ({}) }));
+let mockGuestRoom = false;
 let mockViewer = 'first';
 jest.mock('../../src/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: mockViewer, rating: 1400 } }),
@@ -32,12 +33,26 @@ jest.mock('../../src/client/hooks/useLobbyGames', () => ({
     availableGames: [
       {
         id: 'room',
+        inviteCode: 'abc123',
         status: 'waiting',
         boardType: 'square8',
         maxPlayers: 2,
         player1: { id: 'host', username: 'Host' },
         createdAt: '2026-12-01T00:00:00Z',
       },
+      ...(mockGuestRoom
+        ? [
+            {
+              id: 'guest-room',
+              boardType: 'square8',
+              status: 'waiting',
+              maxPlayers: 3,
+              player1: { id: 'other', username: 'Other' },
+              player2: { id: 'host', username: 'Host' },
+              createdAt: '2026-12-01T01:00:00Z',
+            },
+          ]
+        : []),
     ],
     isLoadingGames: false,
     fetchAvailableGames: mockRefresh,
@@ -76,6 +91,7 @@ describe('lobby navigation after a delayed reply', () => {
   beforeEach(() => {
     mockViewer = 'first';
     jest.resetAllMocks();
+    mockGuestRoom = false;
   });
 
   const join = () => fireEvent.click(screen.getByRole('button', { name: 'Join Game' }));
@@ -115,6 +131,103 @@ describe('lobby navigation after a delayed reply', () => {
     expect(gameApi.joinGame).toHaveBeenCalledTimes(2);
     await act(async () => second.succeed());
     expect(screen.getByText('Game screen')).toBeVisible();
+  });
+
+  describe('waiting-room departures', () => {
+    const cancel = () => screen.getByRole('button', { name: 'Cancel' });
+    const invite = /copy.*invite link/i;
+    const uncertain = /could not confirm.*left/i;
+    const expire = async () => act(() => jest.advanceTimersByTimeAsync(30_000));
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockViewer = 'host';
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    });
+
+    it('retires only the departing room’s controls and guards a same-render double click', async () => {
+      const first = defer(gameApi.leaveGame as jest.Mock);
+      const second = defer(gameApi.leaveGame as jest.Mock);
+      mockGuestRoom = true;
+      render(app());
+      expect(screen.getByRole('button', { name: invite })).toBeEnabled();
+      const button = cancel();
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(gameApi.leaveGame).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Leaving game…')).toBeVisible();
+      expect(screen.queryByRole('button', { name: invite })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Return to game' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
+      expect(gameApi.leaveGame).toHaveBeenLastCalledWith('guest-room', 'waiting');
+      expect(screen.getAllByText('Leaving game…')).toHaveLength(2);
+      await act(async () => second.succeed());
+      expect(mockRemove).toHaveBeenCalledWith('guest-room');
+      expect(screen.getByText('Leaving game…')).toBeVisible();
+      await act(async () => first.fail(new Error('Already started')));
+      expect(screen.getByText('Already started')).toBeVisible();
+      expect(cancel()).toBeEnabled();
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      await expire();
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes on timeout and late success without removing a seat that may have been reclaimed', async () => {
+      const late = defer(gameApi.leaveGame as jest.Mock);
+      render(app());
+      fireEvent.click(cancel());
+      await expire();
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(uncertain)).toBeVisible();
+      expect(gameApi.leaveGame).toHaveBeenCalledTimes(1);
+      expect(cancel()).toBeEnabled();
+      await act(async () => late.succeed());
+      expect(mockRefresh).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(uncertain)).toBeNull();
+      expect(mockRemove).not.toHaveBeenCalled();
+    });
+
+    it.each(['success', 'failure'])(
+      'ignores a late %s when a newer action failed',
+      async (outcome) => {
+        const late = defer(gameApi.leaveGame as jest.Mock);
+        const retry = defer(gameApi.leaveGame as jest.Mock);
+        render(app());
+        fireEvent.click(cancel());
+        await expire();
+        fireEvent.click(cancel());
+        expect(gameApi.leaveGame).toHaveBeenCalledTimes(2);
+        await act(async () => retry.fail(new Error('Check room')));
+        await act(async () =>
+          outcome === 'success' ? late.succeed() : late.fail(new Error('Old failure'))
+        );
+        expect(screen.getByText('Check room')).toBeVisible();
+        expect(mockRemove).not.toHaveBeenCalled();
+      }
+    );
+
+    it('clears the deadline and discards a late departure on account change', async () => {
+      const late = defer(gameApi.leaveGame as jest.Mock);
+      const view = render(app());
+      const start = jest.spyOn(global, 'setTimeout');
+      const stop = jest.spyOn(global, 'clearTimeout');
+      fireEvent.click(cancel());
+      const deadline = start.mock.calls.findIndex(([, ms]) => ms === 30_000);
+      expect(deadline).toBeGreaterThanOrEqual(0);
+      mockViewer = 'second';
+      view.rerender(app());
+      expect(stop).toHaveBeenCalledWith(start.mock.results[deadline].value);
+      await expire();
+      await act(async () => late.succeed());
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockRefresh).not.toHaveBeenCalled();
+      expect(screen.queryByText(uncertain)).toBeNull();
+    });
   });
 
   it('does not remove the next viewer’s room when an earlier cancellation finishes', async () => {
