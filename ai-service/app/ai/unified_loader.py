@@ -664,12 +664,16 @@ class UnifiedModelLoader:
 
         Raises:
             FileNotFoundError: If checkpoint doesn't exist and allow_fresh=False.
-            RuntimeError: If the checkpoint lacks weights and allow_fresh=False.
+            RuntimeError: If the checkpoint lacks weights, or holds weights that the
+                network does not use, and allow_fresh=False.
             ArchitectureMismatchError: If expected_architecture is provided and
                 the detected architecture doesn't match.
         """
         path = Path(checkpoint_path)
         cache_key = f"{path.resolve()}:{self.device}"
+        if path.exists():  # a file replaced under the same name is another network
+            stat = path.stat()
+            cache_key += f":{stat.st_mtime_ns}:{stat.st_size}"
 
         # Check cache first
         if self.cache_enabled:
@@ -833,6 +837,15 @@ class UnifiedModelLoader:
             message = (
                 f"Checkpoint {path} lacks {len(missing)} of the {len(weights)} weights of "
                 f"{architecture.name}, which would be random: {', '.join(missing)}"
+            )
+            if not allow_fresh:
+                raise RuntimeError(message)
+            logger.warning(message)
+        if incompatible.unexpected_keys:
+            # Built without these, the network would give other values than in training.
+            message = (
+                f"Checkpoint {path} holds weights that {architecture.name} does not use: "
+                f"{', '.join(incompatible.unexpected_keys)}"
             )
             if not allow_fresh:
                 raise RuntimeError(message)

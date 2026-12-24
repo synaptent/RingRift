@@ -1329,7 +1329,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
         Runs 8 games total (4 as player 1, 4 as player 2) for fairness.
 
         Returns True if model passes, False if it lost and should be archived, and
-        None if no game could be played, which says nothing about its strength.
+        None if too few games could be played, which says nothing about its strength.
         """
         # Check for skip flag
         if os.environ.get("RINGRIFT_SKIP_POST_TRAINING_GAUNTLET", "0") == "1":
@@ -1368,6 +1368,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             from app.ai.universal_ai import UniversalAI
             from app.models import BoardType
             from app.training.elo_service import get_elo_service
+            from app.training.initial_state import create_initial_state
 
             # Get EloService for recording matches
             elo_service = get_elo_service()
@@ -1386,20 +1387,21 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
             num_players = job.num_players
 
-            # A model that cannot be loaded must not play: it used to get random
-            # weights, and the games were recorded under its name.
-            def load(path: str) -> None:
-                UniversalAI.from_checkpoint(path, player_number=1, board_type=board_type, num_players=num_players)
+            # A model that cannot be loaded, or cannot choose a move, must not play:
+            # random weights or the heuristic used to play under its name.
+            def try_out(path: str) -> None:
+                ai = UniversalAI.from_checkpoint(path, player_number=1, board_type=board_type, num_players=num_players)
+                ai.select_move(create_initial_state(board_type, num_players))
 
             try:
-                await asyncio.to_thread(load, median_model_path)
+                await asyncio.to_thread(try_out, median_model_path)
             except Exception as e:  # noqa: BLE001 - any reason counts
-                logger.error(f"Median model {median_model_id} cannot be loaded, skipping gauntlet: {e}")
+                logger.error(f"Median model {median_model_id} cannot play, skipping gauntlet: {e}")
                 return True  # As above: no baseline to compare against
             try:
-                await asyncio.to_thread(load, model_path)
+                await asyncio.to_thread(try_out, model_path)
             except Exception as e:  # noqa: BLE001 - any reason counts
-                logger.error(f"New model {model_id} cannot be loaded, no gauntlet: {e}")
+                logger.error(f"New model {model_id} cannot play, no gauntlet: {e}")
                 return None
 
             # 16 games per side = 32 total for ~95% statistical confidence
@@ -1473,11 +1475,11 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         logger.warning(f"Game {game_num} failed: {e}")
                         continue
 
-            if total_games == 0:
+            if total_games < games_per_side:  # less than half of the games
                 # Mar 30, 2026: 0-game gauntlet MUST NOT pass.
                 # Previously returned True, silently promoting broken models
                 # that couldn't complete a single evaluation game.
-                logger.error("No games completed in gauntlet (was: pass by default)")
+                logger.error(f"Only {total_games} of {2 * games_per_side} gauntlet games completed")
                 return None
 
             win_rate = wins / total_games

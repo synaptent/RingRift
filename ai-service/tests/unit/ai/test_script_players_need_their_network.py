@@ -8,18 +8,25 @@ network's name. tests/unit/ai/test_checksum_failure_stops.py covers the others.
 from __future__ import annotations
 
 import math
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import torch
 
+from app.ai.heuristic_ai import HeuristicAI
 from app.ai.hybrid_gpu import HybridNNAI
 from app.ai.improved_mcts_ai import ImprovedMCTSAI
+from app.ai.minimax_ai import MinimaxAI
+from app.ai.neural_net.hex_architectures import HexNeuralNet_v4
+from app.ai.neural_net.v5_heavy import HexNeuralNet_v5_Heavy
 from app.ai.nnue import RingRiftNNUE
 from app.ai.nnue_policy import RingRiftNNUEWithPolicy
 from app.ai.unified_loader import ModelArchitecture, UnifiedModelLoader
 from app.ai.universal_ai import UniversalAI
+from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType
 from app.training.event_driven_selfplay import EventDrivenSelfplay
 from app.training.gpu_mcts_selfplay import GPUMCTSSelfplayConfig, GPUMCTSSelfplayRunner
@@ -97,6 +104,78 @@ def test_a_policy_network_chooses_the_move(state, tmp_path):
     assert player.evaluate_position(state) == pytest.approx(math.tanh(0.5))
 
 
+@pytest.mark.parametrize("observe", [False, True])
+@pytest.mark.parametrize(
+    "architecture, network, channels",
+    [
+        (ModelArchitecture.HEX_V4, HexNeuralNet_v4, 64),
+        (ModelArchitecture.HEX_V5_HEAVY, HexNeuralNet_v5_Heavy, 64),
+        (ModelArchitecture.HEX_V5_HEAVY, HexNeuralNet_v5_Heavy, 40),
+    ],
+)
+def test_new_hex_networks_get_the_input_they_were_trained_on(architecture, network, channels, observe, tmp_path):
+    """They got 40 channels in place of 64, so each call failed and the heuristic played."""
+    small = network(board_size=9, hex_radius=4, in_channels=channels, num_filters=32, num_players=2)
+    path = tmp_path / "canonical_hex8_2p.pth"
+    torch.save({"model_state_dict": small.state_dict()}, path)
+    player = UniversalAI.from_checkpoint(path, player_number=1, board_type=BoardType.HEX8)
+    assert player.loaded_model.architecture is architecture
+
+    state = create_initial_state(BoardType.HEX8, num_players=2)
+    if observe:
+        player.observe_position(state)
+        assert player._observed
+    assert player.select_move(state) in player.get_valid_moves(state)
+    assert -1 <= player.evaluate_position(state) <= 1
+
+
+def test_the_network_also_orders_the_first_moves(state, nnue, monkeypatch):
+    """The first of them is played when no search finishes in time. The heuristic ordered them."""
+    seen = {}
+
+    def out_of_time(self, game_state, moves):
+        seen["policy"] = self._pending_policy_init
+        self.start_time, self.time_limit = time.time(), 60.0
+        seen["score"], move = self._score_and_sort_moves(game_state, moves[:5])[0]
+        return move
+
+    monkeypatch.setattr(MinimaxAI, "_select_move_incremental", out_of_time)
+    player = _universal(nnue)
+    monkeypatch.setattr(HeuristicAI, "evaluate_position", lambda *_: pytest.fail("the heuristic was asked"))
+    move = player.select_move(state)
+    after = GameEngine.apply_move(state, move)
+    assert seen == {"policy": False, "score": pytest.approx(player.evaluate_position(after) * 10000)}
+
+
+def test_a_policy_that_knows_no_legal_move_stops_the_player(tmp_path, monkeypatch):
+    path = tmp_path / "canonical_hex8_2p.pth"
+    network = HexNeuralNet_v4(board_size=9, hex_radius=4, in_channels=64, num_filters=32, num_players=2)
+    torch.save({"model_state_dict": network.state_dict()}, path)
+    player = UniversalAI.from_checkpoint(path, player_number=1, board_type=BoardType.HEX8)
+    monkeypatch.setattr(player, "_encode_move", lambda *_: -1)
+    with pytest.raises(RuntimeError, match="none of the legal moves"):
+        player.select_move(create_initial_state(BoardType.HEX8, num_players=2))
+
+
+def test_a_replaced_file_is_read_again(nnue):
+    """The cache went by the name alone and returned the old network."""
+    old = _universal(nnue).loaded_model
+    assert _universal(nnue).loaded_model is old
+    torch.save({"model_state_dict": RingRiftNNUE(board_type=SQ8).state_dict()}, nnue)
+    os.utime(nnue, ns=(1, 1))
+    assert _universal(nnue).loaded_model is not old
+    nnue.unlink()
+    with pytest.raises(FileNotFoundError):
+        _universal(nnue)
+
+
+def test_weights_that_the_network_does_not_use_are_an_error(nnue):
+    weights = RingRiftNNUE(board_type=SQ8).state_dict()
+    torch.save({"model_state_dict": weights | {"norm.running_mean": torch.zeros(4)}}, nnue)
+    with pytest.raises(RuntimeError, match=r"does not use: norm\.running_mean$"):
+        _universal(nnue)
+
+
 def test_an_incomplete_network_is_not_kept_for_the_next_player(nnue):
     weights = RingRiftNNUE(board_type=SQ8).state_dict()
     del weights["output.weight"]
@@ -121,7 +200,7 @@ class TestUniversalAIMove:
     def test_a_value_network_that_fails_stops_the_player(self, nnue, state):
         ai = _universal(nnue)
         ai.loaded_model.model = MagicMock(side_effect=ValueError("broken"))
-        with pytest.raises(RuntimeError, match="failed to choose a move: broken"):
+        with pytest.raises(RuntimeError, match=r"failed to choose a move: .*broken$"):
             ai.select_move(state)
 
     @pytest.mark.parametrize("architecture", [ModelArchitecture.NNUE_WITH_POLICY, ModelArchitecture.CNN_V2])
@@ -134,7 +213,7 @@ class TestUniversalAIMove:
             model=Broken(),
             architecture=architecture,
             device=torch.device("cpu"),
-            config=SimpleNamespace(feature_version=1),
+            config=SimpleNamespace(feature_version=1, total_in_channels=56),
         )
         ai = UniversalAI(1, AIConfig(difficulty=5), loaded_model=loaded, board_type=SQ8)
         with pytest.raises(RuntimeError, match="failed to choose a move: broken"):

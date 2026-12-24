@@ -31,7 +31,7 @@ from app.ai.unified_loader import (
     ModelArchitecture,
     UnifiedModelLoader,
 )
-from app.models import AIConfig, BoardType, GameState, Move
+from app.models import AIConfig, BoardType, GameState, GameStatus, Move
 
 if TYPE_CHECKING:
     from app.ai.mutable import MutableGameState
@@ -266,38 +266,21 @@ class UniversalAI(BaseAI):
         if self._encoder is not None:
             return self._encoder
 
-        try:
-            from app.training.encoding import get_encoder_for_board_type
+        from app.training.encoding import get_encoder_for_board_type
 
-            # Determine encoder version from model architecture
-            arch = self.loaded_model.architecture if self.loaded_model else None
-            if arch in (ModelArchitecture.HEX_V3, ModelArchitecture.HEX_V3_LITE):
-                version = "v3"
-            else:
-                version = "v2"
+        # The hex encoders give 10 (v2) or 16 (v3) channels per position. The
+        # network's input width decides: v4 and v5-heavy take 16 as well.
+        loaded = self._require_model()
+        v3_by_name = loaded.architecture in (ModelArchitecture.HEX_V3, ModelArchitecture.HEX_V3_LITE)
+        version = {40: "v2", 64: "v3"}.get(loaded.config.total_in_channels, "v3" if v3_by_name else "v2")
 
-            # Use centralized factory to get the correct encoder
-            self._encoder = get_encoder_for_board_type(
-                self.board_type,
-                version=version,
-                feature_version=self.loaded_model.config.feature_version if self.loaded_model else 1,
-            )
-
-            if self._encoder is None:
-                raise ValueError(f"No encoder available for board type {self.board_type}")
-
-        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
-            logger.warning(f"Failed to get encoder: {e}, using NeuralNetAI fallback")
-            # Fallback to NeuralNetAI which has built-in encoding
-            from app.ai.neural_net import NeuralNetAI
-
-            # Create a minimal NeuralNetAI just for encoding
-            self._encoder = NeuralNetAI(
-                self.player_number,
-                self.config,
-                board_type=self.board_type,
-            )
-
+        self._encoder = get_encoder_for_board_type(
+            self.board_type,
+            version=version,
+            feature_version=loaded.config.feature_version,
+        )
+        if self._encoder is None:
+            raise ValueError(f"No encoder available for board type {self.board_type}")
         return self._encoder
 
     def select_move(self, game_state: GameState) -> Move | None:
@@ -344,11 +327,14 @@ class UniversalAI(BaseAI):
         from app.ai.minimax_ai import MinimaxAI
         from app.ai.nnue import extract_features_from_mutable
 
-        # The evaluator below is only asked by the incremental search, which is
-        # not MinimaxAI's default. MinimaxAI's own network stays off.
+        # The first evaluator below is only asked by the incremental search, which
+        # is not MinimaxAI's default. MinimaxAI's own networks stay off, also the
+        # policy network that would otherwise order the moves.
         minimax = MinimaxAI(
             self.player_number,
-            self.config.model_copy(update={"use_incremental_search": True, "use_neural_net": False}),
+            self.config.model_copy(
+                update={"use_incremental_search": True, "use_neural_net": False, "use_policy_ordering": False}
+            ),
         )
 
         # Inject custom NNUE evaluation
@@ -356,6 +342,7 @@ class UniversalAI(BaseAI):
         device = self.loaded_model.device
 
         original_evaluate = minimax._evaluate_mutable
+        original_position = minimax.evaluate_position
 
         def custom_evaluate(state: MutableGameState) -> float:
             if state.is_game_over():
@@ -380,7 +367,15 @@ class UniversalAI(BaseAI):
                     raise ValueError(f"Non-finite NNUE evaluation: {scalar!r}")
                 return scaled
 
+        def custom_position(state: GameState) -> float:
+            if state.game_status == GameStatus.COMPLETED:
+                return original_position(state)
+            return self.evaluate_position(state) * 10000
+
         minimax._evaluate_mutable = custom_evaluate
+        # This one orders the first moves, and the first of them is played when
+        # the time runs out before any search has finished.
+        minimax.evaluate_position = custom_position
 
         return minimax.select_move(game_state)
 
@@ -464,6 +459,8 @@ class UniversalAI(BaseAI):
                 move_scores.append(policy[idx])
             else:
                 move_scores.append(-1e10)
+        if max(move_scores) <= -1e10:
+            raise ValueError("its policy covers none of the legal moves")
 
         return self._sample_move(valid_moves, np.array(move_scores))
 
