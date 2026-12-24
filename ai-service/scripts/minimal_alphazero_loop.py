@@ -12,7 +12,7 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse, contextlib, hashlib, json, logging, math, os, random, shutil, socket, subprocess
+import argparse, contextlib, hashlib, json, logging, math, os, random, re, shutil, socket, subprocess
 import sys, tempfile, time, uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -561,26 +561,59 @@ def _verify_legacy_quality(wdir: Path, metrics: list[dict], legacy: dict[int, di
             break
 
 
+def _restore_input_receipts(
+    receipt: dict, current: str, expected: dict[str, str], completed: set[int],
+) -> None:
+    # A prior upgraded iteration may be the first byte-level record for a
+    # legacy training input. Keep that stronger identity on every restart.
+    def remember(name: str, digest: str) -> None:
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise ValueError(f"Invalid iteration digest for {name}")
+        if expected.setdefault(name, digest) != digest:
+            raise ValueError(f"Conflicting iteration digests for {name}")
+
+    remember(current, receipt["iteration_sha256"])
+    for entry in receipt.get("inputs", []):
+        name = Path(entry["path"]).name
+        if not name.startswith("iter_"):
+            continue  # supplemental paths cannot use this prefix
+        match = re.fullmatch(r"iter_([0-9]+)\.npz", name)
+        if match is None:
+            raise ValueError(f"Invalid iteration receipt: {name}")
+        index = int(match[1])
+        if index not in completed or name != f"iter_{index:03d}.npz":
+            raise ValueError(f"Ineligible iteration receipt: {name}")
+        remember(name, entry["sha256"])
+
+
 def _resume_quality_history(
     wdir: Path, metrics: list[dict], completed: set[int], expected: dict[str, str],
+    *, first_iteration: int, train_window: int, check_quality: bool,
 ) -> list[dict]:
-    """Restore the sentinel's five eligible comparisons, independently of train_window."""
+    """Verify all selected legacy inputs but restore only five sentinel comparisons."""
     from scripts.lib.data_quality_sentinel import compute_fingerprint
 
     by_iteration = {row["iteration"]: row for row in metrics}
+    # The numeric training interval can be wider or narrower than the last
+    # five eligible observations, especially when a prior iteration failed.
+    comparisons = set(sorted(completed)[-5:]) if check_quality else set()
+    selected = {i for i in completed if first_iteration - train_window < i < first_iteration}
     recent = []
     legacy = {}
-    for index in sorted(completed)[-5:]:
+    for index in sorted(comparisons | selected):
+        path = wdir / f"iter_{index:03d}.npz"
         row = by_iteration.get(index, {})
+        stored = row.get("data_quality_fingerprint")
         if "data_quality_fingerprint" in row:
-            fingerprint = row["data_quality_fingerprint"]
-            _validate_quality_fingerprint(fingerprint)
-            recent.append(fingerprint)
+            _validate_quality_fingerprint(stored)
+        if path.name in expected and (index not in comparisons or stored is not None):
+            # _prepare_training_data rechecks the recorded digest on use.
+            if index in comparisons:
+                recent.append(stored)
             continue
 
-        # Pre-upgrade metrics have no fingerprint. Trust only the canonical
-        # committed iteration file, never a combined file or a log tail.
-        path = wdir / f"iter_{index:03d}.npz"
+        # Old metrics have neither a digest nor a fingerprint. Require a
+        # matching timed observation before adopting their current bytes.
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError(f"Ambiguous quality history for {path}")
         digest = _digest_file(path)
@@ -588,10 +621,13 @@ def _resume_quality_history(
             raise ValueError(f"Changed quality history input: {path}")
         fingerprint = asdict(compute_fingerprint(str(path)))
         _validate_quality_fingerprint(fingerprint)
+        if stored is not None and stored != fingerprint:
+            raise ValueError(f"Changed quality history fingerprint: {path}")
         if path.name not in expected:
             legacy[index] = fingerprint
         expected[path.name] = digest
-        recent.append(fingerprint)
+        if index in comparisons:
+            recent.append(fingerprint)
 
     if legacy:
         _verify_legacy_quality(wdir, metrics, legacy)
@@ -652,9 +688,12 @@ def _prepare_training_data(
     inputs = _training_inputs(current, iteration, window, completed, supplemental)
     records = [{"path": str(path), "sha256": _digest_file(path)} for path in inputs]
     for path, record in zip(inputs, records):
-        if path.parent == current.parent and path.name in expected:
-            if record["sha256"] != expected[path.name]:
-                raise ValueError(f"Iteration file changed since completion: {path}")
+        if path.parent != current.parent or path == current:
+            continue
+        if path.name not in expected:
+            raise ValueError(f"Unverified historical input: {path}")
+        if record["sha256"] != expected[path.name]:
+            raise ValueError(f"Iteration file changed since completion: {path}")
     selected = current
     if len(inputs) > 1:
         selected = current.with_name(f"combined_{iteration:03d}.npz")
@@ -1355,7 +1394,7 @@ def main() -> None:
             completed.add(it_val)
             receipt = (m.get("training") or {}).get("training_data")
             if receipt is not None:
-                expected[name] = receipt["iteration_sha256"]
+                _restore_input_receipts(receipt, name, expected, completed)
         relaxed_until = (m.get("plateau") or {}).get("relax_until_iteration")
         if type(relaxed_until) is int:
             plateau_relax_until_iter = max(plateau_relax_until_iter, relaxed_until)
@@ -1402,9 +1441,11 @@ def main() -> None:
             last_error, last_error_stage = failure["error"], failure["stage"]
             consec_failures = failure["consecutive_failures"]
 
-    quality_history = []
-    if not args.skip_quality_check:
-        quality_history = _resume_quality_history(wdir, metrics_history, completed, expected)
+    # Skipping the statistical gate cannot disable input identity checks.
+    quality_history = _resume_quality_history(
+        wdir, metrics_history, completed, expected, first_iteration=start_iter,
+        train_window=train_window, check_quality=not args.skip_quality_check,
+    )
 
     def record_skip(iteration: int) -> None:
         state = {

@@ -52,6 +52,7 @@ def _run_loop_once(
     skip_quality_gate: bool = True,
     existing_npz_markers: list[float] | None = None,
     existing_metrics: list[dict] | None = None,
+    with_input_receipts: bool = False,
     supplemental_markers: list[float] | None = None,
     staged_eval_result: dict | None = None,
     train_error: str | None = None,
@@ -75,6 +76,13 @@ def _run_loop_once(
         _write_iteration_npz(work_dir / f"combined_{prior_combined:03d}.npz", 999)
 
     if existing_metrics:
+        if with_input_receipts:
+            def with_receipt(row):
+                path = work_dir / f"iter_{row['iteration']:03d}.npz"
+                receipt = {"iteration_sha256": loop._digest_file(path)}
+                return {**row, "training": {"training_data": receipt}}
+
+            existing_metrics = [with_receipt(row) for row in existing_metrics]
         metrics_path = work_dir / "metrics.jsonl"
         metrics_path.write_text(
             "".join(json.dumps(row) + "\n" for row in existing_metrics),
@@ -453,7 +461,7 @@ def test_resume_training_window_does_not_read_ahead(monkeypatch, tmp_path):
     # Metrics through 23, but an interrupted branch already wrote iterations 24–26.
     result = _run_loop_once(
         monkeypatch, tmp_path, extra_args=["--train-window", "5"], iterations=3,
-        num_players=3, existing_metrics=[{"iteration": i} for i in range(1, 24)],
+        num_players=3, with_input_receipts=True, existing_metrics=[{"iteration": i} for i in range(1, 24)],
         existing_npz_markers=[*range(1, 24), 924, 925, 926],
     )
     assert [call["markers"] for call in result["train_calls"]] == [
@@ -474,7 +482,7 @@ def test_resume_window_one_uses_only_fresh_current(monkeypatch, tmp_path):
 def test_resume_omits_incomplete_history_and_preserves_supplements(monkeypatch, tmp_path):
     result = _run_loop_once(
         monkeypatch, tmp_path, extra_args=["--train-window", "3"],
-        existing_metrics=[{"iteration": 1}, {"iteration": 3}],
+        with_input_receipts=True, existing_metrics=[{"iteration": 1}, {"iteration": 3}],
         existing_npz_markers=[1, 902, 3, 904, 905],
         supplemental_markers=[101, 102, 103, 104],
     )
@@ -492,7 +500,7 @@ def test_resume_requires_positive_window(monkeypatch, tmp_path, window):
 def test_resume_refuses_stale_current_file(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="fresh"):
         _run_loop_once(
-            monkeypatch, tmp_path, extra_args=[], existing_metrics=[{"iteration": 1}],
+            monkeypatch, tmp_path, extra_args=[], with_input_receipts=True, existing_metrics=[{"iteration": 1}],
             existing_npz_markers=[1, 902], skip_write=True,
         )
     with np.load(tmp_path / "work" / "iter_002.npz") as data:
@@ -624,7 +632,7 @@ def test_resume_rejects_changed_historical_input(monkeypatch, tmp_path):
 def test_resume_critical_metric_advances_but_is_excluded(monkeypatch, tmp_path):
     result = _run_loop_once(
         monkeypatch, tmp_path, extra_args=[], existing_npz_markers=[1, 902],
-        existing_metrics=[{"iteration": 1}, {"iteration": 2, "quality_gate": {"critical": True}}],
+        with_input_receipts=True, existing_metrics=[{"iteration": 1}, {"iteration": 2, "quality_gate": {"critical": True}}],
     )
     assert result["train_calls"][0]["markers"] == [1, 3]
 
@@ -767,6 +775,72 @@ def _quality_npz(path, marker):
     )
 
 
+@pytest.mark.parametrize("check_quality", [True, False])
+@pytest.mark.parametrize("replace_index", [None, 14, 15, 18, 19, 23])
+def test_resume_checks_legacy_inputs_beyond_sentinel_window(
+    monkeypatch, tmp_path, replace_index, check_quality,
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    # 18 has identical features to the new export. It must be verified as
+    # training data but must not become a sixth duplicate comparison.
+    for index in range(1, 24):
+        path = work / f"iter_{index:03d}.npz"
+        _quality_npz(path, 0 if index == 18 else index)
+        _legacy_observation(work, path, index)
+    future = work / "iter_025.npz"
+    _quality_npz(future, 25)
+    _legacy_observation(work, future, 25)
+    if replace_index is not None:
+        (work / f"iter_{replace_index:03d}.npz").write_bytes(future.read_bytes())
+
+    monkeypatch.setattr(sys.modules[__name__], "_write_iteration_npz",
+                        lambda path, marker: _quality_npz(path, 0))
+    options = dict(extra_args=[], existing_metrics=[_quality_metric(i) for i in range(1, 24)],
+                   check_quality=check_quality)
+    if replace_index is not None and replace_index >= 15:
+        with pytest.raises(ValueError, match=f"Unmatched legacy quality history for iteration {replace_index}"):
+            _run_loop_once(monkeypatch, tmp_path, **options)
+        assert not list(work.glob("*selfplay*"))
+        return
+    result = _run_loop_once(monkeypatch, tmp_path, **options)
+    assert len(result["train_calls"]) == 1
+    inputs = result["metrics"][-1]["training"]["training_data"]["inputs"]
+    assert [Path(entry["path"]).name for entry in inputs] == [f"iter_{i:03d}.npz" for i in range(15, 25)]
+    assert 25 not in result["train_calls"][0]["markers"]
+
+
+@pytest.mark.parametrize("check_quality", [True, False])
+def test_resume_preserves_first_digest_of_legacy_input(monkeypatch, tmp_path, check_quality):
+    work = tmp_path / "work"
+    work.mkdir()
+    path = work / "iter_018.npz"
+    _quality_npz(path, 18)
+    _legacy_observation(work, path, 18)
+    monkeypatch.setattr(sys.modules[__name__], "_write_iteration_npz", _quality_npz)
+    first = _run_loop_once(
+        monkeypatch, tmp_path, extra_args=[], existing_metrics=[_quality_metric(18)],
+        check_quality=check_quality,
+    )
+    assert len(first["train_calls"]) == 1
+    # Same statistical fingerprint, different bytes. The input receipt
+    # recorded at 19 must prevent a second adoption at 20.
+    with np.load(path, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    np.savez(path, **arrays)
+    with pytest.raises(ValueError, match="changed since completion|Changed quality history"):
+        _run_loop_once(monkeypatch, tmp_path, extra_args=[], check_quality=check_quality)
+
+
+def test_resume_rejects_conflicting_input_receipts():
+    receipt = {
+        "iteration_sha256": "a" * 64,
+        "inputs": [{"path": "old/iter_018.npz", "sha256": "b" * 64}],
+    }
+    with pytest.raises(ValueError, match="Conflicting iteration digests"):
+        loop._restore_input_receipts(receipt, "iter_019.npz", {"iter_018.npz": "c" * 64}, {18, 19})
+
+
 @pytest.mark.parametrize("duplicate", [23, 19, 18, None])
 def test_resume_legacy_sentinel_uses_five_committed_exports(monkeypatch, tmp_path, duplicate):
     from scripts.lib import data_quality_sentinel as sentinel
@@ -867,12 +941,16 @@ def test_resume_legacy_quality_matches_only_in_order_and_once(tmp_path):
         _legacy_observation(tmp_path, tmp_path / f"iter_{index:03d}.npz", time_index)
     metrics = [_quality_metric(1), _quality_metric(2)]
     with pytest.raises(ValueError, match="Unmatched legacy quality history"):
-        loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
+        loop._resume_quality_history(
+            tmp_path, metrics, {1, 2}, {}, first_iteration=3, train_window=2, check_quality=True,
+        )
     (tmp_path / sentinel.HISTORY_FILENAME).unlink()
     _legacy_observation(tmp_path, tmp_path / "iter_001.npz", 1)
     _quality_npz(tmp_path / "iter_002.npz", 1)
     with pytest.raises(ValueError, match="Unmatched legacy quality history"):
-        loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
+        loop._resume_quality_history(
+            tmp_path, metrics, {1, 2}, {}, first_iteration=3, train_window=2, check_quality=True,
+        )
 
 
 def test_resume_critical_skip_and_quality_history_are_durable(monkeypatch, tmp_path):
@@ -1086,7 +1164,7 @@ def test_auto_plateau_relax_arms_next_three_iterations(monkeypatch, tmp_path):
         tmp_path,
         iterations=2,
         existing_npz_markers=[float(i) for i in range(1, 20)],
-        existing_metrics=existing_metrics,
+        with_input_receipts=True, existing_metrics=existing_metrics,
         extra_args=["--auto-plateau-relax"],
     )
 
@@ -1118,7 +1196,7 @@ def test_loop_recomputes_resumed_multiplayer_elo_from_promotion_history(monkeypa
         iterations=1,
         num_players=3,
         existing_npz_markers=[1.0],
-        existing_metrics=existing_metrics,
+        with_input_receipts=True, existing_metrics=existing_metrics,
         staged_eval_result={"decision": "reject", "win_rate": 1.0 / 3.0},
         extra_args=[],
     )
