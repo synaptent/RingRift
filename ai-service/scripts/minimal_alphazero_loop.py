@@ -495,23 +495,86 @@ def _adopt_legacy_prefix(wdir: Path, logf: Path) -> dict[str, str]:
     return inputs
 
 
+def _validate_quality_fingerprint(fp: dict) -> None:
+    from scripts.lib.data_quality_sentinel import DataFingerprint
+
+    # The general sentinel reader tolerates incomplete observations. A
+    # malformed committed comparison must not quietly disable the gate.
+    if not isinstance(fp, dict) or fp.keys() != DataFingerprint.__dataclass_fields__.keys():
+        raise ValueError("Invalid quality history fields")
+    for field in ("n_samples", "n_channels"):
+        if type(fp[field]) is not int or fp[field] <= 0:
+            raise ValueError("Invalid quality history counts")
+    for field, value in fp.items():
+        if field in ("feature_means", "feature_stds"):
+            if not isinstance(value, list) or len(value) != fp["n_channels"]:
+                raise ValueError("Invalid quality history channels")
+            values = value
+        else:
+            values = [value]
+        if any(type(x) not in (float, int) or not math.isfinite(x) for x in values):
+            raise ValueError("Invalid quality history value")
+
+
+def _verify_legacy_quality(wdir: Path, metrics: list[dict], legacy: dict[int, dict]) -> None:
+    """Bind each old fingerprint to one observation between consecutive commits."""
+    from scripts.lib.data_quality_sentinel import HISTORY_FILENAME
+
+    def timestamp(row: dict) -> datetime:
+        try:
+            value = datetime.fromisoformat(row["timestamp"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Missing or invalid quality history timestamp") from exc
+        if value.tzinfo is None:
+            raise ValueError("Ambiguous quality history timezone")
+        return value
+
+    history = wdir / HISTORY_FILENAME
+    if history.is_symlink() or not history.is_file():
+        raise ValueError("Missing legacy quality history")
+    # Before the upgrade the sentinel wrote before training and metrics
+    # committed after evaluation. An attempt after a commit cannot supply
+    # its fingerprint. Multiple possible attempts are ambiguous, even if
+    # one matches the surviving file. Never copy an unbound log tail.
+    with history.open() as stream:
+        entries = [json.loads(line) for line in stream if line.strip()]
+    times = [timestamp(entry) for entry in entries]
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError("Ambiguous quality history order")
+    cursor = 0
+    previous = None
+    for row in metrics:
+        commit = timestamp(row)
+        if previous is not None and commit <= previous:
+            raise ValueError("Ambiguous quality history commit order")
+        previous = commit
+        start = cursor
+        while cursor < len(times) and times[cursor] < commit:
+            cursor += 1
+        if cursor < len(times) and times[cursor] == commit:
+            raise ValueError("Ambiguous quality history timestamp")
+        index = row["iteration"]
+        if index in legacy:
+            if cursor - start != 1 or entries[start].get("fingerprint") != legacy[index]:
+                raise ValueError(f"Unmatched legacy quality history for iteration {index}")
+        if index == max(legacy):
+            break
+
+
 def _resume_quality_history(
     wdir: Path, metrics: list[dict], completed: set[int], expected: dict[str, str],
 ) -> list[dict]:
     """Restore the sentinel's five eligible comparisons, independently of train_window."""
-    from scripts.lib.data_quality_sentinel import HISTORY_FILENAME, DataFingerprint, compute_fingerprint
+    from scripts.lib.data_quality_sentinel import compute_fingerprint
 
     by_iteration = {row["iteration"]: row for row in metrics}
     recent = []
-    legacy = []
+    legacy = {}
     for index in sorted(completed)[-5:]:
         row = by_iteration.get(index, {})
         if "data_quality_fingerprint" in row:
-            # The sentinel's general history reader tolerates malformed
-            # entries by dropping the whole history. Don't do that on resume.
             fingerprint = row["data_quality_fingerprint"]
-            if not isinstance(fingerprint, dict) or fingerprint.keys() != DataFingerprint.__dataclass_fields__.keys():
-                raise ValueError(f"Invalid quality history for iteration {index}")
+            _validate_quality_fingerprint(fingerprint)
             recent.append(fingerprint)
             continue
 
@@ -524,31 +587,14 @@ def _resume_quality_history(
         if path.name in expected and expected[path.name] != digest:
             raise ValueError(f"Changed quality history input: {path}")
         fingerprint = asdict(compute_fingerprint(str(path)))
+        _validate_quality_fingerprint(fingerprint)
         if path.name not in expected:
-            legacy.append(fingerprint)
+            legacy[index] = fingerprint
         expected[path.name] = digest
         recent.append(fingerprint)
 
     if legacy:
-        # Old logs also contain failed attempts and have no iteration keys.
-        # Require corroboration in order, consuming each match at most once.
-        # No log record itself is ever copied into the comparison window.
-        history = wdir / HISTORY_FILENAME
-        if history.is_symlink() or not history.is_file():
-            raise ValueError("Missing legacy quality history")
-        with history.open() as stream:
-            for line in stream:
-                if not line.strip():
-                    continue
-                entry = json.loads(line)
-                if not isinstance(entry, dict):
-                    raise ValueError("Invalid legacy quality history")
-                if entry.get("fingerprint", entry) == legacy[0]:
-                    legacy.pop(0)
-                    if not legacy:
-                        break
-        if legacy:
-            raise ValueError("Unmatched legacy quality history")
+        _verify_legacy_quality(wdir, metrics, legacy)
     return recent
 
 

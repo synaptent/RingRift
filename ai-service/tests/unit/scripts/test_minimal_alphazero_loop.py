@@ -541,12 +541,11 @@ def test_resume_rejected_quality_cannot_enter_next_window(monkeypatch, tmp_path)
     work.mkdir()
     committed = work / "iter_001.npz"
     _write_iteration_npz(committed, 1)
-    data_quality_sentinel._save_fingerprint(
-        str(work), data_quality_sentinel.compute_fingerprint(str(committed))
-    )
+    _legacy_observation(work, committed, 1)
     result = _run_loop_once(
         monkeypatch, tmp_path, extra_args=["--train-window", "3"], iterations=2,
-        existing_metrics=[{"iteration": 1}], existing_npz_markers=[1, 902, 903],
+        existing_metrics=[_quality_metric(1)],
+        existing_npz_markers=[1, 902, 903],
         check_quality=True,
     )
     assert [call["markers"] for call in result["train_calls"]] == [[1, 3]]
@@ -743,6 +742,20 @@ def test_resume_promoted_parent_and_checkpoint_cleanup(monkeypatch, tmp_path):
     assert parent == result["metrics"][0]["training"]["evaluation_identity"]["candidate"]
 
 
+def _quality_metric(index):
+    return {"iteration": index, "timestamp": f"2026-03-20T00:{index:02d}:30+00:00"}
+
+
+def _legacy_observation(work, path, index):
+    from scripts.lib import data_quality_sentinel as sentinel
+
+    sentinel._save_fingerprint(str(work), sentinel.compute_fingerprint(str(path)))
+    history = work / sentinel.HISTORY_FILENAME
+    rows = [json.loads(line) for line in history.read_text().splitlines()]
+    rows[-1]["timestamp"] = f"2026-03-20T00:{index:02d}:00+00:00"
+    history.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
 def _quality_npz(path, marker):
     # The sentinel uses the dense "policy" field. Entropy is between its
     # unconditional rejection and its duplicate-only rejection thresholds.
@@ -764,15 +777,15 @@ def test_resume_legacy_sentinel_uses_five_committed_exports(monkeypatch, tmp_pat
     for index in range(18, 24):
         path = work / f"iter_{index:03d}.npz"
         _quality_npz(path, 0 if index == duplicate else index)
-        sentinel._save_fingerprint(str(work), sentinel.compute_fingerprint(str(path)))
-        metrics.append({"iteration": index})
+        _legacy_observation(work, path, index)
+        metrics.append(_quality_metric(index))
     # A failed attempt or future export can append its own observation to
     # the old log. It must never supply a comparison or evict iteration 19.
     future = work / "iter_025.npz"
     _quality_npz(future, 0)
     current = sentinel.compute_fingerprint(str(future))
     assert 0.5 < current.policy_entropy_median < 1
-    sentinel._save_fingerprint(str(work), current)
+    _legacy_observation(work, future, 25)
     saved = (work / sentinel.HISTORY_FILENAME).read_bytes()
 
     monkeypatch.setattr(sys.modules[__name__], "_write_iteration_npz",
@@ -790,7 +803,10 @@ def test_resume_legacy_sentinel_uses_five_committed_exports(monkeypatch, tmp_pat
         assert result["metrics"][-1]["iteration"] == 24
 
 
-@pytest.mark.parametrize("fault", ["missing", "changed", "alias", "unmatched", "digest", "partial"])
+@pytest.mark.parametrize("fault", [
+    "missing", "changed", "alias", "unmatched", "digest", "partial", "swapped",
+    "multiple", "no_clock", "wrong_channels", "nonfinite", "zero_samples",
+])
 def test_resume_ambiguous_sentinel_history_stops_before_selfplay(monkeypatch, tmp_path, fault):
     from scripts.lib import data_quality_sentinel as sentinel
 
@@ -798,9 +814,11 @@ def test_resume_ambiguous_sentinel_history_stops_before_selfplay(monkeypatch, tm
     work.mkdir()
     path = work / "iter_023.npz"
     _quality_npz(path, 23)
-    row = {"iteration": 23}
+    row = _quality_metric(23)
+    if fault == "multiple":
+        _legacy_observation(work, path, 22)
     if fault != "unmatched":
-        sentinel._save_fingerprint(str(work), sentinel.compute_fingerprint(str(path)))
+        _legacy_observation(work, path, 23)
     if fault == "missing":
         path.unlink()
     elif fault == "alias":
@@ -808,8 +826,22 @@ def test_resume_ambiguous_sentinel_history_stops_before_selfplay(monkeypatch, tm
         path.symlink_to("iter_025.npz")
     elif fault == "changed":
         _quality_npz(path, 25)
+    elif fault == "swapped":
+        _quality_npz(path, 25)
+        _legacy_observation(work, path, 25)
+    elif fault == "no_clock":
+        row.pop("timestamp")
     elif fault == "partial":
         row["data_quality_fingerprint"] = {"checksum": 1.0}
+    elif fault in {"wrong_channels", "nonfinite", "zero_samples"}:
+        fp = vars(sentinel.compute_fingerprint(str(path)))
+        if fault == "wrong_channels":
+            fp["feature_means"] = []
+        elif fault == "nonfinite":
+            fp["checksum"] = float("nan")
+        else:
+            fp["n_samples"] = 0
+        row["data_quality_fingerprint"] = fp
     elif fault == "digest":
         row["training"] = {"training_data": {"iteration_sha256": "0" * 64}}
 
@@ -831,12 +863,13 @@ def test_resume_legacy_quality_matches_only_in_order_and_once(tmp_path):
 
     for index in (1, 2):
         _quality_npz(tmp_path / f"iter_{index:03d}.npz", index)
-    for index in (2, 1):
-        fp = sentinel.compute_fingerprint(str(tmp_path / f"iter_{index:03d}.npz"))
-        sentinel._save_fingerprint(str(tmp_path), fp)
-    metrics = [{"iteration": 1}, {"iteration": 2}]
+    for time_index, index in enumerate((2, 1), 1):
+        _legacy_observation(tmp_path, tmp_path / f"iter_{index:03d}.npz", time_index)
+    metrics = [_quality_metric(1), _quality_metric(2)]
     with pytest.raises(ValueError, match="Unmatched legacy quality history"):
         loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
+    (tmp_path / sentinel.HISTORY_FILENAME).unlink()
+    _legacy_observation(tmp_path, tmp_path / "iter_001.npz", 1)
     _quality_npz(tmp_path / "iter_002.npz", 1)
     with pytest.raises(ValueError, match="Unmatched legacy quality history"):
         loop._resume_quality_history(tmp_path, metrics, {1, 2}, {})
