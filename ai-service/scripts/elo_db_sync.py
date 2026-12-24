@@ -73,6 +73,7 @@ from app.distributed.aria2_transport import aria2_input_entry, data_server_heade
 from app.training.elo_aliases import (
     mark_unrated_metadata,
     parse_match_metadata,
+    refresh_known_content_hashes,
     resolve_merge_participant,
     resolve_participant_alias,
     serialize_match_metadata,
@@ -583,6 +584,9 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     unrated = 0
 
     try:
+        # A name's file may have been replaced since it was registered here
+        refresh_known_content_hashes(conn)
+
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
         columns = match_columns(cursor)

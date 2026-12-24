@@ -790,3 +790,28 @@ def test_failed_identity_write_does_not_lose_the_match(tmp_path: Path, monkeypat
         saved = [json.loads(row[0] or "{}") for row in conn.execute("SELECT metadata FROM match_history")]
     assert len(saved) == 2
     assert not any("content_sha256" in metadata for metadata in saved)
+
+
+@pytest.mark.parametrize("known_at_receiver", [True, False])
+def test_receivers_own_file_was_replaced_without_registration(tmp_path: Path, known_at_receiver: bool) -> None:
+    """The receiver still lists BEST as v13, but its file is v14 now. A match by v13 is not BEST's."""
+    recv_dir, work_dir = tmp_path / "recv", tmp_path / "work"
+    recv_dir.mkdir()
+    work_dir.mkdir()
+    recv, work = _svc(recv_dir / "recv.db"), _svc(work_dir / "work.db")
+    old, best = recv_dir / "v13.pth", recv_dir / f"{BEST}.pth"
+    for path in (old, best, work_dir / "v13.pth"):
+        path.write_bytes(b"v13" * 1000)
+    if known_at_receiver:
+        recv.register_model("v13", "square8", 2, model_path=str(old))
+    recv.register_model(BEST, "square8", 2, model_path=str(best))
+    work.register_model("v13", "square8", 2, model_path=str(work_dir / "v13.pth"))
+    work.record_match("v13", "rival", "v13", "square8", 2)
+    best.write_bytes(b"v14" * 1000)
+
+    before = _rating_summary(recv_dir / "recv.db")
+    match = elo_db_sync.get_new_matches(work_dir / "work.db", 0)[-1]
+    assert elo_db_sync.merge_matches_into_db(recv_dir / "recv.db", [match]) == 1
+
+    after = _rating_summary(recv_dir / "recv.db")
+    assert {name for name in after if after[name] != before.get(name)} == {"v13", "rival"}

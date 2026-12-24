@@ -314,6 +314,26 @@ def refresh_match_content_hashes(
     return verified
 
 
+def refresh_known_content_hashes(conn: sqlite3.Connection) -> None:
+    """Check the files of all known models, as before a match. Call it outside a transaction."""
+    if not _has_tables(conn, {"participants", "model_identities"}):
+        return
+
+    def commit(fn: Callable[[sqlite3.Connection], Any]) -> None:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            fn(conn)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.rollback()
+            raise
+
+    names = conn.execute(
+        "SELECT participant_id FROM participants WHERE model_path IN (SELECT model_path FROM model_identities)"
+    ).fetchall()
+    refresh_match_content_hashes(conn, commit, [name for (name,) in names])
+
+
 def merge_match_content_hashes(metadata: Any, hashes: dict[str, str]) -> Any:
     """Return match metadata with verified content_sha256 attached, never mutating caller's dict."""
     if not hashes:
