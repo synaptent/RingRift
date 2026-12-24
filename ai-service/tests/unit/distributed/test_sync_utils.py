@@ -254,6 +254,22 @@ class TestQuarantineFile:
         assert new_quarantine.exists()
         assert quarantine_path is not None
 
+    def test_a_file_that_cannot_be_moved_is_renamed(self, temp_file, temp_quarantine_dir):
+        """It was deleted, although it may hold games."""
+        renamed = []
+        with (
+            patch("app.distributed.sync_utils.shutil.move", side_effect=OSError("disk full")),
+            patch("app.distributed.sync_utils.time.time", return_value=1700000000.0),
+        ):
+            for content in ("first", "second"):
+                temp_file.write_text(content)
+                renamed.append(_quarantine_file(temp_file, "checksum_mismatch"))
+
+        name = "test_file.txt.checksum_mismatch.1700000000"
+        assert renamed == [temp_file.with_name(name), temp_file.with_name(f"{name}.1")]
+        assert [path.read_text() for path in renamed] == ["first", "second"]
+        assert not temp_file.exists()
+
 
 # =============================================================================
 # Remote Checksum Tests
