@@ -27,7 +27,6 @@ export interface LocalGameRecord {
     victoryReason?: string;
     winnerPlayerNumber?: number | null;
     gameId?: string;
-    submittedForTraining?: boolean;
     localOnly?: boolean;
     skipServerSync?: boolean;
     syncPolicy?: 'sync_when_available' | 'local_only' | 'account_locked' | 'account_pending';
