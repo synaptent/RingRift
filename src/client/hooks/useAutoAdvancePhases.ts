@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useRef } from 'react';
+import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import type { GameState, Move } from '../../shared/types/game';
 import type { PartialMove } from './useGameActions';
 
@@ -76,6 +77,12 @@ export function useAutoAdvancePhases(
       !NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])
     ) {
       submittedRef.current = null;
+      return;
+    }
+
+    // A stale list for the same player can describe a different phase. Keep the
+    // submitted key so a matching refresh cannot repeat an earlier pass.
+    if (!isMoveValidInPhase(onlyMove.type, gameState.currentPhase)) {
       return;
     }
 
