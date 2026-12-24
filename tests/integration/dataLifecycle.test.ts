@@ -106,7 +106,7 @@ interface MockPrismaClient {
     create: jest.Mock;
     update: jest.Mock;
     updateMany: jest.Mock;
-    deleteMany: jest.Mock;
+    delete: jest.Mock;
     count: jest.Mock;
   };
   refreshToken: {
@@ -123,9 +123,14 @@ interface MockPrismaClient {
     count: jest.Mock;
   };
   move: {
+    findFirst: jest.Mock;
     findMany: jest.Mock;
     create: jest.Mock;
   };
+  chatMessage: { deleteMany: jest.Mock };
+  rematchRequest: { deleteMany: jest.Mock };
+  ratingHistory: { deleteMany: jest.Mock };
+  matchmakingQueue: { deleteMany: jest.Mock };
   $transaction: jest.Mock;
 }
 
@@ -221,6 +226,9 @@ function matchesUser(user: MockUser, where: any = {}): boolean {
     return false;
   if (where.deletedAt === null && user.deletedAt !== null) return false;
   if (where.deletedAt?.not === null && user.deletedAt === null) return false;
+  if (where.deletedAt?.lt && !(user.deletedAt && user.deletedAt < where.deletedAt.lt)) return false;
+  if (where.NOT?.passwordHash !== undefined && user.passwordHash === where.NOT.passwordHash)
+    return false;
   const email = where.NOT?.email;
   if (email && user.email.startsWith(email.startsWith) && user.email.endsWith(email.endsWith))
     return false;
@@ -336,18 +344,7 @@ function createMockPrisma(): MockPrismaClient {
         matching.forEach((user) => changeUser(user, data));
         return { count: matching.length };
       }),
-      deleteMany: jest.fn(async ({ where }: { where: any }) => {
-        const toDelete: string[] = [];
-        for (const [id, user] of users.entries()) {
-          let matches = true;
-          if (where.deletedAt?.not === null && user.deletedAt === null) matches = false;
-          if (where.deletedAt?.lt && (!user.deletedAt || user.deletedAt >= where.deletedAt.lt))
-            matches = false;
-          if (matches) toDelete.push(id);
-        }
-        toDelete.forEach((id) => users.delete(id));
-        return { count: toDelete.length };
-      }),
+      delete: jest.fn(async ({ where }: { where: { id: string } }) => users.delete(where.id)),
       count: jest.fn(async ({ where }: { where?: any } = {}) => {
         let count = 0;
         for (const user of users.values()) {
@@ -593,6 +590,10 @@ function createMockPrisma(): MockPrismaClient {
       }),
     },
     move: {
+      findFirst: jest.fn(
+        async ({ where }: { where: { playerId: string } }) =>
+          [...moves.values()].find((move) => move.playerId === where.playerId) ?? null
+      ),
       findMany: jest.fn(async ({ where, orderBy }: { where?: any; orderBy?: any } = {}) => {
         const result: MockMove[] = [];
         for (const move of moves.values()) {
@@ -619,6 +620,10 @@ function createMockPrisma(): MockPrismaClient {
         return move;
       }),
     },
+    chatMessage: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    rematchRequest: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    ratingHistory: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    matchmakingQueue: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     $transaction: jest.fn(async (callback: (tx: MockPrismaClient) => Promise<unknown>) => {
       const currentPrisma = getDatabaseClient() as unknown as MockPrismaClient;
       return callback(currentPrisma);
