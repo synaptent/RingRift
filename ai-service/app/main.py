@@ -1528,7 +1528,7 @@ async def _move_ai(
         AI_INSTANCE_CACHE_LOOKUPS.labels(ai_type.value, "miss" if ai is None else "hit").inc()
     if ai is None:
         ai = await slot.run(
-            _create_ai_instance, ai_type, request.player_number, config,
+            _create_ai_for_request, ai_type, request.player_number, config,
             board_type=request.game_state.board_type,
         )
         if key is not None:
@@ -3462,6 +3462,27 @@ def _get_randomness_for_difficulty(difficulty: int) -> float:
     return _get_difficulty_profile(difficulty)["randomness"]
 
 
+def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig, board_type: BoardType):
+    """Build the player for a live move.
+
+    The level's own network is checked before this point. Only a request that
+    names MCTS itself can still meet a wrong file: it plays without the network
+    and the response reports requested_neural_net_unavailable. Scripts call
+    _create_ai_instance, which stops.
+    """
+    try:
+        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+    except LinkedModelCorruptionError:
+        raise
+    except ModelCorruptionError:
+        required = os.getenv("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes", "on"}
+        if ai_type != AIType.MCTS or required:
+            raise
+        logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
+        config = config.model_copy(update={"use_neural_net": False})
+        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+
+
 def _create_ai_instance(
     ai_type: AIType,
     player_number: int,
@@ -3507,18 +3528,7 @@ def _create_ai_instance(
             if config.board_type != board_type_value:
                 effective_config = config.model_copy(update={"board_type": board_type_value})
 
-        try:
-            return MCTSAI(player_number, effective_config)
-        except LinkedModelCorruptionError:
-            raise
-        except ModelCorruptionError:
-            if os.getenv("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes", "on"}:
-                raise
-            # The level's own network is checked before this point. Only a
-            # request that names MCTS itself gets here: it plays without the
-            # network and the response reports requested_neural_net_unavailable.
-            logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
-            return MCTSAI(player_number, effective_config.model_copy(update={"use_neural_net": False}))
+        return MCTSAI(player_number, effective_config)
     elif ai_type == AIType.GUMBEL_MCTS:
         from .ai.gumbel_mcts_ai import GumbelMCTSAI
 

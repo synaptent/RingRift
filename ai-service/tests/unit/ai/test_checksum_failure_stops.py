@@ -141,6 +141,17 @@ def test_the_shared_loader_checks_the_file_a_link_points_to(network) -> None:
         )
 
 
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("ai_type", [AIType.MCTS, AIType.DESCENT])
+def test_scripts_that_build_players_as_the_service_does_stop(network, linked, ai_type) -> None:
+    """Gauntlets and self-play import this function; only live requests may go on without a network."""
+    _sidecar(network).write_text(WRONG)
+    config = AIConfig(difficulty=9, use_neural_net=True, nn_model_id=str(_best(network) if linked else network))
+    with pytest.raises(ModelCorruptionError):
+        player = main._create_ai_instance(ai_type, 1, config, board_type=BoardType.HEX8)
+        player.select_move(create_initial_state(BoardType.HEX8, 2))  # Descent loads it here
+
+
 @pytest.fixture
 def ask(network, monkeypatch):
     """Ask the live service for a move whose network is the given file."""
