@@ -653,6 +653,110 @@ describe('Game HTTP routes', () => {
 });
 
 describe('persisted history', () => {
+  describe('imported move names', () => {
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+
+    function row(moveData: unknown, playerId = 'user-123', username: string | null = 'Azure') {
+      return {
+        playerId,
+        player: username === null ? null : { id: playerId, username },
+        moveType: 'move_stack',
+        moveData,
+      };
+    }
+
+    async function history(rows: ReturnType<typeof row>[], maxPlayers = 2) {
+      mockAuthUser = { id: 'user-123' };
+      mockAuthError = null;
+      mockGameFindUnique.mockResolvedValue({
+        ...mockGame,
+        id: gameId,
+        maxPlayers,
+        player2Id: 'other',
+        status: 'completed',
+      });
+      mockMoveFindMany.mockResolvedValue(
+        rows.map((move, i) => ({
+          ...move,
+          moveNumber: i + 1,
+          timestamp: new Date(i * 1000),
+        }))
+      );
+      const response = await request(createTestApp())
+        .get('/api/games/' + gameId + '/history')
+        .expect(200);
+      return response.body.data.moves;
+    }
+
+    it.each([2, 3, 4])('does not credit the uploader for seat %i', async (player) => {
+      const action = { type: 'move_stack', player, from: { x: 0, y: 1 }, to: { x: 1, y: 1 } };
+      const moves = await history(
+        [row({ type: 'place_ring', player: 1 }), row(JSON.stringify(action))],
+        player
+      );
+      expect(moves[0].playerName).toBe('Azure');
+      expect(moves[1]).toMatchObject({
+        playerName: 'Player ' + player,
+        playerId: 'user-123',
+        moveData: action,
+        moveType: 'move_stack',
+      });
+    });
+
+    it('labels the swap before switching seats, using the recorded action', async () => {
+      const moves = await history([
+        row({ type: 'place_ring', player: 1 }),
+        row({ type: 'swap_sides', player: 2 }, 'other', 'Indigo'),
+        row({ player: 1 }, 'other', 'Indigo'),
+        row({ player: 2 }),
+        row({ player: 1 }),
+      ]);
+      expect(moves.map((move: { playerName: string }) => move.playerName)).toEqual([
+        'Azure',
+        'Indigo',
+        'Indigo',
+        'Azure',
+        'Player 1',
+      ]);
+    });
+
+    it('ignores a coarse swap category or a swap in a multiplayer import', async () => {
+      const moves = await history([
+        { ...row({ type: 'move_stack', player: 1 }), moveType: 'swap_sides' },
+        row({ player: 1 }),
+      ]);
+      expect(moves[1].playerName).toBe('Azure');
+      const multiplayer = await history(
+        [row({ type: 'swap_sides', player: 2 }), row({ player: 1 })],
+        3
+      );
+      expect(multiplayer[1].playerName).toBe('Azure');
+    });
+
+    it('preserves names without a trustworthy seat, including an unseated AI account', async () => {
+      const moves = await history([
+        row({ player: 2 }, 'shared-ai', 'Computer'),
+        row({ player: 2 }, 'user-123', null),
+        row({ player: 2 }, 'user-123', 'DeletedPlayer_12345678'),
+        row({}),
+        row({ player: '2' }),
+        row({ player: 0 }),
+        row({ player: 1.5 }),
+        row({ player: 3 }),
+      ]);
+      expect(moves.map((move: { playerName: string }) => move.playerName)).toEqual([
+        'Computer',
+        'Deleted Player',
+        'Deleted Player',
+        'Azure',
+        'Azure',
+        'Azure',
+        'Azure',
+        'Azure',
+      ]);
+    });
+  });
+
   describe('stored action payloads', () => {
     const gameId = '550e8400-e29b-41d4-a716-446655440000';
     const action = {
