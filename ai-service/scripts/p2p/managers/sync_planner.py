@@ -1235,7 +1235,7 @@ class SyncPlanner(EventSubscriptionMixin):
                                         out_f.write(chunk)
                                         bytes_transferred += len(chunk)
 
-                                replace_database(tmp_path, dest_path)
+                                await asyncio.to_thread(replace_database, tmp_path, dest_path)
                                 files_completed += 1
                                 success = True
                                 break

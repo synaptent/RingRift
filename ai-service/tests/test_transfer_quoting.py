@@ -991,7 +991,7 @@ def test_install_succeeds_with_no_target_and_with_zero_byte_target_without_sidec
     proc3, staged_local3 = _run_install_shell(remote_home, "~/games/empty_wal.db", staged_src)
     assert proc3.returncode != 0
     assert REPLACEMENT_REFUSED_PREFIX in proc3.stderr
-    assert not staged_local3.exists()
+    assert staged_local3.exists()
     assert empty_wal.read_bytes() == b""
     assert wal.read_bytes() == b"unsaved-wal-bytes"
 
@@ -1005,7 +1005,7 @@ def test_install_refuses_when_target_is_damaged(remote_home, tmp_path):
     proc, staged_local = _run_install_shell(remote_home, "~/games/damaged.db", staged_src)
     assert proc.returncode != 0
     assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
-    assert not staged_local.exists()
+    assert staged_local.exists()
     assert target.read_bytes() == b"not a sqlite database at all"
 
 
@@ -1152,11 +1152,11 @@ def test_install_refuses_when_python3_is_missing(remote_home, tmp_path):
     assert proc.returncode != 0
     assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
     assert "python3" in proc.stderr
-    assert not staged_local.exists()
+    assert staged_local.exists()
     assert target.read_bytes() == before
 
 
-def test_replace_database_refuses_missing_games_and_removes_staged(tmp_path):
+def test_replace_database_refuses_missing_games(tmp_path):
     target = _make_games_db(tmp_path / "target.db", {"g1": 10, "g2": 20})
     staged = _make_games_db(tmp_path / "staged.db", {"g1": 10})
     before = target.read_bytes()
@@ -1164,8 +1164,93 @@ def test_replace_database_refuses_missing_games_and_removes_staged(tmp_path):
     with pytest.raises(DatabaseReplacementRefusedError) as exc_info:
         replace_database(staged, target)
     assert REPLACEMENT_REFUSED_PREFIX in str(exc_info.value)
-    assert "1" in str(exc_info.value)
-    assert not staged.exists()
+    assert "1 target games" in str(exc_info.value)
+    assert target.read_bytes() == before
+
+
+@needs_rsync
+@pytest.mark.parametrize("fault", ["locked", "damaged"])
+def test_copy_stays_if_the_target_cannot_be_read(remote_home, tmp_path, fault):
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    if fault == "damaged":
+        target.write_bytes(b"not a database")
+    source = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    push = partial(push_database, source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+    python = tmp_path / "tools" / "python3"
+    impatient = python.read_text().replace('"$@"', '-c "$(printf %s "$2" | sed s/timeout=30.0/timeout=0/)" "$3" "$4"')
+    python.write_text(impatient)
+    with closing(sqlite3.connect(target, isolation_level=None)) as writer:
+        if fault == "locked":
+            writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(DatabaseReplacementRefusedError, match=fault if fault == "locked" else "not a database"):
+            asyncio.run(push())
+        staged = Path(staged_path(str(target), file_md5(source)))
+        assert staged.read_bytes() == source.read_bytes()
+    if fault == "locked":
+        assert asyncio.run(push()) == (0, b"")
+        assert files_in(remote_home) == [target]
+
+
+def _make_full_db(path: Path, status: str, moves: int, *, table: bool = True) -> Path:
+    """Make a database with a good game, and with another whose moves may be gone."""
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, game_status TEXT, total_moves INTEGER)")
+        conn.execute("INSERT INTO games VALUES ('good', 'completed', 1)")
+        if status:
+            conn.execute("INSERT INTO games VALUES ('other', ?, 3)", (status,))
+        if table:
+            conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
+            conn.execute("INSERT INTO game_moves VALUES ('good', 1)")
+            conn.executemany("INSERT INTO game_moves VALUES ('other', ?)", [(number,) for number in range(moves)])
+        conn.commit()
+    return path
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "allowed"),
+    [
+        (("completed", 3), ("completed", 3), True),
+        (("completed", 3), ("completed", 0), False),
+        (("completed", 3), ("completed", 2), False),
+        (("completed", 3), ("active", 3), False),
+        (("completed", 3), ("", 0), False),
+        (("abandoned", 3), ("", 0), False),
+        (("active", 3), ("", 0), True),
+        (("active", 3), ("completed", 3), True),
+    ],
+)
+def test_only_a_finished_game_with_all_its_moves_blocks(tmp_path, old, new, allowed):
+    target = _make_full_db(tmp_path / "old.db", *old)
+    staged = _make_full_db(tmp_path / "new.db", *new)
+    refusal = check_database_replacement(str(staged), str(target))
+    if allowed:
+        assert refusal is None
+    else:
+        assert "1 target games missing or shorter" in refusal
+
+
+def test_copy_without_a_table_for_moves_is_refused(tmp_path):
+    target = _make_full_db(tmp_path / "old.db", "completed", 3)
+    staged = _make_full_db(tmp_path / "new.db", "completed", 0, table=False)
+    assert "2 target games missing or shorter" in check_database_replacement(str(staged), str(target))
+    assert check_database_replacement(str(target), str(staged)) is None
+
+
+def test_replace_database_refuses_a_damaged_copy(tmp_path):
+    """The table of the games can still be readable, so comparing the games is not enough."""
+    target = _make_games_db(tmp_path / "target.db", {"g1": 10})
+    before = target.read_bytes()
+    staged = _make_games_db(tmp_path / "staged.db", {"g1": 10, "g2": 20})
+    with closing(sqlite3.connect(staged)) as conn:
+        conn.execute("CREATE TABLE more AS SELECT 1")
+        conn.commit()
+    damaged = bytearray(staged.read_bytes())
+    damaged[-4096:] = bytes(4096)
+    staged.write_bytes(damaged)
+    assert check_database_replacement(str(staged), str(target)) is None
+    with pytest.raises(DatabaseReplacementRefusedError, match="staged copy is damaged"):
+        replace_database(staged, target)
     assert target.read_bytes() == before
 
 

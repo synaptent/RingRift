@@ -177,7 +177,7 @@ class ResilientTransfer:
             result = await self._transfer(replace(request, target_path=received), transports)
             if received.exists() and (result.success or (result.not_checked and not target.exists())):
                 try:
-                    replace_database(received, target)
+                    await asyncio.to_thread(replace_database, received, target)
                 except DatabaseReplacementRefusedError as e:
                     result.success = False
                     result.error = str(e)

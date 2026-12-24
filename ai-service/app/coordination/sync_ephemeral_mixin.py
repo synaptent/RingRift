@@ -540,7 +540,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             return None
         for target in targets:
             try:
-                if await self._send_prepared(db_path, target):
+                if await self._send_prepared(db_path, target, force=force):
                     return target
             except (RuntimeError, OSError, asyncio.TimeoutError) as e:
                 logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
@@ -595,15 +595,18 @@ class SyncEphemeralMixin(SyncMixinBase):
         """Prepare a database and send it to a target node. Returns True if it arrived."""
         return self._prepare_for_push(db_path) and await self._send_prepared(db_path, target_node)
 
-    async def _send_prepared(self, db_path: str, target_node: str) -> bool:
-        """Send a prepared database to a target node. Returns True if the checksum there is right."""
+    async def _send_prepared(self, db_path: str, target_node: str, *, force: bool = False) -> bool:
+        """Send a prepared database to a target node. Returns True if the checksum there is right.
+
+        With force, also if the node has just refused it, as there may be no later chance.
+        """
         from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 
         source = Path(db_path)
 
         rel_name = self._ephemeral_remote_name(source)
-        if not rel_name or self._push_was_refused(source, target_node):
+        if not rel_name or (not force and self._push_was_refused(source, target_node)):
             return False
 
         # Check circuit breaker before attempting sync (December 2025)

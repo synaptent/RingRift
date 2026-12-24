@@ -663,7 +663,7 @@ class TestPendingGamesStayUntilSent:
         daemon._emit_game_synced = AsyncMock()
         daemon._emit_sync_failed = AsyncMock()
         daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-a", "node-b"])
-        daemon._send_prepared = AsyncMock(side_effect=lambda db_path, _target: sent[Path(db_path).name])
+        daemon._send_prepared = AsyncMock(side_effect=lambda db_path, _target, **_: sent[Path(db_path).name])
         for game_id, name in (("1", "a.db"), ("2", "b.db"), ("3", "a.db")):
             (tmp_path / name).touch()
             game = {"game_id": game_id, "db_path": str(tmp_path / name), "synced": False}
@@ -714,7 +714,7 @@ class TestPendingGamesStayUntilSent:
             await daemon._push_pending_games()
         assert self._pending(daemon) == ["1", "2", "3"]
 
-        async def save_another(db_path: str, _target: str) -> bool:
+        async def save_another(db_path: str, _target: str, **_) -> bool:
             if db_path.endswith("a.db"):
                 daemon._pending_games.append({"game_id": "4", "db_path": db_path, "synced": False})
             return True
@@ -729,7 +729,7 @@ class TestPendingGamesStayUntilSent:
         daemon = self._daemon(tmp_path, {})
         started, stop = asyncio.Event(), asyncio.Event()
 
-        async def fail_in_first_push(_db_path: str, _target: str) -> bool:
+        async def fail_in_first_push(_db_path: str, _target: str, **_) -> bool:
             started.set()
             await stop.wait()
             return running.done()
@@ -1188,12 +1188,21 @@ class TestEphemeralPushTargetSafety:
         ):
             ok1 = await host._rsync_to_target(str(db_path), "node-b")
             ok2 = await host._rsync_to_target(str(db_path), "node-b")
+            assert push_mock.await_count == 1  # Not tried again for the same content
+
+            # But the last push before the computer stops tries it again
+            host._pending_games = [{"game_id": "g1", "db_path": str(db_path), "synced": False}]
+            host._get_ephemeral_sync_targets = AsyncMock(return_value=["node-b"])
+            host._emit_sync_failed = AsyncMock()
+            await host._push_pending_games()
+            assert push_mock.await_count == 1
+            await host._push_pending_games(force=True)
+            assert push_mock.await_count == 2
 
         assert ok1 is False and ok2 is False
-        assert push_mock.await_count == 1  # Not tried again for the same content
         host._circuit_breaker.record_failure.assert_not_called()
         warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
-        assert len(warnings) == 1
+        assert len(warnings) == 2
 
         # Add a new game -> content changes -> tried again and succeeds
         with closing(sqlite3.connect(db_path)) as conn:
@@ -1218,7 +1227,7 @@ class TestEphemeralPushTargetSafety:
         ):
             ok3 = await host._rsync_to_target(str(db_path), "node-b")
         assert ok3 is True
-        assert push_mock.await_count == 2
+        assert push_mock.await_count == 3
         host._circuit_breaker.record_success.assert_called_once_with("node-b")
 
     @pytest.mark.asyncio

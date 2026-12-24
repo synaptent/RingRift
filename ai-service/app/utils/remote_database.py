@@ -28,6 +28,7 @@ from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
 REPLACEMENT_REFUSED_PREFIX = "DATABASE_REPLACEMENT_REFUSED:"
+CANNOT_CHECK_PREFIX = f"{REPLACEMENT_REFUSED_PREFIX} cannot check:"
 
 # Reads standard input. macOS nodes may only have md5.
 _MD5 = "{ md5sum 2>/dev/null || md5 -q; }"
@@ -46,98 +47,103 @@ def raise_if_refused(message: str | bytes | None) -> None:
             raise DatabaseReplacementRefusedError(line[line.index(REPLACEMENT_REFUSED_PREFIX):].strip())
 
 
-def check_database_replacement(staged: str, target: str) -> str | None:
-    """Return None if staged may replace target, or a fixed refusal line otherwise.
+def check_database_replacement(staged: str, target: str, check_staged: bool = False) -> str | None:
+    """Return None if staged may replace target, or one line that says why not.
 
-    Uses only the Python standard library so install_command() can run this exact
-    function on a remote node without importing app.
+    It may not if a game would be missing, have fewer moves, or be unfinished again. A game
+    that is unfinished in the target doesn't count, as its program may have dropped it since.
+    With check_staged, for a copy without a checksum, it may not be damaged either.
+
+    The line starts with CANNOT_CHECK_PREFIX if the two could not be compared. The copy can be
+    good then, so it should not be deleted.
+
+    Uses only the Python standard library, as install_command() runs its source on the node.
     """
-    if os.path.isdir(target):
-        return f"{REPLACEMENT_REFUSED_PREFIX} target is a folder"
-    if not os.path.exists(target):
-        return None
-    try:
-        target_size = os.path.getsize(target)
-    except OSError as exc:
-        return f"{REPLACEMENT_REFUSED_PREFIX} cannot stat target: {exc}"
-    has_wal = os.path.exists(f"{target}-wal")
-    has_journal = os.path.exists(f"{target}-journal")
-    if target_size == 0:
-        if has_wal or has_journal or os.path.exists(f"{target}-shm"):
-            return f"{REPLACEMENT_REFUSED_PREFIX} target is 0 bytes beside side files"
-        return None
-
     conn = None
     try:
-        target_uri = pathlib.Path(target).resolve().as_uri()
+        if os.path.isdir(target):
+            return f"{REPLACEMENT_REFUSED_PREFIX} target is a folder"
+        if not os.path.exists(target):
+            return None
+        has_side_file = any(
+            os.path.exists(target + suffix) and os.path.getsize(target + suffix) for suffix in ("-wal", "-journal")
+        )
+        if not os.path.getsize(target):
+            if has_side_file:  # SQLite would delete it
+                return f"{CANNOT_CHECK_PREFIX} target is empty, but its side file is not"
+            return None
+
+        def attach(path: str, name: str, options: str) -> set[str]:
+            """Attach a database and return its tables."""
+            conn.execute(f"ATTACH DATABASE ? AS {name}", (f"{pathlib.Path(path).resolve().as_uri()}?{options}",))
+            return {row[0] for row in conn.execute(f"SELECT name FROM {name}.sqlite_master WHERE type = 'table'")}
+
+        def columns(table: str) -> set[str]:
+            schema, name = table.split(".")
+            return {row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({name})")}
+
         conn = sqlite3.connect(":memory:", uri=True, timeout=30.0)
-        conn.execute("PRAGMA query_only=ON")
         try:
-            conn.execute("ATTACH DATABASE ? AS target", (f"{target_uri}?mode=ro",))
-            conn.execute("PRAGMA target.schema_version").fetchone()
+            old_tables = attach(target, "old", "mode=ro")
         except sqlite3.OperationalError as exc:
             # macOS's SQLite can't open a closed WAL database for reading only. A locked one stays refused
-            if has_wal or has_journal or "unable to open" not in str(exc):
+            if has_side_file or "unable to open" not in str(exc):
                 raise
             conn.close()
             conn = sqlite3.connect(":memory:", uri=True, timeout=30.0)
-            conn.execute("PRAGMA query_only=ON")
-            conn.execute("ATTACH DATABASE ? AS target", (f"{target_uri}?mode=ro&immutable=1",))
-            conn.execute("PRAGMA target.schema_version").fetchone()
-
-        has_games = conn.execute(
-            "SELECT 1 FROM target.sqlite_master WHERE type='table' AND name='games'"
-        ).fetchone()
-        if has_games is None:
+            old_tables = attach(target, "old", "mode=ro&immutable=1")
+        if "games" not in old_tables:
             return None
 
-        target_cols = {row[1] for row in conn.execute("PRAGMA target.table_info(games)")}
-        if "game_id" not in target_cols:
-            return f"{REPLACEMENT_REFUSED_PREFIX} target games table has no game_id column"
-
-        if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
-            return f"{REPLACEMENT_REFUSED_PREFIX} staged copy is missing or empty"
-        staged_uri = pathlib.Path(staged).resolve().as_uri()
-        conn.execute("ATTACH DATABASE ? AS staged", (f"{staged_uri}?mode=ro&immutable=1",))
-        conn.execute("PRAGMA staged.schema_version").fetchone()
-        staged_has_games = conn.execute(
-            "SELECT 1 FROM staged.sqlite_master WHERE type='table' AND name='games'"
-        ).fetchone()
-        if staged_has_games is None:
+        new_tables = attach(staged, "new", "mode=ro&immutable=1")
+        if check_staged:
+            problem = conn.execute("PRAGMA new.quick_check(1)").fetchone()[0]
+            if problem != "ok":
+                return f"{REPLACEMENT_REFUSED_PREFIX} staged copy is damaged: {problem}"
+        if "games" not in new_tables:
             return f"{REPLACEMENT_REFUSED_PREFIX} staged copy has no games table"
-        staged_cols = {row[1] for row in conn.execute("PRAGMA staged.table_info(games)")}
-        if "game_id" not in staged_cols:
-            return f"{REPLACEMENT_REFUSED_PREFIX} staged games table has no game_id column"
 
-        moves = ""
-        if "total_moves" in target_cols and "total_moves" in staged_cols:
-            moves = "AND (t.total_moves IS NULL OR s.total_moves >= t.total_moves)"
-        missing = conn.execute(
-            "SELECT COUNT(*) FROM target.games AS t WHERE NOT EXISTS ("
-            f"SELECT 1 FROM staged.games AS s WHERE s.game_id = t.game_id {moves})"
-        ).fetchone()[0]
+        joins = "LEFT JOIN new.games AS n ON n.game_id = o.game_id"
+        lost = "n.game_id IS NULL"
+        both = columns("old.games") & columns("new.games")
+        if "total_moves" in both:
+            lost += " OR n.total_moves IS NULL AND o.total_moves IS NOT NULL OR n.total_moves < o.total_moves"
+        unfinished = "('waiting', 'active', 'paused', 'in_progress')"
+        if "game_status" in both:
+            lost += f" OR n.game_status IN {unfinished}"
+        if "game_moves" in old_tables:
+            count = "(SELECT game_id, COUNT(*) AS moves FROM {}.game_moves GROUP BY game_id)"
+            joins += f" LEFT JOIN {count.format('old')} AS om ON om.game_id = o.game_id"
+            if "game_moves" in new_tables:
+                joins += f" LEFT JOIN {count.format('new')} AS nm ON nm.game_id = o.game_id"
+                lost += " OR COALESCE(nm.moves, 0) < COALESCE(om.moves, 0)"
+            else:
+                lost += " OR om.moves > 0"
+        where = f"({lost})"
+        if "game_status" in columns("old.games"):
+            where += f" AND COALESCE(o.game_status, '') NOT IN {unfinished}"
+        missing = conn.execute(f"SELECT COUNT(*) FROM old.games AS o {joins} WHERE {where}").fetchone()[0]
         if missing:
             return f"{REPLACEMENT_REFUSED_PREFIX} {missing} target games missing or shorter in staged copy"
         return None
     except Exception as exc:  # noqa: BLE001
-        return f"{REPLACEMENT_REFUSED_PREFIX} cannot check target: {exc}"
+        return f"{CANNOT_CHECK_PREFIX} {exc}"
     finally:
         if conn is not None:
-            with suppress(sqlite3.Error, OSError):
-                conn.close()
+            conn.close()
 
 
 _REMOTE_CHECK_SCRIPT = (
     "from __future__ import annotations\n"
-    "from contextlib import suppress\n"
     "import os, pathlib, sqlite3, sys\n"
     f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX!r}\n"
+    f"CANNOT_CHECK_PREFIX = {CANNOT_CHECK_PREFIX!r}\n"
     + inspect.getsource(check_database_replacement)
     + "\n"
-    "err = check_database_replacement(sys.argv[1], sys.argv[2])\n"
-    "if err is not None:\n"
-    "    sys.stderr.write(err + '\\n')\n"
-    "    sys.exit(3)\n"
+    "refusal = check_database_replacement(sys.argv[1], sys.argv[2])\n"
+    "if refusal is not None:\n"
+    "    sys.stderr.write(refusal + '\\n')\n"
+    "    sys.exit(1 if refusal.startswith(CANNOT_CHECK_PREFIX) else 3)\n"
 )
 
 
@@ -223,11 +229,14 @@ def prepare_command(target: str, digest: str) -> str:
 
 
 def replace_database(staged: Path, target: Path) -> None:
-    """Do what install_command does, for a node that fetched the copy itself."""
+    """Do what install_command does, for a node that fetched the copy itself.
+
+    Raises DatabaseReplacementRefusedError, and leaves both files, if games would be lost.
+    This reads both databases completely.
+    """
     if target.name.endswith(".db"):
-        refusal = check_database_replacement(str(staged), str(target))
+        refusal = check_database_replacement(str(staged), str(target), check_staged=True)
         if refusal is not None:
-            staged.unlink(missing_ok=True)
             raise DatabaseReplacementRefusedError(refusal)
         for suffix in ("", *SIDE_FILES):
             Path(f"{target}{suffix}").unlink(missing_ok=True)
@@ -237,21 +246,21 @@ def replace_database(staged: Path, target: Path) -> None:
 def install_command(target: str, digest: str) -> str:
     """Build the command that puts the copy at staged_path() in place of the database.
 
-    Fails without changing the database if the copy is incomplete or the check can't run.
-    If check_database_replacement refuses the copy, or there is no python3, it deletes the
-    copy and prints one line with REPLACEMENT_REFUSED_PREFIX. Can be repeated.
+    Fails without changing the database if the copy is incomplete, or if
+    check_database_replacement refuses it or can't run. Prints why. Only a copy that would
+    lose games is deleted. Can be repeated.
     """
     quoted = quote_remote_path(target)
     staged = staged_path(target, digest)
     quoted_staged = quote_remote_path(staged)
     old = " ".join([quoted, *(f"{quoted}{suffix}" for suffix in SIDE_FILES)])
-    missing_py = shlex.quote(f"{REPLACEMENT_REFUSED_PREFIX} python3 not found on remote node")
+    missing_py = shlex.quote(f"{CANNOT_CHECK_PREFIX} python3 not found on remote node")
     return (
         # The connection may have dropped after an earlier try already installed it
         f"if [ ! -e {quoted_staged} ] && {_is_in_place(target, digest)}; then :; "
         f"elif [ -d {quoted} ]; then echo {shlex.quote(f'Remote path is a folder, not a database: {target}')} >&2; exit 1; "
         f"elif ! {_has_digest(staged, digest)}; then echo 'Staged database missing or incomplete' >&2; exit 1; "
-        f"elif ! command -v python3 >/dev/null 2>&1; then rm -f {quoted_staged}; echo {missing_py} >&2; exit 1; "
+        f"elif ! command -v python3 >/dev/null 2>&1; then echo {missing_py} >&2; exit 1; "
         f"else python3 -c {shlex.quote(_REMOTE_CHECK_SCRIPT)} {quoted_staged} {quoted}; case $? in "
         # The order matters, see the top of this file
         f"0) rm -f {old} && mv -f {quoted_staged} {quoted};; "
