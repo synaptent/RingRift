@@ -186,10 +186,10 @@ def test_a_small_slow_call_does_not_split_a_large_one_that_fits(monkeypatch) -> 
     network = _SlowNetwork(ai, monkeypatch)
     ai._seconds_per_child = 0.02
     network.fixed = 0.5  # each call costs this much more
-    _score(ai, 4, deadline=100.0)
+    _score(ai, 3, deadline=100.0)
     _score(ai, 160, deadline=network.now + 4.0)
 
-    assert network.calls == [4, 160]
+    assert network.calls == [3, 160]
 
 
 def test_split_scoring_finds_the_real_pace_and_finishes_in_one_call(monkeypatch) -> None:
@@ -212,10 +212,11 @@ def test_split_scoring_that_ends_in_time_returns_every_score(monkeypatch) -> Non
     assert values == [0.0] * 30 and len(network.calls) > 1
 
 
-def test_a_server_that_gets_slower_raises_the_pace(monkeypatch) -> None:
+@pytest.mark.parametrize("count", [160, 10])  # 10: all that hexagonal scores at a time
+def test_a_server_that_gets_slower_raises_the_pace(count, monkeypatch) -> None:
     ai = _ai(1)
     _SlowNetwork(ai, monkeypatch)
     ai._seconds_per_child = 0.01
-    _score(ai, 160, deadline=100.0)
+    _score(ai, count, deadline=100.0)
 
     assert ai._seconds_per_child == pytest.approx(0.02)

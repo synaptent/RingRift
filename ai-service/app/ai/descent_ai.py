@@ -56,7 +56,8 @@ SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
 SCORING_GRACE_SECONDS = 1.0
 
 # Calls with fewer positions than this say too little about the pace of a large one.
-MIN_POSITIONS_FOR_PACE = 16
+# The large boards score only 8 or 10 at a time, so it must stay below that.
+MIN_POSITIONS_FOR_PACE = 4
 
 
 def _env_on(name: str, default: str) -> bool:
