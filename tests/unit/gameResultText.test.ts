@@ -146,6 +146,10 @@ describe('describeGameResult', () => {
     const rulesOptions = { departureProtocol: 'play-on-v1' } as const;
     expect(describeEnd(reason, { ...three, winner: 2, rulesOptions })).toMatchObject({
       title: 'You lost',
+      reason: 'Bob was the last player left.',
+    });
+    expect(describeEnd(reason, { ...three, rulesOptions })).toMatchObject({
+      title: 'You won',
       reason: 'Everyone else left the game or ran out of time.',
     });
   });

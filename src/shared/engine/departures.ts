@@ -28,6 +28,16 @@ export function recordsDepartures(state: DepartureState): boolean {
   return state.rulesOptions?.departureProtocol === 'r185-v1' || playsOnAfterDeparture(state);
 }
 
+/** How this seat left the game, if it did and the others play on. */
+export function departureOf(
+  state: DepartureState & Pick<GameState, 'moveHistory'>,
+  seat: number
+): 'resign' | 'timeout' | undefined {
+  if (!recordsDepartures(state)) return undefined;
+  const move = (state.moveHistory ?? []).find((m) => m.player === seat && isDeparture(m.type));
+  return move && (move.type === 'timeout' ? 'timeout' : 'resign');
+}
+
 /** Seats that left, in the order they left. Always empty in games that end at a departure. */
 export function departedSeats(state: DepartureState & Pick<GameState, 'moveHistory'>): number[] {
   if (!recordsDepartures(state)) return [];

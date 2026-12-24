@@ -65,7 +65,11 @@ export function describeGameResult({
     gameState &&
     playsOnAfterDeparture(gameState)
   ) {
-    return say('Everyone else left the game or ran out of time.');
+    return say(
+      youLost
+        ? `${who} was the last player left.`
+        : 'Everyone else left the game or ran out of time.'
+    );
   }
 
   const land = finalScore.territorySpaces[winner] ?? 0;

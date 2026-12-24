@@ -49,6 +49,7 @@ import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
+import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
@@ -121,6 +122,8 @@ export interface PlayerViewModel {
   territorySpaces: number;
   timeRemaining?: number;
   clockRunning?: boolean;
+  /** How the player left a game that the others play on. */
+  departure?: 'resign' | 'timeout';
   aiInfo: AIInfoViewModel;
 }
 
@@ -447,7 +450,7 @@ export interface PlayerFinalStatsViewModel {
   /** Final place in a 3 or 4 player game that was played out, 1 = winner. */
   place?: number;
   /** Why the place is shared, or that the player did not play to the end. */
-  placeNote?: 'tied' | 'order not recorded' | 'left the game';
+  placeNote?: 'tied' | 'order not recorded' | 'left the game' | 'ran out of time';
 }
 
 /**
@@ -708,6 +711,7 @@ function toPlayerViewModel(
   // Inactive snapshots retain the seat number even when nobody can act.
   const isCurrentPlayer =
     gameState.gameStatus === 'active' && player.playerNumber === gameState.currentPlayer;
+  const departure = departureOf(gameState, player.playerNumber);
   return {
     id: player.id,
     playerNumber: player.playerNumber,
@@ -719,6 +723,7 @@ function toPlayerViewModel(
     territorySpaces: player.territorySpaces ?? 0,
     timeRemaining: player.timeRemaining,
     clockRunning: isCurrentPlayer && player.type !== 'ai',
+    ...(departure && { departure }),
     aiInfo: toAIInfoViewModel(player),
   };
 }
@@ -1946,7 +1951,7 @@ export function toVictoryViewModel(
     for (const stat of finalStats) stat.place = ranking.ranks[stat.player.playerNumber];
     for (const stat of finalStats) {
       if (ranking.left?.includes(stat.player.playerNumber)) {
-        stat.placeNote = 'left the game';
+        stat.placeNote = stat.player.departure === 'timeout' ? 'ran out of time' : 'left the game';
         continue;
       }
       if (!finalStats.some((other) => other !== stat && other.place === stat.place)) continue;

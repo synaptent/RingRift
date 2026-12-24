@@ -183,6 +183,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     dismissVictoryModal,
     showVictoryModal,
     isResigning,
+    hasResigned,
     isResignConfirmOpen,
     setIsResignConfirmOpen,
     handleResign,
@@ -256,8 +257,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
+  // Resigning during someone else's turn takes effect when that turn ends.
   const hasLeft =
-    !!gameState && !!myPlayer && departedSeats(gameState).includes(myPlayer.playerNumber);
+    !!gameState &&
+    !!myPlayer &&
+    ((hasResigned && playsOnAfterDeparture(gameState)) ||
+      departedSeats(gameState).includes(myPlayer.playerNumber));
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
   // Hide the search timer while someone answers a choice or fallback offer.
