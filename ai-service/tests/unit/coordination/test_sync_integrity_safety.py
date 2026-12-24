@@ -24,7 +24,6 @@ from app.coordination.sync_integrity import (
     SqliteIntegrityResult,
     check_sqlite_integrity,
     prepare_database_for_transfer,
-    verified_database_copy,
     verify_pushed_copy,
     verify_sync_checksum,
 )
@@ -612,22 +611,6 @@ class TestPrepareDatabaseForTransferSafety:
         run.assert_not_awaited()
         daemon._try_aria2_chunked_pull.assert_not_awaited()
         daemon._direct_rsync.assert_not_awaited()
-
-    def test_verified_database_copy_stops_when_prepare_fails(self, tmp_path: Path) -> None:
-        src = tmp_path / "src.db"
-        dst = tmp_path / "dst.db"
-        _create_valid_db(src)
-        dst.write_bytes(b"existing-backup")
-
-        with patch(
-            "app.coordination.sync_integrity.prepare_database_for_transfer",
-            return_value=(False, "WAL checkpoint incomplete (busy=1, log=4, checkpointed=0)"),
-        ):
-            ok, msg = verified_database_copy(src, dst, prepare_source=True)
-
-        assert ok is False
-        assert "prepare" in msg.lower()
-        assert dst.read_bytes() == b"existing-backup"
 
     @pytest.mark.asyncio
     async def test_broadcast_sync_stops_when_prepare_fails(self, tmp_path: Path) -> None:

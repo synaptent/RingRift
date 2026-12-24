@@ -59,7 +59,6 @@ import logging
 import math
 import os
 import shlex
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -1143,101 +1142,6 @@ def atomic_file_write(
         return False, f"Atomic write failed: {e}"
 
 
-def verified_database_copy(
-    source_path: Path,
-    target_path: Path,
-    prepare_source: bool = True,
-) -> tuple[bool, str]:
-    """Copy a SQLite database with full safety guarantees.
-
-    This combines all safety measures:
-    1. (Optional) Prepares source database (VACUUM, checkpoint WAL)
-    2. Computes source checksum before copy
-    3. Copies to temp file
-    4. Verifies target checksum matches source
-    5. Runs SQLite integrity check on target
-    6. Atomic rename to final location
-
-    Args:
-        source_path: Source database file
-        target_path: Target destination
-        prepare_source: Whether to VACUUM source first (default: True)
-
-    Returns:
-        Tuple of (success, message)
-
-    Example:
-        success, msg = verified_database_copy(
-            Path("games.db"),
-            Path("/backup/games.db"),
-        )
-    """
-    if not source_path.exists():
-        return False, f"Source not found: {source_path}"
-
-    temp_path: Path | None = None
-    try:
-        # Step 1: Prepare source (optional)
-        if prepare_source:
-            success, msg = prepare_database_for_transfer(source_path)
-            if not success:
-                logger.warning(f"[TransferSafety] Could not prepare source: {msg}")
-                return False, f"Could not prepare source database: {msg}"
-
-        # Step 2: Compute source checksum
-        source_checksum = compute_file_checksum(source_path)
-        if not source_checksum:
-            return False, "Failed to compute source checksum"
-
-        source_size = source_path.stat().st_size
-        logger.info(f"[TransferSafety] Source: {source_size} bytes, checksum: {source_checksum[:16]}...")
-
-        # Step 3: Copy to unique temp file
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, raw_temp = tempfile.mkstemp(
-            dir=str(target_path.parent),
-            prefix=f".{target_path.name}.",
-            suffix=".tmp",
-        )
-        os.close(fd)
-        temp_path = Path(raw_temp)
-
-        shutil.copy2(str(source_path), str(temp_path))
-
-        # Step 4: Verify checksum
-        target_checksum = compute_file_checksum(temp_path)
-        if target_checksum != source_checksum:
-            temp_path.unlink(missing_ok=True)
-            return False, f"Checksum mismatch: expected {source_checksum[:16]}..., got {target_checksum[:16]}..."
-
-        # Step 5: SQLite integrity check with adaptive timeout for large databases
-        # Dec 29, 2025: Use fast check for DBs > 100MB to prevent timeouts
-        db_size_mb = source_size / (1024 * 1024)
-        use_fast = db_size_mb > 100  # Fast check for DBs > 100MB
-        is_valid, errors = check_sqlite_integrity(
-            temp_path,
-            use_fast_check=use_fast,
-            timeout_seconds=15.0 if use_fast else 30.0,
-        )
-        if not is_valid:
-            temp_path.unlink(missing_ok=True)
-            return False, f"SQLite integrity check failed: {errors}"
-
-        # Step 6: Atomic replace
-        os.replace(str(temp_path), str(target_path))
-
-        logger.info(f"[TransferSafety] ✓ Successfully copied {source_path.name} ({source_size} bytes)")
-        return True, f"Copied and verified {source_path.name}"
-
-    except Exception as e:  # noqa: BLE001
-        if temp_path is not None and temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError as unlink_err:
-                logger.debug(f"Could not remove temp file {temp_path}: {unlink_err}")
-        return False, f"Copy failed: {e}"
-
-
 # =============================================================================
 # Fast Checksum for Large Files (December 28, 2025)
 # =============================================================================
@@ -1602,7 +1506,6 @@ __all__ = [
     "compute_file_checksum",
     "compute_remote_checksum",
     "prepare_database_for_transfer",
-    "verified_database_copy",
     "verify_checksum",
     "verify_pushed_copy",
     "verify_sync_checksum",

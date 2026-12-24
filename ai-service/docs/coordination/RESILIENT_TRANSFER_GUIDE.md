@@ -135,7 +135,6 @@ from app.coordination.sync_integrity import (
     verify_checksum,
     check_sqlite_integrity,
     verify_sync_integrity,
-    verified_database_copy,
     IntegrityReport,
 )
 
@@ -155,12 +154,6 @@ report = verify_sync_integrity(
 )
 if not report.is_valid:
     print(f"Sync failed: {report.summary()}")
-
-# Safe database transfer (VACUUM + WAL checkpoint + atomic copy)
-success = await verified_database_copy(
-    source=Path("/remote/games.db"),
-    target=Path("data/games.db"),
-)
 ```
 
 ### 4. Transfer Verification (`app/coordination/transfer_verification.py`)

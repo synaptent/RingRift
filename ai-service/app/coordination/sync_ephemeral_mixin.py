@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
+from app.coordination import sync_integrity
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
@@ -516,17 +517,13 @@ class SyncEphemeralMixin(SyncMixinBase):
                 return False
 
         try:
-            from app.coordination.sync_integrity import prepare_database_for_transfer
-
-            prep_success, msg = prepare_database_for_transfer(source)
+            prep_success, msg = sync_integrity.prepare_database_for_transfer(source)
             if not prep_success:
                 failures[db_path] = (time.monotonic(), version)
                 logger.error(
                     f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
                 )
                 return False
-        except ImportError:
-            logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping prepare step")
         except (OSError, sqlite3.Error) as e:
             failures[db_path] = (time.monotonic(), version)
             logger.error(f"[AutoSyncDaemon] Error preparing database {db_path}: {e}")

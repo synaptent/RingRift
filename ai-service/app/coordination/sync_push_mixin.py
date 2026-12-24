@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
+from app.coordination import sync_integrity
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
@@ -470,8 +471,7 @@ class SyncPushMixin(SyncMixinBase):
 
         # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
         try:
-            from app.coordination.sync_integrity import prepare_database_for_transfer
-            prep_success, prep_msg = prepare_database_for_transfer(source)
+            prep_success, prep_msg = sync_integrity.prepare_database_for_transfer(source)
             if not prep_success:
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {source} for broadcast: {prep_msg}"
@@ -484,8 +484,6 @@ class SyncPushMixin(SyncMixinBase):
                     "duration_seconds": time.time() - start_time,
                     "error": f"Failed to prepare database for transfer: {prep_msg}",
                 }
-        except ImportError:
-            pass  # sync_integrity not available
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database for broadcast: {e}")
             return {
