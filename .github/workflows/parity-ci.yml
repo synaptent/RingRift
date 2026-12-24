@@ -60,8 +60,15 @@ on:
       - 'ai-service/data/games/canonical_*.db'
       # This workflow
       - '.github/workflows/parity-ci.yml'
+  # Lets a GitHub merge queue run this check on the combined result.
+  merge_group:
   # Allow manual triggering for debugging
   workflow_dispatch: {}
+
+concurrency:
+  # A newer push cancels only the same pull request's older run.
+  group: parity-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   replay-parity-check:

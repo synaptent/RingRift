@@ -97,7 +97,7 @@ test.describe('Error Recovery - Network Failures', () => {
 
     // Page should still be usable after the transient failure. The login
     // heading is the stable recovery surface; an alert may also be present.
-    await expect(page.getByRole('heading', { name: /login/i })).toBeVisible({
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible({
       timeout: 10_000,
     });
   });
@@ -139,7 +139,7 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
     await network.disconnect();
-    await expect(gamePage.connectionStatus).not.toContainText('Connection: Connected');
+    await gamePage.assertDisconnected();
     await expect(gamePage.boardView).toBeVisible();
     network.restore();
     await gamePage.assertConnected();
@@ -154,7 +154,7 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
     const gamePage = new GamePage(page);
     await gamePage.assertConnected();
     await network.disconnect();
-    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    await gamePage.assertDisconnected();
     network.restore();
     await gamePage.assertConnected();
   });
@@ -194,19 +194,18 @@ test.describe('Error Recovery - WebSocket Disconnection', () => {
 
     // The canonical phase indicator is present before the timeout is
     // scheduled; a separate PlayerChoice banner is not required here.
-    await gamePage.assertPhase('Line Formed!');
+    await gamePage.assertPhase('line_processing');
 
     // Stay offline through the decision deadline, within the reconnect
     // window. The move can be published after a further 30s payment choice.
     await network.disconnect();
-    await expect(gamePage.connectionStatus).toContainText(/reconnecting|disconnected/i);
+    await gamePage.assertDisconnected();
     await page.waitForTimeout(shortTimeoutMs + 1_000);
     network.restore();
     await gamePage.reloadAndWait();
-    await expect(gamePage.recentMovesSection).toBeAttached({ timeout: 45_000 });
+    await gamePage.assertRecentMovesVisible(45_000);
     await gamePage.assertMoveLogged(/processed \d+ lines?|line processing/i);
-    await expect(gamePage.phaseIndicator).not.toContainText('Line Formed!');
-    await expect(gamePage.phaseIndicator).toBeVisible();
+    await expect(gamePage.turnGuide).not.toHaveAttribute('data-phase', 'line_processing');
   });
 });
 
@@ -321,7 +320,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await registerAndLogin(page);
 
     // Verify we're authenticated
-    await expect(page.getByRole('button', { name: /logout/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
 
     // Authentication is bearer-token based, so expiring only cookies leaves
     // the real session intact. Remove both browser credential stores and force
@@ -332,7 +331,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await page.goto('/lobby');
 
     await expect(page).toHaveURL(/\/login(?:\?|$)/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: /RingRift.*Login/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   });
 
   test('handles expired token on API request', async ({ page, context }) => {
@@ -361,7 +360,7 @@ test.describe('Error Recovery - Session Expiry', () => {
     await expect
       .poll(
         async () =>
-          (await page.getByRole('heading', { name: /login/i }).isVisible()) ||
+          (await page.getByRole('heading', { name: 'Sign in', exact: true }).isVisible()) ||
           (await page.getByRole('alert').isVisible()),
         { timeout: 15_000 }
       )

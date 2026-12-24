@@ -76,7 +76,7 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
   },
   // Three-round requirement emphasis
   {
-    text: 'LPS requires THREE rounds: Across all three rounds, you must have and take at least one real action while all others have none. Victory is declared after the third round completes.',
+    text: 'LPS requires THREE rounds: In all three rounds you can take a real action and nobody else can. What counts is whether you can, not whether you do. Victory is declared after the third round completes.',
     category: 'lps',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-02',

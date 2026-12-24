@@ -1,0 +1,157 @@
+import React, { useId, useMemo } from 'react';
+import { useLook } from '../../contexts/ThemeContext';
+import type { ColorVisionMode } from '../../utils/playerTheme';
+import { HEX_ROW, SLAB_EDGE, neighbourLines, type BoardLayout } from './geometry';
+import { HexSpaceArt, SquareSpaceArt } from './pieces';
+
+export const viewBoxOf = ({ view }: BoardLayout): string =>
+  `${view.x} ${view.y} ${view.width} ${view.height}`;
+
+/** The slab the spaces are cut into, lying on the table. */
+function Slab({ layout }: { layout: BoardLayout }) {
+  const flat = useLook() !== 'tabletop';
+  const wood = `wood-${useId()}`;
+  const face = `url(#${CSS_SAFE(wood)})`;
+  const shape = (dy: number, fill: string, opacity = 1) => {
+    if (layout.hex) {
+      const rx = layout.extent * 100 + 112;
+      const ry = (layout.extent * HEX_ROW + 62) / Math.sin(Math.PI / 3);
+      const points = Array.from({ length: 6 }, (_, i) => {
+        const a = (Math.PI / 3) * i;
+        return `${(Math.cos(a) * rx).toFixed(1)},${(Math.sin(a) * ry + dy).toFixed(1)}`;
+      }).join(' ');
+      return (
+        <polygon
+          points={points}
+          fill={fill}
+          stroke={fill}
+          strokeWidth={30}
+          strokeLinejoin="round"
+          opacity={opacity}
+        />
+      );
+    }
+    const { frame, extent } = layout;
+    const side = extent * 100 + frame * 2;
+    return (
+      <rect
+        x={-50 - frame}
+        y={-50 - frame + dy}
+        width={side}
+        height={side}
+        rx={flat ? 0 : 26}
+        fill={fill}
+        opacity={opacity}
+      />
+    );
+  };
+  return (
+    <>
+      <defs>
+        <linearGradient id={CSS_SAFE(wood)} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--color-wood-light)" />
+          <stop offset="1" stopColor="var(--color-wood-deep)" />
+        </linearGradient>
+      </defs>
+      {!flat && shape(SLAB_EDGE + 12, '#1a0d16', 0.45)}
+      {!flat && shape(SLAB_EDGE, 'var(--color-wood-edge)')}
+      {shape(0, face)}
+    </>
+  );
+}
+
+/** useId puts characters in its result that a url(#…) reference cannot hold. */
+const CSS_SAFE = (id: string) => id.replace(/[^\w-]/g, '');
+
+export interface EdgeLabels {
+  files: string[];
+  ranks: string[];
+}
+
+export interface BoardSurfaceProps {
+  layout: BoardLayout;
+  /** Claimed spaces and who holds them. */
+  owners: ReadonlyMap<string, number>;
+  mode: ColorVisionMode;
+  showLines: boolean;
+  edgeLabels?: EdgeLabels | undefined;
+}
+
+/** Everything under the pieces: the slab, the spaces, claimed ground and labels. */
+export const BoardSurface = React.memo(
+  function BoardSurface({ layout, owners, mode, showLines, edgeLabels }: BoardSurfaceProps) {
+    const lines = useMemo(() => (showLines ? neighbourLines(layout) : []), [showLines, layout]);
+    const Space = layout.hex ? HexSpaceArt : SquareSpaceArt;
+    const last = (layout.extent - 1) * 100;
+    const labelSize = layout.extent > 10 ? 46 : 27;
+
+    return (
+      <svg
+        viewBox={viewBoxOf(layout)}
+        className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+        aria-hidden="true"
+        data-testid="board-surface"
+      >
+        <Slab layout={layout} />
+        {layout.spaces.map(({ key, position, x, y }) => (
+          <Space
+            key={key}
+            x={x}
+            y={y}
+            owner={owners.get(key)}
+            mode={mode}
+            dark={!layout.hex && (position.x + position.y) % 2 === 0}
+          />
+        ))}
+        {edgeLabels && !layout.hex && (
+          <g
+            fill="var(--color-on-wood)"
+            fontFamily="var(--font-display)"
+            fontSize={labelSize}
+            fontWeight={600}
+            textAnchor="middle"
+          >
+            {edgeLabels.files.map((file, i) => (
+              <text
+                key={file}
+                data-coordinate="file"
+                x={i * 100}
+                y={last + 50 + layout.frame / 2 + labelSize * 0.34}
+              >
+                {file}
+              </text>
+            ))}
+            {edgeLabels.ranks.map((rank, i) => (
+              <text
+                key={rank}
+                data-coordinate="rank"
+                x={-50 - layout.frame / 2}
+                y={i * 100 + labelSize * 0.34}
+              >
+                {rank}
+              </text>
+            ))}
+          </g>
+        )}
+        {showLines && (
+          <g data-testid="movement-grid" stroke="var(--color-on-wood)" opacity={0.38}>
+            {lines.map(({ key, from, to }) => (
+              <line key={key} x1={from.x} y1={from.y} x2={to.x} y2={to.y} strokeWidth={3} />
+            ))}
+            {layout.spaces.map(({ key, x, y }) => (
+              <circle key={key} cx={x} cy={y} r={5} fill="var(--color-on-wood)" stroke="none" />
+            ))}
+          </g>
+        )}
+      </svg>
+    );
+  },
+  // Hosts copy the board on every update, so compare what is actually drawn.
+  (a, b) =>
+    a.layout === b.layout &&
+    a.mode === b.mode &&
+    a.showLines === b.showLines &&
+    a.edgeLabels === b.edgeLabels &&
+    a.owners.size === b.owners.size &&
+    Array.from(a.owners).every(([key, player]) => b.owners.get(key) === player)
+);

@@ -1,7 +1,8 @@
-import React from 'react';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
-import type { Position } from '../../shared/types/game';
+import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
+import { formatPosition } from '../../shared/engine/notation';
+import type { BoardType, Position } from '../../shared/types/game';
 
 export interface TerritoryRegionOption {
   regionId: string;
@@ -15,27 +16,20 @@ export interface TerritoryRegionOption {
 export interface TerritoryRegionChoiceDialogProps {
   isOpen: boolean;
   options: TerritoryRegionOption[];
+  boardType?: BoardType | undefined;
   onClose: () => void;
   onConfirm: (option: TerritoryRegionOption) => void;
 }
 
-/**
- * Dialog for disambiguating which territory region to process when the user
- * clicks on a cell that belongs to multiple overlapping disconnected regions.
- */
+/** Asks which area to claim when the space the player pressed is part of several. */
 export function TerritoryRegionChoiceDialog({
   isOpen,
   options,
+  boardType,
   onClose,
   onConfirm,
 }: TerritoryRegionChoiceDialogProps) {
-  // Color classes matching the territory-region-a, territory-region-b, etc. CSS
-  const regionColors = [
-    'bg-cyan-500/20 border-cyan-400 hover:bg-cyan-500/30',
-    'bg-pink-500/20 border-pink-400 hover:bg-pink-500/30',
-    'bg-amber-500/20 border-amber-400 hover:bg-amber-500/30',
-    'bg-violet-500/20 border-violet-400 hover:bg-violet-500/30',
-  ];
+  const all = eachSpaceOnce(options.map((option) => option.spaces));
 
   return (
     <Dialog
@@ -43,41 +37,50 @@ export function TerritoryRegionChoiceDialog({
       onClose={onClose}
       labelledBy="territory-region-choice-title"
       describedBy="territory-region-choice-description"
-      className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4"
+      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="territory-region-choice-overlay"
     >
       <div className="space-y-1">
-        <h2 id="territory-region-choice-title" className="text-lg font-bold text-slate-100">
-          Multiple Territories
+        <h2 id="territory-region-choice-title" className="font-display text-xl font-bold">
+          Which area?
         </h2>
-        <p id="territory-region-choice-description" className="text-sm text-slate-300">
-          This cell belongs to multiple territory regions. Choose which one to process:
+        <p id="territory-region-choice-description" className="text-soft">
+          This space is part of more than one area. Pick the one to claim.
         </p>
       </div>
 
       <div className="space-y-2">
-        {options.map((option, index) => {
-          const colorClass = regionColors[index % regionColors.length];
-          return (
-            <button
-              key={option.regionId}
-              onClick={() => onConfirm(option)}
-              className={`w-full px-4 py-3 rounded-lg border-2 text-left transition-colors ${colorClass}`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-slate-100">Region {index + 1}</span>
-                <span className="text-sm text-slate-300">{option.size} spaces</span>
-              </div>
-            </button>
-          );
-        })}
+        {options.map((option) => (
+          <button
+            key={option.regionId}
+            type="button"
+            onClick={() => onConfirm(option)}
+            className="flex w-full items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
+          >
+            {option.spaces && <SpacesPicture spaces={option.spaces} all={all} />}
+            <span className="font-bold">
+              {option.size} {option.size === 1 ? 'space' : 'spaces'}
+              {option.spaces && (
+                <span className="sr-only">
+                  {': '}
+                  {option.spaces
+                    .map((space) =>
+                      formatPosition(space, {
+                        boardType: boardType ?? 'square8',
+                        squareRankFromBottom: true,
+                      })
+                    )
+                    .join(', ')}
+                </span>
+              )}
+            </span>
+          </button>
+        ))}
       </div>
 
-      <div className="flex justify-end pt-2">
-        <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
+      <Button type="button" variant="secondary" onClick={onClose}>
+        Back to the board
+      </Button>
     </Dialog>
   );
 }

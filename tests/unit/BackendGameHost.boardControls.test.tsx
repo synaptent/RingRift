@@ -38,41 +38,6 @@ jest.mock('../../src/client/components/VictoryModal', () => ({
   VictoryModal: () => null,
 }));
 
-// Mock GameHUD so we can drive the onShowBoardControls callback directly via
-// a small test button instead of relying on internal layout details.
-jest.mock('../../src/client/components/GameHUD', () => {
-  // Use require inside the factory so we do not reference the top-level React
-  // import, which Jest forbids in mock factories.
-
-  const React = require('react');
-
-  const GameHUDMock = ({ onShowBoardControls }: { onShowBoardControls?: () => void }) =>
-    React.createElement(
-      'div',
-      { 'data-testid': 'game-hud-mock' },
-      React.createElement(
-        'button',
-        {
-          type: 'button',
-          'data-testid': 'board-controls-button',
-          onClick: onShowBoardControls,
-        },
-        'Help'
-      )
-    );
-
-  // VictoryConditionsPanel is also imported from GameHUD by BackendBoardSection
-  const VictoryConditionsPanelMock = () =>
-    React.createElement('div', { 'data-testid': 'victory-conditions-mock' }, 'VictoryConditions');
-
-  return {
-    __esModule: true,
-    GameHUD: GameHUDMock,
-    PlayerClockRow: jest.requireActual('../../src/client/components/GameHUD').PlayerClockRow,
-    VictoryConditionsPanel: VictoryConditionsPanelMock,
-  };
-});
-
 // Keep the real BoardControlsOverlay API but simplify its rendering so we can
 // assert mode wiring without depending on copy/layout.
 jest.mock('../../src/client/components/BoardControlsOverlay', () => ({

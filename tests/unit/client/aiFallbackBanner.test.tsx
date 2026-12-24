@@ -35,20 +35,23 @@ describe('AI engine downgrade warning', () => {
 
     it('distinguishes same-level players when the next seat pauses', () => {
       const respond = jest.fn();
-      const view = render(<OpponentNotice fallback={offer} userId="host" respond={respond} />);
-      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
-      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      const view = render(
+        <OpponentNotice name="Ada" fallback={offer} userId="host" respond={respond} />
+      );
+      expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/nothing has been played/i)).toBeInTheDocument();
       view.rerender(
         <OpponentNotice
+          name="Grace"
           fallback={{ ...offer, playerNumber: 4, offerId: 'two' }}
           userId="host"
           respond={respond}
           status="idle"
         />
       );
-      expect(screen.queryByText(/player 2/i)).toBeNull();
-      expect(screen.getByText(/level 7.*player 4/i)).toBeInTheDocument();
-      expect(screen.getByText(/no substitute move/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Ada/)).toBeNull();
+      expect(screen.getByText(/Grace can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/nothing has been played/i)).toBeInTheDocument();
       expect(respond).not.toHaveBeenCalled();
     });
 
@@ -56,11 +59,21 @@ describe('AI engine downgrade warning', () => {
       'does not promise that no substitute played while %s',
       (status) => {
         const respond = jest.fn();
-        render(<OpponentNotice fallback={offer} userId="host" respond={respond} status={status} />);
-        expect(screen.queryByText(/no substitute move/i)).toBeNull();
-        expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
+        render(
+          <OpponentNotice
+            name="Ada"
+            fallback={offer}
+            userId="host"
+            respond={respond}
+            status={status}
+          />
+        );
+        expect(screen.queryByText(/nothing has been played/i)).toBeNull();
+        expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
         expect(
-          screen.getByText(status === 'sending' ? /sending your choice/i : /could not confirm/i)
+          screen.getByText(
+            status === 'sending' ? /sending your choice/i : /may not have gone through/i
+          )
         ).toBeInTheDocument();
         const actions = screen.getAllByRole('button');
         expect(actions).toHaveLength(2);
@@ -74,19 +87,22 @@ describe('AI engine downgrade warning', () => {
 
     it('shows spectators which seat is affected without offering an action', () => {
       const respond = jest.fn();
-      const view = render(<OpponentNotice fallback={offer} userId="spectator" respond={respond} />);
-      expect(screen.getByText(/level 7.*player 2/i)).toBeInTheDocument();
-      expect(screen.getByText(/waiting for the host/i)).toBeInTheDocument();
+      const view = render(
+        <OpponentNotice name="Ada" fallback={offer} userId="spectator" respond={respond} />
+      );
+      expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
+      expect(screen.getByText(/waiting for the player who set up/i)).toBeInTheDocument();
       expect(screen.queryByRole('button')).toBeNull();
       view.rerender(
         <OpponentNotice
+          name="Grace"
           fallback={{ playerNumber: 4, aiTier: 7, reason: 'timeout' }}
           userId="host"
           respond={respond}
         />
       );
-      expect(screen.getByText(/player 4/i)).toBeInTheDocument();
-      expect(screen.getByText(/level 7 AI is playing/i)).toBeInTheDocument();
+      expect(screen.getByText('Grace is weaker than usual')).toBeInTheDocument();
+      expect(screen.getByText(/Level 7 is not at full strength/)).toBeInTheDocument();
       expect(screen.queryByRole('button')).toBeNull();
     });
   });
@@ -95,20 +111,25 @@ describe('AI engine downgrade warning', () => {
     const offer = { playerNumber: 2, aiTier: 10, reason: 'timeout', offerId: 'o', hostId: 'h' };
     const respond = jest.fn();
     const { rerender } = render(
-      <OpponentNotice fallback={{ ...offer, retryOnly: true }} userId="h" respond={respond} />
+      <OpponentNotice
+        name="Ada"
+        fallback={{ ...offer, retryOnly: true }}
+        userId="h"
+        respond={respond}
+      />
     );
-    expect(screen.getByRole('button', { name: 'Retry level 10' })).toBeInTheDocument();
-    expect(screen.queryByText(/Switch to weaker/)).toBeNull();
-    rerender(<OpponentNotice fallback={offer} userId="h" respond={respond} />);
-    expect(screen.getByText(/Switch to weaker/)).toBeInTheDocument();
-    rerender(<OpponentNotice fallback={offer} userId="spectator" respond={respond} />);
+    expect(screen.getByRole('button', { name: 'Try level 10 again' })).toBeInTheDocument();
+    expect(screen.queryByText(/Play a weaker opponent/)).toBeNull();
+    rerender(<OpponentNotice name="Ada" fallback={offer} userId="h" respond={respond} />);
+    expect(screen.getByText(/Play a weaker opponent/)).toBeInTheDocument();
+    rerender(<OpponentNotice name="Ada" fallback={offer} userId="spectator" respond={respond} />);
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('describes a service-side downgrade and ignores normal service moves', () => {
     expect(
       describeSandboxAiFallback(entry({ fallbackReason: 'requested_neural_net_unavailable' }))
-    ).toMatch(/level 8 AI is playing without its full engine/);
+    ).toMatch(/Level 8 is not at full strength/);
     expect(describeSandboxAiFallback(entry({ fallbackReason: null }))).toBeNull();
   });
 
@@ -121,7 +142,7 @@ describe('AI engine downgrade warning', () => {
     });
 
     expect(result.current.state.status).toBe('degraded');
-    expect(result.current.state.message).toMatch(/neural network could not be loaded/);
+    expect(result.current.state.message).toMatch(/part of it could not be loaded/);
   });
 
   it('stays connected for a normal service move', () => {
@@ -144,7 +165,7 @@ describe('AI engine downgrade warning', () => {
       jest.advanceTimersByTime(600);
     });
     expect(result.current.state.status).toBe('fallback');
-    expect(result.current.state.message).toMatch(/AI service unavailable/);
+    expect(result.current.state.message).toMatch(/isn't answering/);
 
     act(() => {
       result.current.actions.resetForNewGame();
@@ -177,10 +198,10 @@ describe('AI engine downgrade warning', () => {
       const { result } = renderHook(useSandboxAIServiceStatus);
       poll(move(other), move(weakSeat, weak));
       expect(result.current.state.status).toBe('degraded');
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       poll(move(other));
       expect(result.current.state.status).toBe('degraded');
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       poll(move(weakSeat));
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
     });
@@ -189,11 +210,11 @@ describe('AI engine downgrade warning', () => {
       const { result } = renderHook(useSandboxAIServiceStatus);
       poll(move(2, weak));
       poll(move(3, 'configured_model_not_active'));
-      expect(result.current.state.message).toMatch(/Player 2.*level 7.*neural network/);
-      expect(result.current.state.message).toMatch(/Player 3.*level 8.*configured model/);
+      expect(result.current.state.message).toMatch(/Player 2.*Level 7.*could not be loaded/);
+      expect(result.current.state.message).toMatch(/Player 3.*Level 8.*could not be loaded/);
       poll(move(2));
-      expect(result.current.state.message).toContain('configured model');
-      expect(result.current.state.message).not.toContain('neural network');
+      expect(result.current.state.message).toContain('Player 3');
+      expect(result.current.state.message).not.toContain('Player 2');
       poll(move(3));
       expect(result.current.state.status).toBe('connected');
       expect(result.current.state.message).toBeNull();
@@ -207,12 +228,12 @@ describe('AI engine downgrade warning', () => {
       poll(move(2, weak));
       expect(result.current.state).toMatchObject({ status: 'degraded', message: null });
       poll(move(3, weak));
-      expect(result.current.state.message).toContain('level 8');
-      expect(result.current.state.message).not.toContain('level 7');
+      expect(result.current.state.message).toContain('Level 8');
+      expect(result.current.state.message).not.toContain('Level 7');
       act(() => result.current.actions.dismissMessage());
       poll(move(2, 'timeout'));
       expect(result.current.state.message).toContain('too long');
-      expect(result.current.state.message).not.toContain('level 8');
+      expect(result.current.state.message).not.toContain('Level 8');
       act(() => result.current.actions.dismissMessage());
       poll(move(2));
       poll(move(2, 'timeout'));
@@ -226,7 +247,7 @@ describe('AI engine downgrade warning', () => {
       expect(result.current.state.status).toBe('fallback');
       act(() => result.current.actions.recordSuccess());
       expect(result.current.state.status).toBe('degraded');
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       expect(result.current.state.failureCount).toBe(0);
     });
 
@@ -239,7 +260,7 @@ describe('AI engine downgrade warning', () => {
       poll(move(3));
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
       poll(move(2, weak));
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
     });
 
     it('does not let a local decision hide an unrelated outage', () => {
@@ -248,14 +269,14 @@ describe('AI engine downgrade warning', () => {
       poll({ ...move(2), source: 'local' });
       expect(result.current.state).toMatchObject({ status: 'fallback', failureCount: 1 });
       act(() => result.current.actions.recordSuccess());
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
     });
 
     it('uses the latest service result when local and service moves are reported together', () => {
       const { result } = renderHook(useSandboxAIServiceStatus);
       poll({ ...move(3), source: 'local' }, { ...move(2, weak), timestamp: Date.now() + 1 });
       expect(result.current.state).toMatchObject({ status: 'degraded', failureCount: 0 });
-      expect(result.current.state.message).toContain('neural network');
+      expect(result.current.state.message).toContain('could not be loaded');
       poll({ ...move(2), source: 'unavailable' }, { ...move(3), timestamp: Date.now() + 1 });
       expect(result.current.state).toMatchObject({
         status: 'connected',
@@ -397,7 +418,7 @@ describe('AI engine downgrade warning', () => {
       });
       expect(result.current.state.status).toBe('degraded');
       report(3, 'service');
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
       act(() => result.current.actions.dismissMessage());
       report(2, 'local');
       expect(result.current.state).toMatchObject({
@@ -408,7 +429,7 @@ describe('AI engine downgrade warning', () => {
       report(2, 'service');
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
       report(2, 'local');
-      expect(result.current.state.message).toMatch(/Player 2: .*local AI/i);
+      expect(result.current.state.message).toMatch(/Player 2: .*simpler computer player/);
       act(() => result.current.actions.resetForNewGame());
       report(3, 'service');
       expect(result.current.state).toMatchObject({ status: 'connected', message: null });
@@ -462,17 +483,17 @@ describe('AI engine downgrade warning', () => {
     });
   });
 
-  it('renders a "Weaker AI opponent" banner for the degraded state', () => {
+  it('renders a banner for the degraded state', () => {
     render(
       <AIServiceStatusBanner
         status="degraded"
-        message="The level 8 AI is playing without its full engine."
+        message="Level 8 is not at full strength."
         isServiceConfigured
         onRetry={async () => true}
         onDismiss={() => undefined}
       />
     );
-    expect(screen.getByText('Weaker AI opponent')).toBeInTheDocument();
+    expect(screen.getByText('Your opponent is weaker than usual')).toBeInTheDocument();
     expect(screen.queryByText('Retry')).not.toBeInTheDocument();
   });
 });

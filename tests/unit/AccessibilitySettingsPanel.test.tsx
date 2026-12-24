@@ -56,10 +56,10 @@ describe('AccessibilitySettingsPanel', () => {
     it('displays all accessibility toggle options', () => {
       renderWithContext();
 
-      expect(screen.getByText('High Contrast Mode')).toBeInTheDocument();
-      expect(screen.getByText('Reduce Motion')).toBeInTheDocument();
-      expect(screen.getByText('Large Text')).toBeInTheDocument();
-      expect(screen.getByText('Color Vision Mode')).toBeInTheDocument();
+      expect(screen.getByText('High contrast')).toBeInTheDocument();
+      expect(screen.getByText('Reduce motion')).toBeInTheDocument();
+      expect(screen.getByText('Large text')).toBeInTheDocument();
+      expect(screen.getByText('Color vision')).toBeInTheDocument();
     });
 
     it('displays reset to defaults button', () => {
@@ -68,22 +68,12 @@ describe('AccessibilitySettingsPanel', () => {
       expect(screen.getByText('Reset to defaults')).toBeInTheDocument();
     });
 
-    it('displays keyboard shortcuts hint', () => {
-      renderWithContext();
-
-      expect(screen.getByText(/Press/)).toBeInTheDocument();
-      expect(screen.getByText('?')).toBeInTheDocument();
-    });
-
     it('displays player color preview', () => {
       renderWithContext();
 
-      expect(screen.getByText('Player color preview:')).toBeInTheDocument();
-      // Check for player indicators (1-4)
-      expect(screen.getByText('1')).toBeInTheDocument();
-      expect(screen.getByText('2')).toBeInTheDocument();
-      expect(screen.getByText('3')).toBeInTheDocument();
-      expect(screen.getByText('4')).toBeInTheDocument();
+      for (const player of [1, 2, 3, 4]) {
+        expect(screen.getByRole('img', { name: `Player ${player}` })).toBeInTheDocument();
+      }
     });
   });
 
@@ -91,7 +81,7 @@ describe('AccessibilitySettingsPanel', () => {
     it('calls setPreference when high contrast toggle is clicked', () => {
       renderWithContext();
 
-      const toggle = screen.getByRole('switch', { name: /High Contrast Mode/i });
+      const toggle = screen.getByRole('switch', { name: /High contrast/i });
       fireEvent.click(toggle);
 
       expect(mockSetPreference).toHaveBeenCalledWith('highContrastMode', true);
@@ -100,7 +90,7 @@ describe('AccessibilitySettingsPanel', () => {
     it('calls setPreference when reduce motion toggle is clicked', () => {
       renderWithContext();
 
-      const toggle = screen.getByRole('switch', { name: /Reduce Motion/i });
+      const toggle = screen.getByRole('switch', { name: /Reduce motion/i });
       fireEvent.click(toggle);
 
       expect(mockSetPreference).toHaveBeenCalledWith('reducedMotion', true);
@@ -109,7 +99,7 @@ describe('AccessibilitySettingsPanel', () => {
     it('calls setPreference when large text toggle is clicked', () => {
       renderWithContext();
 
-      const toggle = screen.getByRole('switch', { name: /Large Text/i });
+      const toggle = screen.getByRole('switch', { name: /Large text/i });
       fireEvent.click(toggle);
 
       expect(mockSetPreference).toHaveBeenCalledWith('largeText', true);
@@ -118,21 +108,21 @@ describe('AccessibilitySettingsPanel', () => {
     it('toggles from on to off when already enabled', () => {
       renderWithContext({ highContrastMode: true });
 
-      const toggle = screen.getByRole('switch', { name: /High Contrast Mode/i });
+      const toggle = screen.getByRole('switch', { name: /High contrast/i });
       fireEvent.click(toggle);
 
       expect(mockSetPreference).toHaveBeenCalledWith('highContrastMode', false);
     });
   });
 
-  describe('Color Vision Mode Selection', () => {
+  describe('Color vision Selection', () => {
     it('renders color vision mode dropdown with all options', () => {
       renderWithContext();
 
       const select = screen.getByRole('combobox');
       expect(select).toBeInTheDocument();
 
-      expect(screen.getByText('Standard Colors')).toBeInTheDocument();
+      expect(screen.getByText('Standard colors')).toBeInTheDocument();
     });
 
     it('calls setPreference when color vision mode is changed', () => {
@@ -168,7 +158,7 @@ describe('AccessibilitySettingsPanel', () => {
       const onSettingsChange = jest.fn();
       renderWithContext({}, { onSettingsChange });
 
-      const toggle = screen.getByRole('switch', { name: /High Contrast Mode/i });
+      const toggle = screen.getByRole('switch', { name: /High contrast/i });
       fireEvent.click(toggle);
 
       expect(onSettingsChange).toHaveBeenCalledTimes(1);
@@ -185,37 +175,11 @@ describe('AccessibilitySettingsPanel', () => {
     });
   });
 
-  describe('Compact Mode', () => {
-    it('shows shorter descriptions in compact mode', () => {
-      renderWithContext({}, { compact: true });
-
-      // In compact mode, High Contrast should show shorter description
-      expect(screen.getByText('Stronger borders and colors')).toBeInTheDocument();
-    });
-
-    it('shows full descriptions in normal mode', () => {
-      renderWithContext({}, { compact: false });
-
-      expect(
-        screen.getByText(/Increases visual distinction with thicker borders/)
-      ).toBeInTheDocument();
-    });
-  });
-
   describe('System Reduced Motion', () => {
     it('shows system preference message when systemPrefersReducedMotion is true', () => {
       renderWithContext({ systemPrefersReducedMotion: true });
 
-      expect(screen.getByText(/Your system prefers reduced motion/)).toBeInTheDocument();
-    });
-
-    it('shows warning when system prefers reduced motion but user setting is off', () => {
-      renderWithContext({
-        systemPrefersReducedMotion: true,
-        reducedMotion: false,
-      });
-
-      expect(screen.getByText(/System reduced motion is enabled/)).toBeInTheDocument();
+      expect(screen.getByText(/your device asks for less motion/)).toBeInTheDocument();
     });
   });
 
@@ -224,7 +188,7 @@ describe('AccessibilitySettingsPanel', () => {
       renderWithContext();
 
       const switches = screen.getAllByRole('switch');
-      expect(switches.length).toBeGreaterThanOrEqual(3); // High Contrast, Reduce Motion, Large Text
+      expect(switches.length).toBeGreaterThanOrEqual(3); // High Contrast, Reduce motion, Large text
 
       switches.forEach((toggle) => {
         expect(toggle).toHaveAttribute('aria-checked');
@@ -234,7 +198,7 @@ describe('AccessibilitySettingsPanel', () => {
     it('toggles have proper aria-checked state', () => {
       renderWithContext({ highContrastMode: true });
 
-      const toggle = screen.getByRole('switch', { name: /High Contrast Mode/i });
+      const toggle = screen.getByRole('switch', { name: /High contrast/i });
       expect(toggle).toHaveAttribute('aria-checked', 'true');
     });
 

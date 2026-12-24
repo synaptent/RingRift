@@ -6,7 +6,7 @@ import * as announcements from '../../src/client/components/ScreenReaderAnnounce
 import * as persistence from '../../src/client/hooks/useSandboxPersistence';
 import * as sounds from '../../src/client/hooks/useGameSoundEffects';
 import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
-import * as sidebar from '../../src/client/components/sandbox/SandboxGameSidebar';
+import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
@@ -51,7 +51,6 @@ jest.mock('../../src/client/hooks/useFirstTimePlayer', () => ({
     shouldShowWelcome: false,
     markWelcomeSeen: jest.fn(),
     markGameCompleted: jest.fn(),
-    // isFirstTimePlayer: false ensures advanced options start expanded for testing
     isFirstTimePlayer: false,
     state: {
       seenTutorialPhases: [],
@@ -84,7 +83,6 @@ describe('SandboxGameHost', () => {
       shouldShowWelcome: false,
       markWelcomeSeen: jest.fn(),
       markGameCompleted: jest.fn(),
-      // isFirstTimePlayer: false ensures advanced options start expanded for testing
       isFirstTimePlayer: false,
       state: {
         seenTutorialPhases: [],
@@ -229,6 +227,54 @@ describe('SandboxGameHost', () => {
       };
     }
 
+    describe('declining an optional step', () => {
+      function renderCapturePhase(kinds: readonly ('ai' | 'human')[]) {
+        const skip = { ...createTestMove(), type: 'skip_capture' as const, player: 1 };
+        const engine = {
+          getGameState: jest.fn(() =>
+            createTestGameState({
+              players: kinds.map((type, index) => createTestPlayer(index + 1, { type })),
+              currentPlayer: 1,
+              currentPhase: 'capture',
+              maxPlayers: kinds.length,
+            })
+          ),
+          getGameEndExplanation: () => null,
+          getVictoryResult: () => null,
+          getValidMoves: () => [skip],
+          getLpsTrackingState: () => undefined,
+          applyCanonicalMove: jest.fn().mockResolvedValue(undefined),
+        };
+        sandboxValue.sandboxEngine = engine;
+        sandboxValue.isConfigured = true;
+        mockedUseSandboxInteractions.mockReturnValue({
+          handleCellClick: jest.fn(),
+          clearSelection: jest.fn(),
+          maybeRunSandboxAiIfNeeded: jest.fn(),
+        } as any);
+        render(
+          <MemoryRouter initialEntries={['/sandbox']}>
+            <SandboxGameHost />
+          </MemoryRouter>
+        );
+        return { engine, skip };
+      }
+
+      it('lets a desktop player stop instead of capturing', async () => {
+        const { engine, skip } = renderCapturePhase(['human', 'ai']);
+
+        fireEvent.click(screen.getByTestId('sandbox-skip-capture-button'));
+
+        await waitFor(() => expect(engine.applyCanonicalMove).toHaveBeenCalledWith(skip));
+      });
+
+      it("never offers to skip on the computer's turn", () => {
+        renderCapturePhase(['ai', 'human']);
+
+        expect(screen.queryByTestId('optional-move-bar')).not.toBeInTheDocument();
+      });
+    });
+
     describe('advanced sidebar preference', () => {
       const key = 'ringrift_sandbox_sidebar_show_advanced';
       afterEach(() => localStorage.removeItem(key));
@@ -294,7 +340,7 @@ describe('SandboxGameHost', () => {
       }
 
       function start(request: 'fork' | 'scenario' = 'fork') {
-        const panel = jest.spyOn(sidebar, 'SandboxGameSidebar').mockReturnValue(null);
+        const panel = jest.spyOn(sidebar, 'SandboxGameTools').mockReturnValue(null);
         const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
         const success = jest.spyOn(toast, 'success').mockReturnValue('fork');
         const position = createTestGameState({ id: 'recording', currentPlayer: 1 });
@@ -567,8 +613,7 @@ describe('SandboxGameHost', () => {
         afterEach(() => {
           jest.useRealTimers();
         });
-        const duration = () =>
-          screen.queryByText('Game duration:')?.nextElementSibling?.textContent;
+        const duration = () => screen.queryByText('Length')?.nextElementSibling?.textContent;
         it.each([false, true])(
           'retains the active start across navigation (strict %s)',
           (strict) => {
@@ -576,18 +621,18 @@ describe('SandboxGameHost', () => {
             jest.setSystemTime(Date.now() + 60_000);
             board.returnToBoard(30_000);
             board.finish();
-            expect(duration()).toBe('1m 30s');
+            expect(duration()).toBe('1 min 30 s');
           }
         );
         it('retains the finish on later visits without counting time after victory', () => {
           const board = timedBoard();
           jest.setSystemTime(Date.now() + 80_000);
           board.finish();
-          expect(duration()).toBe('1m 20s');
+          expect(duration()).toBe('1 min 20 s');
           board.returnToBoard(900_000);
-          expect(duration()).toBe('1m 20s');
+          expect(duration()).toBe('1 min 20 s');
           board.returnToBoard(5_000);
-          expect(duration()).toBe('1m 20s');
+          expect(duration()).toBe('1 min 20 s');
         });
         it.each(['new-id', 'test-game-123'])(
           'starts a new duration for a replacement engine with ID %s',
@@ -597,23 +642,23 @@ describe('SandboxGameHost', () => {
             board.replace(id);
             jest.setSystemTime(Date.now() + 2_000);
             board.finish();
-            expect(duration()).toBe('2s');
+            expect(duration()).toBe('2 s');
           }
         );
         it('omits the duration when a board was already finished on first visit', () => {
           timedBoard(false, true);
-          expect(screen.queryByText('Game duration:')).toBeNull();
+          expect(screen.queryByText('Length')).toBeNull();
         });
         it('never shows negative elapsed time after a system clock adjustment', () => {
           const board = timedBoard();
           jest.setSystemTime(Date.now() - 15_000);
           board.finish();
-          expect(duration()).toBe('0s');
+          expect(duration()).toBe('0 s');
         });
       });
 
       const displayedAverage = () =>
-        screen.queryByText('AI avg think time:')?.nextElementSibling?.textContent;
+        screen.queryByText('Computer’s average think')?.nextElementSibling?.textContent;
       it.each(['plain', 'strict', 'reopen midgame', 'reopen after victory'])(
         'averages all three replies (%s)',
         (mode) => {
@@ -624,7 +669,7 @@ describe('SandboxGameHost', () => {
           board.reply(600, 3);
           board.finish();
           if (mode === 'reopen after victory') board.returnToBoard();
-          expect(displayedAverage()).toBe('300ms');
+          expect(displayedAverage()).toBe('0.3 s');
         }
       );
       it.each(['new-game', 'test-game-123'])(
@@ -635,7 +680,7 @@ describe('SandboxGameHost', () => {
           board.replace(id);
           board.reply(600, 2);
           board.finish();
-          expect(displayedAverage()).toBe('600ms');
+          expect(displayedAverage()).toBe('0.6 s');
         }
       );
       it('ignores invalid samples, other games and repeated observations', () => {
@@ -646,14 +691,14 @@ describe('SandboxGameHost', () => {
         board.reply(700, 3, 'another-game');
         board.reply(500, 4);
         board.finish();
-        expect(displayedAverage()).toBe('300ms');
+        expect(displayedAverage()).toBe('0.3 s');
       });
     });
 
     describe('replay sharing', () => {
-      const share = () => screen.queryByRole('button', { name: 'Share this win for review' });
-      const submit = () =>
-        fireEvent.click(screen.getByRole('button', { name: 'Share this win for review' }));
+      // The offer sits in a section that starts closed.
+      const share = () => screen.queryByText('Save the replay');
+      const submit = () => fireEvent.click(screen.getByText('Save the replay'));
       function win(history: 'retained' | 'missing' = 'retained') {
         return finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
       }
@@ -703,7 +748,7 @@ describe('SandboxGameHost', () => {
         const { store } = pendingShare();
         finishGame(['human', 'ai'], 1, 2, 'ring_elimination', 'retained');
         expect(share()).toBeNull();
-        expect(screen.queryByText('Replay sharing unavailable')).toBeNull();
+        expect(screen.queryByText(/replay/i)).toBeNull();
         expect(store).not.toHaveBeenCalled();
       });
       it('retains the saved receipt after a version update', async () => {
@@ -712,11 +757,11 @@ describe('SandboxGameHost', () => {
         expect(store).not.toHaveBeenCalled();
         submit();
         await complete({ success: true });
-        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(screen.getByText(/^Replay saved\./)).toBeInTheDocument();
         sandboxValue.sandboxStateVersion++;
         view.refresh();
         expect(share()).toBeNull();
-        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(screen.getByText(/^Replay saved\./)).toBeInTheDocument();
         expect(store).toHaveBeenCalledTimes(1);
       });
       it('follows a pending share across navigation and keeps its receipt on return', async () => {
@@ -726,12 +771,12 @@ describe('SandboxGameHost', () => {
         view.unmount();
         const back = view.remount();
         expect(share()).toBeNull();
-        expect(screen.getByText(/Submitting/)).toBeInTheDocument();
+        expect(screen.getByText('Saving…')).toBeInTheDocument();
         await complete({ success: true });
-        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(screen.getByText(/^Replay saved\./)).toBeInTheDocument();
         back.unmount();
         view.remount();
-        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(screen.getByText(/^Replay saved\./)).toBeInTheDocument();
         expect(store).toHaveBeenCalledTimes(1);
       });
       it.each([true, false])(
@@ -758,9 +803,9 @@ describe('SandboxGameHost', () => {
         await complete({ success: false, message: 'Please retry' });
         store.mockResolvedValue({ success: true });
         await act(async () => {
-          fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+          fireEvent.click(screen.getByRole('button', { name: 'Try again', hidden: true }));
         });
-        expect(screen.getByText('Replay saved')).toBeInTheDocument();
+        expect(screen.getByText(/^Replay saved\./)).toBeInTheDocument();
         expect(store).toHaveBeenCalledTimes(2);
       });
     });
@@ -778,13 +823,13 @@ describe('SandboxGameHost', () => {
           );
         expect(notice()).toBeVisible();
         expect(screen.getByText(/we try to save this game to your account/i)).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(notice()).toBeVisible();
         expect(screen.getByText(/untimed games run on a local board/i)).toBeVisible();
         expect(
           screen.queryByText(/not saved to your account|backend first/i)
         ).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Launch Game' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
         expect(gameApi.createGame).not.toHaveBeenCalled();
       });
 
@@ -798,12 +843,12 @@ describe('SandboxGameHost', () => {
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Use game clock' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Use a clock' }));
         expect(
           screen.getByText(/Guest games with auto-save enabled are stored on this device/i)
         ).toBeVisible();
         expect(screen.queryByText(/may sync to the server/i)).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Launch Local Game' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
       });
     });
 
@@ -816,7 +861,7 @@ describe('SandboxGameHost', () => {
           </MemoryRouter>
         );
         const first = render(host());
-        const toggle = screen.getByRole('checkbox', { name: 'Use game clock' });
+        const toggle = screen.getByRole('checkbox', { name: 'Use a clock' });
         expect(toggle).toBeChecked();
         if (!timed) fireEvent.click(toggle);
         const active = createTestGameState({
@@ -834,7 +879,7 @@ describe('SandboxGameHost', () => {
         };
         sandboxValue.isConfigured = true;
         first.rerender(host());
-        const clock = () => screen.queryByTestId('hud-time-control-summary');
+        const clock = () => screen.queryByTestId('player-clock-1');
         expect(Boolean(clock())).toBe(timed);
         first.unmount();
         const returned = render(host());
@@ -859,12 +904,12 @@ describe('SandboxGameHost', () => {
         sessionStorage.setItem(key, JSON.stringify({ wins: 2, losses: 1 }));
         const observed = finishGame(kinds, 1, winner);
         expect(record()).toEqual({ wins: 2, losses: 1 });
-        expect(screen.queryByText('Session:')).not.toBeInTheDocument();
+        expect(screen.queryByText('Your games so far')).not.toBeInTheDocument();
         observed.unmount();
 
         finishGame(['ai', 'human'], 2, 2);
         expect(record()).toEqual({ wins: 3, losses: 1 });
-        expect(screen.getByText('3W-1L')).toBeInTheDocument();
+        expect(screen.getByText('3 won, 1 lost')).toBeInTheDocument();
       });
 
       it.each([
@@ -884,7 +929,7 @@ describe('SandboxGameHost', () => {
 
           finishGame(['human', 'ai'], 1, 2);
           expect(record()).toEqual({ wins, losses: losses + 1 });
-          expect(screen.getByText(`${wins}W-${losses + 1}L`)).toBeInTheDocument();
+          expect(screen.getByText(`${wins} won, ${losses + 1} lost`)).toBeInTheDocument();
         } finally {
           if (original) Object.defineProperty(performance, 'getEntriesByType', original);
           else Reflect.deleteProperty(performance, 'getEntriesByType');
@@ -907,7 +952,7 @@ describe('SandboxGameHost', () => {
         first.unmount();
         const returned = first.remount();
         expect(record()).toEqual({ wins, losses });
-        expect(screen.getByText(`${wins}W-${losses}L`)).toBeInTheDocument();
+        expect(screen.getByText(`${wins} won, ${losses} lost`)).toBeInTheDocument();
         expect(completed).toHaveBeenCalledTimes(1);
         returned.unmount();
 
@@ -940,7 +985,7 @@ describe('SandboxGameHost', () => {
         lost.unmount();
         finishGame(['human', 'ai'], 1);
         expect(record()).toEqual({ wins: 0, losses: 1 });
-        expect(screen.getByText('0W-1L')).toBeInTheDocument();
+        expect(screen.getByText('0 won, 1 lost')).toBeInTheDocument();
       });
     });
 
@@ -977,9 +1022,9 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    // New UI shows game mode selection buttons (may appear multiple times)
-    expect(screen.getAllByText(/Human vs AI/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Learn the Basics/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole('radio', { name: /The computer/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /Small square/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start the guided game' })).toBeEnabled();
   });
 
   it('leaves the player on setup when they decline a downgrade', async () => {
@@ -989,7 +1034,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
     await waitFor(() =>
       expect(checkOpponents).toHaveBeenCalledWith('square8', 2, [5], false, expect.any(AbortSignal))
     );
@@ -1009,7 +1054,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    const start = screen.getByRole('button', { name: /Launch Game/i });
+    const start = screen.getByRole('button', { name: 'Start game' });
     fireEvent.click(start);
     fireEvent.click(start);
     await act(async () => {
@@ -1032,7 +1077,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
     host.unmount();
     await act(async () => {
       finish('service');
@@ -1054,7 +1099,7 @@ describe('SandboxGameHost', () => {
         <SandboxGameHost />
       </MemoryRouter>
     );
-    const start = screen.getByRole('button', { name: /Launch Game/i });
+    const start = screen.getByRole('button', { name: 'Start game' });
     fireEvent.click(start);
     expect(start).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
@@ -1078,7 +1123,7 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(createGameMock).toHaveBeenCalledTimes(1);
@@ -1109,7 +1154,7 @@ describe('SandboxGameHost', () => {
     );
 
     // Click Launch Game to trigger backend attempt + fallback.
-    fireEvent.click(screen.getByRole('button', { name: /Launch Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(createGameMock).toHaveBeenCalledTimes(1);
@@ -1151,9 +1196,9 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole('button', { name: /Launch Local Game/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start game' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Launch Local Game/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(initLocalSandboxEngine).toHaveBeenCalledTimes(1);
@@ -1163,10 +1208,10 @@ describe('SandboxGameHost', () => {
   });
 
   // The setup handler spread the change and then put the old seat list back,
-  // so "All Human" and "All AI" did nothing (found in the browser).
+  // so "All people" and "All computers" did nothing (found in the browser).
   it.each([
-    ['All AI', 'ai'],
-    ['All Human', 'human'],
+    ['All computers', 'ai'],
+    ['All people', 'human'],
   ])('"%s" sets every active seat', (label, type) => {
     sandboxValue.config = {
       ...sandboxValue.config,
@@ -1179,6 +1224,7 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('button', { name: label }));
 
     const setConfig = sandboxValue.setConfig as jest.Mock;
