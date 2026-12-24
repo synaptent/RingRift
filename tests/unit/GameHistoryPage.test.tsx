@@ -169,10 +169,11 @@ describe('GameHistoryPage', () => {
         await screen.findByText('JSON');
         const [json, csv] = await downloadBoth();
         expect(JSON.parse(json)).toEqual([
-          expect.objectContaining({ gameId: 'new', outcome: value }),
-          expect.objectContaining({ gameId: 'old', outcome: value }),
+          expect.objectContaining({ gameId: 'new', outcome: value, resultReason: null }),
+          expect.objectContaining({ gameId: 'old', outcome: value, resultReason: value }),
         ]);
-        expect(csv.split(`"'${value}"`)).toHaveLength(3);
+        // Both outcomes and the older row's recorded reason must be literal.
+        expect(csv.split(`"'${value}"`)).toHaveLength(4);
       }
     );
 
@@ -376,13 +377,54 @@ describe('GameHistoryPage', () => {
           if (winnerSeat) expect(screen.queryByText('Draw')).toBeNull();
           const [json, csv] = await downloadBoth();
           expect(JSON.parse(json)).toEqual([
-            expect.objectContaining({ gameId: 'finished', result, outcome: 'draw' }),
+            expect.objectContaining({
+              gameId: 'finished',
+              result,
+              outcome: 'draw',
+              resultReason: 'game_completed',
+            }),
           ]);
-          expect(csv).toContain(`"${result}","draw"`);
+          expect(csv).toContain(`"${result}","draw","42","No","finished","game_completed"`);
           fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
           expect(!!screen.queryByText('Structural Stalemate')).toBe(winnerSeat == null);
         }
       );
+
+      it('keeps the original columns and distinguishes an absent reason from a recorded one', async () => {
+        getUserGames.mockResolvedValueOnce(
+          reply([
+            makeGame('missing', { outcome: 'draw' }),
+            makeGame('empty', { outcome: 'draw', resultReason: null }),
+            makeGame('older', { resultReason: 'timeout' }),
+          ])
+        );
+        renderPage();
+        await screen.findByText('JSON');
+        const [json, csv] = await downloadBoth();
+        expect(csv.split('\n')[0]).toBe(
+          'date,board,players,result,outcome,moves,rated,gameId,resultReason'
+        );
+        expect(JSON.parse(json)).toEqual([
+          expect.objectContaining({ gameId: 'missing', outcome: 'draw', resultReason: null }),
+          expect.objectContaining({ gameId: 'empty', outcome: 'draw', resultReason: null }),
+          expect.objectContaining({ gameId: 'older', outcome: 'timeout', resultReason: 'timeout' }),
+        ]);
+        expect(csv).toContain('"missing",""');
+        expect(csv).toContain('"empty",""');
+        expect(csv).toContain('"timeout","42","No","older","timeout"');
+      });
+
+      it('quotes a formula-like reason in CSV while retaining its full text in JSON', async () => {
+        const resultReason = '=text, "long"\nending';
+        getUserGames.mockResolvedValueOnce(
+          reply([makeGame('detail', { outcome: 'draw', resultReason })])
+        );
+        renderPage();
+        await screen.findByText('JSON');
+        const [json, csv] = await downloadBoth();
+        expect(JSON.parse(json)[0]).toMatchObject({ outcome: 'draw', resultReason });
+        expect(csv).toContain(`"detail","'=text, ""long""\nending"`);
+      });
 
       it('shows a plain draw once and never invents a stalemate', async () => {
         getUserGames.mockResolvedValueOnce(
@@ -398,9 +440,14 @@ describe('GameHistoryPage', () => {
         fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
         const [json, csv] = await downloadBoth();
         expect(JSON.parse(json)).toEqual([
-          expect.objectContaining({ gameId: 'plain', result: 'Draw', outcome: 'draw' }),
+          expect.objectContaining({
+            gameId: 'plain',
+            result: 'Draw',
+            outcome: 'draw',
+            resultReason: 'draw',
+          }),
         ]);
-        expect(csv).toContain('"Draw","draw"');
+        expect(csv).toContain('"Draw","draw","42","No","plain","draw"');
       });
     });
 

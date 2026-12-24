@@ -52,6 +52,8 @@ function exportGames(
     moves: g.moveCount,
     rated: g.isRated ? 'Yes' : 'No',
     gameId: g.id,
+    // A structural stalemate can have a winner even though its stored outcome is draw.
+    resultReason: g.resultReason ?? null,
   }));
 
   if (format === 'json') {
