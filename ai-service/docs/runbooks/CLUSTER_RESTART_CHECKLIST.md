@@ -183,13 +183,17 @@ that run CMA-ES workers need the new one too.
 - [ ] In each machine's `ai-service/` folder, look for folders that are named like a database:
 
   ```bash
-  find data/games -type d -name '*.db'
+  python3 scripts/list_database_folders.py data/games
   ```
 
   An old bug, fixed in [488](https://github.com/synaptent/RingRift/pull/488), could copy `x.db`
   to `x.db/x.db`. Later copies of that database fail until the folder is gone, and other machines
-  may have picked it up. If the command prints anything, compare the file inside with the good
+  may have picked it up. If the script lists any folder, compare the file inside with the good
   copy elsewhere and ask the user which to keep before you remove the folder.
+  - If the hosts file sets `storage_paths` → `games` for the machine, pass that folder instead.
+  - The script does not look inside links. If `synced` is a link, pass the folder it points to.
+  - Exit code 0 means none were found, 1 means some were, and 2 means a folder could not be read.
+    On a new machine with no `data/games` yet, 2 is expected.
 
 - [ ] Move aside the saved peers, jobs and votes of the old cluster. Otherwise a machine contacts
       its old peers, with the new password, and picks up old work. Skip any of these that do not
@@ -356,6 +360,16 @@ not own, go back to step 5 and make a new one.
 - [ ] Start other services only when you need them. The data server, Elo coordinator, model
       server and CMA-ES workers all need the password now. Name CMA-ES workers by Tailscale
       address. Machines without a `tailscale_ip` in the hosts file are left out of gossip.
+- [ ] Before you push a database to a machine by hand, make sure nothing there has it open. A
+      program that still has the old one open can delete the new one's side file and lose recent
+      rows. On the receiving machine, this must print nothing:
+
+  ```bash
+  sudo lsof <path>/x.db*
+  ```
+
+  The automatic sync does not check this.
+
 - [ ] If Kubernetes checks port 8790 with `httpGet`, change that to an `exec` check. The port no
       longer listens on the pod's own address.
 
