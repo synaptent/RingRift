@@ -1066,7 +1066,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
 
       it.each([{ type: 'no_movement_action' }, { to: undefined }])(
-        'clears a final action without a board target %j',
+        'keeps the preceding placement settled on a final action without a board target %j',
         async (change) => {
           const fixture = mockAdaptHistoryToGameRecord();
           const [first, second] = fixture.movesForDisplay;
@@ -1077,7 +1077,13 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           await act(async () => {
             select();
           });
-          expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+          expect(mockOnAnimationChange).toHaveBeenLastCalledWith({
+            id: expect.any(String),
+            type: 'place',
+            to: first.to,
+            playerNumber: first.player,
+            settled: true,
+          });
         }
       );
     });

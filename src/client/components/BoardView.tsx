@@ -854,16 +854,39 @@ export const BoardView: React.FC<BoardViewProps> = ({
     }
   }, [traceMode, travelPath, liveSession]);
 
-  const [reviewPath, setReviewPath] = useState<readonly Position[]>();
+  const [reviewTrace, setReviewTrace] = useState<{
+    id: string;
+    path: readonly Position[];
+    frame?: BoardState;
+  }>();
   useEffect(() => {
-    if (traceMode === 'replay') {
-      if (travelPath.length > 0) setReviewPath(travelPath);
-    } else {
-      setReviewPath(undefined);
+    if (traceMode !== 'replay') {
+      setReviewTrace(undefined);
+      return;
     }
-  }, [traceMode, travelPath]);
-  const lastMovePath =
-    traceMode === 'live' ? livePath : traceMode === 'replay' ? (reviewPath ?? []) : [];
+    if (pendingAnimationId !== undefined) {
+      setReviewTrace({ id: pendingAnimationId, path: travelPath });
+      return;
+    }
+    // Keep the completed path on the frame shown when the host clears it.
+    // A pass carries its own settled path. Rewinding to the initial frame
+    // carries none, even if the destination is already occupied there.
+    setReviewTrace((trace) => {
+      if (!trace || trace.id !== arrivedAnimationId) return undefined;
+      if (!trace.frame) return { ...trace, frame: board };
+      return trace.frame === board ? trace : undefined;
+    });
+  }, [traceMode, travelPath, pendingAnimationId, arrivedAnimationId, board]);
+  // Keep the arrow visible on the arrival render itself, before the effect
+  // associates it with this frame. An interrupted slide never arrived.
+  const arrivedPath =
+    reviewTrace &&
+    reviewTrace.id === arrivedAnimationId &&
+    (!reviewTrace.frame || reviewTrace.frame === board)
+      ? reviewTrace.path
+      : [];
+  const reviewPath = pendingAnimation ? travelPath : arrivedPath;
+  const lastMovePath = traceMode === 'live' ? livePath : traceMode === 'replay' ? reviewPath : [];
   const lastMoveEnd = lastMovePath[lastMovePath.length - 1];
   const showLastMove =
     lastMoveEnd !== undefined &&
