@@ -344,13 +344,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.activeKey = null;
   }, []);
 
-  useEffect(() => clearPendingLongPress, [clearPendingLongPress]);
-
-  useEffect(() => {
-    if (isSpectator) {
+  // Replay removes the live handlers without unmounting the board. Retire both
+  // halves of a gesture on that boundary, but not on ordinary handler re-renders.
+  const canLongPress = !!(onCellLongPress || onCellContextMenu);
+  const canDoubleTap = !!onCellDoubleClick;
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    return () => {
       clearPendingLongPress();
-    }
-  }, [isSpectator, clearPendingLongPress]);
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+    };
+  }, [isSpectator, canLongPress, canDoubleTap, clearPendingLongPress]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
