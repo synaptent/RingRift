@@ -25,8 +25,9 @@ from app.training.elo_service import EloService
 
 BOARD = ("square8", 2)
 KINDS = ["service", "database"]
+# Rsync on Linux passes "-l user host" to it, and on macOS "user@host"
 FAKE_SSH = """#!/bin/sh
-while case $1 in *@100.64.0.1) false ;; esac; do shift; done
+while case $1 in 100.64.0.1 | *@100.64.0.1) false ;; esac; do shift; done
 shift
 cd "$HOME" && exec /bin/sh -c "$*"
 """
