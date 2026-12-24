@@ -79,6 +79,7 @@ def test_maxn_brs_does_not_create_untrained_nnue_when_flag_enabled_and_missing(m
     monkeypatch.setattr(nn_mod, "NeuralNetAI", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("no cnn")))
 
     ai = cls(1, AIConfig(difficulty=6, think_time=100, use_neural_net=True))
+    ai.require_trained_network = False  # the live service
     ai._board_type = BoardType.SQUARE8
     ai._num_players = 3
 
@@ -95,6 +96,7 @@ def test_maxn_brs_default_flag_off_preserves_existing_behavior(monkeypatch, tmp_
     monkeypatch.setattr(nnue_mod.MultiPlayerNNUE, "from_checkpoint", classmethod(lambda *a, **kw: called.append(True)))
 
     ai = cls(1, AIConfig(difficulty=6, think_time=100, use_neural_net=True))
+    ai.require_trained_network = False  # the live service
     ai._board_type = BoardType.SQUARE8
     ai._num_players = 3
 
