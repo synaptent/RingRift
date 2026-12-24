@@ -302,7 +302,7 @@ let ownPause = { until: 0, length: 0 };
 function readPause(): { until: number; length: number } {
   let shared = ownPause;
   try {
-    shared = JSON.parse(localStorage.getItem(PAUSE_KEY) ?? '{}');
+    shared = JSON.parse(localStorage.getItem(PAUSE_KEY) ?? 'null') ?? ownPause;
   } catch {
     // Storage unavailable
   }

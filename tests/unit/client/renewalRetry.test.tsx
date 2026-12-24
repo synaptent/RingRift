@@ -286,6 +286,14 @@ describe('a renewal that fails', () => {
     expect(alarms).toBe(0);
   });
 
+  it('is not stopped by an unusable pause in the storage', async () => {
+    await signedIn();
+    localStorage.setItem('renewalPause', 'null');
+    const request = follow(authApi.getProfile());
+    await pass(1);
+    expect(request.value).toEqual({ id: 'ann' });
+  });
+
   it('is tried with the same pauses when the storage is full', async () => {
     const tab = await signedIn();
     const save = Storage.prototype.setItem;
