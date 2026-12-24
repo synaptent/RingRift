@@ -775,7 +775,11 @@ class SyncPullMixin(SyncMixinBase):
             selfplay_hex8_2p.db -> canonical_hex8_2p.db
             games_square8_4p.db -> canonical_square8_4p.db
             hex8_2p_selfplay.db -> canonical_hex8_2p.db
+            games-0123456789ab.db -> canonical_games.db
         """
+        # sync_ephemeral_mixin adds this to the name, so that each database has its own copy
+        db_name = re.sub(r"-[0-9a-f]{12}(?=\.db\Z)", "", db_name)
+
         # Extract board type and player count from name
         # Try common patterns
         patterns = [

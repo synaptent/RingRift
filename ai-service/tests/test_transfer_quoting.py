@@ -36,6 +36,7 @@ from scripts.lib.transfer import (
     scp_push,
     verify_transfer,
 )
+from tests.unit.coordination.test_sync_integrity_safety import _make_sender
 
 # Each command would create a file called "pwned" in the remote home folder
 NAMES = [
@@ -717,6 +718,37 @@ def test_push_during_which_a_game_is_saved_leaves_no_copy(remote_home, tmp_path)
     assert asyncio.run(push()) == (0, b"")
     assert set(files_in(remote_home)) == {target, *others}
     assert target.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("home", ["~", None])
+def test_sent_and_pulled_copies_are_verified(remote_home, tmp_path, closed_database, home):
+    """Most nodes have their games below ~/, and a copy that can't be verified counts as not sent."""
+    games = f"{home or remote_home}/ringrift/games"
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = games
+    daemon = _make_sender(tmp_path, node_id="rented-1")
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node}),
+        patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+        patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+        patch("app.coordination.sync_mutex.release_sync_lock"),
+        patch("app.coordination.sync_ephemeral_mixin._database_identity", return_value="0123456789ab"),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        assert asyncio.run(daemon._rsync_to_target(str(closed_database), "node-b"))
+        assert daemon._sync_stats.databases_verified == 1
+
+        [found] = asyncio.run(daemon._list_remote_databases("node", "user", "key", games))
+        assert found == "synced/rented-1/x-0123456789ab.db"
+        folder, _, name = found.rpartition("/")
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", f"{games}/{folder}", name, incoming))
+    assert pulled == incoming / name
+    assert pulled.read_bytes() == closed_database.read_bytes()
+    assert daemon._sync_stats.databases_verified == 2
+    assert names_in(remote_home) == [f"ringrift/games/{found}"]
 
 
 def test_list_database_folders(tmp_path):

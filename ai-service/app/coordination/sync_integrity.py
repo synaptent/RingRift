@@ -58,7 +58,6 @@ import json
 import logging
 import math
 import os
-import shlex
 import sqlite3
 import subprocess
 import tempfile
@@ -75,6 +74,7 @@ logger = logging.getLogger(__name__)
 # Chunk sizes (December 27, 2025: Centralized in coordination_defaults.py)
 from app.config.coordination_defaults import SyncIntegrityDefaults
 from app.coordination.event_emission_helpers import safe_emit_event
+from app.utils.remote_database import quote_remote_path
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 DEFAULT_CHUNK_SIZE = SyncIntegrityDefaults.DEFAULT_CHUNK_SIZE
@@ -1231,7 +1231,7 @@ async def compute_remote_checksum(
         return None
 
     ssh_key_expanded = os.path.expanduser(ssh_key)
-    quoted_remote = shlex.quote(remote_path)
+    quoted_remote = quote_remote_path(remote_path)
     ssh_cmd = [
         "ssh",
         "-i", ssh_key_expanded,

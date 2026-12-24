@@ -382,6 +382,17 @@ class TestGetCanonicalName:
         # Should return something reasonable
         assert result == "canonical_random_database.db"
 
+    @pytest.mark.parametrize(
+        ("name", "canonical"),
+        [
+            ("games-0123456789ab.db", "canonical_games.db"),
+            ("selfplay_hex8_2p-0123456789ab.db", "canonical_hex8_2p.db"),
+            ("games-20261224.db", "canonical_games-20261224.db"),
+        ],
+    )
+    def test_databases_of_many_senders_have_one_canonical(self, mock_mixin, name, canonical):
+        assert mock_mixin._get_canonical_name(name) == canonical
+
 
 # ============================================
 # Test Remote Path Detection
