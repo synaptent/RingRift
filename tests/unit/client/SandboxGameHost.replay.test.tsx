@@ -120,6 +120,17 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
       return jest.fn();
     },
     triggerSync: (...args: unknown[]) => mockGameSyncTriggerSync(...args),
+    // The real service counts the saved games and tells its subscribers.
+    refreshPendingCount: async (accountId?: string) => {
+      const pendingCount = await mockGetPendingCount(accountId);
+      mockGameSyncSubscribeCallback?.({
+        status: 'idle',
+        pendingCount,
+        lastSyncAttempt: null,
+        lastSuccessfulSync: null,
+        consecutiveFailures: 0,
+      });
+    },
     getState: () => ({
       status: 'idle',
       pendingCount: 0,
