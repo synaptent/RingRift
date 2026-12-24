@@ -462,7 +462,8 @@ async def create_gossip_sync() -> None:
     try:
         from pathlib import Path
 
-        from app.distributed.gossip_sync import GossipSyncDaemon
+        from app.coordination.sync_strategies import AutoSyncConfig
+        from app.distributed.gossip_sync import GossipSyncDaemon, load_peer_config
 
         # Get node_id from hostname
         node_id = socket.gethostname()
@@ -470,25 +471,11 @@ async def create_gossip_sync() -> None:
         # Use standard data directory
         data_dir = Path("data/games")
 
-        # Load peers config from distributed_hosts.yaml
-        peers_config: dict[str, dict] = {}
-        try:
-            from app.config.cluster_config import get_config_cache
-            config = get_config_cache().get_config()
-            if config and "hosts" in config:
-                for host_name, host_info in config["hosts"].items():
-                    if isinstance(host_info, dict):
-                        peers_config[host_name] = {
-                            "host": host_info.get("tailscale_ip") or host_info.get("ssh_host", ""),
-                            "port": host_info.get("gossip_port", 8771),
-                        }
-        except Exception as e:
-            logger.warning(f"Failed to load peers config for GossipSync: {e}")
-
         daemon = GossipSyncDaemon(
             node_id=node_id,
             data_dir=data_dir,
-            peers_config=peers_config,
+            peers_config=load_peer_config(),
+            exclude_hosts=AutoSyncConfig.from_config_file().exclude_hosts,
         )
         await daemon.start()
         await wait_for_daemon(daemon)

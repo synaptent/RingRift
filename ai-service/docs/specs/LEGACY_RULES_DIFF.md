@@ -50,18 +50,18 @@ The following move types were renamed for consistency with the 7-phase state mac
 
 ### Capture Phase Aliases
 
-| Legacy Name       | Canonical Name       | RR-CANON Rule |
-| ----------------- | -------------------- | ------------- |
-| `CAPTURE_RING`    | `overtaking_capture` | RR-CANON-R100 |
-| `PERFORM_CAPTURE` | `overtaking_capture` | RR-CANON-R100 |
-| `CAPTURE`         | `overtaking_capture` | RR-CANON-R100 |
+| Legacy Name       | Canonical Name       | RR-CANON Rule      |
+| ----------------- | -------------------- | ------------------ |
+| `CAPTURE_RING`    | `overtaking_capture` | RR-CANON-R101–R103 |
+| `PERFORM_CAPTURE` | `overtaking_capture` | RR-CANON-R101–R103 |
+| `CAPTURE`         | `overtaking_capture` | RR-CANON-R101–R103 |
 
 ### Recovery Phase Aliases
 
-| Legacy Name      | Canonical Name   | Notes                      |
-| ---------------- | ---------------- | -------------------------- |
-| `RECOVER_RING`   | `recovery_slide` | Phase 5 of 7-phase machine |
-| `STACK_RECOVERY` | `recovery_slide` | Alternative legacy name    |
+| Legacy Name      | Canonical Name   | Notes                        |
+| ---------------- | ---------------- | ---------------------------- |
+| `RECOVER_RING`   | `recovery_slide` | Part of the `movement` phase |
+| `STACK_RECOVERY` | `recovery_slide` | Alternative legacy name      |
 
 ### Miscellaneous Aliases
 
@@ -158,17 +158,18 @@ and require legacy replay handling.
 
 ## 5. Seven-Phase State Machine (RR-CANON)
 
-The canonical game uses a 7-phase state machine per RR-CANON-R001:
+The canonical game has seven active phases plus a terminal state (RR-CANON-R051, R070):
 
-| Phase | Name                   | Description                         |
-| ----- | ---------------------- | ----------------------------------- |
-| 1     | `ring_placement`       | Initial ring placement, swap rule   |
-| 2     | `movement`             | Stack movement, includes recovery   |
-| 3     | `capture`              | Overtaking capture, chain captures  |
-| 4     | `line_processing`      | Line detection and reward selection |
-| 5     | `territory_processing` | Territory claiming                  |
-| 6     | `forced_elimination`   | Elimination when no actions taken   |
-| 7     | `game_over`            | Terminal state                      |
+| Phase | Name                   | Description                                                   |
+| ----- | ---------------------- | ------------------------------------------------------------- |
+| 1     | `ring_placement`       | Ring placement, optional swap rule                            |
+| 2     | `movement`             | Stack movement or capture, includes recovery                  |
+| 3     | `capture`              | Optional first capture after a plain move                     |
+| 4     | `chain_capture`        | Mandatory continuation of a capture                           |
+| 5     | `line_processing`      | Line detection and reward selection                           |
+| 6     | `territory_processing` | Territory claiming                                            |
+| 7     | `forced_elimination`   | Entire cap eliminated by a blocked player who changed nothing |
+| —     | `game_over`            | Terminal state                                                |
 
 ### Legacy Deviations
 

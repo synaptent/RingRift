@@ -68,7 +68,8 @@ print(env.infos)     # winner, victory_reason, move_count
   processing), each of which is one `step`.
 - **Perfect information**: all agents observe the same `GameState`.
 - **Rewards** (terminal only): winner `+1.0`, all others `-1.0`;
-  draws/stalemates/truncations give everyone `0.0`.
+  truncations give everyone `0.0`. A stalemate always has one winner,
+  chosen by the tie-break ladder (RR-CANON-R173), and is scored like any other win.
 - **Termination vs truncation**: rules-engine game end (ring elimination,
   territory control, last-player-standing, structural stalemate) sets
   `terminations`; hitting `max_moves` sets `truncations`.

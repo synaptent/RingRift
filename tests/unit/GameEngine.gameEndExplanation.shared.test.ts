@@ -1,7 +1,26 @@
 import { toVictoryState } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { buildGameEndExplanationForVictory } from '../../src/shared/engine/victoryExplanation';
+import type { GameEndExplanation } from '../../src/shared/engine/gameEndExplanation';
 import type { GameState, BoardState, Position } from '../../src/shared/types/game';
 import { createTestGameState, addMarker, addStack } from '../utils/fixtures';
 import { positionToString } from '../../src/shared/types/game';
+
+/**
+ * Explain a three-round Last Player Standing win for Player 1. The rounds are
+ * counted by the turn engine, so the result is given here, not evaluated.
+ */
+function explainLpsWin(state: GameState): GameEndExplanation {
+  const result = { isGameOver: true, winner: 1, reason: 'last_player_standing' } as const;
+  const { scores } = toVictoryState(state);
+  const explanation = buildGameEndExplanationForVictory(
+    state,
+    { ...result, scores },
+    result,
+    scores
+  );
+  expect(explanation).toBeDefined();
+  return explanation!;
+}
 
 describe('shared engine – GameEndExplanation wiring', () => {
   it('attaches ring-majority GameEndExplanation on ring-elimination victory', () => {
@@ -38,7 +57,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
   it('attaches LPS GameEndExplanation with weird-state context for last_player_standing endings', () => {
     const state = createTestGameState();
 
-    // Bare-board structural situation mirroring victory.shared marker tiebreak test.
     state.board.stacks.clear();
     state.board.markers.clear();
     state.players.forEach((p) => {
@@ -50,18 +68,11 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Two markers for Player 1, one for Player 2 -> marker tiebreak → last_player_standing.
-    addMarker(state.board, { x: 0, y: 0 }, 1);
-    addMarker(state.board, { x: 1, y: 0 }, 1);
-    addMarker(state.board, { x: 0, y: 1 }, 2);
+    addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
-    // Structural bare-board LPS via marker tiebreak; call victory helper directly.
-    const victory = toVictoryState(state);
-
-    expect(victory.isGameOver).toBe(true);
-    expect(victory.reason).toBe('last_player_standing');
-    expect(victory.winner).toBe(1);
-    expect(victory.gameEndExplanation).toMatchObject({
+    const explanation = explainLpsWin(state);
+    expect(explanation).toMatchObject({
+      winnerPlayerId: 'P1',
       outcomeType: 'last_player_standing',
       victoryReasonCode: 'victory_last_player_standing',
       primaryConceptId: 'lps_real_actions',
@@ -79,7 +90,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
       }),
     });
 
-    const explanation = victory.gameEndExplanation!;
     const ctx = explanation.weirdStateContext!;
 
     expect(ctx.reasonCodes).toContain('LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS');
@@ -99,7 +109,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
   it('enriches LPS GameEndExplanation with ANM/FE context when forced_elimination moves occurred', () => {
     const state = createTestGameState();
 
-    // Reuse the same bare-board LPS setup as the baseline test.
+    // Reuse the same LPS setup as the baseline test.
     state.board.stacks.clear();
     state.board.markers.clear();
     state.players.forEach((p) => {
@@ -111,10 +121,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Two markers for Player 1, one for Player 2 -> marker tiebreak → last_player_standing.
-    addMarker(state.board, { x: 0, y: 0 }, 1);
-    addMarker(state.board, { x: 1, y: 0 }, 1);
-    addMarker(state.board, { x: 0, y: 1 }, 2);
+    addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
     // Record at least one forced_elimination move in structured history so the
     // explanation layer can classify this as an ANM/FE-heavy LPS sequence.
@@ -123,12 +130,9 @@ describe('shared engine – GameEndExplanation wiring', () => {
       action: { type: 'forced_elimination' },
     } as any);
 
-    const victory = toVictoryState(state);
-
-    expect(victory.isGameOver).toBe(true);
-    expect(victory.reason).toBe('last_player_standing');
-    expect(victory.winner).toBe(1);
-    expect(victory.gameEndExplanation).toMatchObject({
+    const explanation = explainLpsWin(state);
+    expect(explanation).toMatchObject({
+      winnerPlayerId: 'P1',
       outcomeType: 'last_player_standing',
       victoryReasonCode: 'victory_last_player_standing',
       primaryConceptId: 'lps_real_actions',
@@ -147,7 +151,6 @@ describe('shared engine – GameEndExplanation wiring', () => {
       }),
     });
 
-    const explanation = victory.gameEndExplanation!;
     // Verify weirdStateContext structure
     const ctx = explanation.weirdStateContext!;
     expect(ctx).toMatchObject({
@@ -192,6 +195,101 @@ describe('shared engine – GameEndExplanation wiring', () => {
     expect(new Set(telemetry.rulesContextTags ?? [])).toEqual(
       new Set(['last_player_standing', 'anm_forced_elimination'])
     );
+  });
+
+  describe('stalemates decided by markers or by the last turn action (R173)', () => {
+    /** No stacks, no hands, and level on territory and eliminated rings. */
+    function levelStalemate(): GameState {
+      const state = createTestGameState();
+      state.board.stacks.clear();
+      state.board.markers.clear();
+      state.players.forEach((p) => {
+        p.ringsInHand = 0;
+        p.territorySpaces = 0;
+        p.eliminatedRings = 2;
+      });
+      state.victoryThreshold = 1000;
+      state.territoryVictoryThreshold = 1000;
+      return state;
+    }
+
+    const stalemate = {
+      outcomeType: 'structural_stalemate',
+      victoryReasonCode: 'victory_structural_stalemate_tiebreak',
+      primaryConceptId: 'structural_stalemate',
+      uxCopy: {
+        shortSummaryKey: 'game_end.structural_stalemate.short',
+        detailedSummaryKey: 'game_end.structural_stalemate.tiebreak.detailed',
+      },
+    };
+
+    it('explains a marker tiebreak as a stalemate, not as Last Player Standing', () => {
+      const state = levelStalemate();
+      addMarker(state.board, { x: 0, y: 0 }, 1);
+      addMarker(state.board, { x: 1, y: 0 }, 1);
+      addMarker(state.board, { x: 0, y: 1 }, 2);
+
+      const victory = toVictoryState(state);
+
+      // The engine's own result keeps its reason; only the explanation differs.
+      expect(victory.reason).toBe('last_player_standing');
+      expect(victory.winner).toBe(1);
+      expect(victory.gameEndExplanation).toMatchObject({
+        ...stalemate,
+        winnerPlayerId: 'P1',
+        tiebreakSteps: [
+          { kind: 'markers', winnerPlayerId: 'P1', valuesByPlayer: { P1: 2, P2: 1 } },
+        ],
+        weirdStateContext: {
+          reasonCodes: ['STRUCTURAL_STALEMATE_TIEBREAK'],
+          primaryReasonCode: 'STRUCTURAL_STALEMATE_TIEBREAK',
+          rulesContextTags: ['structural_stalemate'],
+        },
+      });
+    });
+
+    it('names the last turn action when the markers are level too', () => {
+      const state = levelStalemate();
+      addMarker(state.board, { x: 0, y: 0 }, 1);
+      addMarker(state.board, { x: 0, y: 1 }, 2);
+      state.moveHistory = [
+        { type: 'move_stack', player: 1 },
+        { type: 'recovery_slide', player: 2 },
+        { type: 'no_territory_action', player: 1 },
+      ] as unknown as GameState['moveHistory'];
+
+      const victory = toVictoryState(state);
+
+      expect(victory.winner).toBe(2);
+      expect(victory.gameEndExplanation).toMatchObject({
+        ...stalemate,
+        winnerPlayerId: 'P2',
+        tiebreakSteps: [
+          { kind: 'last_real_action', winnerPlayerId: 'P2', valuesByPlayer: { P1: 0, P2: 1 } },
+        ],
+      });
+    });
+
+    it('compares markers only among the players still tied', () => {
+      const state = levelStalemate();
+      // Player 3 is behind on eliminated rings, so their markers do not count.
+      state.players = [
+        ...state.players,
+        { ...state.players[1], id: 'p3', playerNumber: 3, eliminatedRings: 1 },
+      ];
+      addMarker(state.board, { x: 0, y: 0 }, 1);
+      addMarker(state.board, { x: 1, y: 0 }, 1);
+      addMarker(state.board, { x: 0, y: 1 }, 2);
+      for (const x of [3, 4, 5]) addMarker(state.board, { x, y: 5 }, 3);
+
+      const victory = toVictoryState(state);
+
+      expect(victory.winner).toBe(1);
+      expect(victory.gameEndExplanation).toMatchObject({
+        ...stalemate,
+        tiebreakSteps: [{ kind: 'markers', winnerPlayerId: 'P1' }],
+      });
+    });
   });
 
   it('attaches structural-stalemate GameEndExplanation with territory tiebreak details', () => {
@@ -385,7 +483,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
       board.collapsedSpaces.set(key, owner);
     }
 
-    it('identifies territory_mini_regions when winner has 2+ disconnected collapsed regions', () => {
+    it('identifies territory_mini_regions when the winner has two small separate areas', () => {
       const state = createTestGameState();
       const p1 = state.players[0];
 
@@ -422,10 +520,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
         outcomeType: 'territory_control',
         victoryReasonCode: 'victory_territory_majority',
         primaryConceptId: 'territory_mini_regions',
-        weirdStateContext: expect.objectContaining({
-          rulesContextTags: expect.arrayContaining(['territory_mini_region']),
-          teachingTopicIds: expect.arrayContaining(['teaching.territory']),
-        }),
+        teaching: { teachingTopics: ['teaching.territory'] },
         telemetry: expect.objectContaining({
           rulesContextTags: expect.arrayContaining(['territory_mini_region']),
         }),
@@ -435,7 +530,30 @@ describe('shared engine – GameEndExplanation wiring', () => {
         }),
       });
 
-      // Structure already validated via toMatchObject above
+      // The winner was not stuck without a territory action.
+      expect(victory.gameEndExplanation!.weirdStateContext).toBeUndefined();
+    });
+
+    it('does not flag several large separate areas as mini-regions', () => {
+      const state = createTestGameState();
+      state.territoryVictoryThreshold = 10;
+      state.victoryThreshold = 1000;
+      for (const x0 of [0, 5]) {
+        for (let i = 0; i < 6; i++) {
+          addCollapsedSpace(state.board, { x: x0 + (i % 2), y: Math.floor(i / 2) }, 1);
+        }
+      }
+      addStack(state.board, { x: 3, y: 6 }, 1, 2);
+
+      const victory = toVictoryState(state);
+
+      expect(victory.reason).toBe('territory_control');
+      expect(victory.gameEndExplanation).toMatchObject({
+        outcomeType: 'territory_control',
+        uxCopy: { shortSummaryKey: 'game_end.territory_control.short' },
+      });
+      expect(victory.gameEndExplanation!.primaryConceptId).toBeUndefined();
+      expect(victory.gameEndExplanation!.weirdStateContext).toBeUndefined();
     });
 
     it('identifies territory_mini_regions when winner has a small isolated region (≤4 cells)', () => {
