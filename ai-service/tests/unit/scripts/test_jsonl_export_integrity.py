@@ -17,6 +17,7 @@ from app.rules.factory import get_rules_engine
 from app.rules.serialization import serialize_game_state, serialize_move
 from app.training.initial_state import create_initial_state
 from scripts import jsonl_to_npz as export
+from scripts.generate_final_ranking_cases import build_position
 
 
 @pytest.fixture(scope="module")
@@ -353,10 +354,7 @@ def test_invalid_policy_cannot_be_filtered_or_replaced_with_hard_target(policy):
 
 
 def test_eliminated_players_share_last_place_in_all_exporters():
-    state = SimpleNamespace(
-        winner=2, game_status=GameStatus.COMPLETED,
-        players=[SimpleNamespace(player_number=p, eliminated_rings=0, territory_spaces=0) for p in (1, 2)],
-    )
+    state = build_position(2, [(0, 0), (0, 0)])
     expected = [1 / 3, 1, -1, -1]
     np.testing.assert_allclose(export.compute_multi_player_values(state, 4), expected)
     np.testing.assert_allclose(export._rank_aware_targets_from_final_state(state, 4).values_vec, expected)

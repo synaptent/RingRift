@@ -57,3 +57,28 @@ export function ratedParticipants(
   }
   return ids;
 }
+
+/**
+ * Final places by user id for a 3 or 4 player game (RR-CANON-R178), read from
+ * the saved result. `ids` are in seat order: only a two-player game can swap
+ * seats. Undefined when the result carries no places, which is the case for
+ * timeouts, resignations and games that ended before places were recorded.
+ * Null when the places do not fit the roster or the winner.
+ */
+export function seatPlaces(
+  ids: readonly string[],
+  winnerId: string | null,
+  result: Pick<GameResult, 'finalRanking'> | undefined
+): Map<string, number> | null | undefined {
+  const ranks = result?.finalRanking?.ranks;
+  if (!ranks || ids.length < 3) return undefined;
+  const places = new Map(ids.map((id, i) => [id, ranks[i + 1]]));
+  const valid = [...places].every(
+    ([id, place]) =>
+      Number.isInteger(place) &&
+      place >= 1 &&
+      place <= ids.length &&
+      (place === 1) === (id === winnerId)
+  );
+  return valid ? places : null;
+}

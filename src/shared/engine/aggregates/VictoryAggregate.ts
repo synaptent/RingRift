@@ -66,6 +66,7 @@ import type { GameState, BoardState, BoardType, Position, Player } from '../../t
 import { positionToString, BOARD_CONFIGS } from '../../types/game';
 import type { MovementBoardView } from '../core';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, computeTerritoryVictoryMinimum } from '../core';
+import { rankPlayers } from '../rankPlayers';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
@@ -884,29 +885,40 @@ export function evaluateVictoryDetailed(
     };
   }
 
-  // Build standings (sorted by victory criteria)
-  const standings = [...players].sort((a, b) => {
-    // First by territory
-    const aTerritory = territoryCounts.get(a.playerNumber) ?? 0;
-    const bTerritory = territoryCounts.get(b.playerNumber) ?? 0;
-    if (aTerritory !== bTerritory) {
-      return bTerritory - aTerritory;
-    }
-    // Then by eliminated rings
-    if (a.eliminatedRings !== b.eliminatedRings) {
-      return b.eliminatedRings - a.eliminatedRings;
-    }
-    // Then by marker count
-    const aMarkers = markerCounts.get(a.playerNumber) ?? 0;
-    const bMarkers = markerCounts.get(b.playerNumber) ?? 0;
-    return bMarkers - aMarkers;
-  });
+  // Standings follow the final-ranking cascade (RR-CANON-R177). Elimination
+  // turns need the move list (see finalRanking.ts), so players level on the
+  // first three steps stay together here in seat order.
+  const handCounts = !!baseResult.handCountsAsEliminated;
+  const { ranks } = rankPlayers(
+    baseResult.winner,
+    players.map((p) => ({
+      playerNumber: p.playerNumber,
+      territorySpaces: territoryCounts.get(p.playerNumber) ?? 0,
+      eliminatedRings: p.eliminatedRings + (handCounts ? p.ringsInHand : 0),
+      markersOnBoard: markerCounts.get(p.playerNumber) ?? 0,
+      eliminationTurn: undefined,
+    }))
+  );
+  const standings = [...players].sort((a, b) => ranks[a.playerNumber] - ranks[b.playerNumber]);
 
   return {
     ...baseResult,
     standings,
     scores,
   };
+}
+
+/**
+ * True when a finished position is a global stalemate that turns rings in hand
+ * into eliminated rings (RR-CANON-R173). The state itself keeps them in hand,
+ * so anything that reads final scores has to ask.
+ */
+export function handRingsCountAsEliminated(state: GameState): boolean {
+  if (state.board.stacks.size > 0 || !state.players.some((p) => p.ringsInHand > 0)) return false;
+  if (checkScoreThreshold(state)) return false;
+  return !eligiblePlayers(state).some(
+    (p) => p.ringsInHand > 0 && hasAnyLegalPlacementOnBareBoard(state, p.playerNumber)
+  );
 }
 
 /**

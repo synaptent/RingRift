@@ -5,6 +5,7 @@ import {
 } from '../../shared/engine/turnStartLps';
 import { isDeepStrictEqual } from 'node:util';
 import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
+import { rankingForResult } from '../../shared/engine/finalRanking';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import type {
   GameState,
@@ -1022,7 +1023,7 @@ export class GameEngine {
         return {
           success: true,
           gameState: this.getGameState(),
-          gameResult: result.victoryResult,
+          gameResult: this.withRanking(result.victoryResult),
         };
       }
 
@@ -2037,8 +2038,14 @@ export class GameEngine {
 
     return {
       success: true,
-      gameResult,
+      gameResult: this.withRanking(gameResult),
     };
+  }
+
+  /** Places are fixed once, when the game ends, and saved with the result. */
+  private withRanking(result: GameResult): GameResult {
+    const finalRanking = rankingForResult(this.gameState, result);
+    return finalRanking ? { ...result, finalRanking } : result;
   }
 
   private updatePlayerRatings(gameResult: GameResult): void {

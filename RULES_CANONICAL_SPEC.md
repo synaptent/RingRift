@@ -1274,7 +1274,10 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 
 - **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later.
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
-- **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
+- **Final ranking (RR-CANON-R175–R179).** Implemented for games of three and four players that are played to a win. Three limits remain:
+  - The elimination turn is not part of the game state. It is found by replaying the moves, and only when a tie needs it. If the moves are missing or do not lead to the final position, the tied players share a place and the result says that their order is unknown.
+  - These rules do not say how to rank a player who resigned, timed out or was removed (RR-CANON-R185). Games with such a departure get no final ranking. In ratings, all players except the winner then share second place.
+  - Games that were cut off without a winner have no final ranking. Tools that still need an order for them use their own.
 
 ---
 

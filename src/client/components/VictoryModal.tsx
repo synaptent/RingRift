@@ -193,6 +193,8 @@ function AnimatedTrophy({
   );
 }
 
+const PLACE_NAMES = ['', '1st', '2nd', '3rd', '4th'];
+
 /**
  * Final statistics table component
  */
@@ -210,18 +212,21 @@ function FinalStatsTable({
       : `${getPlayerIndicatorPatternClass(playerNumber)} text-black/30`;
   const playerHex = (playerNumber: number) => getPlayerTheme(playerNumber, colorVisionMode).hex;
 
-  // Sort by winner first, then by rings eliminated (descending)
+  // By final place when there is one, otherwise winner first, then rings eliminated
   const sortedStats = [...stats].sort((a, b) => {
+    if (a.place !== undefined && b.place !== undefined) return a.place - b.place;
     if (a.isWinner && !b.isWinner) return -1;
     if (!a.isWinner && b.isWinner) return 1;
     return b.ringsEliminated - a.ringsEliminated;
   });
+  const showPlaces = stats.length > 0 && stats.every((stat) => stat.place !== undefined);
 
   return (
     <div className="overflow-x-auto">
       <table className="w-full">
         <thead>
           <tr className="bg-slate-700 text-slate-100">
+            {showPlaces && <th className="px-4 py-2 text-left">Place</th>}
             <th className="px-4 py-2 text-left">Player</th>
             <th className="px-4 py-2 text-center">Rings on Board</th>
             <th className="px-4 py-2 text-center">Rings Eliminated</th>
@@ -239,6 +244,12 @@ function FinalStatsTable({
                   : 'bg-slate-800/50'
               }`}
             >
+              {showPlaces && (
+                <td className="px-4 py-3 text-slate-200">
+                  {PLACE_NAMES[stat.place ?? 0]}
+                  {stat.placeNote && ` (${stat.placeNote})`}
+                </td>
+              )}
               <td className="px-4 py-3">
                 <div className="flex items-center gap-2">
                   <div

@@ -217,6 +217,9 @@ def test_cached_multiplayer_exports_with_old_labels_are_not_reused(tmp_path) -> 
     assert _get_cache_key("hex8", 2, out) == old[2]
     assert _get_cache_key("hex8", 3, out) != old[3]
     assert _get_cache_key("hex8", 4, out) != old[4]
+    # Files from before places followed RR-CANON-R175 to R179.
+    before = compute_string_checksum(f"hex8_3p_{out}_replayed_outcome", algorithm="md5", truncate=16)
+    assert _get_cache_key("hex8", 3, out) != before
 
 
 @pytest.mark.parametrize("policy", [

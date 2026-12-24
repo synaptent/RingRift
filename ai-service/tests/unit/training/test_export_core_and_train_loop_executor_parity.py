@@ -19,6 +19,7 @@ from app.training.train_loop_executor import (
     ExecutorConfig,
     TrainLoopExecutor,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 # ---------------------------------------------------------------------------
 # export_core tests (6)
@@ -38,19 +39,15 @@ def test_ranking_and_multiplayer_values_return_zero_for_draw_winner_zero() -> No
 
 
 def test_ranking_and_multiplayer_values_always_rank_canonical_winner_first() -> None:
-    # P2 won via LPS/territory even though P1 eliminated more rings.
-    players = [
-        SimpleNamespace(player_number=1, eliminated_rings=9, territory_spaces=2),
-        SimpleNamespace(player_number=2, eliminated_rings=3, territory_spaces=8),
-        SimpleNamespace(player_number=3, eliminated_rings=1, territory_spaces=1),
-    ]
-    state = SimpleNamespace(winner=2, players=players)
+    # P2 won although P1 and P3 have more territory, and P1 eliminated more rings.
+    # Among the others territory comes first (RR-CANON-R177).
+    state = build_position(2, [(2, 9), (1, 3), (3, 1)])
 
     assert value_from_final_ranking(state, perspective=2, num_players=3) == pytest.approx(1.0)
-    assert value_from_final_ranking(state, perspective=1, num_players=3) == pytest.approx(0.0)
-    assert value_from_final_ranking(state, perspective=3, num_players=3) == pytest.approx(-1.0)
+    assert value_from_final_ranking(state, perspective=3, num_players=3) == pytest.approx(0.0)
+    assert value_from_final_ranking(state, perspective=1, num_players=3) == pytest.approx(-1.0)
     assert compute_multi_player_values(state, num_players=3) == pytest.approx(
-        [0.0, 1.0, -1.0, 0.0]
+        [-1.0, 1.0, 0.0, 0.0]
     )
 
 
@@ -60,13 +57,7 @@ def test_tied_losers_share_an_averaged_value_in_both_exporters() -> None:
         _value_from_final_ranking,
     )
 
-    players = [
-        SimpleNamespace(player_number=1, eliminated_rings=4, territory_spaces=2),
-        SimpleNamespace(player_number=2, eliminated_rings=4, territory_spaces=2),
-        SimpleNamespace(player_number=3, eliminated_rings=1, territory_spaces=9),
-        SimpleNamespace(player_number=4, eliminated_rings=0, territory_spaces=0),
-    ]
-    state = SimpleNamespace(winner=3, players=players)
+    state = build_position(3, [(2, 4), (2, 4), (9, 1), (0, 0)])
     expected = [0.0, 0.0, 1.0, -1.0]
 
     assert compute_multi_player_values(state, num_players=4) == pytest.approx(expected)

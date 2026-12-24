@@ -49,6 +49,8 @@ import { PLAYER_THEMES, type ColorVisionMode } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
+import { rankingForResult } from '../../shared/engine/finalRanking';
+import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -440,6 +442,10 @@ export interface PlayerFinalStatsViewModel {
   territorySpaces: number;
   totalMoves: number;
   isWinner: boolean;
+  /** Final place in a 3 or 4 player game that was played out, 1 = winner. */
+  place?: number;
+  /** Why another player has the same place, if one does. */
+  placeNote?: 'tied' | 'order not recorded';
 }
 
 /**
@@ -1895,6 +1901,23 @@ export interface ToVictoryViewModelOptions {
   colorVisionMode?: ColorVisionMode | undefined;
 }
 
+const computedPlaces = new WeakMap<GameResult, FinalRanking | null>();
+
+/**
+ * Hosted results carry their places. Sandbox games and older results do not, so
+ * work them out here, once per result because a tie can need a full replay.
+ */
+function placesFor(result: GameResult, state: GameState): FinalRanking | undefined {
+  if (result.finalRanking) return result.finalRanking;
+  if (state.gameStatus === 'active') return undefined;
+  let places = computedPlaces.get(result);
+  if (places === undefined) {
+    places = rankingForResult(state, result) ?? null;
+    computedPlaces.set(result, places);
+  }
+  return places ?? undefined;
+}
+
 /**
  * Transform GameResult into VictoryViewModel
  * Returns null if no victory state or if dismissed
@@ -1974,8 +1997,20 @@ export function toVictoryViewModel(
     };
   });
 
-  // Sort by winner first, then by rings eliminated
+  const ranking = gameState && placesFor(gameResult, gameState);
+  if (ranking) {
+    for (const stat of finalStats) stat.place = ranking.ranks[stat.player.playerNumber];
+    for (const stat of finalStats) {
+      if (!finalStats.some((other) => other !== stat && other.place === stat.place)) continue;
+      const unknown = ranking.eliminationOrderUnknown?.includes(stat.player.playerNumber);
+      stat.placeNote = unknown ? 'order not recorded' : 'tied';
+    }
+  }
+
+  // By place where the rules define one (RR-CANON-R178). Otherwise, for example
+  // after a resignation, the winner first and then by rings eliminated.
   finalStats.sort((a, b) => {
+    if (a.place !== undefined && b.place !== undefined) return a.place - b.place;
     if (a.isWinner) return -1;
     if (b.isWinner) return 1;
     return b.ringsEliminated - a.ringsEliminated;
