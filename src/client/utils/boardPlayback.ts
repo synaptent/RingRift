@@ -45,6 +45,8 @@ export interface PlaybackStep {
   player: number;
   /** In the turn that ended the game: how much slower than normal to play this. */
   finalScale?: number;
+  /** In a turn that newer ones wait for: how much of its normal time it gets. */
+  catchUp?: number;
   slide?: MoveAnimationData;
   claim?: BoardClaim;
   leaving?: BoardDeparture;
@@ -105,6 +107,10 @@ const FINAL_SLIDES_MS = 4000;
 /** More turns than this in one update is a catch-up, not something to watch. */
 const MAX_TURNS_PER_UPDATE = 4;
 const MAX_TURNS_WAITING = 6;
+/** Turns that a newer one waits for take no longer than this together. */
+const BEHIND_MS = 3000;
+/** The same when the newest turn ended the game. */
+const BEHIND_AT_END_MS = 1500;
 
 const SLIDES =
   /^(move_|build_stack|overtaking_capture|continue_capture|chain_capture|recovery_slide)/;
@@ -557,6 +563,33 @@ function slowDown(steps: readonly PlaybackStep[], start: number): PlaybackStep[]
   });
 }
 
+/**
+ * Keep the turns before the newest one short, however much there is to show in them.
+ * The step on show keeps its speed. Of the others, the oldest are dropped first.
+ */
+function catchUp(
+  steps: PlaybackStep[],
+  shown: PlaybackStep | undefined,
+  over: boolean
+): PlaybackStep[] {
+  const { player } = steps[steps.length - 1];
+  const newest = steps.map((step) => step.player !== player).lastIndexOf(true) + 1;
+  const begun = steps[0] === shown ? 1 : 0;
+  let older = steps.slice(begun, newest);
+  if (older.length === 0) return steps;
+  const limit = over ? BEHIND_AT_END_MS : BEHIND_MS;
+  const time = () => older.reduce((sum, step) => sum + step.ms, 0);
+  while (time() > limit * 2.5 && countTurns(older) > 1) {
+    older = older.slice(older.findIndex((step) => step.player !== older[0].player));
+  }
+  const scale = Math.min(1, limit / time());
+  return [
+    ...steps.slice(0, begun),
+    ...older.map((step) => ({ ...step, catchUp: scale })),
+    ...steps.slice(newest),
+  ];
+}
+
 type Pace = Pick<PlaybackOptions, 'rate'>;
 
 function withPace(playback: Playback, { rate }: Pace): Playback {
@@ -565,7 +598,11 @@ function withPace(playback: Playback, { rate }: Pace): Playback {
   if (head && head.kind !== 'rest' && head.kind !== 'hold') {
     scale =
       head.finalScale ??
-      Math.min(playback.rush, 1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2))));
+      Math.min(
+        playback.rush,
+        head.catchUp ?? 1,
+        1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2)))
+      );
   }
   return { ...playback, scale };
 }
@@ -609,6 +646,7 @@ export function receive(
     const from = steps.map((step) => step.player !== player).lastIndexOf(true);
     steps = steps.slice(from + 1);
   }
+  if (added.length > 0) steps = catchUp(steps, playback.steps[0], over);
   if (over && !playback.over) {
     // Half speed is for watching the movement. Without any, the pauses stay short.
     if (options.motion && options.endedByMove !== false) {

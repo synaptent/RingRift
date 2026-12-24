@@ -780,41 +780,6 @@ export const SandboxGameHost: React.FC = () => {
     handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
-  // Game storage state - using extracted persistence hook
-  const {
-    autoSaveGames,
-    setAutoSaveGames,
-    gameSaveStatus,
-    pendingLocalGames,
-    syncState,
-    initialGameStateRef,
-    gameSavedRef: _gameSavedRef,
-    cloneInitialGameState: _cloneInitialGameState,
-  } = useSandboxPersistence({
-    engine: sandboxEngine,
-    playerTypes: config.playerTypes as LocalPlayerType[],
-    numPlayers: config.numPlayers,
-    stateVersion: _sandboxStateVersion,
-    serverPersistenceEnabled: Boolean(user),
-    accountId: user?.id,
-  });
-
-  // Screen reader announcements for accessibility - using priority queue (mirrors BackendGameHost)
-  const { queue: announcementQueue, announce, removeAnnouncement } = useGameAnnouncements();
-
-  const lastSandboxPhaseRef = useRef<string | null>(null);
-  // RR-FIX-2026-01-12: Track the last processed pending choice ID to prevent infinite re-render
-  // when setting elimination targets. Without this, the useEffect that handles ring_elimination
-  // choices would call setValidTargets on every render, triggering itself via validTargets.length.
-  const lastProcessedPendingChoiceIdRef = useRef<string | null>(null);
-  // RR-FIX-2026-01-12: Track chain capture initialization to prevent redundant effect runs.
-  // Key format: `${fromX}-${fromY}-${landingsCount}-${moveHistoryLength}` to detect state changes.
-  const lastChainCaptureInitRef = useRef<string | null>(null);
-
-  // Sandbox-only visual cue: transient highlight of newly-collapsed line
-  // segments, populated from the engine after automatic line processing.
-  const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
-
   // With only computers at the board, the person watching sets the pace.
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
   const [watchPaused, setWatchPaused] = useState(false);
@@ -832,6 +797,42 @@ export const SandboxGameHost: React.FC = () => {
       .filter((p) => p.type === 'human')
       .map((p) => p.playerNumber),
   });
+
+  // Game storage state - using extracted persistence hook
+  const {
+    autoSaveGames,
+    setAutoSaveGames,
+    gameSaveStatus,
+    pendingLocalGames,
+    syncState,
+    initialGameStateRef,
+    gameSavedRef: _gameSavedRef,
+    cloneInitialGameState: _cloneInitialGameState,
+  } = useSandboxPersistence({
+    engine: sandboxEngine,
+    playerTypes: config.playerTypes as LocalPlayerType[],
+    numPlayers: config.numPlayers,
+    stateVersion: _sandboxStateVersion,
+    serverPersistenceEnabled: Boolean(user),
+    accountId: user?.id,
+    ending: playback.ending,
+  });
+
+  // Screen reader announcements for accessibility - using priority queue (mirrors BackendGameHost)
+  const { queue: announcementQueue, announce, removeAnnouncement } = useGameAnnouncements();
+
+  const lastSandboxPhaseRef = useRef<string | null>(null);
+  // RR-FIX-2026-01-12: Track the last processed pending choice ID to prevent infinite re-render
+  // when setting elimination targets. Without this, the useEffect that handles ring_elimination
+  // choices would call setValidTargets on every render, triggering itself via validTargets.length.
+  const lastProcessedPendingChoiceIdRef = useRef<string | null>(null);
+  // RR-FIX-2026-01-12: Track chain capture initialization to prevent redundant effect runs.
+  // Key format: `${fromX}-${fromY}-${landingsCount}-${moveHistoryLength}` to detect state changes.
+  const lastChainCaptureInitRef = useRef<string | null>(null);
+
+  // Sandbox-only visual cue: transient highlight of newly-collapsed line
+  // segments, populated from the engine after automatic line processing.
+  const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
 
   const {
     handleCellClick: handleSandboxCellClick,

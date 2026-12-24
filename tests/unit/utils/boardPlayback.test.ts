@@ -148,6 +148,31 @@ describe('taking in new states', () => {
   });
   const idle = () => receive(IDLE, states[0], false, watching);
 
+  it('does not fall far behind when turns arrive all at once', async () => {
+    for (const [board, n] of [
+      ['square8', 2],
+      ['hex8', 4],
+    ] as const) {
+      const turns = byTurn(await playGame(board, n, 2));
+      let playback = receive(IDLE, turns[0], false, watching);
+      for (const state of turns.slice(1)) {
+        const [shown] = playback.steps;
+        playback = receive(playback, state, state.gameStatus !== 'active', watching);
+        const newest = playback.steps[playback.steps.length - 1];
+        const from = playback.steps.map((step) => step.player !== newest.player).lastIndexOf(true);
+        if (state.gameStatus !== 'active') break;
+        const older = playback.steps.slice(playback.steps[0] === shown ? 1 : 0, from + 1);
+        const time = older.reduce((ms, step) => ms + step.ms * (step.catchUp ?? 1), 0);
+        expect(time).toBeLessThanOrEqual(3001);
+      }
+      // The turns before the one that ended the game, and then that turn.
+      const { steps } = playback;
+      const waiting = steps.slice(1).filter((step) => step.kind !== 'rest' && !step.finalScale);
+      const time = waiting.reduce((ms, step) => ms + step.ms * (step.catchUp ?? 1), 0);
+      expect(time).toBeLessThanOrEqual(1501);
+    }
+  });
+
   it('starts over instead of playing for another game, an undo or a branch', () => {
     const later = receive(idle(), states[1], false, watching);
     expect(later.steps.length).toBeGreaterThan(0);
