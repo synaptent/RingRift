@@ -220,7 +220,7 @@ def scan_directory(
             count, status = validate_db_basic(db_str)
             if count == 0:
                 empty_dbs.append(db_str)
-            elif status not in ["OK", "Empty"] and count is not None:
+            elif status not in ["OK", "Empty"]:
                 failing_dbs.append(db_str)
 
         results.append((db_str, count, status))

@@ -180,3 +180,15 @@ def test_help_text_marks_deletion_disabled(
     help_text = capsys.readouterr().out
     assert "--delete --force" not in help_text
     assert "disabled" in help_text.lower() or "refused" in help_text.lower()
+
+
+def test_an_unreadable_database_is_not_counted_as_valid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(b"not a database" * 100)
+
+    _results, failing = validate_databases.scan_directory(str(tmp_path))
+
+    assert failing == [str(damaged)]
+    assert "Valid databases: 0" in capsys.readouterr().out

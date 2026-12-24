@@ -327,17 +327,17 @@ class TestDatabaseAssessment:
         assert assessment.total_games == 50
         assert assessment.sampled_games > 0
 
-    def test_assess_database_quality_module_missing(self, daemon, temp_data_dir):
-        """Test fallback when quality module not available."""
+    @pytest.mark.asyncio
+    async def test_nothing_is_reported_without_the_quality_module(self, daemon, temp_data_dir):
+        """A full database must not be reported as one without games."""
         db_path = temp_data_dir / "test.db"
         create_test_database(db_path, num_games=20)
 
         with patch.dict("sys.modules", {"app.quality.unified_quality": None}):
-            with patch("builtins.__import__", side_effect=ImportError):
-                assessment = daemon._assess_database(db_path)
+            await daemon._scan_and_cleanup()
 
-        assert assessment.quality_score == 0.5  # Default fallback
-        assert "Quality module not available" in assessment.issues
+        assert daemon._cleanup_stats.databases_reported == 0
+        assert not daemon._audit_path.exists()
 
 
 # =============================================================================

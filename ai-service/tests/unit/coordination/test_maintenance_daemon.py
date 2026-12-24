@@ -696,6 +696,7 @@ class TestArchive:
             await daemon._archive_old_games()
 
         assert "old.db is" in caplog.text and "canonical" not in caplog.text
+        assert "games)" not in caplog.text
         assert [path.read_bytes() for path in old] == before
         assert sorted(tmp_path.iterdir()) == sorted(old)
 

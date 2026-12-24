@@ -306,22 +306,6 @@ aws s3 sync /Volumes/RingRift-Data/models/ s3://ringrift-models-20251214/models/
 aws s3 sync /Volumes/RingRift-Data/selfplay_repository/synced/ s3://ringrift-models-20251214/databases/
 ```
 
-### Glacier Deep Archive (Future)
-
-For cost-effective long-term storage of historical game data:
-
-```bash
-# Move old archives to Glacier Deep Archive
-aws s3 cp s3://ringrift-archive/archives/ s3://ringrift-archive/glacier/ \
-    --recursive --storage-class DEEP_ARCHIVE
-```
-
-**Cost estimate:**
-
-- S3 Standard: ~$23/TB/month
-- S3 Glacier Deep Archive: ~$1/TB/month
-- Current data volume: ~200GB models, ~500GB databases
-
 ### Primary Storage (OWC Drive)
 
 The Mac Studio coordinator has an external OWC drive for primary cluster storage:
@@ -371,9 +355,8 @@ aws s3 cp s3://ringrift-models-20251214/models/canonical_hex8_2p.pth models/
 # Restore all models
 aws s3 sync s3://ringrift-models-20251214/models/ models/
 
-# Restore from Glacier (takes 12-48 hours)
-aws s3 cp s3://ringrift-archive/glacier/old_games.db.gz . \
-    --request-payer requester
+# Restore an old database archive (none are made since December 2026)
+aws s3 cp s3://ringrift-archive/archives/old_games.db.gz .
 ```
 
 ### Automated S3 Backup (December 2025)
@@ -418,6 +401,5 @@ AWS S3 (ringrift-models-20251214)
 - `scripts/lib/transfer.py` - Transfer implementation
 - `app/coordination/sync_bandwidth.py` - Bandwidth-coordinated rsync
 - `app/coordination/unified_distribution_daemon.py` - Model distribution
-- `app/coordination/maintenance_daemon.py` - S3 archival implementation
 - `config/data_aggregator.yaml` - S3 configuration
 - `architecture/SYNC_INFRASTRUCTURE_ARCHITECTURE.md` - Sync layer design

@@ -290,16 +290,8 @@ class DataCleanupDaemon(HandlerBase):
         """Assess database quality by sampling recent games."""
         try:
             from app.quality.unified_quality import compute_game_quality_from_params
-        except ImportError:
-            # Fallback if quality module not available
-            return DatabaseAssessment(
-                path=str(db_path),
-                total_games=0,
-                quality_score=0.5,  # Assume medium quality
-                move_coverage=1.0,
-                valid_victory_types=1.0,
-                issues=["Quality module not available"],
-            )
+        except ImportError as e:
+            raise RuntimeError("quality module not available, nothing checked") from e
 
         conn = connect_safe(db_path, timeout=10.0, wal_mode=False)  # Leave its mode alone
 

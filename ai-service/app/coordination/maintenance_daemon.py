@@ -570,10 +570,8 @@ class MaintenanceDaemon(HandlerBase):
 
                 age_days = (time.time() - mtime) / 86400
 
-                logger.info(
-                    f"[Maintenance] {db_path.name} is {age_days:.1f} days old "
-                    f"({db_info.game_count} games); left in place"
-                )
+                # No game count: GameDiscovery also says 0 for files it can't count
+                logger.info(f"[Maintenance] {db_path.name} is {age_days:.1f} days old; left in place")
 
         except ImportError:
             logger.debug("[Maintenance] GameDiscovery not available for archival")
