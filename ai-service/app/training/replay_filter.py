@@ -28,6 +28,7 @@ REPLAY_FILTER_VERSION = 1
 # Reasons for leaving a game out, counted under these names
 INCOMPLETE = "incomplete"  # Fewer or more moves than total_moves says, or a gap in the numbers
 UNREADABLE_MOVES = "unreadable_moves"
+PLAYER_LEFT = "player_left"  # Games in which a player resigned or ran out of time
 OTHER_PLAYER = "other_player"  # A move by a player whose turn it isn't
 ILLEGAL_MOVE = "illegal_move"
 OTHER_POSITION = "other_position"  # A saved position has other rings, markers or territory
@@ -36,11 +37,14 @@ OVER_EARLIER = "over_earlier"  # Moves follow after the game is over
 NOT_OVER = "not_over"
 OTHER_WINNER = "other_winner"
 
-# Names for one kind of decision. A record may use either.
+# Names for one kind of decision. A record may use either, if it leads to the same position.
 _SAME_DECISION = {
     "choose_line_option": "process_line",
     "choose_line_reward": "process_line",
     "choose_territory_option": "process_territory_region",
+    # Older records of a turn without a possible placement or slide (RR-CANON-R075)
+    "skip_placement": "no_placement_action",
+    "skip_recovery": "no_movement_action",
 }
 
 
@@ -99,11 +103,14 @@ def replay_problem(
     saved_positions maps the index of a move to the position saved after it.
     """
     from app.models import GameStatus
+    from app.rules.recorded_departure import TYPES as DEPARTURES
 
     state = initial_state
     for index, move in enumerate(moves):
         if state.game_status != GameStatus.ACTIVE:
             return OVER_EARLIER
+        if move.type in DEPARTURES:
+            return PLAYER_LEFT
         if move.player != state.current_player:
             return OTHER_PLAYER
         try:
@@ -165,6 +172,29 @@ def stored_game_problem(
         except (ValueError, OSError, EOFError, zlib.error, TypeError):
             return UNREADABLE_POSITION
     return replay_problem(initial_state, moves, game["winner"], saved_positions)
+
+
+def first_good_copy(
+    db_paths: list[str], game_id: str, initial_state: GameState, moves: list[Move]
+) -> tuple[str | None, GameState, list[Move]]:
+    """Find a copy of a game that passes. The copy from db_paths[0] is already read.
+
+    Returns the problem of the first copy, or None with the position and moves of the copy that passes.
+    """
+    from app.db.game_replay import GameReplayDB
+
+    first_problem = stored_game_problem(db_paths[0], game_id, initial_state, moves)
+    if first_problem is None:
+        return None, initial_state, moves
+    for db_path in db_paths[1:]:
+        db = GameReplayDB(db_path)
+        try:
+            start, other_moves = db.get_initial_state(game_id), db.get_moves(game_id)
+        finally:
+            db.close()
+        if start is not None and stored_game_problem(db_path, game_id, start, other_moves) is None:
+            return None, start, other_moves
+    return first_problem, initial_state, moves
 
 
 def filter_marks(left_out: Mapping[str, int]) -> dict[str, Any]:

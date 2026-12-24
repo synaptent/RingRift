@@ -212,11 +212,39 @@ def test_a_legal_move_under_another_name_passes() -> None:
     assert replay_problem(start, record, final.winner) is None
 
 
-def _export(db: Path, out: Path, *extra: str) -> int:
+@pytest.mark.parametrize(
+    ("players", "seed", "at", "today", "before"),
+    [
+        (4, 4, 206, MoveType.NO_PLACEMENT_ACTION, MoveType.SKIP_PLACEMENT),
+        (3, 140, 214, MoveType.NO_MOVEMENT_ACTION, MoveType.SKIP_RECOVERY),
+    ],
+)
+def test_older_records_of_a_forced_pass(players, seed, at, today, before) -> None:
+    """They pass where the engine still replays them, and only there (RR-CANON-R075)."""
+    start, moves, final = _play(BoardType.SQUARE8, players, seed)
+    assert moves[at].type == today
+
+    def problem_with_old_name(index: int) -> str | None:
+        old = moves[index].model_copy(update={"type": before})
+        return replay_problem(start, [*moves[:index], old, *moves[index + 1:]], final.winner)
+
+    assert problem_with_old_name(at) is None
+    others = {problem_with_old_name(index) for index, move in enumerate(moves) if move.type != before and index != at}
+    assert others == {"illegal_move"}
+
+
+def test_a_game_that_a_player_left_has_its_own_reason(game) -> None:
+    start, moves, final = game
+    leaving = moves[4].model_copy(update={"type": MoveType.RESIGN})
+    assert replay_problem(start, [*moves[:4], leaving], final.winner) == "player_left"
+
+
+def _export(db: Path | list[Path], out: Path, *extra: str) -> int:
     from scripts.export_replay_dataset import main
 
+    paths = db if isinstance(db, list) else [db]
     return main([
-        "--db", str(db), "--board-type", "hex8", "--num-players", "2", "--output", str(out),
+        *(part for path in paths for part in ("--db", str(path))), "--board-type", "hex8", "--num-players", "2", "--output", str(out),
         "--encoder-version", "v2", "--board-aware-encoding", "--allow-noncanonical", "--no-strict",
         "--min-moves", "2", *extra,
     ])
@@ -244,6 +272,32 @@ def test_both_exports_use_only_games_that_pass(tmp_path, mixed_db, path_option) 
         assert set(map(str, data["game_ids"])) == {"good", "good2"}
         assert int(data["replay_filter_version"]) == REPLAY_FILTER_VERSION
         assert json.loads(data["games_left_out"].item()) == {"incomplete": 1, "other_winner": 1}
+
+
+@pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
+def test_a_damaged_copy_does_not_hide_a_whole_one(tmp_path, game, path_option) -> None:
+    """Every order of the copies gives the same game once, and it doesn't count as left out."""
+    whole, whole2, cut, winner, bare = (tmp_path / f"{name}.db" for name in ("a", "b", "cut", "winner", "bare"))
+    for path in (whole, whole2, cut, winner, bare):
+        _store(path, game)
+    _store(cut, _play(BoardType.HEX8, 2, seed=2), "only_cut")
+    _change(cut, "DELETE FROM game_moves WHERE move_number > 30")
+    _change(winner, "UPDATE games SET winner = 3 - winner")
+    _change(bare, "UPDATE games SET game_status = 'active'")
+
+    expected = None
+    for number, order in enumerate(
+        ([whole, cut, winner, whole2], [cut, winner, whole, whole2], [winner, whole2, cut], [cut, bare, whole])
+    ):
+        out = tmp_path / f"experimental_{number}.npz"
+        assert _export(order, out, *path_option) == 0
+        with safe_load_npz(out) as data:
+            assert set(map(str, data["game_ids"])) == {"g"}
+            assert json.loads(data["games_left_out"].item()) == {"incomplete": 1}
+            content = {name: data[name] for name in ("features", "values", "policy_indices")}
+        expected = expected or content
+        for name, array in content.items():
+            assert array.tolist() == expected[name].tolist(), name
 
 
 @pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])

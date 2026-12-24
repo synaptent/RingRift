@@ -81,7 +81,8 @@ def load_games_from_db(
     With strict_sources, raise on missing or unopenable inputs reached before
     the game cap. Direct callers retain best-effort loading by default.
 
-    Returns list of dicts with 'initial_state', 'moves', 'game_id'.
+    Returns list of dicts with 'initial_state', 'moves', 'game_id'. A game that is in
+    several databases is one entry, with all of them in 'db_paths'.
     NOTE: final_state is NOT computed here - workers compute it during encoding.
     This keeps the loading phase fast.
     """
@@ -94,7 +95,8 @@ def load_games_from_db(
 
     reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
     games = []
-    seen_game_ids = set()
+    loaded: dict[str, dict[str, Any]] = {}
+    refused = set()
     total_loaded = 0
 
     query_filters = {
@@ -158,13 +160,11 @@ def load_games_from_db(
         for meta, initial_state, moves in candidates(db):
             game_id = meta.get("game_id")
 
-            # Deduplication
-            if game_id in seen_game_ids:
+            if game_id in refused:
                 continue
-            seen_game_ids.add(game_id)
-
             metadata = _metadata_dict_from_game_meta(meta)
             if game_id in reserved or not source_is_eligible(meta, metadata, include_sources, exclude_sources):
+                refused.add(game_id)
                 continue
 
             if require_completed:
@@ -172,7 +172,9 @@ def load_games_from_db(
                 if status != "completed":
                     continue
 
-            if not moves:
+            # Another copy of a loaded game. The worker uses it if the first one is damaged.
+            if game_id in loaded:
+                loaded[game_id]["db_paths"].append(db_path)
                 continue
 
             # Don't replay here - let workers compute final_state during encoding
@@ -185,8 +187,9 @@ def load_games_from_db(
                 "moves": moves,
                 "final_state": None,  # Computed by worker
                 "winner": meta.get("winner"),  # From DB - used for value computation
-                "db_path": db_path,  # The worker checks the game against its record there
+                "db_paths": [db_path],  # The worker checks the game against its record there
             })
+            loaded[game_id] = games[-1]
 
             total_loaded += 1
             if max_games is not None and total_loaded >= max_games:
@@ -374,6 +377,8 @@ def export_parallel(
     encode_time = time.time() - encode_start
     logger.info(f"Encoded {len(samples)} samples in {encode_time:.1f}s")
     logger.info(left_out_report(games_left_out, len(games)))
+    if max_games is not None and games_left_out:
+        logger.info("With several workers, --max-games counts games before the replay filter")
 
     if errors:
         # The batch omits failed games or entire chunks. Don't replace a

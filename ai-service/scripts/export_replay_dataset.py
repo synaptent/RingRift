@@ -946,8 +946,8 @@ def export_replay_dataset_multi(
     games_skipped = 0
     games_deduplicated = 0
     games_skipped_recovery = 0
-    games_checked = 0
-    games_left_out: Counter[str] = Counter()  # Games that fail the replay filter, by reason
+    games_passed = 0
+    left_out: dict[str, str] = {}  # Games without a copy that passes the replay filter: why the first one failed
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
@@ -1137,11 +1137,11 @@ def export_replay_dataset_multi(
             if require_completed:
                 status = str(meta.get("game_status", ""))
                 term = str(meta.get("termination_reason", ""))
-                if status != "completed":
+                if status != "completed" or (
+                    term and not (term.startswith("status:completed") or term == "env_done_flag")
+                ):
                     games_skipped += 1
-                    continue
-                if term and not (term.startswith("status:completed") or term == "env_done_flag"):
-                    games_skipped += 1
+                    seen_game_ids.discard(game_id)  # Another copy may be complete
                     continue
 
             # Quality scoring (December 2025) - always compute for weighted training
@@ -1160,6 +1160,7 @@ def export_replay_dataset_multi(
                 # Quality filtering: skip games below threshold
                 if min_quality is not None and game_quality_score < min_quality:
                     games_skipped += 1
+                    seen_game_ids.discard(game_id)
                     continue
 
             # Extract generator model Elo (January 2026 - quality-weighted sampling)
@@ -1272,16 +1273,16 @@ def export_replay_dataset_multi(
             if total_moves is None:
                 total_moves = len(moves) if moves else 0
             total_moves = int(total_moves)
-            if total_moves <= 0 or not moves:
-                continue
 
-            games_checked += 1
             problem = stored_game_problem(db_path, game_id, initial_state, moves)
             if problem is not None:
                 logger.debug("Game %s left out: %s", game_id, problem)
-                games_left_out[problem] += 1
+                left_out.setdefault(game_id, problem)
                 games_skipped += 1
+                seen_game_ids.discard(game_id)  # Another copy may be whole
                 continue
+            left_out.pop(game_id, None)
+            games_passed += 1
 
             if exclude_recovery:
                 has_recovery = any(
@@ -1593,8 +1594,8 @@ def export_replay_dataset_multi(
             if fail_on_orphans:
                 raise MoveDataValidationError(list(db.unreadable_games), message)
             print(f"    WARNING: {message}")
-            games_checked += len(db.unreadable_games)
-            games_left_out[UNREADABLE_MOVES] += len(db.unreadable_games)
+            for game_id in db.unreadable_games.keys() - seen_game_ids:
+                left_out.setdefault(game_id, UNREADABLE_MOVES)
             games_skipped += len(db.unreadable_games)
 
         print(f"    -> {db_games} games, {db_samples} samples, {db_dedup} deduplicated ({_db_elapsed:.1f}s)")
@@ -1606,7 +1607,8 @@ def export_replay_dataset_multi(
             print(f"  Reached max_samples limit ({max_samples})")
             break
 
-    print(f"  {left_out_report(games_left_out, games_checked)}")
+    games_left_out = Counter(left_out.values())
+    print(f"  {left_out_report(games_left_out, games_passed + len(left_out))}")
     if unusable_games:
         print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
 

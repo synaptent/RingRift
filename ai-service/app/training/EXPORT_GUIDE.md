@@ -60,8 +60,14 @@ python scripts/export_gumbel_kl_dataset.py \
 `export_replay_dataset.py` uses a stored game only if it replays completely under today's
 rules and ends as recorded (`replay_filter.py`). Every move must be there, be legal, and be
 made by the player to move. Saved positions must match, and the game must be over exactly
-after its last move, with the recorded winner. Any other game is left out as a whole. No
-option switches this off, and no game is changed or deleted.
+after its last move, with the recorded winner. Any other game is left out as a whole, and
+so is a game in which a player resigned or ran out of time. No option switches this off,
+and no game is changed or deleted.
+
+If a game is in several databases, the first copy that passes is used.
+
+`--max-games` counts games that pass with one process, but games before the check with
+several workers. Such an export can hold fewer games than asked for.
 
 The export prints how many games it left out and why. The training file holds the same
 counts in `games_left_out` (JSON) and the version of the check in `replay_filter_version`.
