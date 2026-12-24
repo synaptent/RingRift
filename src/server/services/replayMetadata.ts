@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { readFinalScore, matchesFinalScore } from '../../shared/engine/finalScore';
 import type { PlayerRecordInfo } from '../../shared/types/gameRecord';
 import type { GameResult, RulesOptions } from '../../shared/types/game';
@@ -45,6 +46,27 @@ export function removedPlayers(game: SeatedGame): Map<number, { id: string; user
       removed.set(seat, { id: player.id, username: DELETED_USER_DISPLAY_NAME });
   }
   return removed;
+}
+
+/**
+ * A saved game in which this person is called "Deleted Player", in the form it was
+ * saved in: an object, or the text of one. Undefined if there is nothing to change.
+ */
+export function withoutPlayerName(
+  saved: unknown,
+  userId: string
+): string | Prisma.InputJsonObject | undefined {
+  const state = readGameSnapshot(saved);
+  if (!Array.isArray(state.players)) return undefined;
+  let changed = false;
+  const players = (state.players as ({ id?: unknown; username?: unknown } | null)[]).map((p) => {
+    if (p?.id !== userId || p.username === DELETED_USER_DISPLAY_NAME) return p;
+    changed = true;
+    return { ...p, username: DELETED_USER_DISPLAY_NAME };
+  });
+  if (!changed) return undefined;
+  const result = { ...state, players };
+  return typeof saved === 'string' ? JSON.stringify(result) : (result as Prisma.InputJsonObject);
 }
 
 /** Project only the public replay inputs, never the internal session snapshot. */
