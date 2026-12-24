@@ -245,7 +245,8 @@ def evaluate_positions_batch(
         marker_count = (state.marker_owner == p).sum(dim=(1, 2)).float()
 
         # === ELIMINATED RINGS METRICS ===
-        eliminated_rings = state.eliminated_rings[:, p].float()
+        # Rings this player removed: progress to a ring victory, not rings it lost.
+        eliminated_rings = state.rings_caused_eliminated[:, p].float()
 
         # === BURIED RINGS METRICS ===
         buried_rings = state.buried_rings[:, p].float()
@@ -310,7 +311,7 @@ def evaluate_positions_batch(
             # Use precomputed opponent mask
             opp_stacks = all_player_stacks[:, opponent, :, :]  # Already float
             opp_territory = state.territory_count[:, opponent].float()
-            opp_eliminated = state.eliminated_rings[:, opponent].float()
+            opp_eliminated = state.rings_caused_eliminated[:, opponent].float()
 
             # Victory proximity threat
             opp_territory_progress = opp_territory / territory_victory_minimum
@@ -532,7 +533,7 @@ def evaluate_positions_batch(
 
         # These need to be summed across opponents
         opp_territory = state.territory_count[:, 1:num_players+1].sum(dim=1).float() - territory
-        opp_eliminated_rings = state.eliminated_rings[:, 1:num_players+1].sum(dim=1).float() - eliminated_rings
+        opp_eliminated_rings = state.rings_caused_eliminated[:, 1:num_players+1].sum(dim=1).float() - eliminated_rings
 
         # Max rings in hand among opponents
         opponent_rings = state.rings_in_hand[:, 1:num_players+1].float()  # (batch, num_players)

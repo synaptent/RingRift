@@ -737,7 +737,7 @@ class GPUMinimaxAI(MinimaxAI):
             if not isinstance(player_num, int) or not (1 <= player_num < batch.rings_in_hand.shape[1]):
                 player_num = j + 1
             batch.rings_in_hand[idx, player_num] = player.rings_in_hand
-            batch.eliminated_rings[idx, player_num] = player.eliminated_rings
+            batch.rings_caused_eliminated[idx, player_num] = player.eliminated_rings
             batch.territory_count[idx, player_num] = player.territory_spaces
 
             # Handle explicit buried_rings if present on stub/player
