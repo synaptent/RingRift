@@ -83,8 +83,21 @@ _SETUP = ("game_initial_state", "game_players")
 
 
 def _connect(db_path: Path, *, dry_run: bool) -> sqlite3.Connection:
-    mode = "ro" if dry_run else "rw"
-    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={mode}", uri=True)
+    uri = db_path.resolve().as_uri()
+    if not dry_run:
+        return sqlite3.connect(f"{uri}?mode=rw", uri=True)
+    conn = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        # A closed database in WAL mode, the default for replays, has no -shm file
+        # and a read-only connection may not create one. Read the file by itself,
+        # but only when no other file can hold newer games.
+        conn.close()
+        if any(Path(f"{db_path.resolve()}{suffix}").exists() for suffix in ("-wal", "-journal")):
+            raise
+        conn = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
+    return conn
 
 
 def _layout(conn: sqlite3.Connection) -> set[str]:

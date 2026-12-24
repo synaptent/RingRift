@@ -17,7 +17,8 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     connect = sqlite3.connect
 
     def guarded(path: str, *args, **kwargs):
-        assert str(path) in {str(target), target.as_uri() + "?mode=ro", target.as_uri() + "?mode=rw"}
+        allowed = {str(target), *(target.as_uri() + f"?mode={mode}" for mode in ("ro", "rw", "ro&immutable=1"))}
+        assert str(path) in allowed
         return connect(path, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", guarded)
@@ -434,3 +435,31 @@ def test_parent_collation_cannot_leave_an_ambiguous_setup_row(db, child):
     result = cleanup.cleanup_orphan_games(db, dry_run=False)
     assert contents(db) == before
     assert result.error and result.games_deleted == 0
+
+
+@pytest.mark.parametrize("unread", [False, True])
+def test_preview_of_a_closed_wal_database(db, unread):
+    create(db)
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        conn.execute("INSERT INTO game_moves VALUES ('orphan', 0, '{}')")
+        if unread:
+            conn.commit()
+            pending = Path(f"{db}-wal").read_bytes()
+        conn.rollback()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{db}{suffix}").unlink(missing_ok=True)
+    if unread:
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("DELETE FROM game_moves")
+            conn.commit()
+        Path(f"{db}-shm").unlink(missing_ok=True)
+        Path(f"{db}-wal").write_bytes(pending)
+    before = {path.name: path.read_bytes() for path in db.parent.iterdir()}
+    result = cleanup.cleanup_orphan_games(db)
+    # The move is only in the -wal file. Ignoring that file would condemn the game.
+    assert result.games_deleted == (0 if unread else 1)
+    assert unread or result.error is None
+    after = {path.name: path.read_bytes() for path in db.parent.iterdir()}
+    after.pop(f"{db.name}-shm", None)  # SQLite's own index of the -wal file, not data.
+    assert after == before
