@@ -69,7 +69,9 @@ For Python training/runtime operations inside `ai-service`, also read [ai-servic
 - [`cluster-update.sh`](/scripts/cluster-update.sh)
   Cluster update helper for shared runtime changes (updates remote git
   checkouts and syncs `ai-service/` code via `rsync` without `--delete`, leaving
-  remote game files and untracked data intact).
+  remote game files and untracked data intact). Because `rsync` runs without
+  `--delete`, program files removed from the repository stay on those computers,
+  including old scripts that delete games.
 
 - [`validate-deployment-config.ts`](/scripts/validate-deployment-config.ts)
   Static validation for deployment config integrity.
