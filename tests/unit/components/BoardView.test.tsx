@@ -419,7 +419,7 @@ describe('BoardView', () => {
       render(<BoardView boardType="square8" board={board} />);
 
       // Marker should be visible (checking for marker styling)
-      const markerElement = document.querySelector('.border-emerald-400');
+      const markerElement = document.querySelector('.border-p1');
       expect(markerElement).toBeInTheDocument();
     });
 
@@ -450,7 +450,7 @@ describe('BoardView', () => {
       expect(container.textContent).toContain('H2');
       expect(container.textContent).toContain('C2');
 
-      const markerInCell = (cell as HTMLElement).querySelector('.border-emerald-400');
+      const markerInCell = (cell as HTMLElement).querySelector('.border-p1');
       expect(markerInCell).toBeNull();
     });
   });
@@ -525,7 +525,7 @@ describe('BoardView', () => {
       const { container } = render(<BoardView boardType="square8" board={board} />);
 
       // Territory should have player-specific background
-      const territoryCell = container.querySelector('.bg-emerald-700\\/85');
+      const territoryCell = container.querySelector('.bg-p1');
       expect(territoryCell).toBeInTheDocument();
     });
   });

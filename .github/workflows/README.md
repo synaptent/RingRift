@@ -298,11 +298,19 @@ with:
 
 ### Parallelization
 
-Jobs run in parallel when possible:
+Every job in `ci.yml` starts at once. Each one checks out and builds what it
+needs, so none waits for another.
 
-- `lint` and `typecheck` run simultaneously
-- `test` runs independently
-- `build` runs after lint, typecheck, and test complete
+- `e2e-tests` splits the functional browser tests across three machines and runs
+  the move latency contract on a fourth. Playwright divides the tests, so new
+  spec files are included automatically.
+- `all-checks` waits for every other job in `ci.yml` and fails if any of them did
+  not succeed. Add each new job to its `needs` list; a contract test checks this.
+- A newer push to a pull request cancels that pull request's older run. Runs on
+  `main`, `develop` and the merge queue are never cancelled this way.
+- `ci.yml`, `supported-path.yml` and `parity-ci.yml` also accept `merge_group`,
+  so a GitHub merge queue can use them. Turning a queue on, and choosing which
+  checks are required, are repository settings.
 
 ## Environment Variables
 

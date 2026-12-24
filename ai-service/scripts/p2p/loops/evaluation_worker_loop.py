@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Coroutine
 
 from scripts.p2p.loops.base import BaseLoop, BackoffConfig
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +225,7 @@ class EvaluationWorkerLoop(BaseLoop):
             url = f"{base_url}/work/claim_evaluation?node_id={self.node_id}&capabilities={capabilities}"
 
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=self.config.claim_timeout)) as resp:
+                async with session.get(url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=self.config.claim_timeout)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         if data.get("status") == "claimed":
@@ -457,7 +458,7 @@ class EvaluationWorkerLoop(BaseLoop):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url,
+                    url, headers=cluster_auth_headers(),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=30.0),
                 ) as resp:

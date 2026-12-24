@@ -88,6 +88,7 @@ from app.coordination.distribution_shared import (
     build_ssh_options,
     get_adaptive_timeout,
 )
+from app.config.cluster_auth import cluster_auth_headers
 
 # Add parent to path for imports
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -1315,7 +1316,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
                     content_type="application/octet-stream",
                 )
 
-                async with session.post(url, data=form_data) as response:
+                async with session.post(url, headers=cluster_auth_headers(), data=form_data) as response:
                     if response.status == 200:
                         logger.debug(f"HTTP upload to {host} succeeded: {file_path.name}")
                         return True

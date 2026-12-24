@@ -2268,15 +2268,20 @@ class ParallelGameRunner(
         # Process the lines (collapses markers to territory, sets pending elimination flag)
         # Returns first line position per game for move recording
         # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
-        line_positions = process_lines_batch(self.state, mask, option2_probability=0.0)
+        exact_length_games: set[int] = set()
+        line_positions = process_lines_batch(
+            self.state, mask, option2_probability=0.0, exact_length_games=exact_length_games
+        )
         # RR-CANON-R123: Auto-apply line elimination for self-play (no interactive choice)
         # Capture elimination positions for move recording
         elimination_positions = apply_line_elimination_batch(self.state, mask)
 
         # Record canonical moves to move_history
-        # Games WITH lines: record CHOOSE_LINE_OPTION (player "chose" to process lines)
+        # Games WITH lines: record process_line, or CHOOSE_LINE_OPTION when overlength
         # Games WITHOUT lines: record NO_LINE_ACTION
-        self._record_line_phase_moves(mask, games_with_lines, elimination_positions, line_positions)
+        self._record_line_phase_moves(
+            mask, games_with_lines, elimination_positions, line_positions, exact_length_games
+        )
 
         # After line processing, advance to TERRITORY_PROCESSING phase
         self.state.current_phase[mask] = GamePhase.TERRITORY_PROCESSING
@@ -2287,11 +2292,14 @@ class ParallelGameRunner(
         games_with_lines: torch.Tensor,
         elimination_positions: dict[int, tuple[int, int]],
         line_positions: dict[int, tuple[int, int]],
+        exact_length_games: set[int],
     ) -> None:
         """Record canonical line processing moves to move_history.
 
         Per canonical contract (RR-CANON-R123), LINE_PROCESSING phase must emit:
-        - Games WITH lines: CHOOSE_LINE_OPTION + ELIMINATE_RINGS_FROM_STACK
+        - Games WITH lines: the line move + ELIMINATE_RINGS_FROM_STACK. An exact-length
+          line is process_line (LINE_FORMATION here), the only move the rules engines
+          offer for it; an overlength line is CHOOSE_LINE_OPTION.
         - Games WITHOUT lines: NO_LINE_ACTION
 
         The elimination move is separate from the line choice per RR-CANON-R123
@@ -2302,6 +2310,7 @@ class ParallelGameRunner(
             games_with_lines: Which games had lines to process
             elimination_positions: Dict mapping game_idx to (y, x) of eliminated stack
             line_positions: Dict mapping game_idx to (y, x) of first position of processed line
+            exact_length_games: Games whose processed line has exactly the required length
         """
         from .gpu_game_types import MoveType
 
@@ -2329,11 +2338,13 @@ class ParallelGameRunner(
             player = int(players_np[i])
 
             if had_lines_np[i]:
-                # RR-CANON-R123: Record CHOOSE_LINE_OPTION + ELIMINATE_RINGS_FROM_STACK
+                # RR-CANON-R123: Record the line move + ELIMINATE_RINGS_FROM_STACK
                 # First: record the line choice move
                 # Get first position of processed line for this game (for CPU parity)
                 line_y, line_x = line_positions.get(g, (-1, -1))
-                self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_LINE_OPTION
+                self.state.move_history[g, move_count, 0] = (
+                    MoveType.LINE_FORMATION if g in exact_length_games else MoveType.CHOOSE_LINE_OPTION
+                )
                 self.state.move_history[g, move_count, 1] = player
                 self.state.move_history[g, move_count, 2] = -1  # from_y (not used)
                 self.state.move_history[g, move_count, 3] = -1  # from_x (not used)
@@ -2675,8 +2686,8 @@ class ParallelGameRunner(
             mask: Games being processed in this phase
             games_with_territory: Which games had territory to claim
             territory_moves: Dict mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x)
-            region_positions: Dict mapping game_idx to (y, x) first region position (backwards compat)
-            skip_elimination: Boolean mask - skip elimination recording for games with territory victory
+            region_positions: Dict mapping game_idx to (y, x) of the last region processed
+            skip_elimination: Boolean mask - games won by the last region, which is not paid for
         """
         from .gpu_game_types import MoveType
 
@@ -2706,20 +2717,6 @@ class ParallelGameRunner(
             if had_territory_np[i]:
                 # RR-CANON-R145: Record CHOOSE_TERRITORY_OPTION + ELIMINATE_RINGS_FROM_STACK pairs
                 # CPU parity: Each territory needs its own CHOOSE + ELIM pair
-                # Skip all recording if territory victory was achieved - game ends immediately
-                if skip_elimination is not None and skip_elimination[g]:
-                    # Record just the first territory choice for history, then skip
-                    region_y, region_x = region_positions.get(g, (-1, -1))
-                    self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_TERRITORY_OPTION
-                    self.state.move_history[g, move_count, 1] = player
-                    self.state.move_history[g, move_count, 2] = -1
-                    self.state.move_history[g, move_count, 3] = -1
-                    self.state.move_history[g, move_count, 4] = region_y
-                    self.state.move_history[g, move_count, 5] = region_x
-                    self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
-                    self.state.move_count[g] += 1
-                    continue  # Territory victory - game ends, no elimination moves
-
                 # Record CHOOSE + ELIM pair for each territory processed
                 moves = territory_moves.get(g, [])
                 for elim_player, region_y, region_x, elim_y, elim_x in moves:
@@ -2749,6 +2746,18 @@ class ParallelGameRunner(
                     self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
                     self.state.move_count[g] += 1
                     move_count += 1
+
+                # The region that won the game comes last and has no elimination
+                if skip_elimination is not None and skip_elimination[g] and move_count < self.state.max_history_moves:
+                    region_y, region_x = region_positions.get(g, (-1, -1))
+                    self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_TERRITORY_OPTION
+                    self.state.move_history[g, move_count, 1] = player
+                    self.state.move_history[g, move_count, 2] = -1
+                    self.state.move_history[g, move_count, 3] = -1
+                    self.state.move_history[g, move_count, 4] = region_y
+                    self.state.move_history[g, move_count, 5] = region_x
+                    self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
+                    self.state.move_count[g] += 1
             else:
                 # No territory: record NO_TERRITORY_ACTION
                 self.state.move_history[g, move_count, 0] = MoveType.NO_TERRITORY_ACTION

@@ -1,60 +1,11 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+@import './looks.css';
 
 @theme {
-  /* Slate color scale for dark UI backgrounds and text */
-  --color-slate-50: #f8fafc;
-  --color-slate-100: #f1f5f9;
-  --color-slate-200: #e2e8f0;
-  --color-slate-300: #cbd5e1;
-  --color-slate-400: #94a3b8;
-  --color-slate-500: #64748b;
-  --color-slate-600: #475569;
-  --color-slate-700: #334155;
-  --color-slate-800: #1e293b;
-  --color-slate-900: #0f172a;
-  --color-slate-950: #020617;
-
-  /* Emerald for success states, valid moves, Player 1 */
-  --color-emerald-50: #ecfdf5;
-  --color-emerald-100: #d1fae5;
-  --color-emerald-200: #a7f3d0;
-  --color-emerald-300: #6ee7b7;
-  --color-emerald-400: #34d399;
-  --color-emerald-500: #10b981;
-  --color-emerald-600: #059669;
-  --color-emerald-700: #047857;
-  --color-emerald-800: #065f46;
-  --color-emerald-900: #064e3b;
-
-  /* Sky/Cyan for highlights, Player 2, AI */
-  --color-sky-50: #f0f9ff;
-  --color-sky-100: #e0f2fe;
-  --color-sky-200: #bae6fd;
-  --color-sky-300: #7dd3fc;
-  --color-sky-400: #38bdf8;
-  --color-sky-500: #0ea5e9;
-  --color-sky-600: #0284c7;
-  --color-sky-700: #0369a1;
-  --color-sky-800: #075985;
-  --color-sky-900: #0c4a6e;
-  --color-sky-950: #082f49;
-
   --color-cyan-200: #a5f3fc;
   --color-cyan-400: #22d3ee;
   --color-cyan-500: #06b6d4;
   --color-cyan-600: #0891b2;
-
-  /* Red for warnings, errors, captures */
-  --color-red-50: #fef2f2;
-  --color-red-100: #fee2e2;
-  --color-red-200: #fecaca;
-  --color-red-300: #fca5a5;
-  --color-red-400: #f87171;
-  --color-red-500: #ef4444;
-  --color-red-600: #dc2626;
-  --color-red-700: #b91c1c;
-  --color-red-800: #991b1b;
-  --color-red-900: #7f1d1d;
 
   /* Amber for warnings, timeouts, focus states */
   --color-amber-50: #fffbeb;
@@ -174,47 +125,9 @@
   --shadow-2xl: 0 25px 50px -12px rgb(0 0 0 / 0.25);
 }
 
-/* Light theme overrides */
-html.light {
-  --color-slate-50: #020617;
-  --color-slate-100: #0f172a;
-  --color-slate-200: #1e293b;
-  --color-slate-300: #334155;
-  --color-slate-400: #64748b;
-  --color-slate-500: #94a3b8;
-  --color-slate-600: #cbd5e1;
-  --color-slate-700: #e2e8f0;
-  --color-slate-800: #f1f5f9;
-  --color-slate-900: #f8fafc;
-  --color-slate-950: #ffffff;
-}
-
-/* Custom styles */
-html, body {
-  background-color: var(--color-slate-950);
-}
-
-body {
-  margin: 0;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-/* Subtle background gradient for depth */
-.app-bg {
-  background:
-    radial-gradient(ellipse 80% 60% at 20% 10%, rgba(16, 185, 129, 0.03), transparent),
-    radial-gradient(ellipse 60% 50% at 80% 90%, rgba(14, 165, 233, 0.03), transparent);
-}
-
 code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New', monospace;
 }
-
 
 /* Loading spinner */
 .spinner {
@@ -238,8 +151,12 @@ code {
 }
 
 @keyframes spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
 }
 
 /* ==========================================================================
@@ -248,15 +165,15 @@ code {
 
 :root {
   /* Animation colors for ring selection pulse */
-  --ring-color-player1: 220, 38, 38;    /* red-600 RGB */
-  --ring-color-player2: 37, 99, 235;    /* blue-600 RGB */
-  --ring-color-player3: 22, 163, 74;    /* green-600 RGB */
-  --ring-color-player4: 202, 138, 4;    /* yellow-600 RGB */
-  
+  --ring-color-player1: 220, 38, 38; /* red-600 RGB */
+  --ring-color-player2: 37, 99, 235; /* blue-600 RGB */
+  --ring-color-player3: 22, 163, 74; /* green-600 RGB */
+  --ring-color-player4: 202, 138, 4; /* yellow-600 RGB */
+
   /* Animation position variables (set via JS) */
   --from-x: 0px;
   --from-y: 0px;
-  
+
   /* Animation timing */
   --move-duration: 300ms;
   --selection-duration: 1.5s;
@@ -282,7 +199,7 @@ code {
 @keyframes selection-pulse {
   0% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(var(--ring-color, 56, 189, 248), 0.0);
+    box-shadow: 0 0 0 0 rgba(var(--ring-color, 56, 189, 248), 0);
   }
   40% {
     transform: scale(1.03);
@@ -290,7 +207,7 @@ code {
   }
   100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(var(--ring-color, 56, 189, 248), 0.0);
+    box-shadow: 0 0 0 0 rgba(var(--ring-color, 56, 189, 248), 0);
   }
 }
 
@@ -332,7 +249,8 @@ code {
 
 /* Valid move indicator with subtle pulse */
 @keyframes move-target-pulse {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 0 0 rgba(var(--ring-color), 0);
   }
   40% {
@@ -342,7 +260,8 @@ code {
 
 .valid-move-cell {
   /* Approximate Tailwind transition-colors-shadow duration-250 */
-  transition: color 0.25s ease-in-out,
+  transition:
+    color 0.25s ease-in-out,
     background-color 0.25s ease-in-out,
     border-color 0.25s ease-in-out,
     box-shadow 0.25s ease-in-out;
@@ -356,7 +275,8 @@ code {
 
 /* Square board: slightly deeper green pulse with more noticeable animation */
 @keyframes move-target-pulse-square {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 0 0 rgba(var(--ring-color), 0);
   }
   50% {
@@ -388,7 +308,7 @@ code {
 }
 
 .decision-pulse-capture::before {
-  content: "";
+  content: '';
   position: absolute;
   /* Slight inward offset so the amber ring sits comfortably inside the
      square/hex outline rather than hugging the edges. */
@@ -413,7 +333,7 @@ code {
 }
 
 .capture-target-pulse::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 5px;
   border-radius: inherit;
@@ -444,7 +364,7 @@ code {
 }
 
 .decision-pulse-elimination::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px; /* inset to avoid touching the outer border */
   border-radius: inherit;
@@ -485,7 +405,7 @@ code {
 .territory-region-c::before,
 .territory-region-d::before,
 .territory-region-overlap::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: inherit;
@@ -585,7 +505,7 @@ code {
 }
 
 .line-segment-collapse-all::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: inherit;
@@ -612,7 +532,7 @@ code {
 }
 
 .line-segment-min-1::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: inherit;
@@ -639,7 +559,7 @@ code {
 }
 
 .line-segment-min-2::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: inherit;
@@ -666,7 +586,7 @@ code {
 }
 
 .line-segment-min-3::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: inherit;
@@ -681,11 +601,7 @@ code {
   position: relative;
   animation: selection-pulse 2s ease-in-out infinite;
   --ring-color: 148, 163, 184; /* slate-400 RGB */
-  background-image: radial-gradient(
-    circle at center,
-    rgba(148, 163, 184, 0.15),
-    transparent 60%
-  );
+  background-image: radial-gradient(circle at center, rgba(148, 163, 184, 0.15), transparent 60%);
   box-shadow:
     0 0 0 1px rgba(148, 163, 184, 0.5),
     0 0 8px rgba(148, 163, 184, 0.3);
@@ -705,13 +621,21 @@ code {
 
 /* Subtle shake animation for invalid move attempts */
 @keyframes invalid-move-shake {
-  0%, 100% {
+  0%,
+  100% {
     transform: translateX(0);
   }
-  10%, 30%, 50%, 70%, 90% {
+  10%,
+  30%,
+  50%,
+  70%,
+  90% {
     transform: translateX(-3px);
   }
-  20%, 40%, 60%, 80% {
+  20%,
+  40%,
+  60%,
+  80% {
     transform: translateX(3px);
   }
 }
@@ -719,13 +643,14 @@ code {
 /* Cell shake animation when an invalid move is attempted */
 .invalid-move-shake {
   animation: invalid-move-shake 0.4s ease-in-out;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.6), /* red-500 with alpha */
-              0 0 8px rgba(239, 68, 68, 0.4);
+  box-shadow:
+    0 0 0 2px rgba(239, 68, 68, 0.6),
+    /* red-500 with alpha */ 0 0 8px rgba(239, 68, 68, 0.4);
 }
 
 /* Briefly tint the cell red during shake to reinforce the invalid state */
 .invalid-move-shake::after {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0;
   background: rgba(239, 68, 68, 0.15);
@@ -749,13 +674,16 @@ code {
 }
 
 @keyframes board-shake {
-  0%, 100% {
+  0%,
+  100% {
     transform: translateX(0) rotate(0);
   }
-  20%, 60% {
+  20%,
+  60% {
     transform: translateX(-2px) rotate(-0.5deg);
   }
-  40%, 80% {
+  40%,
+  80% {
     transform: translateX(2px) rotate(0.5deg);
   }
 }
@@ -769,8 +697,8 @@ code {
    outline so it can stack cleanly with valid-move styling when both apply. */
 .decision-highlight-primary {
   box-shadow:
-    0 0 0 2px rgba(34, 211, 238, 0.85),  /* border-like glow (cyan-400) */
-    0 0 14px 2px rgba(8, 47, 73, 0.9);   /* deep inner glow (sky-950) */
+    0 0 0 2px rgba(34, 211, 238, 0.85),
+    /* border-like glow (cyan-400) */ 0 0 14px 2px rgba(8, 47, 73, 0.9); /* deep inner glow (sky-950) */
   background-image: radial-gradient(circle at center, rgba(34, 211, 238, 0.16), transparent 60%);
 }
 
@@ -778,9 +706,9 @@ code {
    secondary geometry (e.g., capture targets vs landing squares). */
 .decision-highlight-secondary {
   box-shadow:
-    0 0 0 1px rgba(56, 189, 248, 0.6),  /* thin glow (sky-400) */
-    0 0 10px 1px rgba(15, 23, 42, 0.6);  /* slate-900 soft focus */
-  background-image: radial-gradient(circle at center, rgba(56, 189, 248, 0.10), transparent 60%);
+    0 0 0 1px rgba(56, 189, 248, 0.6),
+    /* thin glow (sky-400) */ 0 0 10px 1px rgba(15, 23, 42, 0.6); /* slate-900 soft focus */
+  background-image: radial-gradient(circle at center, rgba(56, 189, 248, 0.1), transparent 60%);
 }
 
 /* Brief destination pulse when a move completes. Applied to the cell that
@@ -789,7 +717,7 @@ code {
 @keyframes move-destination-pulse-scale {
   0% {
     transform: scale(1.06);
-    opacity: 0.0;
+    opacity: 0;
   }
   35% {
     transform: scale(1.04);
@@ -837,8 +765,8 @@ code {
 /* Generic line overlay: subtle ring and glow drawn via ::after so it can
    stack with valid-move and decision highlights. Player-specific tints are
    applied via data-line-overlay-player. */
-[data-line-overlay="true"]::after {
-  content: "";
+[data-line-overlay='true']::after {
+  content: '';
   position: absolute;
   inset: 3px;
   border-radius: 9999px;
@@ -851,26 +779,26 @@ code {
   pointer-events: none;
 }
 
-[data-line-overlay-player="1"]::after {
+[data-line-overlay-player='1']::after {
   border-color: rgba(52, 211, 153, 0.98); /* emerald-400 */
 }
 
-[data-line-overlay-player="2"]::after {
+[data-line-overlay-player='2']::after {
   border-color: rgba(56, 189, 248, 0.98); /* sky-400 */
 }
 
-[data-line-overlay-player="3"]::after {
+[data-line-overlay-player='3']::after {
   border-color: rgba(250, 204, 21, 0.98); /* yellow-400 */
 }
 
-[data-line-overlay-player="4"]::after {
+[data-line-overlay-player='4']::after {
   border-color: rgba(244, 114, 182, 0.98); /* fuchsia-400-ish */
 }
 
 /* Territory / disconnected-region overlays use ::before so they can sit
    underneath markers and stacks but above the base square/hex fill. */
-[data-region-overlay="true"]::before {
-  content: "";
+[data-region-overlay='true']::before {
+  content: '';
   position: absolute;
   inset: 2px;
   border-radius: inherit;
@@ -879,30 +807,31 @@ code {
   pointer-events: none;
 }
 
-[data-region-overlay-player="1"]::before {
+[data-region-overlay-player='1']::before {
   background: radial-gradient(circle at center, rgba(16, 185, 129, 0.22), transparent 70%);
 }
 
-[data-region-overlay-player="2"]::before {
+[data-region-overlay-player='2']::before {
   background: radial-gradient(circle at center, rgba(56, 189, 248, 0.22), transparent 70%);
 }
 
-[data-region-overlay-player="3"]::before {
+[data-region-overlay-player='3']::before {
   background: radial-gradient(circle at center, rgba(250, 204, 21, 0.22), transparent 70%);
 }
 
-[data-region-overlay-player="4"]::before {
+[data-region-overlay-player='4']::before {
   background: radial-gradient(circle at center, rgba(244, 114, 182, 0.22), transparent 70%);
 }
 
-[data-region-overlay-disconnected="true"]::before {
+[data-region-overlay-disconnected='true']::before {
   outline: 1px dashed rgba(248, 250, 252, 0.8); /* slate-50 */
   outline-offset: -2px;
 }
 
 /* Smooth position transitions for drag/drop */
 .position-transition {
-  transition: left 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
+  transition:
+    left 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
     top 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
     transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -958,7 +887,8 @@ code {
 
 /* Trophy bounce animation */
 @keyframes trophy-bounce {
-  0%, 100% {
+  0%,
+  100% {
     transform: scale(1) rotate(0deg);
   }
   15% {
@@ -1081,14 +1011,54 @@ code {
   z-index: 10;
 }
 
-.confetti-1 { animation: confetti-fall-1 3s ease-out forwards; left: 10%; top: 0; animation-delay: 0ms; }
-.confetti-2 { animation: confetti-fall-2 3.2s ease-out forwards; left: 25%; top: 0; animation-delay: 100ms; }
-.confetti-3 { animation: confetti-fall-3 2.8s ease-out forwards; left: 40%; top: 0; animation-delay: 200ms; }
-.confetti-4 { animation: confetti-fall-1 3.5s ease-out forwards; left: 55%; top: 0; animation-delay: 150ms; }
-.confetti-5 { animation: confetti-fall-2 3s ease-out forwards; left: 70%; top: 0; animation-delay: 50ms; }
-.confetti-6 { animation: confetti-fall-3 3.3s ease-out forwards; left: 85%; top: 0; animation-delay: 250ms; }
-.confetti-7 { animation: confetti-fall-1 2.9s ease-out forwards; left: 15%; top: 0; animation-delay: 300ms; }
-.confetti-8 { animation: confetti-fall-2 3.1s ease-out forwards; left: 60%; top: 0; animation-delay: 350ms; }
+.confetti-1 {
+  animation: confetti-fall-1 3s ease-out forwards;
+  left: 10%;
+  top: 0;
+  animation-delay: 0ms;
+}
+.confetti-2 {
+  animation: confetti-fall-2 3.2s ease-out forwards;
+  left: 25%;
+  top: 0;
+  animation-delay: 100ms;
+}
+.confetti-3 {
+  animation: confetti-fall-3 2.8s ease-out forwards;
+  left: 40%;
+  top: 0;
+  animation-delay: 200ms;
+}
+.confetti-4 {
+  animation: confetti-fall-1 3.5s ease-out forwards;
+  left: 55%;
+  top: 0;
+  animation-delay: 150ms;
+}
+.confetti-5 {
+  animation: confetti-fall-2 3s ease-out forwards;
+  left: 70%;
+  top: 0;
+  animation-delay: 50ms;
+}
+.confetti-6 {
+  animation: confetti-fall-3 3.3s ease-out forwards;
+  left: 85%;
+  top: 0;
+  animation-delay: 250ms;
+}
+.confetti-7 {
+  animation: confetti-fall-1 2.9s ease-out forwards;
+  left: 15%;
+  top: 0;
+  animation-delay: 300ms;
+}
+.confetti-8 {
+  animation: confetti-fall-2 3.1s ease-out forwards;
+  left: 60%;
+  top: 0;
+  animation-delay: 350ms;
+}
 
 /* Victory shimmer gradient effect */
 @keyframes shimmer {
@@ -1115,11 +1085,17 @@ code {
 
 /* Glow effect for winner */
 @keyframes winner-glow {
-  0%, 100% {
-    text-shadow: 0 0 10px currentColor, 0 0 20px currentColor;
+  0%,
+  100% {
+    text-shadow:
+      0 0 10px currentColor,
+      0 0 20px currentColor;
   }
   50% {
-    text-shadow: 0 0 20px currentColor, 0 0 40px currentColor, 0 0 60px currentColor;
+    text-shadow:
+      0 0 20px currentColor,
+      0 0 40px currentColor,
+      0 0 60px currentColor;
   }
 }
 
@@ -1153,15 +1129,15 @@ code {
 
 /* Enhanced focus visibility for buttons and interactive elements */
 button:focus-visible,
-[role="gridcell"]:focus-visible,
-[role="option"]:focus-visible {
+[role='gridcell']:focus-visible,
+[role='option']:focus-visible {
   outline: 2px solid #f59e0b;
   outline-offset: 2px;
   box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25);
 }
 
 /* Focus styles for dialog options */
-[role="option"]:focus {
+[role='option']:focus {
   outline: 2px solid #f59e0b;
   outline-offset: 1px;
 }
@@ -1197,14 +1173,14 @@ a:focus-visible {
 /* High contrast focus mode support */
 @media (prefers-contrast: high) {
   button:focus-visible,
-  [role="gridcell"]:focus-visible,
-  [role="option"]:focus-visible,
+  [role='gridcell']:focus-visible,
+  [role='option']:focus-visible,
   a:focus-visible {
     outline: 3px solid currentColor;
     outline-offset: 3px;
     box-shadow: none;
   }
-  
+
   .skip-link:focus {
     outline: 3px solid currentColor;
   }
@@ -1220,12 +1196,12 @@ a:focus-visible {
   .celebrating {
     animation: none;
   }
-  
+
   .position-transition,
   .interactive-piece {
     transition: none;
   }
-  
+
   .skip-link {
     transition: none;
   }
@@ -1243,7 +1219,7 @@ kbd {
   min-width: 24px;
   height: 24px;
   padding: 2px 6px;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1;
@@ -1251,7 +1227,9 @@ kbd {
   background: linear-gradient(180deg, #475569 0%, #334155 100%);
   border: 1px solid #64748b;
   border-radius: 4px;
-  box-shadow: 0 2px 0 #1e293b, inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 2px 0 #1e293b,
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 /* ==========================================================================
@@ -1294,17 +1272,13 @@ kbd {
 /* Mobile-only horizontal scroll indicator */
 @media (max-width: 639px) {
   .board-scroll-container.needs-scroll::after {
-    content: "";
+    content: '';
     position: absolute;
     right: 0;
     top: 0;
     bottom: 0;
     width: 24px;
-    background: linear-gradient(
-      to left,
-      rgba(15, 23, 42, 0.8),
-      transparent
-    );
+    background: linear-gradient(to left, rgba(15, 23, 42, 0.8), transparent);
     pointer-events: none;
     opacity: 1;
     transition: opacity 0.3s ease;
@@ -1318,7 +1292,7 @@ kbd {
 /* Touch-friendly tap targets - minimum 44px (WCAG 2.1 AAA) */
 @media (max-width: 767px) {
   /* Ensure board cells meet touch target requirements */
-  [role="gridcell"] {
+  [role='gridcell'] {
     min-width: 44px;
     min-height: 44px;
   }
@@ -1330,7 +1304,7 @@ kbd {
   }
 
   .interactive-piece::before {
-    content: "";
+    content: '';
     position: absolute;
     inset: -4px;
     z-index: -1;
@@ -1378,13 +1352,13 @@ kbd {
 /* Touch-friendly tap feedback for board cells */
 @media (pointer: coarse) {
   /* Active state feedback for touch */
-  [role="gridcell"]:active {
+  [role='gridcell']:active {
     transform: scale(0.95);
     transition: transform 0.1s ease-out;
   }
 
   /* Prevent double-tap zoom on interactive elements */
-  [role="gridcell"],
+  [role='gridcell'],
   .touch-manipulation {
     touch-action: manipulation;
   }
@@ -1396,8 +1370,8 @@ kbd {
   }
 
   /* Visual feedback ring on touch */
-  [role="gridcell"]::after {
-    content: "";
+  [role='gridcell']::after {
+    content: '';
     position: absolute;
     inset: 0;
     border-radius: inherit;
@@ -1407,7 +1381,7 @@ kbd {
     transition: opacity 0.15s ease-out;
   }
 
-  [role="gridcell"]:active::after {
+  [role='gridcell']:active::after {
     opacity: 1;
   }
 }
@@ -1431,7 +1405,7 @@ kbd {
   }
 
   /* Increase touch area for small buttons */
-  button[class*="rounded-full"] {
+  button[class*='rounded-full'] {
     min-width: 44px;
     min-height: 44px;
   }
@@ -1499,7 +1473,7 @@ kbd {
   .safe-area-bottom {
     padding-bottom: env(safe-area-inset-bottom);
   }
-  
+
   .safe-area-top {
     padding-top: env(safe-area-inset-top);
   }

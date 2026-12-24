@@ -45,7 +45,7 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
-import { PLAYER_THEMES, type ColorVisionMode } from '../utils/playerTheme';
+import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
@@ -477,42 +477,9 @@ export interface VictoryViewModel {
 /**
  * Player color palette for consistent theming
  */
-export const PLAYER_COLORS = {
-  1: {
-    ring: 'bg-emerald-400',
-    ringBorder: 'border-emerald-200',
-    marker: 'border-emerald-400',
-    territory: 'bg-emerald-700/85',
-    card: 'bg-emerald-500',
-    hex: '#10b981',
-  },
-  2: {
-    ring: 'bg-sky-600',
-    ringBorder: 'border-sky-300',
-    marker: 'border-sky-500',
-    territory: 'bg-sky-700/85',
-    card: 'bg-sky-500',
-    hex: '#3b82f6',
-  },
-  3: {
-    ring: 'bg-amber-400',
-    ringBorder: 'border-amber-200',
-    marker: 'border-amber-400',
-    territory: 'bg-amber-600/85',
-    card: 'bg-amber-500',
-    hex: '#f59e0b',
-  },
-  4: {
-    ring: 'bg-fuchsia-400',
-    ringBorder: 'border-fuchsia-200',
-    marker: 'border-fuchsia-400',
-    territory: 'bg-fuchsia-700/85',
-    card: 'bg-fuchsia-500',
-    hex: '#d946ef',
-  },
-} as const;
+export const PLAYER_COLORS = PLAYER_THEMES.normal;
 
-const DEFAULT_PLAYER_COLORS = {
+const DEFAULT_PLAYER_COLORS: PlayerTheme = {
   ring: 'bg-slate-300',
   ringBorder: 'border-slate-100',
   marker: 'border-slate-300',
@@ -524,25 +491,11 @@ const DEFAULT_PLAYER_COLORS = {
 export function getPlayerColors(
   playerNumber?: number,
   colorVisionMode?: ColorVisionMode
-): (typeof PLAYER_COLORS)[1] | typeof DEFAULT_PLAYER_COLORS {
+): PlayerTheme {
   if (!playerNumber) return DEFAULT_PLAYER_COLORS;
 
-  // Use color-blind-friendly palette if specified
-  if (colorVisionMode && colorVisionMode !== 'normal') {
-    const theme = PLAYER_THEMES[colorVisionMode]?.[playerNumber as 1 | 2 | 3 | 4];
-    if (theme) {
-      return {
-        ring: theme.ring,
-        ringBorder: theme.ringBorder,
-        marker: theme.marker,
-        territory: theme.territory,
-        card: theme.card,
-        hex: theme.hex,
-      };
-    }
-  }
-
-  return PLAYER_COLORS[playerNumber as keyof typeof PLAYER_COLORS] || DEFAULT_PLAYER_COLORS;
+  const themes = PLAYER_THEMES[colorVisionMode ?? 'normal'] ?? PLAYER_COLORS;
+  return themes[playerNumber] ?? DEFAULT_PLAYER_COLORS;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

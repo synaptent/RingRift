@@ -106,6 +106,40 @@ describe('GameSession resign and abandonment helpers', () => {
     expect(mockFinishGame).not.toHaveBeenCalled();
   });
 
+  it('keeps a multiplayer game going when a beaten player leaves', async () => {
+    const session = new GameSession('departure', createMockIo(), {} as any, new Map());
+    const state = createBaseState();
+    state.players[0].ringsInHand = 0;
+    state.players.push({ ...state.players[1], id: 'p3', username: 'P3', playerNumber: 3 });
+    const end = jest.fn(() => ({ success: false }));
+    Object.assign(session, {
+      gameEngine: {
+        getGameState: () => state,
+        resignPlayer: end,
+        abandonPlayer: end,
+        abandonGameAsDraw: end,
+      },
+    });
+    const leaveAllWays = async () => {
+      expect(await session.handlePlayerResignationByUserId('p1')).toBeNull();
+      expect(await session.handleAbandonmentForDisconnectedPlayer(1, true)).toBeNull();
+      expect(await session.handleAbandonmentForDisconnectedPlayer(1, false)).toBeNull();
+    };
+    await leaveAllWays();
+    expect(end).not.toHaveBeenCalled();
+
+    // One buried ring keeps the seat in the game (recovery), so leaving counts.
+    state.board.stacks.set('3,3', {
+      position: { x: 3, y: 3 },
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    await leaveAllWays();
+    expect(end).toHaveBeenCalledTimes(3);
+  });
+
   it('stops before saving or broadcasting a rejected departure', async () => {
     const session = new GameSession('departure', createMockIo(), {} as any, new Map());
     const state = createBaseState();

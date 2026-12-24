@@ -6,6 +6,11 @@ import { WelcomeBanner } from '../../src/client/components/WelcomeBanner';
 import { getTeachingContent, TEACHING_TOPICS } from '../../src/client/components/TeachingOverlay';
 import HelpPage from '../../src/client/pages/HelpPage';
 
+// The site navigation on this page asks who is signed in.
+jest.mock('../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
+
 function openHelp(path = '/help') {
   render(
     <MemoryRouter initialEntries={[path]}>

@@ -337,6 +337,46 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  it('retires the payment prompt once the engine has applied the payment', async () => {
+    const game = setup();
+    await game.restore();
+    const engine = game.engine();
+    const payment = engine
+      .getValidMoves(1)
+      .find((move) => move.type === 'eliminate_rings_from_stack');
+    if (!payment) throw new Error('No payment');
+
+    // The engine asks. It applies the answer only after the page has redrawn.
+    await act(async () => {
+      void engine['interactionHandler'].requestChoice({
+        type: 'ring_elimination',
+        id: 'payment',
+        gameId: engine.getGameState().id,
+        playerNumber: 1,
+        prompt: 'Select a stack',
+        options: [
+          {
+            stackPosition: stack,
+            capHeight: 2,
+            totalHeight: 2,
+            ringsToEliminate: 2,
+            moveId: payment.id,
+          },
+        ],
+      });
+    });
+    await act(async () => {
+      game.view().onCellClick(stack);
+    });
+    await act(async () => {
+      await engine.applyCanonicalMove(payment);
+      game.state().setSandboxStateVersion((v) => v + 1);
+    });
+
+    expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+  });
+
   it.each(['ordinary', 'declined', 'cancelled'])(
     'keeps a three-seat board on a %s return',
     async (path) => {

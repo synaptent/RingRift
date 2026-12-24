@@ -88,9 +88,6 @@ export interface SandboxGameSidebarProps {
   phaseHint: string | undefined;
 
   // Skip action availability
-  canSkipCapture: boolean;
-  canSkipTerritoryProcessing: boolean;
-  canSkipRecovery: boolean;
 
   // Decision state flags
   /** Whether ring elimination choice is pending */
@@ -168,9 +165,6 @@ export interface SandboxGameSidebarProps {
   onToggleTerritoryOverlays?: (show: boolean) => void;
 
   // Handlers - Skip actions
-  onSkipCapture?: () => void;
-  onSkipTerritoryProcessing?: () => void;
-  onSkipRecovery?: () => void;
 
   // Handlers - Sidebar panel toggle
   onAdvancedPanelsToggle: (show: boolean) => void;
@@ -226,9 +220,6 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   overlays,
   phaseLabel,
   phaseHint,
-  canSkipCapture,
-  canSkipTerritoryProcessing,
-  canSkipRecovery,
   isRingEliminationChoice,
   isInReplayMode,
   isViewingHistory,
@@ -262,9 +253,6 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
   onToggleValidTargets,
   onToggleLineOverlays,
   onToggleTerritoryOverlays,
-  onSkipCapture,
-  onSkipTerritoryProcessing,
-  onSkipRecovery,
   onAdvancedPanelsToggle,
   onToggleAutoSave,
   onRefreshLadderHealth,
@@ -743,12 +731,6 @@ export const SandboxGameSidebar: React.FC<SandboxGameSidebarProps> = ({
           }
           phaseLabel={phaseLabel}
           phaseHint={phaseHint}
-          canSkipTerritoryProcessing={canSkipTerritoryProcessing}
-          onSkipTerritoryProcessing={onSkipTerritoryProcessing}
-          canSkipCapture={canSkipCapture}
-          onSkipCapture={onSkipCapture}
-          canSkipRecovery={canSkipRecovery}
-          onSkipRecovery={onSkipRecovery}
           autoSaveGames={autoSaveGames}
           onToggleAutoSave={onToggleAutoSave}
           gameSaveStatus={gameSaveStatus}

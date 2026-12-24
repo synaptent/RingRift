@@ -1,12 +1,7 @@
 /**
  * Small inline SVG illustrations for the onboarding modal steps.
  * Uses the game's visual language: hex cells, colored ring stacks, territory fills.
- *
- * Player colors (from BoardView.tsx):
- *   Player 1: #34d399 (emerald-400)
- *   Player 2: #0284c7 (sky-600)
- *   Player 3: #fbbf24 (amber-400)
- *   Player 4: #e879f9 (fuchsia-400)
+ * Colours come from the current look (styles/looks.css).
  */
 
 const HEX_R = 18;
@@ -35,8 +30,8 @@ function HexCell({
   return (
     <polygon
       points={hexPoints(cx, cy, HEX_R, flatTop)}
-      fill={highlight ? 'rgba(52, 211, 153, 0.2)' : 'rgba(51, 65, 85, 0.5)'}
-      stroke={highlight ? '#34d399' : 'rgb(71, 85, 105)'}
+      fill={highlight ? 'var(--color-wood-light)' : 'var(--color-cell)'}
+      stroke={highlight ? 'var(--color-p1)' : 'var(--color-cell-edge)'}
       strokeWidth="1.2"
     />
   );
@@ -72,13 +67,13 @@ export function WelcomeIllustration() {
       <HexCell cx={cx - dx} cy={cy + dy} flatTop />
 
       {/* Ring stacks on cells */}
-      <Ring cx={cx} cy={cy} color="#0284c7" />
-      <Ring cx={cx + dx} cy={cy - dy} color="#34d399" />
-      <Ring cx={cx + dx} cy={cy + dy - 4} color="#fbbf24" />
-      <Ring cx={cx + dx} cy={cy + dy + 4} color="#34d399" />
-      <Ring cx={cx - dx} cy={cy - dy} color="#e879f9" />
-      <Ring cx={cx - dx} cy={cy + dy - 4} color="#0284c7" />
-      <Ring cx={cx - dx} cy={cy + dy + 4} color="#34d399" />
+      <Ring cx={cx} cy={cy} color="var(--color-p2)" />
+      <Ring cx={cx + dx} cy={cy - dy} color="var(--color-p1)" />
+      <Ring cx={cx + dx} cy={cy + dy - 4} color="var(--color-p3)" />
+      <Ring cx={cx + dx} cy={cy + dy + 4} color="var(--color-p1)" />
+      <Ring cx={cx - dx} cy={cy - dy} color="var(--color-p4-shine)" />
+      <Ring cx={cx - dx} cy={cy + dy - 4} color="var(--color-p2)" />
+      <Ring cx={cx - dx} cy={cy + dy + 4} color="var(--color-p1)" />
     </svg>
   );
 }
@@ -93,8 +88,8 @@ export function PlacementIllustration() {
         width="40"
         height="40"
         rx="4"
-        fill="rgba(51, 65, 85, 0.4)"
-        stroke="rgb(71, 85, 105)"
+        fill="var(--color-cell)"
+        stroke="var(--color-cell-edge)"
         strokeWidth="1"
       />
       {/* Target cell highlight */}
@@ -104,19 +99,27 @@ export function PlacementIllustration() {
         width="18"
         height="18"
         rx="2"
-        fill="rgba(52, 211, 153, 0.2)"
-        stroke="#34d399"
+        fill="var(--color-wood-light)"
+        stroke="var(--color-p1)"
         strokeWidth="1"
         strokeDasharray="3 2"
       />
       {/* Ring being placed */}
-      <Ring cx={24} cy={24} color="#34d399" r={6} />
+      <Ring cx={24} cy={24} color="var(--color-p1)" r={6} />
       {/* Down arrow */}
-      <line x1="24" y1="6" x2="24" y2="14" stroke="#34d399" strokeWidth="1.2" opacity={0.6} />
+      <line
+        x1="24"
+        y1="6"
+        x2="24"
+        y2="14"
+        stroke="var(--color-p1)"
+        strokeWidth="1.2"
+        opacity={0.6}
+      />
       <polyline
         points="21,12 24,15 27,12"
         fill="none"
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="1.2"
         opacity={0.6}
       />
@@ -133,30 +136,30 @@ export function MovementIllustration() {
         width="40"
         height="40"
         rx="4"
-        fill="rgba(51, 65, 85, 0.4)"
-        stroke="rgb(71, 85, 105)"
+        fill="var(--color-cell)"
+        stroke="var(--color-cell-edge)"
         strokeWidth="1"
       />
       {/* Start position */}
-      <Ring cx={14} cy={24} color="#0284c7" r={5} />
+      <Ring cx={14} cy={24} color="var(--color-p2)" r={5} />
       {/* Movement arrow */}
       <line
         x1="21"
         y1="24"
         x2="31"
         y2="24"
-        stroke="#0284c7"
+        stroke="var(--color-p2)"
         strokeWidth="1.5"
         strokeDasharray="3 2"
       />
-      <polyline points="29,21 33,24 29,27" fill="none" stroke="#0284c7" strokeWidth="1.5" />
+      <polyline points="29,21 33,24 29,27" fill="none" stroke="var(--color-p2)" strokeWidth="1.5" />
       {/* End position (ghost) */}
       <circle
         cx="36"
         cy="24"
         r="5"
         fill="none"
-        stroke="#0284c7"
+        stroke="var(--color-p2)"
         strokeWidth="2"
         opacity={0.4}
         strokeDasharray="2 2"
@@ -174,24 +177,24 @@ export function CaptureIllustration() {
         width="40"
         height="40"
         rx="4"
-        fill="rgba(51, 65, 85, 0.4)"
-        stroke="rgb(71, 85, 105)"
+        fill="var(--color-cell)"
+        stroke="var(--color-cell-edge)"
         strokeWidth="1"
       />
       {/* Attacker */}
-      <Ring cx={12} cy={24} color="#34d399" r={5} />
+      <Ring cx={12} cy={24} color="var(--color-p1)" r={5} />
       {/* Target (opponent) */}
-      <Ring cx={24} cy={24} color="#fbbf24" r={5} />
+      <Ring cx={24} cy={24} color="var(--color-p3)" r={5} />
       {/* Jump arrow over target */}
-      <path d="M18,20 Q24,12 30,20" fill="none" stroke="#34d399" strokeWidth="1.5" />
-      <polyline points="28,18 31,20 28,22" fill="none" stroke="#34d399" strokeWidth="1.2" />
+      <path d="M18,20 Q24,12 30,20" fill="none" stroke="var(--color-p1)" strokeWidth="1.5" />
+      <polyline points="28,18 31,20 28,22" fill="none" stroke="var(--color-p1)" strokeWidth="1.2" />
       {/* Landing spot */}
       <circle
         cx="36"
         cy="24"
         r="5"
         fill="none"
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="2"
         opacity={0.4}
         strokeDasharray="2 2"
@@ -208,7 +211,7 @@ export function EliminationIcon() {
       <path
         d="M20,8 A12,12 0 1,1 12,28"
         fill="none"
-        stroke="#fbbf24"
+        stroke="var(--color-p3)"
         strokeWidth="3"
         strokeLinecap="round"
       />
@@ -218,7 +221,7 @@ export function EliminationIcon() {
         y1="28"
         x2="6"
         y2="33"
-        stroke="#fbbf24"
+        stroke="var(--color-p3)"
         strokeWidth="2"
         opacity={0.5}
         strokeLinecap="round"
@@ -228,7 +231,7 @@ export function EliminationIcon() {
         y1="30"
         x2="11"
         y2="35"
-        stroke="#fbbf24"
+        stroke="var(--color-p3)"
         strokeWidth="1.5"
         opacity={0.4}
         strokeLinecap="round"
@@ -247,8 +250,8 @@ export function TerritoryIcon() {
         width="14"
         height="14"
         rx="2"
-        fill="rgba(4, 120, 87, 0.5)"
-        stroke="#059669"
+        fill="var(--color-p1-shine)"
+        stroke="var(--color-p1-side)"
         strokeWidth="1.2"
       />
       <rect
@@ -257,8 +260,8 @@ export function TerritoryIcon() {
         width="14"
         height="14"
         rx="2"
-        fill="rgba(4, 120, 87, 0.5)"
-        stroke="#059669"
+        fill="var(--color-p1-shine)"
+        stroke="var(--color-p1-side)"
         strokeWidth="1.2"
       />
       <rect
@@ -267,8 +270,8 @@ export function TerritoryIcon() {
         width="14"
         height="14"
         rx="2"
-        fill="rgba(4, 120, 87, 0.5)"
-        stroke="#059669"
+        fill="var(--color-p1-shine)"
+        stroke="var(--color-p1-side)"
         strokeWidth="1.2"
       />
       <rect
@@ -277,12 +280,12 @@ export function TerritoryIcon() {
         width="14"
         height="14"
         rx="2"
-        fill="rgba(51, 65, 85, 0.5)"
-        stroke="rgb(71, 85, 105)"
+        fill="var(--color-cell)"
+        stroke="var(--color-cell-edge)"
         strokeWidth="1.2"
       />
       {/* Ownership ring */}
-      <Ring cx={11} cy={11} color="#34d399" r={4} />
+      <Ring cx={11} cy={11} color="var(--color-p1)" r={4} />
     </svg>
   );
 }
@@ -291,11 +294,11 @@ export function LastStandingIcon() {
   return (
     <svg viewBox="0 0 40 40" className="w-8 h-8 flex-shrink-0" aria-hidden="true">
       {/* Single standing ring */}
-      <Ring cx={20} cy={20} color="#34d399" r={8} />
+      <Ring cx={20} cy={20} color="var(--color-p1)" r={8} />
       {/* Faded eliminated rings */}
-      <Ring cx={8} cy={12} color="#94a3b8" r={4} />
-      <Ring cx={32} cy={12} color="#94a3b8" r={4} />
-      <Ring cx={8} cy={32} color="#94a3b8" r={4} />
+      <Ring cx={8} cy={12} color="var(--color-slate-500)" r={4} />
+      <Ring cx={32} cy={12} color="var(--color-slate-500)" r={4} />
+      <Ring cx={8} cy={32} color="var(--color-slate-500)" r={4} />
     </svg>
   );
 }
@@ -318,18 +321,18 @@ export function ReadyToPlayIllustration() {
       <HexCell cx={cx - dx} cy={cy - dy} flatTop />
 
       {/* Rings on cells */}
-      <Ring cx={cx - dx} cy={cy - dy} color="#0284c7" />
-      <Ring cx={cx + dx} cy={cy + dy} color="#fbbf24" />
-      <Ring cx={cx} cy={cy} color="#34d399" />
+      <Ring cx={cx - dx} cy={cy - dy} color="var(--color-p2)" />
+      <Ring cx={cx + dx} cy={cy + dy} color="var(--color-p3)" />
+      <Ring cx={cx} cy={cy} color="var(--color-p1)" />
 
       {/* "Your turn" cursor on highlighted cell */}
-      <Ring cx={cx + dx} cy={cy - dy} color="#34d399" r={5} />
+      <Ring cx={cx + dx} cy={cy - dy} color="var(--color-p1)" r={5} />
       <circle
         cx={cx + dx}
         cy={cy - dy}
         r={10}
         fill="none"
-        stroke="#34d399"
+        stroke="var(--color-p1)"
         strokeWidth="1"
         opacity={0.4}
         strokeDasharray="3 2"

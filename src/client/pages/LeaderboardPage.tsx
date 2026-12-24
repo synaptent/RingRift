@@ -5,6 +5,7 @@ import { readWithDeadline } from '../utils/replayRead';
 import { type LeaderboardEntry, userApi } from '../services/api';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { LeaderboardSkeleton } from '../components/Skeleton';
+import { BrandMark } from '../components/ui/BrandMark';
 
 interface SearchResult {
   id: string;
@@ -153,8 +154,8 @@ export default function LeaderboardPage() {
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
       <header className="mb-6">
-        <h1 className="text-3xl font-bold text-white mb-2 flex items-center gap-2">
-          <img src="/ringrift-icon.png" alt="RingRift" className="w-8 h-8" />
+        <h1 className="text-3xl font-bold text-ink mb-2 flex items-center gap-2">
+          <BrandMark className="w-8 h-8" title="RingRift" />
           Leaderboard
         </h1>
         <p className="text-slate-400">Top players ranked by rating</p>
@@ -182,7 +183,7 @@ export default function LeaderboardPage() {
             onChange={(e) => handleSearch(e.target.value)}
             placeholder="Search players..."
             maxLength={50}
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
+            className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-lg text-sm text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
           />
           {isSearching && (
             <div className="absolute right-3 top-1/2 -translate-y-1/2">
@@ -294,7 +295,7 @@ export default function LeaderboardPage() {
                     <td className="px-6 py-4 font-medium">
                       <Link
                         to={`/player/${user.id}`}
-                        className="text-white hover:text-emerald-400 transition-colors"
+                        className="text-ink hover:text-emerald-400 transition-colors"
                       >
                         {user.username}
                       </Link>

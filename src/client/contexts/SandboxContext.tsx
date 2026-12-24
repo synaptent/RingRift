@@ -141,7 +141,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<LocalConfig>({
     numPlayers: 2,
     boardType: 'square8',
-    playerTypes: ['human', 'human', 'ai', 'ai'],
+    playerTypes: ['human', 'ai', 'ai', 'ai'],
     aiDifficulties: [
       DEFAULT_AI_DIFFICULTY,
       DEFAULT_AI_DIFFICULTY,

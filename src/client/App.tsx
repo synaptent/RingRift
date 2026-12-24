@@ -21,6 +21,7 @@ const SandboxGameHost = lazy(() =>
 );
 const ChainPuzzlePage = lazy(() => import('./pages/ChainPuzzlePage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
+const FriendPage = lazy(() => import('./pages/FriendPage'));
 const JoinByInvitePage = lazy(() => import('./pages/JoinByInvitePage'));
 const GameHistoryPage = lazy(() => import('./pages/GameHistoryPage'));
 const PlayerProfilePage = lazy(() => import('./pages/PlayerProfilePage'));
@@ -164,6 +165,7 @@ function App() {
               <Route path="/verify-email" element={<VerifyEmailPage />} />
               {/* Public sandbox route (no auth required) */}
               <Route path="/sandbox" element={<SandboxGameHost />} />
+              <Route path="/friend" element={<FriendPage />} />
               <Route path="/puzzles" element={<ChainPuzzlePage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/help/:topic" element={<HelpPage />} />
