@@ -97,6 +97,27 @@ def test_a_file_that_exists_is_refused_and_unchanged(tmp_path):
     assert file.read_text() == "finished games\n"
 
 
+@pytest.mark.parametrize("finished", [0, 1])
+def test_a_failed_run_leaves_its_finished_games_but_no_empty_file(tmp_path, monkeypatch, finished):
+    generator = script.GPUSelfPlayGenerator(
+        board_size=8, board_type="square8", num_players=2, batch_size=1, max_moves=400,
+        device=torch.device("cpu"), canonical_export=True,
+    )
+    play = generator.generate_batch
+    batches = iter(range(2))
+
+    def fail_after_some(**kwargs):
+        if next(batches) == finished:
+            raise RuntimeError("no memory")
+        return play(**kwargs)
+
+    monkeypatch.setattr(generator, "generate_batch", fail_after_some)
+    with pytest.raises(RuntimeError, match="no memory"):
+        generator.generate_games(2, output_file=str(tmp_path / "games.jsonl"))
+    files = list(tmp_path.iterdir())
+    assert len(files) == len(_games(files)) == finished
+
+
 def test_a_quality_tier_run_keeps_the_games_of_the_one_before(tmp_path):
     for _ in range(2):
         # One move is enough: this is about the file and the ids.
