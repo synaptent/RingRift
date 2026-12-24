@@ -233,7 +233,7 @@ export function registerUserGamesRoute(router: Router): void {
         const result = metadata && 'result' in metadata ? metadata.result : undefined;
         const resultReason = result?.reason;
         const winnerSeat = result?.winner;
-        // Match public profiles. An AI may win without a winning account,
+        // An AI may win without a winning account,
         // and missing result evidence alone does not establish a draw.
         const unavailable =
           game.status === 'completed' &&
