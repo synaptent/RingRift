@@ -2159,3 +2159,38 @@ def test_held_lock_times_out_as_cannot_check_and_keeps_copy(remote_home, tmp_pat
     # Once the lock is released, pushing installs the kept copy cleanly
     assert asyncio.run(push_database(src, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
     assert rows_in(target) == [("a",), ("b",)]
+
+
+# =============================================================================
+# Item 2 (Batch 22): ResilientTransfer skips unavailable transports immediately
+# =============================================================================
+
+
+@needs_rsync
+def test_large_file_arrives_by_rsync_without_waiting_on_unavailable_transports(remote_home, tmp_path, monkeypatch):
+    source = _make_games_db(remote_home / "games" / "big.db", {"g1": 10, "g2": 20})
+    target = tmp_path / "pulled" / "big.db"
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    monkeypatch.setattr(resilient_transfer, "LARGE_FILE_THRESHOLD", 1)
+
+    with (
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch("app.distributed.resilient_transfer.asyncio.sleep", new_callable=AsyncMock) as sleep_mock,
+    ):
+        result = asyncio.run(
+            ResilientTransfer().transfer(
+                TransferRequest(
+                    source_node="node",
+                    source_path="~/games/big.db",
+                    target_path=target,
+                    file_type="db",
+                )
+            )
+        )
+
+    assert result.success, result.error
+    assert result.verification_passed
+    assert result.transport_used == "rsync_verified"
+    assert result.retries == 0
+    assert sleep_mock.await_count == 0
+    assert target.read_bytes() == source.read_bytes()
