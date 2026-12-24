@@ -134,191 +134,6 @@ def test_cleanup_old_logs_keeps_jsonl_and_quarantine_deletes_plain_logs(
         assert path.read_bytes() == expected
 
 
-def test_cleanup_selfplay_data_reports_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Selfplay cleanup reports old *.jsonl/*.jsonl.gz/*.db without deleting them."""
-    selfplay_dir = tmp_path / "ai-service" / "data" / "selfplay"
-    selfplay_dir.mkdir(parents=True)
-
-    old_jsonl = selfplay_dir / "old_games.jsonl"
-    old_db = selfplay_dir / "old_games.db"
-    old_jsonl.write_bytes(b'{"game_id": "sp1"}\n' * 100)
-    old_db.write_bytes(b"SQLite format 3\x00selfplay-db")
-    _age(old_jsonl, days=15)
-    _age(old_db, days=15)
-
-    results = disk_monitor.cleanup_selfplay_data(
-        str(tmp_path), max_age_days=7, keep_min_gb=0.0, dry_run=False
-    )
-
-    assert old_jsonl.read_bytes() == b'{"game_id": "sp1"}\n' * 100
-    assert old_db.read_bytes() == b"SQLite format 3\x00selfplay-db"
-    assert len(results) >= 2
-    assert all(not r.deleted for r in results)
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out
-
-
-def test_cleanup_large_noncanonical_game_dbs_reports_only(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Large non-canonical DB cleanup reports sizes and keeps DB plus -wal/-shm intact."""
-    games_dir = tmp_path / "ai-service" / "data" / "games"
-    games_dir.mkdir(parents=True)
-
-    db_path = games_dir / "selfplay.db"
-    wal_path = games_dir / "selfplay.db-wal"
-    shm_path = games_dir / "selfplay.db-shm"
-    payload = b"SQLite format 3\x00" + (b"x" * (2 * 1024 * 1024))
-    db_path.write_bytes(payload)
-    wal_path.write_bytes(b"wal-payload")
-    shm_path.write_bytes(b"shm-payload")
-
-    results = disk_monitor.cleanup_large_noncanonical_game_dbs(
-        str(tmp_path), dry_run=False, min_size_mb=1
-    )
-
-    assert db_path.read_bytes() == payload
-    assert wal_path.read_bytes() == b"wal-payload"
-    assert shm_path.read_bytes() == b"shm-payload"
-    assert len(results) == 1
-    assert results[0].deleted is False
-    assert results[0].size_bytes == len(payload) + len(b"wal-payload") + len(b"shm-payload")
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out
-
-
-def test_deduplicate_synced_databases_reports_only_and_never_claims_unread_zero_games(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Synced DB dedup never deletes DBs, avoids sidecar mutation, and never claims 0 games when unread."""
-    games_dir = tmp_path / "ai-service" / "data" / "games"
-    synced_host = games_dir / "synced" / "node-a"
-    synced_host.mkdir(parents=True)
-
-    # Case 1: valid selfplay.db and overlapping synced DB (closed WAL DBs must not get -wal/-shm)
-    selfplay_db = games_dir / "selfplay.db"
-    dup_db = synced_host / "dup.db"
-    _make_game_db(selfplay_db, ["g1", "g2", "g3"], wal_mode=True)
-    _make_game_db(dup_db, ["g1", "g2", "g3"], wal_mode=True)
-
-    assert not (games_dir / "selfplay.db-wal").exists()
-    assert not (games_dir / "selfplay.db-shm").exists()
-    assert not (synced_host / "dup.db-wal").exists()
-    assert not (synced_host / "dup.db-shm").exists()
-
-    results = disk_monitor.deduplicate_synced_databases(str(tmp_path), dry_run=False)
-
-    assert dup_db.exists()
-    assert _read_game_ids(dup_db) == ["g1", "g2", "g3"]
-    assert _read_game_ids(selfplay_db) == ["g1", "g2", "g3"]
-    assert not (games_dir / "selfplay.db-wal").exists()
-    assert not (games_dir / "selfplay.db-shm").exists()
-    assert not (synced_host / "dup.db-wal").exists()
-    assert not (synced_host / "dup.db-shm").exists()
-    assert len(results) == 1
-    assert results[0].deleted is False
-    _ = capsys.readouterr()
-
-    # Case 2: selfplay.db has an active -wal sidecar (unread) -> must NOT print "0 games" or "empty"
-    wal_sidecar = games_dir / "selfplay.db-wal"
-    wal_sidecar.write_bytes(b"active-wal-bytes")
-    results_unread = disk_monitor.deduplicate_synced_databases(str(tmp_path), dry_run=False)
-    out_unread = capsys.readouterr().out.lower()
-
-    assert dup_db.exists()
-    assert wal_sidecar.read_bytes() == b"active-wal-bytes"
-    assert all(not r.deleted for r in results_unread)
-    assert "0 games" not in out_unread
-    assert "empty" not in out_unread
-
-    # Case 3: corrupt (unreadable) selfplay.db -> must NOT print "0 games" or "empty"
-    wal_sidecar.unlink()
-    selfplay_db.write_bytes(b"not-a-sqlite-file")
-    results_corrupt = disk_monitor.deduplicate_synced_databases(str(tmp_path), dry_run=False)
-    out_corrupt = capsys.readouterr().out.lower()
-
-    assert selfplay_db.read_bytes() == b"not-a-sqlite-file"
-    assert dup_db.exists()
-    assert all(not r.deleted for r in results_corrupt)
-    assert "0 games" not in out_corrupt
-    assert "empty" not in out_corrupt
-
-
-def test_cleanup_old_synced_game_bundles_keeps_small_synced_dirs_and_bundles(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Synced bundle cleanup keeps small <1MB synced/<host> dirs and synced_* dirs."""
-    games_dir = tmp_path / "ai-service" / "data" / "games"
-    host_dir = games_dir / "synced" / "small-host"
-    host_dir.mkdir(parents=True)
-
-    unique_db = host_dir / "unique_small.db"
-    unique_jsonl = host_dir / "unique_small.jsonl"
-    _make_game_db(unique_db, ["only-copy-1", "only-copy-2"])
-    unique_jsonl.write_bytes(b'{"game_id": "only-copy-jsonl"}\n')
-
-    bundle_old = games_dir / "synced_20250101"
-    bundle_new = games_dir / "synced_20250102"
-    bundle_old.mkdir(parents=True)
-    bundle_new.mkdir(parents=True)
-    old_bundle_db = bundle_old / "archived.db"
-    new_bundle_db = bundle_new / "recent.db"
-    _make_game_db(old_bundle_db, ["old-b1"])
-    _make_game_db(new_bundle_db, ["new-b1"])
-    _age(bundle_old, days=30)
-
-    results = disk_monitor.cleanup_old_synced_game_bundles(
-        str(tmp_path), keep_latest=1, dry_run=False
-    )
-
-    assert unique_db.exists()
-    assert _read_game_ids(unique_db) == ["only-copy-1", "only-copy-2"]
-    assert unique_jsonl.read_bytes() == b'{"game_id": "only-copy-jsonl"}\n'
-    assert old_bundle_db.exists()
-    assert _read_game_ids(old_bundle_db) == ["old-b1"]
-    assert new_bundle_db.exists()
-    assert all(not r.deleted for r in results)
-    assert all("empty" not in r.reason.lower() for r in results)
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out
-
-
-def test_cleanup_deprecated_data_reports_only_and_keeps_game_files(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Deprecated data cleanup reports directories and never rmtrees game files inside them."""
-    dep_dir = tmp_path / "ai-service" / "data" / "deprecated_2025"
-    old_sp_dir = tmp_path / "ai-service" / "data" / "selfplay_old_v1"
-    legacy_root_data = tmp_path / "data"
-    for d in (dep_dir, old_sp_dir, legacy_root_data):
-        d.mkdir(parents=True)
-
-    dep_db = dep_dir / "old.db"
-    sp_jsonl = old_sp_dir / "games.jsonl"
-    legacy_db = legacy_root_data / "legacy.db"
-    dep_db.write_bytes(b"deprecated-db-bytes")
-    sp_jsonl.write_bytes(b'{"game_id": "legacy-jsonl"}\n')
-    legacy_db.write_bytes(b"legacy-root-db")
-
-    results = disk_monitor.cleanup_deprecated_data(str(tmp_path), dry_run=False)
-
-    assert dep_db.read_bytes() == b"deprecated-db-bytes"
-    assert sp_jsonl.read_bytes() == b'{"game_id": "legacy-jsonl"}\n'
-    assert legacy_db.read_bytes() == b"legacy-root-db"
-    assert len(results) == 3
-    assert all(not r.deleted for r in results)
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out
-
-
 def test_cleanup_venv_cache_still_deletes_pycache(tmp_path: Path) -> None:
     """Non-game __pycache__ cleanup remains unchanged."""
     cache_dir = tmp_path / "ai-service" / "app" / "__pycache__"
@@ -366,6 +181,11 @@ def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     synced_db = synced_host / "dup.db"
     bundle_db = synced_bundle / "old.db"
     dep_jsonl = dep_dir / "archived.jsonl"
+    old_location_db = tmp_path / "data" / "legacy.db"
+    tmp_copy = fake_tmp / "pytest-of-someone" / "games.db.tmp"
+    for path in (old_location_db, tmp_copy):
+        path.parent.mkdir()
+        path.write_bytes(b"recorded games")
 
     tmp_jsonl.write_bytes(b'{"game_id": "tmp1"}\n')
     log_jsonl.write_bytes(b'{"game_id": "log1"}\n')
@@ -377,7 +197,7 @@ def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     _make_game_db(bundle_db, ["b1"])
     dep_jsonl.write_bytes(b'{"game_id": "dep1"}\n')
 
-    for p in (log_jsonl, sp_jsonl, sp_db, synced_bundle):
+    for p in (log_jsonl, sp_jsonl, sp_db, synced_bundle, dep_dir, tmp_copy.parent):
         _age(p, days=20)
 
     # Non-game files that SHOULD still be deleted
@@ -418,17 +238,39 @@ def test_run_cleanup_aggressive_and_force_keep_all_game_files(
     assert _read_game_ids(synced_db) == ["g1", "g2"]
     assert _read_game_ids(bundle_db) == ["b1"]
     assert dep_jsonl.read_bytes() == b'{"game_id": "dep1"}\n'
+    assert old_location_db.read_bytes() == b"recorded games"
+    assert tmp_copy.read_bytes() == b"recorded games"
 
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out
+    out = capsys.readouterr().out
+    assert "Game data, left in place: " in out
+    for path in (big_db, synced_host.parent, synced_bundle, sp_jsonl, sp_db, dep_dir, old_location_db.parent):
+        assert f"  {path}\n" in out
+
+
+def test_report_game_data_lists_the_largest_first(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    disk_monitor.report_game_data(str(tmp_path))
+    assert capsys.readouterr().out == ""
+
+    games_dir = tmp_path / "ai-service" / "data" / "games"
+    (games_dir / "synced" / "node-1").mkdir(parents=True)
+    (games_dir / "small.db").write_bytes(b"x" * 1024)
+    (games_dir / "synced" / "node-1" / "big.db").write_bytes(b"x" * 3072)
+    (games_dir / "tiny.db").write_bytes(b"x")
+
+    disk_monitor.report_game_data(str(tmp_path), limit=2)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Game data, left in place: 4.0KB",
+        f"  3.0KB  {games_dir / 'synced'}",
+        f"  1.0KB  {games_dir / 'small.db'}",
+        "  and 1 smaller entries",
+    ]
 
 
 @pytest.mark.parametrize("extra_args", [["--aggressive"], ["--aggressive", "--force"]])
 def test_main_cli_memory_disk_manager_flags_keep_game_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
     extra_args: list[str],
 ) -> None:
     """CLI flags used by MemoryDiskManager (--aggressive, --force) keep all game files."""
@@ -474,6 +316,3 @@ def test_main_cli_memory_disk_manager_flags_keep_game_files(
     assert not plain_log.exists()
     assert sp_jsonl.read_bytes() == b'{"game_id": "cli-sp"}\n'
     assert log_jsonl.read_bytes() == b'{"game_id": "cli-log"}\n'
-    out = capsys.readouterr().out.lower()
-    assert "0 games" not in out
-    assert "empty" not in out

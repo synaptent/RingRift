@@ -47,6 +47,7 @@ except ImportError:
 
 # Import centralized defaults
 from app.config.coordination_defaults import ResourceManagerDefaults
+from app.utils.game_files import may_hold_games
 
 # Thresholds (percentage) - from centralized config
 DISK_WARNING_THRESHOLD = ResourceManagerDefaults.DISK_WARNING_THRESHOLD
@@ -64,35 +65,6 @@ AGGREGATION_INTERVAL = ResourceManagerDefaults.AGGREGATION_INTERVAL  # 10 minute
 MIN_FILE_AGE_HOURS = 24  # Only clean files older than 24 hours
 CLEANUP_BATCH_SIZE = 100  # Max files to clean per batch
 DEFAULT_CLEANUP_PATTERNS = ("*.tmp", "*.log")
-_QUARANTINE_DIR_PREFIXES = ("quarantine_", "quarantine-")
-_QUARANTINE_DIR_SUFFIXES = ("_quarantine", "-quarantine")
-
-
-def _path_is_game_or_quarantined(file_path: Path) -> bool:
-    name_lower = file_path.name.lower()
-    if ".jsonl" in name_lower or ".db" in name_lower or ".sqlite" in name_lower:
-        return True
-    for part in file_path.parts[:-1]:
-        part_lower = part.lower()
-        if (
-            part_lower in {"quarantine", "quarantined"}
-            or part_lower.startswith(_QUARANTINE_DIR_PREFIXES)
-            or part_lower.endswith(_QUARANTINE_DIR_SUFFIXES)
-        ):
-            return True
-    return False
-
-
-def _is_protected_game_file(file_path: Path) -> bool:
-    """Return True for game records, databases/sidecars, or anything in a quarantine folder."""
-    if _path_is_game_or_quarantined(file_path):
-        return True
-    if file_path.is_symlink():
-        try:
-            return _path_is_game_or_quarantined(file_path.resolve())
-        except OSError:
-            return True
-    return False
 
 # Default paths
 DEFAULT_NFS_PATH = "/mnt/nfs/ringrift"
@@ -367,7 +339,7 @@ class AdaptiveResourceManager:
                         continue
                     seen.add(file_path)
 
-                    if _is_protected_game_file(file_path):
+                    if may_hold_games(file_path):
                         try:
                             size = file_path.stat().st_size
                         except OSError:
