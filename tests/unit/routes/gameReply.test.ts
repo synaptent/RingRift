@@ -123,4 +123,17 @@ describe('Games as sent to clients', () => {
   ])('a saved game with %s', (_name, gameState, sent) => {
     expect(toGameReply({ ...row, gameState }).gameState).toEqual(sent);
   });
+
+  it('a player whose account was removed for good', () => {
+    const gone = { id: 'gone-id', username: 'Only in the saved position', type: 'human' };
+    const finalState = { players: [{ ...gone, playerNumber: 3 }] };
+    const sent = toGameReply({ ...row, finalState });
+    expect(sent).toMatchObject({
+      player3: { id: 'gone-id', username: 'Deleted Player' },
+      player3Id: null,
+      player4: null,
+    });
+    expect(JSON.stringify(sent)).not.toContain('Only in the saved position');
+    expect(toGameReply({ ...row, finalState: '{"players":' }).player3).toBeNull();
+  });
 });

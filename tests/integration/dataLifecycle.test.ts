@@ -131,6 +131,7 @@ interface MockPrismaClient {
   rematchRequest: { deleteMany: jest.Mock };
   ratingHistory: { deleteMany: jest.Mock };
   matchmakingQueue: { deleteMany: jest.Mock };
+  matchmakingMetrics: { deleteMany: jest.Mock };
   $transaction: jest.Mock;
 }
 
@@ -624,6 +625,7 @@ function createMockPrisma(): MockPrismaClient {
     rematchRequest: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     ratingHistory: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     matchmakingQueue: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    matchmakingMetrics: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     $transaction: jest.fn(async (callback: (tx: MockPrismaClient) => Promise<unknown>) => {
       const currentPrisma = getDatabaseClient() as unknown as MockPrismaClient;
       return callback(currentPrisma);
