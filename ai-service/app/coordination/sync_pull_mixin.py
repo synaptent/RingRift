@@ -587,17 +587,20 @@ class SyncPullMixin(SyncMixinBase):
                         from app.coordination.sync_integrity import verify_sync_checksum
 
                         remote_file_path = f"{remote_path}/{db_name}"
-                        checksum_ok, error = await verify_sync_checksum(
-                            source_path=str(local_path),
-                            dest_path=remote_file_path,
-                            ssh_host=ssh_host,
-                            ssh_user=ssh_user,
-                            ssh_key=ssh_key,
-                        )
 
-                        # Note: For pulls, the "source" is remote and "dest" is local
-                        # So we swap the comparison
-                        if not checksum_ok:
+                        async def verify() -> tuple[bool | None, str]:
+                            """Compare the copy with its source. None if a checksum is missing."""
+                            result = await verify_sync_checksum(
+                                source_path=str(local_path),
+                                dest_path=remote_file_path,
+                                ssh_host=ssh_host,
+                                ssh_user=ssh_user,
+                                ssh_key=ssh_key,
+                            )
+                            return None if result.is_not_checked else result[0], result[1]
+
+                        checksum_ok, error = await verify()
+                        if checksum_ok is False:
                             logger.error(
                                 f"[AutoSyncDaemon] Checksum mismatch after pull for {db_name} "
                                 f"from {ssh_host}: {error}"
@@ -613,35 +616,27 @@ class SyncPullMixin(SyncMixinBase):
                             )
                             _, _ = await asyncio.wait_for(proc.communicate(), timeout=120.0)
 
-                            if proc.returncode == 0 and local_path.exists():
-                                # Verify again
-                                checksum_ok2, error2 = await verify_sync_checksum(
-                                    source_path=str(local_path),
-                                    dest_path=remote_file_path,
-                                    ssh_host=ssh_host,
-                                    ssh_user=ssh_user,
-                                    ssh_key=ssh_key,
-                                )
-                                if not checksum_ok2:
-                                    logger.error(
-                                        f"[AutoSyncDaemon] Checksum still mismatched after "
-                                        f"retry for {db_name}: {error2}"
-                                    )
-                                    local_path.unlink(missing_ok=True)
-                                    self._sync_stats.databases_verification_failed += 1
-                                    return None
-                                else:
-                                    self._sync_stats.databases_verified += 1
-                                    logger.info(
-                                        f"[AutoSyncDaemon] Pull verified after retry: {db_name}"
-                                    )
-                            else:
+                            if proc.returncode != 0 or not local_path.exists():
                                 self._sync_stats.databases_verification_failed += 1
                                 return None
-                        else:
+
+                            checksum_ok, error = await verify()
+                            if checksum_ok is False:
+                                logger.error(
+                                    f"[AutoSyncDaemon] Checksum still mismatched after "
+                                    f"retry for {db_name}: {error}"
+                                )
+                                local_path.unlink(missing_ok=True)
+                                self._sync_stats.databases_verification_failed += 1
+                                return None
+
+                        if checksum_ok:
                             self._sync_stats.databases_verified += 1
-                            logger.debug(
-                                f"[AutoSyncDaemon] Pull checksum verified: {db_name}"
+                            logger.debug(f"[AutoSyncDaemon] Pull checksum verified: {db_name}")
+                        else:
+                            # rsync finished, and the content is still checked before a merge
+                            logger.warning(
+                                f"[AutoSyncDaemon] Pull of {db_name} from {ssh_host} not verified: {error}"
                             )
 
                     except ImportError:

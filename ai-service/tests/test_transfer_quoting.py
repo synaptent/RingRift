@@ -751,6 +751,59 @@ def test_sent_and_pulled_copies_are_verified(remote_home, tmp_path, closed_datab
     assert names_in(remote_home) == [f"ringrift/games/{found}"]
 
 
+BROKEN_MD5 = {
+    "missing": "exit 127",
+    "stops": "head -c 5 >/dev/null; exit 1",
+    "stops after a part of the answer": "echo 0123; exit 1",
+    "says nothing": "exit 0",
+}
+
+
+def replace_md5(tmp_path, names, script):
+    for name in names:
+        (tmp_path / "tools" / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / "tools" / name).chmod(0o755)
+
+
+@needs_rsync
+@pytest.mark.parametrize("names", [["md5sum"], ["md5sum", "md5"]])
+@pytest.mark.parametrize("script", BROKEN_MD5.values(), ids=BROKEN_MD5)
+def test_complete_copy_stays_if_its_hash_cannot_be_computed(remote_home, tmp_path, names, script):
+    source = tmp_path / "x.db"
+    source.write_bytes(b"games" * 1000)
+    target = remote_home / "x.db"
+    replace_md5(tmp_path, names, script)
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        push = push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+        assert asyncio.run(push)[0]
+    staged = Path(staged_path(str(target), file_md5(source)))
+    assert files_in(remote_home) == [staged]
+    assert staged.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("script", [*BROKEN_MD5.values(), f"echo {'0' * 32}"], ids=[*BROKEN_MD5, "differs"])
+def test_pulled_copy_goes_only_if_its_hash_differs(remote_home, tmp_path, closed_database, script):
+    source = remote_home / "games" / "x.db"
+    source.parent.mkdir()
+    shutil.copy(closed_database, source)
+    replace_md5(tmp_path, ["md5sum"], script)
+    daemon = _make_sender(tmp_path)
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    with patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True):
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming))
+    assert daemon._sync_stats.databases_verified == 0
+    if script.endswith("0" * 32):
+        assert pulled is None
+        assert files_in(incoming) == []
+        assert daemon._sync_stats.databases_verification_failed == 1
+    else:
+        assert pulled == incoming / "x.db"
+        assert pulled.read_bytes() == source.read_bytes()
+        assert daemon._sync_stats.databases_verification_failed == 0
+
+
 def test_list_database_folders(tmp_path):
     script = Path(__file__).parents[1] / "scripts" / "list_database_folders.py"
 

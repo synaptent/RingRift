@@ -73,6 +73,18 @@ def _has_digest(path: str, digest: str) -> str:
     return f"[ \"$({_MD5} 2>/dev/null < {quote_remote_path(path)} | cut -d' ' -f1)\" = {digest} ]"
 
 
+def discard_command(target: str, digest: str) -> str:
+    """Build the command that deletes the copy at staged_path() if it is incomplete.
+
+    It stays if its hash can't be computed, as it may be complete then.
+    """
+    staged = quote_remote_path(staged_path(target, digest))
+    return (
+        f"{{ sum=$(md5sum < {staged}) || sum=$(md5 -q < {staged}); }} 2>/dev/null && "
+        f'sum=${{sum%% *}} && [ ${{#sum}} = 32 ] && [ "$sum" != {digest} ] && rm -f {staged}'
+    )
+
+
 def _is_in_place(target: str, digest: str) -> str:
     quoted = quote_remote_path(target)
     alone = " && ".join(f"[ ! -e {quoted}{suffix} ]" for suffix in SIDE_FILES)
@@ -167,5 +179,5 @@ async def push_database(
             if returncode:
                 # If a game was saved meanwhile, this copy is of no use, and the next push would
                 # leave another beside it, as its digest differs. A complete one can be used again
-                await run([*on_node, f"{_has_digest(staged, digest)} || rm -f {quote_remote_path(staged)}"])
+                await run([*on_node, discard_command(remote_dest, digest)])
     return returncode, stderr
