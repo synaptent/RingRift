@@ -92,7 +92,7 @@ def rows(path: Path) -> list[str]:
 
 def run_whole_file(monkeypatch, path: Path) -> None:
     monkeypatch.setattr(whole_file, "find_dbs", lambda: [path.resolve()])
-    monkeypatch.setattr(sys, "argv", ["cleanup", "--delete"])
+    monkeypatch.setattr(sys, "argv", ["cleanup"])
     whole_file.main()
 
 
@@ -187,29 +187,6 @@ def test_moves_behind_a_damaged_index_are_kept(tmp_path, monkeypatch):
     assert "Damaged database" in result.error
     run_whole_file(monkeypatch, path)
     assert path.read_bytes() == data
-
-
-@pytest.mark.parametrize("state", ["free", "write-protected", "locked", "pending"])
-def test_an_empty_database_in_use_is_kept(tmp_path, monkeypatch, capsys, state):
-    path = replay(tmp_path, games=0, mode="WAL" if state == "pending" else "DELETE")
-    with closing(sqlite3.connect(path, isolation_level=None)) as other:
-        other.execute("SELECT COUNT(*) FROM games").fetchall()
-        if state == "write-protected":
-            path.chmod(0o444)
-        if state == "locked":
-            other.execute("BEGIN IMMEDIATE")
-        run_whole_file(monkeypatch, path)
-    assert path.exists() == (state != "free")
-    if state != "free":
-        assert state.replace("write-", "") in capsys.readouterr().out
-
-
-def test_an_empty_closed_database_in_wal_mode_can_be_removed(tmp_path, monkeypatch):
-    path = replay(tmp_path, games=0, mode="WAL")
-    for suffix in ("-wal", "-shm"):
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
-    run_whole_file(monkeypatch, path)
-    assert not os.listdir(tmp_path)
 
 
 @pytest.mark.parametrize("metadata", [None, {"source": "example", "max_moves": 500}])

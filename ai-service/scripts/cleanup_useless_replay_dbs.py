@@ -1,4 +1,4 @@
-"""Report GameReplayDB files with no structurally 'good' games; delete empty ones.
+"""Report GameReplayDB files with no structurally 'good' games. Never deletes a file.
 
 We treat a game as "useful for debugging" when:
   - initial_state has empty move_history and an empty board (no stacks/markers/
@@ -14,31 +14,27 @@ This script scans the same locations as the parity checker:
   - ai-service/data/games
   - ai-service/logs/cmaes
 
-Use only on closed archives with no concurrent writers. Inspection does not
-initialize or migrate files. The final identity check narrows the interval
-for a path to change before removal, but cannot make the two operations atomic.
-Linked paths and files with SQLite sidecars are never cleanup targets.
-Incomplete scans, unreadable records and unknown databases are retained.
+Inspection does not initialize or migrate files. Linked paths and files with
+SQLite sidecars are skipped. Incomplete scans, unreadable records and unknown
+databases are never reported as useless.
 A verified replay DB is reported as useless for replay/parity debugging:
   - If it contains zero games, or
   - If every game is confirmed mid-snapshot, or claims moves with no play
     recorded at all.
-Only a DB with zero games is ever deleted, and only with --delete. A DB that
-holds games is always kept: its results or positions may be the only copy.
-Write-protected, locked and damaged files are kept too. The integrity check
-reads the whole file, so large databases take a while.
+"Useless" is no reason to delete a file. If it holds games, their results or
+positions may be the only copy. If it holds none, a program may have created it
+for its first game: between two calls such a file looks closed. The integrity
+check reads the whole file, so large databases take a while.
 
 Usage (from ai-service/):
 
-  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py        # dry-run
-  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py --delete
+  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 import stat
 from collections import Counter
@@ -134,8 +130,8 @@ def classify_game_structure(db: GameReplayDB, game_id: str) -> tuple[str, str]:
     return "good", ""
 
 
-def _archive_identity(path: Path) -> tuple[int, ...]:
-    """Require an unaliased closed file, including at the final decision."""
+def _require_closed_file(path: Path) -> None:
+    """Require an unaliased file that no program is known to have open."""
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve(strict=True) != path:
         raise ValueError("not a standalone replay file")
@@ -146,16 +142,6 @@ def _archive_identity(path: Path) -> tuple[int, ...]:
         except FileNotFoundError:
             continue
         raise ValueError(f"possible pending writes ({suffix} present)")
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _require_unlocked(path: Path) -> None:
-    """Fail if another process holds a lock, which the inspection does not see."""
-    with path.open("rb") as f:
-        if f.read(19)[18:] == b"\x02":
-            return  # In WAL mode an open database has a -shm file, which is refused anyway.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=1)) as conn:
-        conn.execute("BEGIN EXCLUSIVE")
 
 
 def _replay_inventory(path: Path) -> tuple[int, str | None]:
@@ -261,18 +247,13 @@ def _inspect_db(path: Path, limit: int, row: dict[str, object]) -> str | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Report GameReplayDBs with no structurally 'good' games, and delete those without any games."
-    )
-    parser.add_argument(
-        "--delete",
-        action="store_true",
-        help="Actually delete DBs that hold no games. Without this flag, runs in dry-run mode.",
+        description="Report GameReplayDBs with no structurally 'good' games. Never deletes a file."
     )
     parser.add_argument(
         "--limit-games-per-db",
         type=int,
         default=0,
-        help="Inspect at most this many games per DB (0 = all). A partial scan never justifies deletion.",
+        help="Inspect at most this many games per DB (0 = all). A partial scan proves nothing about the rest.",
     )
     parser.add_argument(
         "--summary-json",
@@ -293,7 +274,6 @@ def main() -> None:
         print("No GameReplayDB databases found.")
         return
 
-    candidates: list[tuple[Path, tuple[int, ...], dict[str, object]]] = []
     per_db_summaries: list[dict[str, object]] = []
 
     for db_path in db_paths:
@@ -310,47 +290,17 @@ def main() -> None:
         }
         per_db_summaries.append(row)
         try:
-            identity = _archive_identity(db_path)
+            _require_closed_file(db_path)
         except (OSError, ValueError, RuntimeError) as exc:
             reason = str(exc)
         else:
             reason = _inspect_db(db_path, args.limit_games_per_db, row)
             if row["marked_useless"]:
-                candidates.append((db_path, identity, row))
+                found = "no structurally good games" if row["total_games"] else "no games"
+                print(f"[cleanup-useless-replay-dbs] {db_path}: {found}")
         if reason:
             row["retained_reason"] = reason
-            print(f"[cleanup-useless-replay-dbs] Retaining {db_path}: {reason}")
-
-    # A later scan can take a long time. Never transfer the original decision
-    # to a new file or to a database that has since acquired a journal.
-    for path, identity, row in candidates:
-        try:
-            if not path.lstat().st_mode & stat.S_IWUSR:
-                raise ValueError("file is write-protected")
-            if args.delete and not row["total_games"]:
-                _require_unlocked(path)
-            if _archive_identity(path) != identity:
-                raise ValueError("file changed after inspection")
-        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
-            row["marked_useless"] = False
-            row["retained_reason"] = str(exc)
-            print(f"[cleanup-useless-replay-dbs] Retaining {path}: {exc}")
-            continue
-
-        if row["total_games"]:
-            row["retained_reason"] = "it holds games"
-            print(f"[cleanup-useless-replay-dbs] No structurally good games, but keeping {path}: it holds games")
-            continue
-        if not args.delete:
-            print(f"[cleanup-useless-replay-dbs] Dry run: would delete {path} (no games)")
-            continue
-        try:
-            os.remove(path)
-        except OSError as exc:
-            row["retained_reason"] = f"removal failed ({exc})"
-            print(f"[cleanup-useless-replay-dbs] Failed to delete {path}: {exc}")
-        else:
-            print(f"[cleanup-useless-replay-dbs] Deleted {path}")
+            print(f"[cleanup-useless-replay-dbs] Not judged useless: {db_path}: {reason}")
 
     if not any(entry["marked_useless"] for entry in per_db_summaries):
         print("[cleanup-useless-replay-dbs] No DBs proven useless.")
