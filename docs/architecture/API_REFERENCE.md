@@ -53,7 +53,7 @@ Repeated failed logins trigger a temporary lockout and a `429 AUTH_LOGIN_LOCKED_
 | POST   | `/auth/register`        | Register a new user account | ❌                                |
 | POST   | `/auth/login`           | Login and obtain tokens     | ❌                                |
 | POST   | `/auth/refresh`         | Refresh access token        | ❌ (refresh token cookie or body) |
-| POST   | `/auth/logout`          | Logout from current device  | ✅                                |
+| POST   | `/auth/logout`          | Logout from current device  | ✅ (or refresh token cookie)      |
 | POST   | `/auth/logout-all`      | Logout from all devices     | ✅                                |
 | POST   | `/auth/verify-email`    | Verify email address        | ❌                                |
 | POST   | `/auth/forgot-password` | Request password reset      | ❌                                |

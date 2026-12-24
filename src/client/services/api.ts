@@ -12,6 +12,7 @@ import {
 } from '../../shared/types/game';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
+import { tokenAccount } from '../utils/tokenAccount';
 
 /**
  * Response format for game history endpoint
@@ -244,12 +245,19 @@ let pendingRefresh: Promise<string | null> | undefined;
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
     const owner = readSession();
+    // The cookie can outlive a sign-out. It must not sign that account back in.
+    if (!owner.token) return Promise.resolve(null);
+    const account = tokenAccount(owner.token);
     refreshOwner = owner.id;
     pendingRefresh = axios
       .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 10000 })
       .then((response) => {
         const next = response.data?.data?.accessToken;
         if (typeof next !== 'string' || !next || readSession() !== owner) return null;
+        // A sign-in that lost a race can leave its cookie behind. Never go on
+        // as another account than the one this session belongs to.
+        const renewed = tokenAccount(next);
+        if (account && renewed && account !== renewed) return null;
         safeSetToken(next);
         if (safeGetToken() !== next) return null;
         // Only our own successful refresh preserves the request's owner.
@@ -263,6 +271,22 @@ export function refreshAccessToken(): Promise<string | null> {
       });
   }
   return pendingRefresh;
+}
+
+// The sign-out reply clears the refresh cookie by name. A new sign-in waits for
+// it, or a late reply would clear the new account's cookie.
+let pendingSignOut: Promise<void> = Promise.resolve();
+async function endServerSession(refresh: Promise<unknown> | undefined, previous: Promise<void>) {
+  await previous;
+  // A refresh already under way still sets a new cookie. End that one too.
+  await refresh;
+  try {
+    // The cookie alone names the session: the access token may have expired.
+    // This bypasses `api`, whose requests belong to the stored session.
+    await axios.post(`${API_BASE_URL}/auth/logout`, {}, { withCredentials: true, timeout: 5000 });
+  } catch {
+    // The page is signed out already, and refreshes need a stored token.
+  }
 }
 
 // Add auth token to requests
@@ -358,6 +382,7 @@ export const authApi = {
     password: string,
     rememberMe?: boolean
   ): Promise<{ user: User; token: string }> {
+    await pendingSignOut;
     const response = await api.post('/auth/login', { email, password, rememberMe });
     const { data } = response.data;
     return {
@@ -372,6 +397,7 @@ export const authApi = {
     password: string,
     confirmPassword: string
   ): Promise<{ user: User; token: string }> {
+    await pendingSignOut;
     const response = await api.post('/auth/register', {
       email,
       username,
@@ -383,6 +409,12 @@ export const authApi = {
       user: data.user as User,
       token: data.accessToken as string,
     };
+  },
+
+  /** Ends the session on the server. Never rejects: the caller has signed the page out. */
+  logout(): Promise<void> {
+    pendingSignOut = endServerSession(pendingRefresh, pendingSignOut);
+    return pendingSignOut;
   },
 
   async getProfile(signal?: AbortSignal): Promise<User> {
