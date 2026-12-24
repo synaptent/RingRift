@@ -120,4 +120,29 @@ describe('a game played on a server', () => {
     expect(problems).toEqual([]);
     expect(questions).toBeGreaterThan(0);
   });
+
+  // A slow connection gets only some of the updates.
+  it.each(boards)('puts no stack on a marker after a gap on %s, %i players', async (type, n) => {
+    const problems: string[] = [];
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const { sent } = await serve(type, n, seed);
+      for (const every of [2, 3, 5]) {
+        let playback: Playback = receive(IDLE, sent[0], false, watching);
+        for (const state of sent.filter((_, i) => i % every === 0 || i === sent.length - 1)) {
+          playback = receive(playback, state, state.gameStatus !== 'active', watching);
+          while (playback.steps.length > 0) {
+            const { id, kind, state: shown } = playback.steps[0];
+            for (const key of shown.board.stacks.keys()) {
+              if (shown.board.markers.has(key)) {
+                const at = state.moveHistory.length;
+                problems.push(`game ${seed}, every ${every}, ${at} moves: ${kind} at ${key}`);
+              }
+            }
+            playback = advance(playback, id, watching);
+          }
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
 });
