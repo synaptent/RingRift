@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
 import { isReplayPage, recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
@@ -272,6 +272,10 @@ function AccountReplayPanel({
   const [isLoadingReplay, setIsLoadingReplay] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
 
+  // The board remembers completed animation IDs across seeks and panel remounts.
+  const panelId = useId();
+  const animationSequence = useRef(0);
+
   // Timer for auto-play
   const playTimerRef = useRef<number | null>(null);
 
@@ -478,12 +482,12 @@ function AccountReplayPanel({
         ...(from ? { from } : {}),
         to,
         playerNumber: move.player,
-        id: `backend-replay-${targetIndex}`,
+        id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
       };
 
       onAnimationChange(animation);
     },
-    [onAnimationChange]
+    [onAnimationChange, panelId]
   );
 
   /**

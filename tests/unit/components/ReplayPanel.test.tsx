@@ -1000,15 +1000,50 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         await act(async () => {
           select();
         });
-        const last = { id: 'backend-replay-2', type: 'place', to: { x: 1, y: 0 }, playerNumber: 2 };
+        const last = {
+          id: expect.stringMatching(/^backend-replay-2-/),
+          type: 'place',
+          to: { x: 1, y: 0 },
+          playerNumber: 2,
+        };
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
         fireEvent.click(screen.getByTestId('move-0'));
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
-          expect.objectContaining({ id: 'backend-replay-1', playerNumber: 1 })
+          expect.objectContaining({
+            id: expect.stringMatching(/^backend-replay-1-/),
+            playerNumber: 1,
+          })
         );
         fireEvent.click(screen.getByTestId('move-1'));
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
       });
+
+      it.each(['Home', 'ArrowLeft'])(
+        'plays the same capture again after %s clears the animation',
+        async (key) => {
+          const fixture = mockAdaptHistoryToGameRecord();
+          const [first, second] = fixture.movesForDisplay;
+          const from = { x: 1, y: 3 };
+          mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+            ...fixture,
+            movesForDisplay: [
+              { ...first, type: 'no_movement_action' },
+              { ...second, type: 'overtaking_capture', from },
+            ],
+          });
+          await act(async () => {
+            select();
+          });
+          const capture = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+          expect(capture).toMatchObject({ type: 'capture', from, to: second.to });
+          fireEvent.keyDown(window, { key });
+          expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+          fireEvent.keyDown(window, { key: 'End' });
+          const repeated = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+          expect(repeated).toEqual({ ...capture, id: expect.any(String) });
+          expect(repeated.id).not.toBe(capture.id);
+        }
+      );
 
       it('uses the origin and destination from a final capture', async () => {
         const fixture = mockAdaptHistoryToGameRecord();
@@ -1022,7 +1057,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           select();
         });
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith({
-          id: 'backend-replay-2',
+          id: expect.stringMatching(/^backend-replay-2-/),
           type: 'capture',
           from,
           to: second.to,
