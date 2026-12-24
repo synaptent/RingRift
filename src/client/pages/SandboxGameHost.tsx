@@ -2720,6 +2720,7 @@ export const SandboxGameHost: React.FC = () => {
               sandboxBoardViewModel && (
                 <SandboxBoardSection
                   boardState={sandboxBoardState}
+                  liveSession={sandboxEngine}
                   boardViewModel={sandboxBoardViewModel}
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}

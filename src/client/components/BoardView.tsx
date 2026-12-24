@@ -163,6 +163,8 @@ export interface BoardViewProps {
   pendingAnimation?: MoveAnimationData | undefined;
   /** Past positions and recorded games share the board, but not the live move trace. */
   traceMode?: 'live' | 'replay' | 'history';
+  /** A fork or a reloaded scenario can reuse the same game ID. */
+  liveSession?: object | undefined;
   /**
    * Callback when an animation completes. Used to clear the animation state.
    */
@@ -268,6 +270,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   showTerritoryRegionOverlays = false,
   pendingAnimation,
   traceMode = 'live',
+  liveSession,
   onAnimationComplete,
   claim,
   leaving,
@@ -838,14 +841,25 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // The host clears the animation on arrival. Keep each trace with its game,
   // including the live trace while someone looks back through the moves.
-  const [livePath, setLivePath] = useState<readonly Position[]>([]);
+  const [liveTrace, setLiveTrace] = useState<{
+    owner: object | undefined;
+    path: readonly Position[];
+  }>();
+  const livePath = liveTrace && liveTrace.owner === liveSession ? liveTrace.path : [];
+  useEffect(() => {
+    if (traceMode === 'live' && travelPath.length > 0) {
+      setLiveTrace({ owner: liveSession, path: travelPath });
+    } else {
+      setLiveTrace((trace) => (trace?.owner === liveSession ? trace : undefined));
+    }
+  }, [traceMode, travelPath, liveSession]);
+
   const [reviewPath, setReviewPath] = useState<readonly Position[]>();
   useEffect(() => {
     if (traceMode === 'replay') {
       if (travelPath.length > 0) setReviewPath(travelPath);
     } else {
       setReviewPath(undefined);
-      if (traceMode === 'live' && travelPath.length > 0) setLivePath(travelPath);
     }
   }, [traceMode, travelPath]);
   const lastMovePath =

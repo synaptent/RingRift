@@ -10,6 +10,7 @@ import type {
 
 export interface SandboxBoardSectionProps {
   boardState: BoardState;
+  liveSession?: object;
   boardViewModel: BoardViewModel;
   selectedPosition: Position | undefined;
   validTargets: Position[];
@@ -48,6 +49,7 @@ export interface SandboxBoardSectionProps {
 /** The board of a game that runs in this browser, live or as a replay. */
 export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   boardState,
+  liveSession,
   boardViewModel,
   selectedPosition,
   validTargets,
@@ -81,6 +83,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         boardType={boardState.type}
         board={boardState}
         traceMode={mode}
+        liveSession={liveSession}
         // Leave the live game's marks off the board during review.
         {...(live && { viewModel: boardViewModel })}
         {...(live && chainCapturePath && { chainCapturePath })}
