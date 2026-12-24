@@ -406,6 +406,8 @@ def export_valid_games(
 
         dest_db.close()
         _close_wal(tmp_path)
+        # The SQLite on macOS leaves this file behind; the database no longer needs it.
+        Path(f"{tmp_path}-shm").unlink(missing_ok=True)
         if exported:
             if out_path.exists():
                 _close_wal(out_path)
