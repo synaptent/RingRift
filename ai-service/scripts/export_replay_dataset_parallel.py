@@ -89,6 +89,9 @@ def load_games_from_db(
     if max_games is not None and max_games <= 0:
         return []
 
+    from app.training.training_exclusions import reserved_in_sources
+
+    reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
     games = []
     seen_game_ids = set()
     total_loaded = 0
@@ -160,7 +163,7 @@ def load_games_from_db(
             seen_game_ids.add(game_id)
 
             metadata = _metadata_dict_from_game_meta(meta)
-            if not source_is_eligible(meta, metadata, include_sources, exclude_sources):
+            if game_id in reserved or not source_is_eligible(meta, metadata, include_sources, exclude_sources):
                 continue
 
             if require_completed:
@@ -258,6 +261,11 @@ def export_parallel(
     if not output_path.endswith(".npz"):
         output_path += ".npz"
 
+    from app.training.training_exclusions import analysis_output, check_original
+
+    check_original(output_path)
+    if not analysis_output(output_path):
+        include_sources = {"selfplay"} if include_sources is None else include_sources & {"selfplay"}
     # Check cache if enabled
     if use_cache:
         cache = get_export_cache()
@@ -266,6 +274,7 @@ def export_parallel(
             "exporter": "parallel",
             # Earlier entries could describe a different writer's file.
             "publication_identity_version": 2,
+            "evaluation_exclusions_version": 2,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
             "require_completed": require_completed,
@@ -293,6 +302,9 @@ def export_parallel(
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             force=force_export,
         ):
+            from app.training.training_exclusions import screen_existing
+
+            screen_existing(output_path)
             cache_info = cache.get_cache_info(
                 output_path,
                 board_type.value,
@@ -373,6 +385,8 @@ def export_parallel(
 
     # Convert to arrays
     arrays = samples_to_arrays(samples)
+    if analysis_output(output_path):
+        arrays["analysis_only"] = np.asarray(True)
 
     # Add metadata
     arrays["board_type"] = np.asarray(board_type.value)
@@ -584,6 +598,10 @@ def main() -> int:
 
     args = parser.parse_args()
 
+    if args.allow_noncanonical:
+        from app.training.training_exclusions import check_export_path
+
+        check_export_path(args.output, noncanonical=True)
     board_type = BOARD_TYPE_MAP[args.board_type]
 
     # Use central canonical source validation
