@@ -210,7 +210,7 @@ Each subsection lists:
 - Turn rotation in [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts) and Python strict invariants ensure that:
   - Only permanently eliminated players (no rings anywhere, buried rings included) are skipped when choosing the next active player (R201).
   - Any ACTIVE state must offer at least one move or forced elimination to the current player (Python enforces this; TS assumes it via sequencing).
-- When one player controls every stack and no other player has a ring anywhere, both engines end the game at once in that player’s favour. The rules text does not say so; see `RULES_CANONICAL_SPEC.md` §12.6.
+- When one player controls every stack and no other player has a ring anywhere, both engines end the game at once in that player’s favour. The rules give no such win: that player still needs three full rounds, and the engines are to be changed; see `RULES_CANONICAL_SPEC.md` §12.6.
 - Multi‑player stalemates (3–4 players) rely purely on the stalemate ladder; dynamic tests currently emphasise 2‑player cases, though the ladder is symmetric in player count.
 - S‑invariant accounting is centralised in [`TypeScript.computeProgressSnapshot()`](../../src/shared/engine/core.ts) and is used extensively in backend / sandbox history and TS↔Python parity, as well as in Python self‑play soaks.
 
@@ -414,7 +414,7 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 - **Interaction / edge case:** Games where exactly one player has any real action available while others are inactive but stacks remain on the board.
 - **Intended behaviour (RR‑CANON):** The player wins once this has held for three consecutive full rounds, declared at the start of that player’s next turn. A real action only has to be available, not taken.
 - **Status:** Resolved. Implemented in [`TypeScript.lpsTracking`](../../src/shared/engine/lpsTracking.ts) and in Python. The 2025 engines did not implement it.
-- **Still open:** the engines count rounds from a fixed seat, and they end the game at once when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
+- **Engines still to be changed:** they count rounds from a fixed seat, and they end the game at once when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
 
 ### CCE‑007 – Forced‑elimination stack‑selection heuristic
 

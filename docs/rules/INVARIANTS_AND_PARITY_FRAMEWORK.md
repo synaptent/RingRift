@@ -628,7 +628,7 @@ This section provides a matrix view from invariant/parity IDs to CI jobs and Pro
 
 - **Last-Player-Standing (RR-CANON-R172) implementation strength**
   - [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) is implemented: three consecutive full rounds in which only one player has a real action available, declared at the start of that player's next turn (`src/shared/engine/lpsTracking.ts` and its Python mirror). Forced elimination and recovery are not real actions.
-  - Two known differences remain: the seat from which rounds are counted, and the immediate win when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
+  - Rounds may begin at any seat, and the last player with any rings gets no immediate win (`RULES_CANONICAL_SPEC.md` §12.6).
 
 ## 6. Proposed Follow-Up Tasks (Inputs to P17.B2–B6)
 

@@ -207,7 +207,7 @@ AI‑only concern.
 **Note (Dec 2025):** The `evaluateVictory()` function was updated to:
 
 - Count territory directly from `collapsedSpaces` map (not `player.territorySpaces`)
-- Use `countTotalRingsForPlayer()` for the immediate win when no other player has a ring anywhere, buried rings included (`RULES_CANONICAL_SPEC.md` §12.6)
+- Do not add an immediate win when no other player has a ring anywhere. The rules give no such win (`RULES_CANONICAL_SPEC.md` §12.6)
   These changes align TS with Python's `_check_victory()` semantics. See [AI_PIPELINE_PARITY_FIXES.md](../ai/AI_PIPELINE_PARITY_FIXES.md) for details.
 - LPS victory is not evaluated during ANM sequences; Python defers LPS checks when `global_actions.is_anm_state(state)` is true to mirror TS.
 

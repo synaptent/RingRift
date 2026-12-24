@@ -121,7 +121,8 @@ When you process a line, you:
 - pay a ring cost by eliminating one ring from the top of a stack you control
 
 If the line is longer than required, you may instead collapse exactly the
-required length, any part of the line you like, and pay nothing. If you control no stack, there is no cost.
+required length, any part of the line you like, and pay nothing. That free choice
+is the reward for a longer line. If you control no stack, there is no cost.
 
 ### Territory
 
@@ -196,6 +197,9 @@ Your total includes every ring you eliminated, your own or an opponent's:
 - forced elimination
 - recovery
 
+So rings you pay as a cost also bring you closer to this win. That is deliberate:
+a sacrifice weakens you on the board, but it scores.
+
 ### Territory victory
 
 To win on territory, you must satisfy both:
@@ -220,7 +224,7 @@ Standing.
 
 If nobody can do anything at all anymore, the game ends in a structured
 stalemate. Territory breaks the tie first, then eliminated rings (rings left in hand count
-as eliminated for their owner), then markers,
+as eliminated for their owner, which rewards holding some back), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
 

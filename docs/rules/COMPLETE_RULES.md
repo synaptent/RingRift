@@ -1103,7 +1103,7 @@ When you form an eligible line, you convert it to permanent territory—but ther
 
 - All markers in the line become collapsed spaces (your territory)
 - You must sacrifice **one ring** from the top of any stack you control (including height-1 standalone rings). Any controlled stack is an eligible target.
-- The sacrificed ring counts toward your elimination victory total
+- The sacrificed ring counts toward your elimination victory total, as every ring you pay does
 
 #### Longer lines give you a choice
 
@@ -1113,6 +1113,8 @@ When you form an eligible line, you convert it to permanent territory—but ther
 | **Option 2: Partial Collapse** | Only the required length (you choose which segment) | No sacrifice       |
 
 Option 2 is always available for overlength lines, even if you have no rings you wish to sacrifice.
+
+The free option is a deliberate reward for building a longer line: you choose between more territory and keeping your ring.
 
 > **Why choose Option 2?** Sometimes preserving your rings matters more than maximizing territory — especially when you need rings for upcoming territory disconnections or to maintain board presence.
 
@@ -1499,6 +1501,8 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
   • Rings captured through Overtaking that remain in play as part of stacks
   • Any rings that remain on the board in any form
 
+**Paying also scores.** Every ring you give up as a cost counts toward your own elimination victory. This is a deliberate trade-off: paying leaves you weaker on the board but closer to winning by elimination. Watch opponents who are close to the threshold, because they can finish by paying their own rings.
+
 Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)` means that in 2-player games a player must eliminate 50% of total rings (equal to one player's supply). In 3+ player games the threshold increases in absolute terms, but represents a smaller fraction of total rings because more total rings are in play.
 
 ### 13.2 Territory Victory (Primary Victory Path)
@@ -1560,7 +1564,7 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 • The Game Ends, and the Winner is determined by the following Tie-Breaking System (in order) - Winner is the player with:
 
 1.  Most Collapsed spaces (indicating the most territorial control)
-2.  Most Eliminated rings (including rings eliminated during gameplay AND any rings remaining in hand at the point of stalemate), if still tied after comparing collapsed spaces.
+2.  Most Eliminated rings (including rings eliminated during gameplay AND any rings remaining in hand at the point of stalemate), if still tied after comparing collapsed spaces. Counting rings in hand deliberately rewards a player who held them back instead of using them on the board.
 3.  Most Remaining markers (the greatest board presence), if still tied after comparing Eliminated rings.
 4.  The tied player who most recently completed a turn action (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count), if still tied after comparing the above.
 
