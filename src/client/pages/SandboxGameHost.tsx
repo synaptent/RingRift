@@ -786,7 +786,13 @@ export const SandboxGameHost: React.FC = () => {
   const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
   const [stepping, setStepping] = useState(false);
   const isPaused = onlyComputers && watchPaused;
-  useEffect(() => setWatchPaused(false), [sandboxEngine]);
+  useEffect(() => {
+    setWatchPaused(false);
+    // A new game has its own timeline. Leave the previous board's read-only review.
+    setIsViewingHistory(false);
+    setHistoryViewIndex(0);
+    setHasHistorySnapshots(true);
+  }, [sandboxEngine, setIsViewingHistory, setHistoryViewIndex, setHasHistorySnapshots]);
 
   // What the board shows runs a little behind the game, so each move can be followed.
   const playback = useBoardPlayback(sandboxGameState, {
@@ -2699,7 +2705,7 @@ export const SandboxGameHost: React.FC = () => {
                   boardViewModel={sandboxBoardViewModel}
                   selectedPosition={boardMarks.selected}
                   validTargets={boardMarks.targets}
-                  isInReplayMode={isInReplayMode}
+                  isInReplayMode={isInReplayMode || isViewingHistory}
                   pendingAnimation={playback.animation ?? null}
                   claim={playback.claim}
                   leaving={playback.leaving}

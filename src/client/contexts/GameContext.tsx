@@ -359,14 +359,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // and remember superseded offers until leaving this game.
   const activeRematch = useRef<string | null>(null);
   const retiredRematches = useRef(new Set<string>());
-  const matchesRematch = useCallback((id: string) => {
-    // A reconnected client may see the response without seeing the offer.
-    return (
-      isNonBlankId(id) &&
-      !retiredRematches.current.has(id) &&
-      (activeRematch.current === null || activeRematch.current === id)
-    );
-  }, []);
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
     'accepted' | 'declined' | 'expired' | null
@@ -621,24 +613,35 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
-        if (!isCurrentGame(payload?.gameId) || !matchesRematch(payload.requestId)) return;
-        if (payload.status === 'accepted') {
+        if (!isCurrentGame(payload?.gameId)) return;
+        const { requestId, status } = payload;
+        if (!isNonBlankId(requestId) || retiredRematches.current.has(requestId)) return;
+
+        let nextGame: string | undefined;
+        if (status === 'accepted') {
           // The host navigates immediately. Leave this offer open for a corrected event.
           const destination = GameIdParamSchema.safeParse({ gameId: payload.newGameId });
           if (!destination.success || destination.data.gameId === payload.gameId) return;
-          setRematchGameId(destination.data.gameId);
-          setRematchLastStatus('accepted');
-          toast.success('Rematch accepted!');
-        } else if (payload.status === 'declined') {
-          setRematchLastStatus('declined');
-          toast('The rematch was declined');
-        } else if (payload.status === 'expired') {
-          setRematchLastStatus('expired');
-          toast('The rematch request ran out of time');
-        } else {
+          nextGame = destination.data.gameId;
+        } else if (status !== 'declined' && status !== 'expired') {
           return;
         }
-        retiredRematches.current.add(payload.requestId);
+
+        // An answer can beat the offer lookup on rejoin. Retire that ID even if
+        // a different offer is on screen, without changing the visible decision.
+        retiredRematches.current.add(requestId);
+        if (activeRematch.current !== null && activeRematch.current !== requestId) return;
+        if (nextGame !== undefined) {
+          setRematchGameId(nextGame);
+          setRematchLastStatus('accepted');
+          toast.success('Rematch accepted!');
+        } else if (status === 'declined') {
+          setRematchLastStatus('declined');
+          toast('The rematch was declined');
+        } else {
+          setRematchLastStatus('expired');
+          toast('The rematch request ran out of time');
+        }
         activeRematch.current = null;
         setPendingRematchRequest(null);
       },
@@ -699,7 +702,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [updateChoice, updateFallback, matchesRematch, retireLiveBoard, retireSession]);
+  }, [updateChoice, updateFallback, retireLiveBoard, retireSession]);
 
   const disconnect = useCallback(() => {
     retireLiveBoard();
