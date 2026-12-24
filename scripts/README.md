@@ -67,7 +67,9 @@ For Python training/runtime operations inside `ai-service`, also read [ai-servic
   Tears down the staging environment cleanly.
 
 - [`cluster-update.sh`](/scripts/cluster-update.sh)
-  Cluster update helper for shared runtime changes.
+  Cluster update helper for shared runtime changes (updates remote git
+  checkouts and syncs `ai-service/` code via `rsync` without `--delete`, leaving
+  remote game files and untracked data intact).
 
 - [`validate-deployment-config.ts`](/scripts/validate-deployment-config.ts)
   Static validation for deployment config integrity.
