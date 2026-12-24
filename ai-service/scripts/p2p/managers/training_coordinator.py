@@ -1376,6 +1376,23 @@ class TrainingCoordinator(EventSubscriptionMixin):
                 return True
 
             num_players = job.num_players
+
+            # A model that cannot be loaded must not play: it used to get random
+            # weights, and the games were recorded under its name.
+            def load(path: str) -> None:
+                UniversalAI.from_checkpoint(path, player_number=1, board_type=board_type, num_players=num_players)
+
+            try:
+                await asyncio.to_thread(load, median_model_path)
+            except Exception as e:  # noqa: BLE001 - any reason counts
+                logger.error(f"Median model {median_model_id} cannot be loaded, skipping gauntlet: {e}")
+                return True  # As above: no baseline to compare against
+            try:
+                await asyncio.to_thread(load, model_path)
+            except Exception as e:  # noqa: BLE001 - any reason counts
+                logger.error(f"New model {model_id} cannot be loaded, FAILING gauntlet: {e}")
+                return False
+
             # 16 games per side = 32 total for ~95% statistical confidence
             # (Previously 4 per side = 8 total, only ~65% confidence)
             games_per_side = 16

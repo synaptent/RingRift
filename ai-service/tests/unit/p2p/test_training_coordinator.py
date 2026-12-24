@@ -729,6 +729,41 @@ class TestPostTrainingGauntlet:
             result = await coord._run_post_training_gauntlet(job)
             assert result is True  # No model = passed (nothing to evaluate)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("broken, passes", [("median", True), ("new", False)])
+    async def test_a_network_that_cannot_be_loaded_plays_no_games(self, broken, passes, tmp_path):
+        """It used to play with random weights, and the games were rated."""
+        paths = {name: tmp_path / f"{name}.pth" for name in ("median", "new")}
+        for path in paths.values():
+            path.write_text("model")
+
+        def load(path, **_):
+            if path == str(paths[broken]):
+                raise RuntimeError("damaged")
+
+        coord = TrainingCoordinator(
+            ringrift_path=tmp_path,
+            get_cluster_data_manifest=lambda: MockClusterDataManifest(),
+            get_training_jobs=lambda: {},
+            get_training_lock=lambda: threading.Lock(),
+            get_peers=lambda: {},
+            get_peers_lock=lambda: threading.Lock(),
+            get_self_info=lambda: MockNodeInfo("self"),
+            training_thresholds=MockTrainingThresholds(),
+        )
+        job = MockTrainingJob(
+            job_id="test", job_type="cnn", board_type="hex8", num_players=2, output_model_path=str(paths["new"])
+        )
+        with (
+            patch.object(coord, "_get_median_model", return_value="median"),
+            patch.object(coord, "_get_model_path_from_participant", return_value=str(paths["median"])),
+            patch("app.training.elo_service.get_elo_service"),
+            patch("app.ai.universal_ai.UniversalAI.from_checkpoint", side_effect=load),
+            patch("app.training.game_gauntlet.play_single_game") as play,
+        ):
+            assert await coord._run_post_training_gauntlet(job) is passes
+        play.assert_not_called()
+
 
 class TestModelPromotion:
     """Test model promotion."""

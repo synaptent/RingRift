@@ -235,17 +235,15 @@ class TestHybridGPURegressions:
             chosen = player.select_move(state, valid_moves=["m1", "m2"])
         assert chosen == "m2"
 
-    def test_hybrid_nn_ai_evaluate_position_falls_back_on_nan_nn_output(self):
+    def test_hybrid_nn_ai_evaluate_position_stops_on_nan_nn_output(self):
         fake_hybrid = MagicMock()
         fake_hybrid.own_values.return_value = [float("nan")]
 
         with patch("app.ai.hybrid_gpu.HybridNNValuePlayer", return_value=fake_hybrid):
             ai = HybridNNAI(1, AIConfig(difficulty=7))
 
-        ai._heuristic_fallback = MagicMock()
-        ai._heuristic_fallback.evaluate_position.return_value = 12.5
-        val = ai.evaluate_position(SimpleNamespace())
-        assert val == pytest.approx(12.5)
+        with pytest.raises(RuntimeError, match="no usable value"):
+            ai.evaluate_position(SimpleNamespace())
 
     def test_create_hybrid_evaluator_accepts_board_type_enum_and_whitespace(self):
         with (

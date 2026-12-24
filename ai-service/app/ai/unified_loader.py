@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 import threading
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -223,6 +224,7 @@ class InferredModelConfig:
     policy_size: int = 4672
     is_lite_variant: bool = False
     hidden_dim: int = 256
+    num_hidden_layers: int = 2
     input_channels: int = 14  # BASE input channels (not total)
     total_in_channels: int = 56  # TOTAL input channels (base * (history+1))
     global_features: int = 20
@@ -488,6 +490,9 @@ def infer_config_from_checkpoint(
     # NNUE-specific: hidden_dim from accumulator
     if "accumulator.weight" in state_dict:
         config.hidden_dim = state_dict["accumulator.weight"].shape[0]
+        # The policy network names its layers hidden.0, hidden.2, ...
+        layers = sum(1 for key in state_dict if re.fullmatch(r"hidden\.\d+\.weight", key))
+        config.num_hidden_layers = layers or config.num_hidden_layers
 
     # Infer intermediate layer sizes from FC layers
     if "policy_fc1.weight" in state_dict:
@@ -636,7 +641,7 @@ class UnifiedModelLoader:
         board_type: BoardType | None = None,
         num_players: int | None = None,
         strict: bool = False,
-        allow_fresh: bool = True,
+        allow_fresh: bool = False,
         expected_architecture: ModelArchitecture | str | None = None,
     ) -> LoadedModel:
         """Load a model from checkpoint with automatic architecture detection.
@@ -646,7 +651,9 @@ class UnifiedModelLoader:
             board_type: Expected board type (for validation/fallback).
             num_players: Expected number of players.
             strict: If True, fail on any mismatch. If False, use best effort.
-            allow_fresh: If True, return fresh weights if load fails.
+            allow_fresh: If True, return random weights if the load fails, and
+                accept a checkpoint that lacks some of the network's weights
+                (those stay random). Never use it for a player in a match.
             expected_architecture: If provided, validate that the detected
                 architecture matches. Raises ArchitectureMismatchError if not.
                 This prevents silent fallback to random weights when loading
@@ -657,6 +664,7 @@ class UnifiedModelLoader:
 
         Raises:
             FileNotFoundError: If checkpoint doesn't exist and allow_fresh=False.
+            RuntimeError: If the checkpoint lacks weights and allow_fresh=False.
             ArchitectureMismatchError: If expected_architecture is provided and
                 the detected architecture doesn't match.
         """
@@ -794,6 +802,10 @@ class UnifiedModelLoader:
                 FEATURE_DIMS,
             )
             arch_version = metadata.get("architecture_version", "v1.0.0")
+            if architecture is ModelArchitecture.NNUE_WITH_POLICY:
+                # Only the value network's layers were renamed in v1.3.0. Renaming
+                # them here too left the policy network with random hidden layers.
+                arch_version = "v1.3.0"
             target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
             state_dict, detected_version = _migrate_legacy_state_dict(
                 state_dict, arch_version, target_input_size, config.board_type
@@ -801,18 +813,30 @@ class UnifiedModelLoader:
 
         # Load weights
         try:
-            model.load_state_dict(state_dict, strict=strict)
+            incompatible = model.load_state_dict(state_dict, strict=strict)
         except RuntimeError as e:
             if strict:
                 raise
             logger.warning(f"Partial weight load for {path}: {e}")
             try:
-                model.load_state_dict(state_dict, strict=False)
+                incompatible = model.load_state_dict(state_dict, strict=False)
             except (RuntimeError, ValueError, AttributeError, TypeError) as e2:
                 logger.warning(f"Even non-strict load failed: {e2}")
                 if not allow_fresh:
                     raise
                 return self._create_fresh_model(board_type, num_players)
+
+        # A weight the file does not hold keeps its random starting value.
+        weights = {name for name, _ in model.named_parameters()}
+        missing = [key for key in incompatible.missing_keys if key in weights]
+        if missing:
+            message = (
+                f"Checkpoint {path} lacks {len(missing)} of the {len(weights)} weights of "
+                f"{architecture.name}, which would be random: {', '.join(missing)}"
+            )
+            if not allow_fresh:
+                raise RuntimeError(message)
+            logger.warning(message)
 
         from app.training.model_versioning import restore_value_head_marker
 
@@ -850,7 +874,7 @@ class UnifiedModelLoader:
         )
 
         # Cache if enabled and capacity allows
-        if self.cache_enabled and self.max_cache_size > 0:
+        if self.cache_enabled and self.max_cache_size > 0 and not missing:
             with self._cache_lock:
                 while len(self._cache) >= self.max_cache_size and self._cache:
                     oldest_key = next(iter(self._cache))
@@ -886,6 +910,7 @@ class UnifiedModelLoader:
             return RingRiftNNUEWithPolicy(
                 board_type=config.board_type or BoardType.SQUARE8,
                 hidden_dim=config.hidden_dim,
+                num_hidden_layers=config.num_hidden_layers,
             )
 
         elif architecture in {ModelArchitecture.CNN_V2, ModelArchitecture.CNN_V2_LITE}:

@@ -26,7 +26,6 @@ import numpy as np
 import torch
 
 from app.ai.base import BaseAI
-from app.ai.heuristic_ai import HeuristicAI
 from app.ai.unified_loader import (
     LoadedModel,
     ModelArchitecture,
@@ -56,7 +55,10 @@ class UniversalAI(BaseAI):
     - Feature extraction for different architectures
     - Move encoding/decoding for policy heads
     - Perspective rotation for correct player evaluation
-    - Fallback to heuristic on any model failure
+
+    It never plays without its network: a network that is missing, cannot be
+    loaded completely, or fails on a position raises an error. Another player's
+    move or random weights would be rated under the network's name.
     """
 
     def __init__(
@@ -108,13 +110,10 @@ class UniversalAI(BaseAI):
                 checkpoint_path,
                 board_type=self.board_type,
                 num_players=num_players,
-                allow_fresh=True,
+                allow_fresh=False,
             )
 
         self.loaded_model = loaded_model
-
-        # Fallback heuristic AI (always available)
-        self._fallback_ai = HeuristicAI(player_number, config)
 
         # Feature & action encoders (lazy initialized)
         self._encoder = None
@@ -231,29 +230,26 @@ class UniversalAI(BaseAI):
 
         heuristics_tensor = None
         if hasattr(model, "num_heuristics") and getattr(model, "num_heuristics", 0) > 0:
-            try:
-                from app.training.fast_heuristic_features import NUM_HEURISTIC_FEATURES
+            from app.training.fast_heuristic_features import NUM_HEURISTIC_FEATURES
 
-                num_h = model.num_heuristics
-                player = game_state.current_player if hasattr(game_state, "current_player") else 1
-                # Same choice as NeuralNetAI: 21-wide networks are trained on the
-                # fast features, which are not the first 21 full ones.
-                if num_h != NUM_HEURISTIC_FEATURES:
-                    from app.training.fast_heuristic_features import (
-                        extract_full_heuristic_features,
-                    )
+            num_h = model.num_heuristics
+            player = game_state.current_player if hasattr(game_state, "current_player") else 1
+            # Same choice as NeuralNetAI: 21-wide networks are trained on the
+            # fast features, which are not the first 21 full ones.
+            if num_h != NUM_HEURISTIC_FEATURES:
+                from app.training.fast_heuristic_features import (
+                    extract_full_heuristic_features,
+                )
 
-                    h = extract_full_heuristic_features(game_state, player, normalize=True)
-                    h = h[:num_h]
-                else:
-                    from app.training.fast_heuristic_features import (
-                        extract_heuristic_features,
-                    )
+                h = extract_full_heuristic_features(game_state, player, normalize=True)
+                h = h[:num_h]
+            else:
+                from app.training.fast_heuristic_features import (
+                    extract_heuristic_features,
+                )
 
-                    h = extract_heuristic_features(game_state, player, normalize=True)
-                heuristics_tensor = torch.tensor(h, dtype=torch.float32, device=device).unsqueeze(0)
-            except (RuntimeError, ValueError, TypeError, ImportError) as e:
-                logger.debug(f"Failed to extract heuristics: {e}")
+                h = extract_heuristic_features(game_state, player, normalize=True)
+            heuristics_tensor = torch.tensor(h, dtype=torch.float32, device=device).unsqueeze(0)
 
         if len(params) >= 2 and params[1] in ("globals", "globals_vec", "g", "globals_"):
             if heuristics_tensor is not None and "heuristics" in params:
@@ -311,15 +307,10 @@ class UniversalAI(BaseAI):
         - NNUE: Minimax search with neural evaluation
         - CNN/Hex: Direct policy or MCTS
 
-        Falls back to heuristic AI on any failure.
+        Raises:
+            RuntimeError: If there is no network, or it fails on this position.
         """
-        if self.loaded_model is None:
-            move = self._fallback_ai.select_move(game_state)
-            if move is not None:
-                self.move_count += 1
-            return move
-
-        arch = self.loaded_model.architecture
+        arch = self._require_model().architecture
 
         try:
             if arch == ModelArchitecture.NNUE_VALUE_ONLY:
@@ -330,25 +321,35 @@ class UniversalAI(BaseAI):
                 # CNN/Hex models with full policy
                 move = self._select_move_cnn_policy(game_state)
 
-            if move is not None:
-                self.move_count += 1
-                return move
+        except Exception as e:
+            raise RuntimeError(f"UniversalAI: {self._model_name()} failed to choose a move: {e}") from e
 
-        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError, OSError) as e:
-            logger.warning(f"UniversalAI: model failed, using fallback: {e}")
-
-        # Fallback to heuristic
-        move = self._fallback_ai.select_move(game_state)
         if move is not None:
             self.move_count += 1
         return move
 
+    def _model_name(self) -> str:
+        """How to name the network in an error."""
+        path = getattr(self.loaded_model, "checkpoint_path", None)
+        return f"network {path}" if path else "the network"
+
+    def _require_model(self) -> LoadedModel:
+        """The network, or an error when this player was made without one."""
+        if self.loaded_model is None:
+            raise RuntimeError("UniversalAI has no network; give it loaded_model or checkpoint_path")
+        return self.loaded_model
+
     def _select_move_minimax(self, game_state: GameState) -> Move | None:
         """Select move using minimax with NNUE evaluation."""
         from app.ai.minimax_ai import MinimaxAI
+        from app.ai.nnue import extract_features_from_mutable
 
-        # Create minimax AI with custom evaluator
-        minimax = MinimaxAI(self.player_number, self.config)
+        # The evaluator below is only asked by the incremental search, which is
+        # not MinimaxAI's default. MinimaxAI's own network stays off.
+        minimax = MinimaxAI(
+            self.player_number,
+            self.config.model_copy(update={"use_incremental_search": True, "use_neural_net": False}),
+        )
 
         # Inject custom NNUE evaluation
         model = self.loaded_model.model
@@ -357,30 +358,27 @@ class UniversalAI(BaseAI):
         original_evaluate = minimax._evaluate_mutable
 
         def custom_evaluate(state: MutableGameState) -> float:
-            try:
-                from app.ai.nnue import extract_features_from_mutable
+            if state.is_game_over():
+                return original_evaluate(state)  # by the result, not by a network
 
-                features = extract_features_from_mutable(state, self.player_number)
-                features_tensor = torch.tensor(
-                    features, dtype=torch.float32, device=device
-                ).unsqueeze(0)
+            features = extract_features_from_mutable(state, self.player_number)
+            features_tensor = torch.tensor(
+                features, dtype=torch.float32, device=device
+            ).unsqueeze(0)
 
-                with torch.no_grad():
-                    output = model(features_tensor)
-                    value = output[0] if isinstance(output, tuple) else output
-                    if value.ndim >= 2 and value.shape[-1] > 1:
-                        player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
-                        scalar = float(value[0, player_idx].item())
-                    else:
-                        scalar = float(value.reshape(-1)[0].item())
-                    # Scale to centipawn range
-                    scaled = scalar * 10000
-                    if not math.isfinite(scaled):
-                        raise ValueError(f"Non-finite NNUE evaluation: {scalar!r}")
-                    return scaled
-            except (RuntimeError, ValueError, TypeError, ImportError) as e:
-                logger.debug(f"UniversalAI: NNUE evaluation failed, using heuristic fallback: {e}")
-                return original_evaluate(state)
+            with torch.no_grad():
+                output = model(features_tensor)
+                value = output[0] if isinstance(output, tuple) else output
+                if value.ndim >= 2 and value.shape[-1] > 1:
+                    player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
+                    scalar = float(value[0, player_idx].item())
+                else:
+                    scalar = float(value.reshape(-1)[0].item())
+                # Scale to centipawn range
+                scaled = scalar * 10000
+                if not math.isfinite(scaled):
+                    raise ValueError(f"Non-finite NNUE evaluation: {scalar!r}")
+                return scaled
 
         minimax._evaluate_mutable = custom_evaluate
 
@@ -397,42 +395,36 @@ class UniversalAI(BaseAI):
         model = self.loaded_model.model
         device = self.loaded_model.device
 
-        try:
-            from app.ai.nnue import extract_features_from_gamestate
+        from app.ai.nnue import extract_features_from_gamestate
 
-            features = extract_features_from_gamestate(game_state, self.player_number)
-            features_tensor = torch.tensor(
-                features, dtype=torch.float32, device=device
-            ).unsqueeze(0)
+        features = extract_features_from_gamestate(game_state, self.player_number)
+        features_tensor = torch.tensor(
+            features, dtype=torch.float32, device=device
+        ).unsqueeze(0)
 
-            with torch.no_grad():
-                _value, from_logits, to_logits = model(features_tensor)
+        with torch.no_grad():
+            _value, from_logits, to_logits = model(features_tensor, return_policy=True)
 
-            # Score valid moves based on from/to positions
-            from_logits = from_logits.cpu().numpy()[0]
-            to_logits = to_logits.cpu().numpy()[0]
+        # Score valid moves based on from/to positions
+        from_logits = from_logits.cpu().numpy()[0]
+        to_logits = to_logits.cpu().numpy()[0]
 
-            move_scores = []
-            for move in valid_moves:
-                # Extract from/to positions from move
-                from_idx, to_idx = self._get_move_positions(move)
-                score = 0.0
-                if 0 <= from_idx < len(from_logits) and 0 <= to_idx < len(to_logits):
-                    score = float(from_logits[from_idx] + to_logits[to_idx])
-                elif 0 <= to_idx < len(to_logits):
-                    # Placement moves have only `to` (no `from_pos`)
-                    score = float(to_logits[to_idx])
-                elif 0 <= from_idx < len(from_logits):
-                    score = float(from_logits[from_idx])
-                move_scores.append(score)
+        move_scores = []
+        for move in valid_moves:
+            # Extract from/to positions from move
+            from_idx, to_idx = self._get_move_positions(move)
+            score = 0.0
+            if 0 <= from_idx < len(from_logits) and 0 <= to_idx < len(to_logits):
+                score = float(from_logits[from_idx] + to_logits[to_idx])
+            elif 0 <= to_idx < len(to_logits):
+                # Placement moves have only `to` (no `from_pos`)
+                score = float(to_logits[to_idx])
+            elif 0 <= from_idx < len(from_logits):
+                score = float(from_logits[from_idx])
+            move_scores.append(score)
 
-            # Temperature-scaled selection
-            return self._sample_move(valid_moves, np.array(move_scores))
-
-        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
-            logger.debug(f"NNUE policy failed: {e}")
-            # Fall through to minimax
-            return self._select_move_minimax(game_state)
+        # Temperature-scaled selection
+        return self._sample_move(valid_moves, np.array(move_scores))
 
     def _select_move_cnn_policy(self, game_state: GameState) -> Move | None:
         """Select move using CNN policy head."""
@@ -445,47 +437,35 @@ class UniversalAI(BaseAI):
         model = self.loaded_model.model
         device = self.loaded_model.device
 
-        try:
-            encoder = self._get_encoder()
+        encoder = self._get_encoder()
 
-            features, globals_vec = self._policy_input(encoder, game_state)
+        features, globals_vec = self._policy_input(encoder, game_state)
 
-            with torch.no_grad():
-                x = torch.tensor(features, dtype=torch.float32, device=device).unsqueeze(
-                    0
-                )
-                g = torch.tensor(globals_vec, dtype=torch.float32, device=device).unsqueeze(
-                    0
-                )
+        with torch.no_grad():
+            x = torch.tensor(features, dtype=torch.float32, device=device).unsqueeze(
+                0
+            )
+            g = torch.tensor(globals_vec, dtype=torch.float32, device=device).unsqueeze(
+                0
+            )
 
-                # Handle different model signatures
-                if hasattr(model, "forward"):
-                    output = self._call_cnn_model(model, x, g, game_state)
+            output = self._call_cnn_model(model, x, g, game_state)
+            if not isinstance(output, tuple) or len(output) < 2:
+                raise ValueError("it has no policy output, so it cannot choose a move")
+            _value, policy = output[0], output[1]
 
-                    if isinstance(output, tuple) and len(output) >= 2:
-                        _value, policy = output[0], output[1]
-                    else:
-                        # Model only returns value
-                        return self._fallback_ai.select_move(game_state)
-                else:
-                    return self._fallback_ai.select_move(game_state)
+            policy = policy.cpu().numpy()[0]
 
-                policy = policy.cpu().numpy()[0]
+        # Score valid moves
+        move_scores = []
+        for move in valid_moves:
+            idx = self._encode_move(move, encoder, game_state.board)
+            if 0 <= idx < len(policy):
+                move_scores.append(policy[idx])
+            else:
+                move_scores.append(-1e10)
 
-            # Score valid moves
-            move_scores = []
-            for move in valid_moves:
-                idx = self._encode_move(move, encoder, game_state.board)
-                if 0 <= idx < len(policy):
-                    move_scores.append(policy[idx])
-                else:
-                    move_scores.append(-1e10)
-
-            return self._sample_move(valid_moves, np.array(move_scores))
-
-        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
-            logger.debug(f"CNN policy failed: {e}")
-            return self._fallback_ai.select_move(game_state)
+        return self._sample_move(valid_moves, np.array(move_scores))
 
     def _sample_move(
         self, moves: list[Move], scores: np.ndarray
@@ -510,7 +490,7 @@ class UniversalAI(BaseAI):
 
         finite_mask = np.isfinite(raw_scores)
         if not np.any(finite_mask):
-            return moves[int(self.rng.random() * len(moves))]
+            raise ValueError("no legal move has a finite score")
 
         if not math.isfinite(self.policy_temperature) or self.policy_temperature <= 0.01:
             # Greedy among finite scores (never let NaN win argmax)
@@ -611,8 +591,7 @@ class UniversalAI(BaseAI):
 
     def evaluate_position(self, game_state: GameState) -> float:
         """Evaluate position using the loaded model."""
-        if self.loaded_model is None:
-            return self._fallback_ai.evaluate_position(game_state)
+        self._require_model()
 
         try:
             model = self.loaded_model.model
@@ -633,11 +612,8 @@ class UniversalAI(BaseAI):
                 ).unsqueeze(0)
 
                 with torch.no_grad():
-                    if arch == ModelArchitecture.NNUE_WITH_POLICY:
-                        value, _, _ = model(features_tensor)
-                    else:
-                        output = model(features_tensor)
-                        value = output[0] if isinstance(output, tuple) else output
+                    output = model(features_tensor)
+                    value = output[0] if isinstance(output, tuple) else output
                     if value.ndim >= 2 and value.shape[-1] > 1:
                         player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
                         result = float(value[0, player_idx].item())
@@ -674,10 +650,8 @@ class UniversalAI(BaseAI):
                         raise ValueError(f"Non-finite CNN evaluation: {result!r}")
                     return result
 
-        except (RuntimeError, ValueError, TypeError, AttributeError, IndexError, KeyError, ImportError) as e:
-            logger.debug(f"Evaluation failed: {e}")
-
-        return self._fallback_ai.evaluate_position(game_state)
+        except Exception as e:
+            raise RuntimeError(f"UniversalAI: {self._model_name()} failed to evaluate a position: {e}") from e
 
     @classmethod
     def from_checkpoint(
@@ -688,9 +662,12 @@ class UniversalAI(BaseAI):
         num_players: int = 2,
         **kwargs,
     ) -> UniversalAI:
-        """Factory method to create UniversalAI from a checkpoint path."""
+        """Factory method to create UniversalAI from a checkpoint path.
+
+        Raises an error when the file is missing, damaged or incomplete.
+        """
         loader = UnifiedModelLoader()
-        loaded = loader.load(checkpoint_path, board_type, num_players)
+        loaded = loader.load(checkpoint_path, board_type, num_players, allow_fresh=False)
 
         config = AIConfig(
             difficulty=5,

@@ -154,28 +154,21 @@ class GNNAI(BaseAI):
     def load_model(self, model_path: str | Path):
         """Load trained GNN model.
 
-        If the checkpoint is not a GNN model (e.g., CNN), logs a warning
-        and falls back to random move selection.
+        Raises an error when the file is missing, damaged, or not a GNN model.
         """
         from app.ai.neural_net.gnn_policy import GNNPolicyNet
 
         if not HAS_PYG:
-            _warn_pyg_once("PyTorch Geometric not installed; skipping GNN model load")
-            return
+            raise RuntimeError(f"PyTorch Geometric is not installed; cannot load GNN model {model_path}")
 
-        try:
-            ckpt = _load_checkpoint(model_path, self.device)
-        except Exception as e:
-            logger.warning(f"Failed to load checkpoint {model_path}: {e}")
-            return
+        ckpt = _load_checkpoint(model_path, self.device)
 
         # Check if this is actually a GNN checkpoint
         if not self._is_gnn_checkpoint(ckpt):
-            logger.warning(
+            raise ValueError(
                 f"Checkpoint {model_path} is not a GNN model (appears to be CNN). "
-                f"Falling back to random move selection. Use model_type='cnn' for CNN models."
+                f"Use model_type='cnn' for CNN models."
             )
-            return
 
         # Extract action_space_size with fallback chain:
         # 1. Top-level action_space_size (GNN format)
@@ -208,11 +201,11 @@ class GNNAI(BaseAI):
                 f"action_space={self.action_space_size}"
             )
         except RuntimeError as e:
-            logger.warning(
+            self.model = None
+            raise RuntimeError(
                 f"Failed to load GNN model from {model_path}: {e}. "
-                f"State dict may not match GNNPolicyNet architecture. "
-                f"Falling back to random move selection."
-            )
+                f"State dict may not match GNNPolicyNet architecture."
+            ) from e
 
     def _state_to_graph(self, state: "GameState") -> "Data":
         """Convert game state to graph format for GNN.
@@ -299,8 +292,7 @@ class GNNAI(BaseAI):
             return legal_moves[0]
 
         if self.model is None:
-            # Fallback to seeded random if no model loaded
-            return self.rng.choice(legal_moves)
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert state to graph
         graph = self._state_to_graph(state)
@@ -378,7 +370,7 @@ class GNNAI(BaseAI):
     def get_value(self, state: "GameState") -> float:
         """Get value estimate for current state."""
         if self.model is None:
-            return 0.0
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         graph = self._state_to_graph(state)
         globals_ = self._get_global_features(state)
@@ -424,8 +416,10 @@ class GNNAI(BaseAI):
         Returns:
             List of probability arrays (one per state)
         """
-        if self.model is None or not states:
-            return [np.ones(self.action_space_size) / self.action_space_size] * len(states)
+        if not states:
+            return []
+        if self.model is None:
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert all states to graphs
         graphs = [self._state_to_graph(s) for s in states]
@@ -464,8 +458,10 @@ class GNNAI(BaseAI):
         Returns:
             List of value estimates (one per state)
         """
-        if self.model is None or not states:
-            return [0.0] * len(states)
+        if not states:
+            return []
+        if self.model is None:
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert all states to graphs
         graphs = [self._state_to_graph(s) for s in states]
@@ -588,11 +584,7 @@ def create_gnn_ai(
 
     if model_path is None:
         # Default to best available model
-        default_path = Path("models/gnn_hex8_2p/gnn_policy_best.pt")
-        if default_path.exists():
-            model_path = default_path
-        else:
-            logger.warning("No GNN model found, using untrained network")
+        model_path = Path("models/gnn_hex8_2p/gnn_policy_best.pt")
 
     return GNNAI(
         player_number=player_number,

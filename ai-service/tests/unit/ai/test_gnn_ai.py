@@ -7,6 +7,7 @@ These tests verify:
 4. Difficulty tier integration works correctly
 """
 
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -128,7 +129,7 @@ class TestGNNAIFunctionality:
     """Tests for GNNAI functionality without a loaded model."""
 
     def test_gnnai_evaluate_position_without_model(self):
-        """GNNAI.evaluate_position should return 0.0 without model."""
+        """Without a network GNNAI must not hand out a value."""
         from app.ai.gnn_ai import GNNAI
 
         config = AIConfig(difficulty=5)
@@ -139,21 +140,27 @@ class TestGNNAIFunctionality:
         mock_state.board = MagicMock()
         mock_state.board.type = "hex8"
 
-        # Without a model, should return 0.0
-        value = ai.evaluate_position(mock_state)
-        assert value == 0.0
+        with pytest.raises(RuntimeError, match="no network"):
+            ai.evaluate_position(mock_state)
 
-    def test_gnnai_get_value_returns_float(self):
-        """GNNAI.get_value should return a float."""
-        from app.ai.gnn_ai import GNNAI
+    @pytest.mark.parametrize("module, name", [("gnn_ai", "GNNAI"), ("hybrid_ai", "HybridAI")])
+    def test_no_move_without_a_network(self, module, name):
+        """They used to answer with a random legal move."""
+        ai = getattr(importlib.import_module(f"app.ai.{module}"), name)(1, AIConfig(difficulty=5))
+        state = create_initial_state(board_type=BoardType.HEX8, num_players=2)
 
-        config = AIConfig(difficulty=5)
-        ai = GNNAI(player_number=1, config=config)
+        with pytest.raises(RuntimeError, match="no network"):
+            ai.select_move(state)
 
-        mock_state = MagicMock()
-        value = ai.get_value(mock_state)
+    @pytest.mark.parametrize("module, name", [("gnn_ai", "GNNAI"), ("hybrid_ai", "HybridAI")])
+    def test_a_named_file_that_cannot_be_loaded_is_an_error(self, module, name, tmp_path):
+        cls = getattr(importlib.import_module(f"app.ai.{module}"), name)
+        damaged = tmp_path / "damaged.pt"
+        damaged.write_bytes(b"not a network")
 
-        assert isinstance(value, float)
+        for path in (tmp_path / "missing.pt", damaged):
+            with pytest.raises(Exception):  # noqa: B017 - the kind depends on what is wrong
+                cls(1, AIConfig(difficulty=5), model_path=path)
 
     def test_gnnai_custom_device(self):
         """GNNAI should accept custom device parameter."""
@@ -259,28 +266,15 @@ class TestHybridAIFunctionality:
     """Tests for HybridAI functionality without a loaded model."""
 
     def test_hybrid_ai_evaluate_position_without_model(self):
-        """HybridAI.evaluate_position should return 0.0 without model."""
+        """Without a network HybridAI must not hand out a value."""
         from app.ai.hybrid_ai import HybridAI
 
         config = AIConfig(difficulty=5)
         ai = HybridAI(player_number=1, config=config)
 
         mock_state = MagicMock()
-        value = ai.evaluate_position(mock_state)
-
-        assert value == 0.0
-
-    def test_hybrid_ai_get_value_returns_float(self):
-        """HybridAI.get_value should return a float."""
-        from app.ai.hybrid_ai import HybridAI
-
-        config = AIConfig(difficulty=5)
-        ai = HybridAI(player_number=1, config=config)
-
-        mock_state = MagicMock()
-        value = ai.get_value(mock_state)
-
-        assert isinstance(value, float)
+        with pytest.raises(RuntimeError, match="no network"):
+            ai.evaluate_position(mock_state)
 
 
 class TestFactoryIntegration:
@@ -418,6 +412,15 @@ class TestDifficultyProfiles:
 
 class TestCreateFunctions:
     """Tests for factory functions (create_gnn_ai, create_hybrid_ai)."""
+
+    @pytest.fixture(autouse=True)
+    def _without_files(self, monkeypatch):
+        """The default model files are not in the repository."""
+        from app.ai.gnn_ai import GNNAI
+        from app.ai.hybrid_ai import HybridAI
+
+        for cls in (GNNAI, HybridAI):
+            monkeypatch.setattr(cls, "load_model", lambda self, path: None)
 
     def test_create_gnn_ai_default_config(self):
         """create_gnn_ai should create AI with default config."""
@@ -563,8 +566,20 @@ class TestGNNAndHybridCorrectnessRegressions:
 
         state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
 
+        policy_size = get_policy_size_for_board(BoardType.SQUARE8)
+        value = torch.zeros((1, 2), dtype=torch.float32)
+        graph = SimpleNamespace(
+            x=torch.zeros((4, 32), dtype=torch.float32),
+            edge_index=torch.zeros((2, 0), dtype=torch.long),
+        )
+        planes = (np.zeros((40, 9, 9), dtype=np.float32), np.zeros(20, dtype=np.float32))
+
         for cls in (GNNAI, HybridAI):
             ai = cls(player_number=1, config=AIConfig(difficulty=5))
+            # Every move is equally likely, so only the generator decides.
+            ai.model = lambda *_, **__: (torch.zeros((1, policy_size)), value)
+            ai._state_to_graph = lambda _s: graph
+            ai._encode_state = lambda _s: planes
             ai.reset_for_new_game(rng_seed=999)
             np.random.seed(1)
             seq_a = [ai.select_move(state) for _ in range(8)]
@@ -573,6 +588,7 @@ class TestGNNAndHybridCorrectnessRegressions:
             np.random.seed(77777)  # Different global numpy seed must not affect BaseAI instance RNG!
             seq_b = [ai.select_move(state) for _ in range(8)]
             assert seq_a == seq_b
+            assert len({str(m.to) for m in seq_a}) > 1
 
     def test_global_features_populate_rings_in_hand_instead_of_nonexistent_rings_remaining(self):
         """GNNAI._get_global_features and HybridAI._encode_state fallback must read player.rings_in_hand."""
