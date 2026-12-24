@@ -558,6 +558,11 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         node_flags = self.__class__._yaml_node_flags.get(node_id, {})
         return node_flags.get(flag) is False
 
+    @staticmethod
+    def _paused_selfplay(request: web.Request) -> set[str]:
+        """Self-play the claiming node has paused. See scripts/p2p/selfplay_pauses.py."""
+        return {key for key in request.query.get("paused_selfplay", "").split(",") if key}
+
     def _is_unknown_node(self, node_id: str) -> bool:
         """Check if a node_id is not in distributed_hosts.yaml.
 
@@ -1088,7 +1093,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                     filtered_caps = allowed
 
                 # Feb 2026: Use async wrapper to avoid blocking event loop
-                item = await wq.claim_work_async(node_id, filtered_caps)
+                item = await wq.claim_work_async(node_id, filtered_caps, self._paused_selfplay(request))
                 if item is None:
                     return self.json_response({"status": "no_work_available"})
 
@@ -1135,6 +1140,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         Query params:
             node_id: The node claiming work (required)
             capabilities: Comma-separated work types (optional)
+            paused_selfplay: Comma-separated board:players:mode the node has paused (optional)
             max_items: Maximum items to claim, 1-10 (optional, default: 5)
 
         Response:
@@ -1194,7 +1200,9 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 max_items = 5
 
             # Feb 2026: Use async wrapper to avoid blocking event loop
-            items = await wq.claim_work_batch_async(node_id, max_items, capabilities)
+            items = await wq.claim_work_batch_async(
+                node_id, max_items, capabilities, self._paused_selfplay(request)
+            )
             if not items:
                 return self.json_response({"status": "no_work_available", "count": 0})
 

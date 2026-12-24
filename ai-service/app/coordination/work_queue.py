@@ -38,6 +38,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -621,7 +622,23 @@ class WorkQueue(WorkQueueStorageMixin):
         )
         return self.add_work(item)
 
-    def claim_work(self, node_id: str, capabilities: list[str] | None = None) -> WorkItem | None:
+    @staticmethod
+    def _is_paused(item: WorkItem, paused_selfplay: Collection[str]) -> bool:
+        """Whether the claiming node has paused this self-play. Names as in scripts/p2p/selfplay_pauses.py."""
+        if not paused_selfplay or item.work_type != WorkType.SELFPLAY:
+            return False
+        # The same defaults as execute_selfplay_work
+        board_type = item.config.get("board_type", "square8")
+        num_players = item.config.get("num_players", 2)
+        engine_mode = item.config.get("engine_mode", "mixed") or "gumbel-mcts"
+        return f"{board_type}:{num_players}:{engine_mode}" in paused_selfplay
+
+    def claim_work(
+        self,
+        node_id: str,
+        capabilities: list[str] | None = None,
+        paused_selfplay: Collection[str] = (),
+    ) -> WorkItem | None:
         """Claim work for a node based on capabilities, policies, and dependencies.
 
         Uses atomic operations to prevent TOCTOU race conditions where multiple
@@ -638,6 +655,7 @@ class WorkQueue(WorkQueueStorageMixin):
         Args:
             node_id: The node claiming work
             capabilities: Work types this node can handle (if None, check all)
+            paused_selfplay: Self-play this node has paused, as board:players:mode
 
         Returns:
             WorkItem if work was claimed, None otherwise
@@ -702,6 +720,9 @@ class WorkQueue(WorkQueueStorageMixin):
                 # Check capabilities
                 if capabilities and work_type not in capabilities:
                     self._claim_rejection_stats.rejected_by_capability += 1
+                    continue
+
+                if self._is_paused(item, paused_selfplay):
                     continue
 
                 # Apr 2026: Manifest-backed workload-role gate for selfplay.
@@ -865,6 +886,7 @@ class WorkQueue(WorkQueueStorageMixin):
         node_id: str,
         max_items: int = 5,
         capabilities: list[str] | None = None,
+        paused_selfplay: Collection[str] = (),
     ) -> list[WorkItem]:
         """Claim multiple work items in a single call for better utilization.
 
@@ -881,6 +903,7 @@ class WorkQueue(WorkQueueStorageMixin):
             node_id: The node claiming work
             max_items: Maximum number of items to claim (default: 5, max: 10)
             capabilities: Work types this node can handle (if None, check all)
+            paused_selfplay: Self-play this node has paused, as board:players:mode
 
         Returns:
             List of claimed WorkItems (may be empty if no work available)
@@ -944,6 +967,9 @@ class WorkQueue(WorkQueueStorageMixin):
 
                 # Check capabilities
                 if capabilities and work_type not in capabilities:
+                    continue
+
+                if self._is_paused(item, paused_selfplay):
                     continue
 
                 if work_type == WorkType.SELFPLAY.value:
@@ -1045,6 +1071,7 @@ class WorkQueue(WorkQueueStorageMixin):
         node_id: str,
         max_items: int = 5,
         capabilities: list[str] | None = None,
+        paused_selfplay: Collection[str] = (),
     ) -> list[WorkItem]:
         """Async wrapper for claim_work_batch().
 
@@ -1052,7 +1079,7 @@ class WorkQueue(WorkQueueStorageMixin):
         """
         import asyncio
         return await asyncio.to_thread(
-            self.claim_work_batch, node_id, max_items, capabilities
+            self.claim_work_batch, node_id, max_items, capabilities, paused_selfplay
         )
 
     def start_work(self, work_id: str) -> bool:
@@ -1445,7 +1472,10 @@ class WorkQueue(WorkQueueStorageMixin):
         return self._wq_executor
 
     async def claim_work_async(
-        self, node_id: str, capabilities: list[str] | None = None
+        self,
+        node_id: str,
+        capabilities: list[str] | None = None,
+        paused_selfplay: Collection[str] = (),
     ) -> WorkItem | None:
         """Async wrapper for claim_work().
 
@@ -1466,7 +1496,7 @@ class WorkQueue(WorkQueueStorageMixin):
         import asyncio
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
-            self._get_wq_executor(), self.claim_work, node_id, capabilities
+            self._get_wq_executor(), self.claim_work, node_id, capabilities, paused_selfplay
         )
 
     async def start_work_async(self, work_id: str) -> bool:

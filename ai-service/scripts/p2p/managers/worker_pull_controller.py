@@ -16,6 +16,9 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import quote
+
+from scripts.p2p.selfplay_pauses import selfplay_pauses
 
 if TYPE_CHECKING:
     from aiohttp import ClientTimeout
@@ -217,6 +220,12 @@ class WorkerPullController:
             return self._orchestrator._auth_headers()
         return {}
 
+    @staticmethod
+    def _paused_param() -> str:
+        """Self-play this node has paused, so that the leader leaves it to other nodes."""
+        paused = selfplay_pauses.active()
+        return f"&paused_selfplay={quote(','.join(paused))}" if paused else ""
+
     # ========================================================================
     # Work claiming
     # ========================================================================
@@ -265,7 +274,7 @@ class WorkerPullController:
                     caps_str = ",".join(capabilities)
                     url = self._url_for_peer(
                         peer,
-                        f"/work/claim?node_id={node_id}&capabilities={caps_str}"
+                        f"/work/claim?node_id={node_id}&capabilities={caps_str}{self._paused_param()}"
                     )
                     async with session.get(url, headers=self._auth_headers()) as resp:
                         if resp.status == 200:
@@ -336,6 +345,7 @@ class WorkerPullController:
                     url = self._url_for_peer(
                         peer,
                         f"/work/claim_batch?node_id={node_id}&capabilities={caps_str}&max_items={max_items}"
+                        f"{self._paused_param()}"
                     )
                     async with session.get(url, headers=self._auth_headers()) as resp:
                         if resp.status == 200:
