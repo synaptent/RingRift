@@ -72,6 +72,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -1033,7 +1034,7 @@ class ClusterTransport:
                 )
                 form.add_field("path", relative_path)
 
-                async with session.post(url, data=form) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), data=form) as resp:
                     if resp.status == 404:
                         # Endpoint not implemented on remote
                         return TransportResult(
@@ -1153,7 +1154,7 @@ class ClusterTransport:
 
         try:
             timeout = aiohttp.ClientTimeout(total=self.operation_timeout)
-            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url) as resp:
+            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url, headers=cluster_auth_headers()) as resp:
                 if resp.status == 404:
                     return TransportResult(
                         success=False,

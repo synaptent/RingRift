@@ -1019,17 +1019,32 @@ class GumbelMCTSAI(BaseAI):
         # the root width, which can differ per instance (the per-instance
         # overrides) within one process; keep their estimates apart.
         env = os.environ.get
+        network_tree = self._network_tree_enabled()
         return (
             getattr(board_type, "value", board_type),
             len(getattr(game_state, "players", []) or []),
             bool(self._use_gpu_tree),
             getattr(self.config, "gpu_tree_eval_mode", None),
             self.neural_net is not None,
-            str(
+            "tree" if network_tree else str(
                 getattr(self, "_gpu_tree_search_mode", None)
                 or env("RINGRIFT_GUMBEL_TREE_SEARCH", "reply")
             ).strip().lower(),
-            env("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower(),
+            "budget" if network_tree
+            else env("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower(),
+        )
+
+    # The per-simulation estimate leans high, so a plan for one think time ends
+    # near half of it. AIConfig.gumbel_network_tree plans for twice the think
+    # time; the caller's selection_deadline still stops the search on time.
+    _NETWORK_TREE_PLAN_FACTOR: ClassVar[float] = 2.0
+
+    def _network_tree_enabled(self) -> bool:
+        """AIConfig.gumbel_network_tree, which needs the tree and a network."""
+        return bool(
+            getattr(self.config, "gumbel_network_tree", False)
+            and self._use_gpu_tree
+            and self.neural_net is not None
         )
 
     def _time_filled_budget(self, key: tuple, configured_budget: int) -> int:
@@ -1048,6 +1063,8 @@ class GumbelMCTSAI(BaseAI):
             cap = int(os.environ.get("RINGRIFT_GUMBEL_MAX_SIMS", "16384"))
         except ValueError:
             cap = 16384
+        if self._network_tree_enabled():
+            think_ms *= self._NETWORK_TREE_PLAN_FACTOR
         target = int(0.8 * (think_ms / 1000.0) / per_sim)
         return max(configured_budget, min(target, max(cap, configured_budget)))
 
@@ -1174,6 +1191,12 @@ class GumbelMCTSAI(BaseAI):
             prior_mode = getattr(self, "_gpu_tree_prior_mode", None)
             if prior_mode:
                 gpu_config.prior_mode = str(prior_mode)
+            if self._network_tree_enabled():
+                gpu_config.search_mode = "tree"
+                gpu_config.prior_mode = "heuristic"
+                gpu_config.root_width = "budget"
+                gpu_config.sigma_mode = "minmax"
+                gpu_config.rank_noise = False
             if self.self_play:
                 # Self-play keeps the Gumbel noise in the ranks: its policy
                 # targets rely on it (RINGRIFT_GUMBEL_RANK_NOISE is for play).

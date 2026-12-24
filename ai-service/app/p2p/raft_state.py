@@ -41,6 +41,8 @@ import yaml
 
 from app.p2p.constants import RAFT_USE_MANUAL_TICK
 
+from app.config.cluster_auth import require_cluster_auth_token
+
 logger = logging.getLogger(__name__)
 
 # Dec 2025: Use cluster_config helpers instead of inline YAML parsing
@@ -468,7 +470,10 @@ class ReplicatedWorkQueue(SyncObj):
         # via asyncio, preventing the 100% CPU busy-wait issue.
         manual_tick = RAFT_USE_MANUAL_TICK
         logger.info(f"ReplicatedWorkQueue: autoTick={not manual_tick}, manual_tick={manual_tick}")
+        # PySyncObj unpickles what it receives. With a password it first decrypts
+        # and authenticates each message, so only cluster members get that far.
         conf = SyncObjConf(
+            password=require_cluster_auth_token(),
             autoTick=not manual_tick,
             autoTickPeriod=0.1,  # 100ms tick period when autoTick=True
             appendEntriesUseBatch=True,
@@ -942,7 +947,10 @@ class ReplicatedJobAssignments(SyncObj):
         # When manual tick is enabled, AsyncRaftManager controls ticking.
         manual_tick = RAFT_USE_MANUAL_TICK
         logger.info(f"ReplicatedJobAssignments: autoTick={not manual_tick}, manual_tick={manual_tick}")
+        # PySyncObj unpickles what it receives. With a password it first decrypts
+        # and authenticates each message, so only cluster members get that far.
         conf = SyncObjConf(
+            password=require_cluster_auth_token(),
             autoTick=not manual_tick,
             autoTickPeriod=0.1,  # 100ms tick period when autoTick=True
             appendEntriesUseBatch=True,
@@ -1426,7 +1434,10 @@ class ReplicatedEloStore(SyncObj):
         # When manual tick is enabled, AsyncRaftManager controls ticking.
         manual_tick = RAFT_USE_MANUAL_TICK
         logger.info(f"ReplicatedEloStore: autoTick={not manual_tick}, manual_tick={manual_tick}")
+        # PySyncObj unpickles what it receives. With a password it first decrypts
+        # and authenticates each message, so only cluster members get that far.
         conf = SyncObjConf(
+            password=require_cluster_auth_token(),
             autoTick=not manual_tick,
             autoTickPeriod=0.1,  # 100ms tick period when autoTick=True
             appendEntriesUseBatch=True,

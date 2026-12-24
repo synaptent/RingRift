@@ -1594,11 +1594,14 @@ def run_self_play_soak(
     # The --no-include-training-data option has been removed (RR-DATA-QUALITY-2024-12).
     include_training_data = True
 
+    early_cutoff = args.max_moves is not None
     env_config = TrainingEnvConfig(
         board_type=board_type,
         num_players=num_players,
         max_moves=max_moves,
         reward_mode="terminal",
+        # An explicit --max-moves is a deliberate short run, so do not raise it.
+        allow_early_cutoff=early_cutoff,
     )
     env = make_env(env_config)
 
@@ -2475,7 +2478,9 @@ def run_self_play_soak(
             if (not skipped) and replay_db and initial_state_for_recording is not None:
                 # Only record completed games; skip any partial/aborted runs.
                 if state.game_status != GameStatus.COMPLETED:
-                    rec.db_record_error = f"not_completed_status:{state.game_status.value}"
+                    # A game stopped by an explicit --max-moves is not a recording failure.
+                    if not (early_cutoff and termination_reason == "max_moves_reached"):
+                        rec.db_record_error = f"not_completed_status:{state.game_status.value}"
                     skipped = True
                 else:
                     # Validate recorded history in trace_mode before committing.
