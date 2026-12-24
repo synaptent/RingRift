@@ -117,6 +117,7 @@ interface MockPrismaClient {
     updateMany: jest.Mock;
   };
   game: {
+    findFirst: jest.Mock;
     findUnique: jest.Mock;
     findMany: jest.Mock;
     create: jest.Mock;
@@ -132,6 +133,7 @@ interface MockPrismaClient {
   ratingHistory: { deleteMany: jest.Mock };
   matchmakingQueue: { deleteMany: jest.Mock };
   matchmakingMetrics: { deleteMany: jest.Mock };
+  $queryRaw: jest.Mock;
   $transaction: jest.Mock;
 }
 
@@ -436,6 +438,7 @@ function createMockPrisma(): MockPrismaClient {
       }),
     },
     game: {
+      findFirst: jest.fn(async () => null),
       findUnique: jest.fn(async ({ where, include }: { where: { id: string }; include?: any }) => {
         const game = games.get(where.id);
         if (!game) return null;
@@ -626,6 +629,8 @@ function createMockPrisma(): MockPrismaClient {
     ratingHistory: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     matchmakingQueue: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     matchmakingMetrics: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    // No finished games of an account that is removed.
+    $queryRaw: jest.fn(async () => []),
     $transaction: jest.fn(async (callback: (tx: MockPrismaClient) => Promise<unknown>) => {
       const currentPrisma = getDatabaseClient() as unknown as MockPrismaClient;
       return callback(currentPrisma);

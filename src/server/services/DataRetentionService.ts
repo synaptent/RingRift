@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { deletedAccountData, rememberDeletedUser, REPLACED_EMAIL } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
+import { withoutPlayerName } from './replayMetadata';
 
 // ============================================================================
 // Types
@@ -170,6 +171,12 @@ const EMPTY_ACCOUNT = {
   passwordResetExpires: null,
 } satisfies Prisma.UserUpdateManyMutationInput;
 
+/**
+ * Stands in for the empty hash while a game still has the person's name, so that the
+ * next run looks at the account again. No password matches it.
+ */
+const WAITING_HASH = '!';
+
 export class DataRetentionService {
   private prisma: PrismaClient;
   private config: RetentionConfig;
@@ -242,6 +249,11 @@ export class DataRetentionService {
    * points to the account that made it. So an account with moves keeps an empty,
    * anonymous record. Any other account is removed completely.
    *
+   * In finished games the person's name becomes "Deleted Player". The server would
+   * write the old name back into a game that is still under way. So an account in such
+   * a game keeps its empty record, and every run looks at it again until the game has
+   * ended. The same goes for a finished game that cannot be read.
+   *
    * Accounts are handled one at a time, so one that fails does not stop the
    * others. The next run tries it again.
    *
@@ -279,11 +291,13 @@ export class DataRetentionService {
     });
     let removed = 0;
     let kept = 0;
+    let waiting = 0;
     for (const { id } of accounts) {
       try {
         const outcome = await this.eraseAccount(id, expired);
         if (outcome === 'removed') removed++;
         if (outcome === 'kept') kept++;
+        if (outcome === 'waiting') waiting++;
       } catch (error) {
         logger.error('Could not remove a deleted account', {
           userId: id,
@@ -292,10 +306,11 @@ export class DataRetentionService {
       }
     }
 
-    if (removed + kept > 0) {
+    if (removed + kept + waiting > 0) {
       logger.info(`Hard deleted ${removed} expired user accounts`, {
         count: removed,
         keptForTheirMoves: kept,
+        keptForTheirNameInGames: waiting,
         cutoffDate: cutoffDate.toISOString(),
       });
     }
@@ -303,18 +318,30 @@ export class DataRetentionService {
     return removed;
   }
 
-  /** Everything or nothing: a failure leaves the account as it was. */
+  /** Everything or nothing: a failure leaves the account and its games as they were. */
   private eraseAccount(
     id: string,
     expired: Prisma.UserWhereInput
-  ): Promise<'removed' | 'kept' | 'skipped'> {
-    return this.prisma.$transaction(async (tx) => {
+  ): Promise<'removed' | 'kept' | 'waiting' | 'skipped'> {
+    const work = async (tx: Prisma.TransactionClient) => {
       // This repeats the conditions and locks the record until the end.
       const { count } = await tx.user.updateMany({
         where: { ...expired, id },
         data: EMPTY_ACCOUNT,
       });
       if (count === 0) return 'skipped';
+
+      // Look for games under way first. One that ends just now is then seen here, or
+      // among the finished ones, or both.
+      const underWay = await tx.game.findFirst({
+        where: {
+          OR: [{ player1Id: id }, { player2Id: id }, { player3Id: id }, { player4Id: id }],
+          status: { in: ['active', 'paused'] },
+        },
+        select: { id: true },
+      });
+      // Before the account goes, because that empties the seats that lead to the games.
+      const allReplaced = await this.replaceNameInFinishedGames(tx, id);
 
       await tx.chatMessage.deleteMany({ where: { userId: id } });
       await tx.rematchRequest.deleteMany({ where: { requesterId: id } });
@@ -323,10 +350,66 @@ export class DataRetentionService {
       await tx.matchmakingMetrics.deleteMany({ where: { userId: id } });
       await tx.refreshToken.deleteMany({ where: { userId: id } });
 
+      if (underWay || !allReplaced) {
+        await tx.user.updateMany({ where: { id }, data: { passwordHash: WAITING_HASH } });
+        return 'waiting';
+      }
       if (await tx.move.findFirst({ where: { playerId: id }, select: { id: true } })) return 'kept';
       await tx.user.delete({ where: { id } });
       return 'removed';
-    });
+    };
+    // Someone who played thousands of games needs longer than the default 5 seconds.
+    return this.prisma.$transaction(work, { timeout: 5 * 60 * 1000 });
+  }
+
+  /**
+   * The player is found by account id. A name can belong to someone else by now, and a
+   * swap changes seats. The id stays in the saved game, which needs it to be opened.
+   * False if a game could not be read. That must not hold up the rest of the clean-up.
+   */
+  private async replaceNameInFinishedGames(
+    tx: Prisma.TransactionClient,
+    userId: string
+  ): Promise<boolean> {
+    let allReplaced = true;
+    const replace = (saved: unknown, gameId: string) => {
+      try {
+        return withoutPlayerName(saved, userId);
+      } catch {
+        // Not the error itself: it can quote the saved game.
+        logger.error('Could not read a finished game to replace a name', { gameId });
+        allReplaced = false;
+        return undefined;
+      }
+    };
+    // The lock is for another account in the same game that is removed at the same time:
+    // without it, the later of the two would write the other's name back. This kind of
+    // lock lets the other players still add a chat message or a rematch request.
+    const games = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM games
+      WHERE ("player1Id" = ${userId} OR "player2Id" = ${userId}
+          OR "player3Id" = ${userId} OR "player4Id" = ${userId})
+        AND status NOT IN ('waiting', 'active', 'paused')
+      ORDER BY id
+      FOR NO KEY UPDATE`;
+    for (const { id } of games) {
+      const saved = await tx.game.findUniqueOrThrow({
+        where: { id },
+        select: { gameState: true, finalState: true, updatedAt: true },
+      });
+      const gameState = replace(saved.gameState, id);
+      const finalState = replace(saved.finalState, id);
+      if (gameState === undefined && finalState === undefined) continue;
+      await tx.game.update({
+        where: { id },
+        data: {
+          ...(gameState !== undefined && { gameState }),
+          ...(finalState !== undefined && { finalState }),
+          updatedAt: saved.updatedAt,
+        },
+      });
+    }
+    return allReplaced;
   }
 
   /**
