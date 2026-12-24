@@ -426,7 +426,8 @@ class TestSyncEphemeralMixin:
         mock_daemon._init_ephemeral_wal()
         mock_daemon._wal_path.write_text('{"game_id": "sent"}\n')
         mock_daemon._pending_games = []
-        mock_daemon._rewrite_wal([{"game_id": "sent"}])
+        mock_daemon._sent_but_listed = [{"game_id": "sent"}]
+        mock_daemon._rewrite_wal()
         assert mock_daemon._wal_path.read_text() == ""
 
     def test_init_pending_writes_file(self, mock_daemon):

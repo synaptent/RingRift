@@ -215,7 +215,8 @@ class TestWALPersistence:
             f.write('{"game_id": "game1"}\n')
             f.write('{"game_id": "game2"}\n')
 
-        mock_mixin._rewrite_wal([{"game_id": "game1"}])
+        mock_mixin._sent_but_listed = [{"game_id": "game1"}]
+        mock_mixin._rewrite_wal()
 
         assert wal_path.read_text() == '{"game_id": "game2"}\n'
 

@@ -11,6 +11,7 @@ import multiprocessing
 import os
 import signal
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -264,12 +265,12 @@ def test_duplicate_looking_entries_dropping_one_keeps_other(tmp_path: Path) -> N
     assert len(remaining_legacy) == 1
 
 
-def test_lock_timeout_and_no_locks_keep_game_in_memory_and_log_error(
+def test_game_is_kept_and_listed_without_the_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Held lock or lockless filesystem logs an error, keeps the game in memory, and never fails saving."""
+    """A held lock or a disk without locks is logged, and saving a game never fails."""
     wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
     wal_path.touch()
     db_path = tmp_path / "a.db"
@@ -302,14 +303,14 @@ def test_lock_timeout_and_no_locks_keep_game_in_memory_and_log_error(
     try:
         assert os.read(locked_r, 1) == b"L"
         daemon = _make_ephemeral(tmp_path, wal_path, {"a.db": False})
-        with caplog.at_level(logging.ERROR):
+        with caplog.at_level(logging.WARNING):
             started = time.monotonic()
             ok = asyncio.run(daemon.on_game_complete({"game_id": "held-1"}, db_path))
             elapsed = time.monotonic() - started
         assert ok is False  # push returned False, not a lock crash
         assert elapsed < 1.5
         assert [g["game_id"] for g in daemon._pending_games] == ["held-1"]
-        assert "Failed to append to WAL" in caplog.text
+        assert "without its lock" in caplog.text
         os.write(release_w, b"U")
         holder.join(timeout=5)
         assert holder.exitcode == 0
@@ -328,35 +329,95 @@ def test_lock_timeout_and_no_locks_keep_game_in_memory_and_log_error(
         lambda *_a, **_kw: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks available")),
     )
     daemon_ok = _make_ephemeral(tmp_path, wal_path, {"a.db": True})
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         assert asyncio.run(daemon_ok.on_game_complete({"game_id": "nolock-ok"}, db_path)) is True
-    assert "Failed to append to WAL" in caplog.text
+    assert "without its lock" in caplog.text
 
     caplog.clear()
     daemon_fail = _make_ephemeral(tmp_path, wal_path, {"a.db": False})
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         assert asyncio.run(daemon_fail.on_game_complete({"game_id": "nolock-mem"}, db_path)) is False
     assert [g["game_id"] for g in daemon_fail._pending_games] == ["nolock-mem"]
-    assert "Failed to append to WAL" in caplog.text
+    assert "without its lock" in caplog.text
 
 
-def test_game_that_could_not_be_listed_is_listed_with_the_next_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A game that waits only in memory reaches the list once, as soon as the lock can be had again."""
+def _listed(path: Path) -> list[str]:
+    return [json.loads(line)["game_id"] for line in path.read_text().splitlines()]
+
+
+def _waiting(daemon: AutoSyncDaemon, path: Path, *names: str) -> None:
+    for name in names:
+        (path / f"{name}.db").touch()
+        entry = {"game_id": name, "db_path": str(path / f"{name}.db"), "synced": False}
+        daemon._pending_games.append(entry)
+        daemon._append_to_wal(entry)
+
+
+@pytest.fixture(params=[errno.EWOULDBLOCK, errno.ENOLCK], ids=["taken", "disk without locks"])
+def no_lock(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Let every try to take the lock fail inside this context."""
+
+    @contextmanager
+    def block():
+        with monkeypatch.context() as m:
+            m.setattr(sync_ephemeral_mixin, "_WAL_LOCK_TIMEOUT", 0.05)
+            m.setattr(sync_ephemeral_mixin.fcntl, "flock", lambda *_: (_ for _ in ()).throw(OSError(request.param, "no")))
+            yield request.param == errno.ENOLCK
+
+    return block
+
+
+def test_waiting_game_that_the_list_lacks_is_added_once(tmp_path: Path) -> None:
     wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
     daemon = _make_ephemeral(tmp_path, wal_path, {})
-    listed, unlisted = ({"game_id": name, "db_path": str(tmp_path / "a.db"), "synced": False} for name in ("listed", "unlisted"))
-    daemon._pending_games.extend([listed, unlisted])
-    daemon._append_to_wal(listed)
-    with monkeypatch.context() as m:
-        m.setattr(sync_ephemeral_mixin.fcntl, "flock", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
-        daemon._append_to_wal(unlisted)
-        daemon._rewrite_wal([listed])
-    assert [json.loads(line)["game_id"] for line in wal_path.read_text().splitlines()] == ["listed"]
-
+    _waiting(daemon, tmp_path, "a", "b")
+    wal_path.write_text(wal_path.read_text().splitlines(keepends=True)[0])
     for _ in range(2):
         daemon._rewrite_wal()
-        assert [json.loads(line)["game_id"] for line in wal_path.read_text().splitlines()] == ["listed", "unlisted"]
-    assert sorted(path.name for path in tmp_path.glob(".ephemeral*")) == [".ephemeral_sync_wal.jsonl-lock"]
+        assert _listed(wal_path) == ["a", "b"]
+    assert [path.name for path in tmp_path.glob(".ephemeral*")] == [".ephemeral_sync_wal.jsonl-lock"]
+
+
+def test_list_is_read_and_extended_without_the_lock(tmp_path: Path, no_lock) -> None:
+    wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
+    wal_path.write_text(json.dumps({"game_id": "of a dead program", "db_path": "x.db", "synced": False}) + "\n")
+    daemon = _make_ephemeral(tmp_path, wal_path, {})
+    with no_lock():
+        daemon._load_ephemeral_wal()
+        _waiting(daemon, tmp_path, "new")
+    assert [game["game_id"] for game in daemon._pending_games] == ["of a dead program", "new"]
+    assert _listed(wal_path) == ["of a dead program", "new"]
+
+
+def test_sent_game_leaves_the_list_once_the_lock_is_free(tmp_path: Path, no_lock) -> None:
+    wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
+    daemon = _make_ephemeral(tmp_path, wal_path, {"a.db": True})
+    _waiting(daemon, tmp_path, "a")
+    with no_lock() as rewritten:
+        assert asyncio.run(daemon._push_pending_games_with_confirmation()) is True
+    assert _listed(wal_path) == ([] if rewritten else ["a"])
+    assert asyncio.run(daemon._push_pending_games_with_confirmation()) is True
+    assert _listed(wal_path) == []
+
+
+def test_game_sent_before_the_time_ran_out_leaves_the_list_later(tmp_path: Path) -> None:
+    wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
+    daemon = _make_ephemeral(tmp_path, wal_path, {})
+    _waiting(daemon, tmp_path, "sent", "waits")
+    slow = True
+
+    async def send(db_path: str, _target: str, **_: object) -> bool:
+        if db_path.endswith("waits.db") and slow:
+            await asyncio.sleep(30)
+        return True
+
+    daemon._send_prepared = send  # type: ignore[method-assign]
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(daemon._push_pending_games_with_confirmation(), 0.2))
+    assert _listed(wal_path) == ["sent", "waits"]
+    slow = False
+    assert asyncio.run(daemon._push_pending_games_with_confirmation()) is True
+    assert _listed(wal_path) == []
 
 
 def test_pending_writes_two_processes_keeps_concurrent_append_and_damaged_line(tmp_path: Path) -> None:

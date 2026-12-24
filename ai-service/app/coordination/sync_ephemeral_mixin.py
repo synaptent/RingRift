@@ -47,29 +47,49 @@ logger = logging.getLogger(__name__)
 _WAL_LOCK_TIMEOUT = 2.0
 
 
-@contextmanager
-def _jsonl_lock(path: Path) -> Iterator[None]:
-    """Hold flock on a never-deleted sibling lock file; time out quickly."""
+def _take_jsonl_lock(path: Path) -> int:
+    """Take the lock file beside a list, which is never deleted, and return its descriptor."""
     resolved = path.expanduser().resolve()
-    resolved.parent.mkdir(parents=True, exist_ok=True)
     lock_path = resolved.with_name(f".{resolved.name}-lock")
     try:
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
     except PermissionError:
         fd = os.open(lock_path, os.O_RDONLY)
+    deadline = time.monotonic() + _WAL_LOCK_TIMEOUT
     try:
-        deadline = time.monotonic() + _WAL_LOCK_TIMEOUT
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
+                return fd
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"timed out waiting for lock on {path}") from None
+                    raise TimeoutError(f"another program has held it for {_WAL_LOCK_TIMEOUT} s") from None
                 time.sleep(0.02)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def _jsonl_lock(path: Path, *, rewrite: bool = False) -> Iterator[None]:
+    """Lock a list, but rather use it without the lock than not at all.
+
+    A reader always finds a whole file. A line that is added or a file that is rewritten
+    without the lock can take away another program's new line, which that program adds again
+    with its next rewrite. While another program holds the lock, the file isn't rewritten.
+    """
+    fd = None
+    try:
+        fd = _take_jsonl_lock(path)
+    except OSError as e:
+        if rewrite and isinstance(e, TimeoutError):
+            raise
+        logger.warning(f"[AutoSyncDaemon] Using {path} without its lock: {e}")
+    try:
         yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def _jsonl_entry_key(entry: dict[str, Any]) -> str:
@@ -110,7 +130,7 @@ def _rewrite_jsonl_locked(
     updates: dict[str, list[dict[str, Any]]] = {}
     for e in replace:
         updates.setdefault(_jsonl_entry_key(e), []).append(e)
-    with _jsonl_lock(path):
+    with _jsonl_lock(path, rewrite=True):
         lines: list[str] = []
         kept: set[str | None] = set()
         if path.exists():
@@ -132,7 +152,7 @@ def _rewrite_jsonl_locked(
                     else:
                         lines.append(line)
         lines.extend(json.dumps(e) for e in keep if _jsonl_entry_key(e) not in kept)
-        tmp_path = path.with_name(f".{path.name}.tmp")  # Only the holder of the lock uses this name
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
             with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape") as f:
                 f.writelines(f"{line}\n" for line in lines)
@@ -227,7 +247,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             self._pending_games.extend(entries)
             if entries:
                 logger.info(f"[AutoSyncDaemon] Recovered {len(entries)} pending games from WAL")
-        except (OSError, TimeoutError) as e:
+        except OSError as e:
             logger.error(f"[AutoSyncDaemon] Failed to load WAL: {e}")
 
     def _append_to_wal(self, game_entry: dict[str, Any]) -> None:
@@ -241,20 +261,22 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         try:
             _append_jsonl_locked(self._wal_path, game_entry)
-        except (OSError, TimeoutError) as e:
+        except OSError as e:
             logger.error(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
 
-    def _rewrite_wal(self, removed: Sequence[dict[str, Any]] = ()) -> None:
+    def _rewrite_wal(self) -> None:
         """Drop the games that this program sent. The lines of other programs stay."""
         if not self._wal_initialized or not hasattr(self, "_wal_path"):
             return
 
+        sent = self.__dict__.setdefault("_sent_but_listed", [])
         try:
-            _rewrite_jsonl_locked(self._wal_path, removed, keep=self._pending_games)
+            _rewrite_jsonl_locked(self._wal_path, sent, keep=self._pending_games)
+            sent.clear()
             logger.debug(
                 f"[AutoSyncDaemon] WAL rewritten with {len(self._pending_games)} waiting games"
             )
-        except (OSError, TimeoutError) as e:
+        except OSError as e:
             logger.error(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
 
     def _init_pending_writes_file(self) -> None:
@@ -292,7 +314,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                 f"[AutoSyncDaemon] Persisted failed write for game {game_entry.get('game_id')} "
                 "to retry queue"
             )
-        except (OSError, TimeoutError) as e:
+        except OSError as e:
             logger.error(f"[AutoSyncDaemon] Failed to persist write to retry queue: {e}")
 
     async def _push_with_retry(
@@ -374,7 +396,7 @@ class SyncEphemeralMixin(SyncMixinBase):
 
                 try:
                     pending_writes = _read_jsonl_locked(self._pending_writes_file)
-                except (OSError, TimeoutError) as e:
+                except OSError as e:
                     logger.error(f"[AutoSyncDaemon] Failed to read pending writes: {e}")
                     continue
 
@@ -426,7 +448,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                 # Rewrite the file with remaining writes
                 try:
                     _rewrite_jsonl_locked(self._pending_writes_file, dropped, replace=remaining_writes)
-                except (OSError, TimeoutError) as e:
+                except OSError as e:
                     logger.error(
                         f"[AutoSyncDaemon] Failed to update pending writes file: {e}"
                     )
@@ -564,7 +586,11 @@ class SyncEphemeralMixin(SyncMixinBase):
         """
         async with self._push_lock:
             games = self._pending_games.copy()
+            # Kept until a rewrite works, also if this is cancelled or the lock is taken
+            sent_but_listed = self.__dict__.setdefault("_sent_but_listed", [])
             if not games:
+                if sent_but_listed:
+                    self._rewrite_wal()
                 return True
 
             logger.info(f"[AutoSyncDaemon] Pushing {len(games)} games")
@@ -573,7 +599,6 @@ class SyncEphemeralMixin(SyncMixinBase):
                 logger.warning("[AutoSyncDaemon] No sync targets available")
 
             sent_to: dict[str, str] = {}
-            removed: list[dict[str, Any]] = []
             for db_path in dict.fromkeys(game.get("db_path") for game in games):
                 own = [game for game in games if game.get("db_path") == db_path]
                 target = await self._push_to_first(db_path, targets[:3], force) if db_path else None
@@ -588,7 +613,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                     logger.error(f"[AutoSyncDaemon] Can't send games {ids}: their database ({db_path}) doesn't exist")
                 done = {id(game) for game in own}
                 self._pending_games[:] = [game for game in self._pending_games if id(game) not in done]
-                removed.extend(own)
+                sent_but_listed.extend(own)
 
             if sent_to:
                 sent = sum(game.get("db_path") in sent_to for game in games)
@@ -598,7 +623,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                     target_nodes=list(dict.fromkeys(sent_to.values())),
                     db_paths=list(sent_to),
                 )
-            self._rewrite_wal(removed)
+            self._rewrite_wal()
 
             return all(game.get("synced") for game in games)
 
