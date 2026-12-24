@@ -74,6 +74,8 @@ export interface SandboxPersistenceOptions {
   serverPersistenceEnabled?: boolean;
   /** Browser-only owner of a recoverable account recording. */
   accountId?: string;
+  /** The last move is still being shown. Messages about the save wait for the result. */
+  ending?: boolean;
 }
 
 /**
@@ -184,7 +186,16 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     stateVersion = 0,
     serverPersistenceEnabled = true,
     accountId,
+    ending = false,
   } = options;
+
+  // The game is saved at once, but its message would give away that it is over.
+  const endingRef = useRef(ending);
+  endingRef.current = ending;
+  const messages = useRef<(() => void)[]>([]);
+  useEffect(() => {
+    if (!ending) messages.current.splice(0).forEach((show) => show());
+  }, [ending]);
 
   // Derive victory result from engine
   const victoryResult = engine?.getVictoryResult() ?? null;
@@ -314,6 +325,13 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.
     const isCurrent = () => recordingRef.current === recording;
+    const notify = (kind: 'success' | 'error', text: string) => {
+      const show = () => {
+        if (isCurrent()) toast[kind](text);
+      };
+      if (endingRef.current) messages.current.push(show);
+      else show();
+    };
     const syncSession = syncSessionRef.current;
 
     const saveCompletedGame = async () => {
@@ -346,7 +364,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           if (!isCurrent() || syncSession !== syncSessionRef.current) return;
           if (newCount !== null) setPendingLocalGames(newCount);
         }
-        toast.success(
+        notify(
+          'success',
           localOnly
             ? 'Game saved on this device'
             : 'Game saved on this device. It joins your account when the connection is back.'
@@ -371,13 +390,13 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
             await showLocalSave(true);
           } else {
             setRecordingStatus(recording, 'error');
-            if (isCurrent()) toast.error('Failed to save game');
+            notify('error', 'Failed to save game');
           }
         } catch (localError) {
           setRecordingStatus(recording, 'error');
           if (!isCurrent()) return;
           console.error('[useSandboxPersistence] Local storage also failed:', localError);
-          toast.error('Failed to save game (storage unavailable)');
+          notify('error', 'Failed to save game (storage unavailable)');
         }
       };
 
@@ -453,7 +472,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         if (receipt?.success) {
           if (owner && copy?.success) await acknowledgeAccountUpload(copy.id, owner);
           setRecordingStatus(recording, 'saved');
-          if (isCurrent()) toast.success(`Game saved (${receipt.totalMoves ?? 0} moves)`);
+          notify('success', `Game saved (${receipt.totalMoves ?? 0} moves)`);
           return;
         }
 
@@ -468,10 +487,10 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
               if (copy?.success) {
                 if (owner) deferAccountRemoval(copy.id, owner);
                 setRecordingStatus(recording, 'error');
-                if (isCurrent())
-                  toast.error(
-                    'Could not remove the local recording. It may still sync after reload.'
-                  );
+                notify(
+                  'error',
+                  'Could not remove the local recording. It may still sync after reload.'
+                );
                 return;
               }
             }
@@ -484,7 +503,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
             if (disabled()) continue;
             if (!copy?.success) {
               setRecordingStatus(recording, 'error');
-              if (isCurrent()) toast.error('Failed to save game');
+              notify('error', 'Failed to save game');
               return;
             }
           }

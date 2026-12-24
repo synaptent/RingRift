@@ -80,12 +80,7 @@ export {
 // Animation Hooks
 // ═══════════════════════════════════════════════════════════════════════════
 
-export {
-  // Manual animation control
-  useMoveAnimation,
-  // Auto-detect animations from game state
-  useAutoMoveAnimation,
-} from './useMoveAnimation';
+export { useBoardPlayback } from './useBoardPlayback';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Onboarding Hooks

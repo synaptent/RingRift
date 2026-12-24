@@ -74,6 +74,14 @@ const mockedUseFirstTimePlayer = useFirstTimePlayer as jest.MockedFunction<
 
 let sandboxValue: any;
 
+/** The final position stays up for a moment. A key press skips to the result. */
+const skipToResult = () => {
+  for (let i = 0; i < 2; i++) {
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    fireEvent.keyUp(document.body, { key: 'Enter' });
+  }
+};
+
 describe('SandboxGameHost', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -217,6 +225,7 @@ describe('SandboxGameHost', () => {
       engine.getVictoryResult.mockReturnValue(result);
       sandboxValue.sandboxStateVersion++;
       rerender(host());
+      skipToResult();
       return {
         sound,
         announce,
@@ -604,6 +613,7 @@ describe('SandboxGameHost', () => {
             done = true;
             state = { ...state, gameStatus: 'completed' };
             refresh();
+            skipToResult();
           },
         };
       }

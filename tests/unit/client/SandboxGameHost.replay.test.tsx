@@ -331,16 +331,6 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
@@ -625,6 +615,131 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(screen.queryByText('Watching a replay')).not.toBeInTheDocument();
   });
 
+  it.each(['live game', 'replay'])(
+    'plays on from a replay while a move of the %s is still sliding',
+    async (sliding) => {
+      const stack = (x: number, y: number, player: number) => ({
+        position: { x, y },
+        rings: [player],
+        stackHeight: 1,
+        capHeight: 1,
+        controllingPlayer: player,
+      });
+      const position = (id: string, x: number, moves: GameState['moveHistory']): GameState => {
+        const state = createSandboxGameState({ currentPhase: 'movement', gameStatus: 'active' });
+        const stacks = new Map([
+          [`${x},0`, stack(x, 0, 1)],
+          ['5,5', stack(5, 5, 2)],
+        ]);
+        return { ...state, id, moveHistory: moves, board: { ...state.board, stacks } };
+      };
+      const engineOf = (state: GameState) => ({
+        getGameState: jest.fn(() => state),
+        getVictoryResult: jest.fn(() => null as GameResult | null),
+        getGameEndExplanation: jest.fn(() => null),
+        getLpsTrackingState: jest.fn(() => null),
+        getValidMoves: jest.fn(() => []),
+        initFromSerializedState: jest.fn(),
+        configureOpponents: jest.fn(),
+      });
+      const move = {
+        id: 'move-1',
+        type: 'move_stack',
+        player: 1,
+        from: { x: 0, y: 0 },
+        to: { x: 2, y: 0 },
+        moveNumber: 1,
+      } as unknown as GameState['moveHistory'][number];
+      const page = () => (
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+
+      const forked = position('sandbox-fork', 4, []);
+      const initLocalSandboxEngine = jest.fn(() => {
+        const engine = engineOf(forked);
+        mockSandboxValue = { ...mockSandboxValue, sandboxEngine: engine };
+        return engine;
+      });
+      mockSandboxValue = createMockSandboxContext({
+        isConfigured: true,
+        sandboxEngine: engineOf(position('live', 0, [])),
+        initLocalSandboxEngine,
+      });
+      const { rerender } = render(page());
+      if (sliding === 'live game') {
+        mockSandboxValue = {
+          ...mockSandboxValue,
+          sandboxEngine: engineOf(position('live', 2, [move])),
+        };
+        rerender(page());
+        expect(lastBoardViewProps.pendingAnimation).toMatchObject({ to: { x: 2, y: 0 } });
+      }
+
+      const chosen = position('old-game', 4, [move]);
+      act(() => {
+        replayPanelProps.onStateChange(chosen);
+        replayPanelProps.onReplayModeChange(true);
+        if (sliding === 'replay') {
+          replayPanelProps.onAnimationChange({
+            id: 'backend-replay-1',
+            type: 'move',
+            from: { x: 1, y: 0 },
+            to: { x: 4, y: 0 },
+            playerNumber: 1,
+          });
+        }
+      });
+      // The replay is on the board, and the live game's move no longer moves on it.
+      expect(lastBoardViewProps.board.stacks.has('4,0')).toBe(true);
+      expect(lastBoardViewProps.pendingAnimation?.id).toBe(
+        sliding === 'replay' ? 'backend-replay-1' : undefined
+      );
+
+      await act(async () => {
+        replayPanelProps.onForkFromPosition(chosen);
+      });
+
+      // The new game starts at the chosen position, still and ready to play.
+      await waitFor(() => {
+        expect(screen.queryByText('Watching a replay')).not.toBeInTheDocument();
+      });
+      expect(lastBoardViewProps.board).toBe(forked.board);
+      expect(lastBoardViewProps.pendingAnimation).toBeUndefined();
+      expect(lastBoardViewProps.claim).toBeUndefined();
+      expect(lastBoardViewProps.leaving).toBeUndefined();
+
+      // The replay panel sees the board is taken back and lets go of its replay.
+      const letGo = () => {
+        expect(replayPanelProps.hostInReplayMode).toBe(false);
+        act(() => {
+          replayPanelProps.onStateChange(null);
+          replayPanelProps.onReplayModeChange(false);
+          replayPanelProps.onAnimationChange(null);
+        });
+      };
+      letGo();
+      expect(lastBoardViewProps.board).toBe(forked.board);
+      expect(lastBoardViewProps.pendingAnimation).toBeUndefined();
+
+      // Its first move is shown like any other.
+      mockSandboxValue = {
+        ...mockSandboxValue,
+        sandboxEngine: engineOf(
+          position('sandbox-fork', 6, [{ ...move, from: { x: 4, y: 0 }, to: { x: 6, y: 0 } }])
+        ),
+      };
+      rerender(page());
+      expect(lastBoardViewProps.pendingAnimation).toMatchObject({ to: { x: 6, y: 0 } });
+
+      // If it lets go this late, the move neither starts again nor ends early.
+      const first = lastBoardViewProps.pendingAnimation;
+      letGo();
+      expect(lastBoardViewProps.pendingAnimation).toBe(first);
+    }
+  );
+
   it('handles autosave failures from ReplayService.storeGame without breaking sandbox UI', async () => {
     const players = createPlayers();
     const activeState = createSandboxGameState({
@@ -683,6 +798,8 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       expect(screen.getByText('This game could not be saved.')).toBeInTheDocument();
     });
 
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    fireEvent.keyUp(document.body, { key: 'Enter' });
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
   });
 
