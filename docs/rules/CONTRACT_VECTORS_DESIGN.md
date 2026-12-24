@@ -1,14 +1,14 @@
 # Extended Contract Vectors Design
 
 > **Doc Status (2025-12-01): Active (derived)**  
-> **Role:** Design specification for an extended set of v2 contract test vectors that exercise long-tail, multi-phase, and hex-specific rules scenarios, to be implemented in TypeScript and consumed by Python for TS↔Python parity and orchestrator parity soaks.  
+> **Role:** Design specification for an extended set of v2 contract test vectors that exercise long-tail, multi-phase, and hex-specific rules scenarios, to be implemented in TypeScript and consumed by Python for TS↔Python parity and orchestrator parity soaks.
 >
-> **SSoT alignment:** This document is a derived contract design over the **Canonical TS rules surface**:  
+> **SSoT alignment:** This document is a derived contract design over the **Canonical TS rules surface**:
 >
-> - Shared TS rules engine under [`src/shared/engine`](../../src/shared/engine/core.ts).  
-> - Contract schemas and serialization in [`schemas.ts`](../../src/shared/engine/contracts/schemas.ts) and [`serialization.ts`](../../src/shared/engine/contracts/serialization.ts), plus v2 contract vectors in [`tests/fixtures/contract-vectors/v2`](../../tests/fixtures/contract-vectors/v2/README.md).  
-> - TS contract runner [`contractVectorRunner.test.ts`](../../tests/contracts/contractVectorRunner.test.ts) and Python contract runner [`test_contract_vectors.py`](../../ai-service/tests/contracts/test_contract_vectors.py).  
-> - Invariant and parity framework in [`INVARIANTS_AND_PARITY_FRAMEWORK.md`](INVARIANTS_AND_PARITY_FRAMEWORK.md) and Python strict-invariant guidance in [`STRICT_INVARIANT_SOAKS.md`](../testing/STRICT_INVARIANT_SOAKS.md).  
+> - Shared TS rules engine under [`src/shared/engine`](../../src/shared/engine/core.ts).
+> - Contract schemas and serialization in [`schemas.ts`](../../src/shared/engine/contracts/schemas.ts) and [`serialization.ts`](../../src/shared/engine/contracts/serialization.ts), plus v2 contract vectors in [`tests/fixtures/contract-vectors/v2`](../../tests/fixtures/contract-vectors/v2/README.md).
+> - TS contract runner [`contractVectorRunner.test.ts`](../../tests/contracts/contractVectorRunner.test.ts) and Python contract runner [`test_contract_vectors.py`](../../ai-service/tests/contracts/test_contract_vectors.py).
+> - Invariant and parity framework in [`INVARIANTS_AND_PARITY_FRAMEWORK.md`](INVARIANTS_AND_PARITY_FRAMEWORK.md) and Python strict-invariant guidance in [`STRICT_INVARIANT_SOAKS.md`](../testing/STRICT_INVARIANT_SOAKS.md).
 >
 > **Precedence:** `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
 >
