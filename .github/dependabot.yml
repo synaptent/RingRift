@@ -1,9 +1,17 @@
-# Dependabot configuration for automated dependency updates and security alerts
-# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# Dependabot version updates.
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#
+# Each group below is one pull request, so at most five are open at a time.
+#
+# Dependabot pauses itself when a pull request it opened has waited more than 90 days and nobody
+# has merged, closed or commented a command on any in that time. Close what you don't want.
+#
+# Everything held back uses `update-types`, never `versions`: that skips routine updates only,
+# so security updates for the same packages still come through if they are turned on.
 
 version: 2
 updates:
-  # NPM dependencies for the main TypeScript/Node.js application
+  # Game server and web client
   - package-ecosystem: 'npm'
     directory: '/'
     schedule:
@@ -11,54 +19,85 @@ updates:
       day: 'monday'
       time: '09:00'
       timezone: 'UTC'
-    open-pull-requests-limit: 10
-    reviewers:
-      - 'armand'
-    labels:
-      - 'dependencies'
-      - 'npm'
+    # Skip brand-new releases, which are sometimes withdrawn or compromised.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: 'deps(npm)'
-    # Group minor and patch updates to reduce PR noise
     groups:
       production-dependencies:
         dependency-type: 'production'
-        update-types:
-          - 'minor'
-          - 'patch'
       development-dependencies:
         dependency-type: 'development'
-        update-types:
-          - 'minor'
-          - 'patch'
+    ignore:
+      # New major versions usually need code changes, so they are planned by hand.
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      # The entries below have their own reason to wait. Keep them if the rule above is lifted.
+      #
+      # eslint 10: eslint-plugin-react does not support it yet.
+      - dependency-name: 'eslint'
+        update-types: ['version-update:semver-major']
+      # rollup-plugin-visualizer 7 needs Node 22. CI and the production image use Node 20.
+      - dependency-name: 'rollup-plugin-visualizer'
+        update-types: ['version-update:semver-major']
+      # better-sqlite3 12.10 and later have no prebuilt binaries for Node 20.
+      - dependency-name: 'better-sqlite3'
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
 
-  # Python dependencies for the AI service
+  # AI service
   - package-ecosystem: 'pip'
     directory: '/ai-service'
+    # CI does not install the Intel Mac requirements, so it cannot test updates to them.
+    exclude-paths:
+      - 'requirements-intel.txt'
     schedule:
       interval: 'weekly'
       day: 'monday'
       time: '09:00'
       timezone: 'UTC'
-    open-pull-requests-limit: 5
-    reviewers:
-      - 'armand'
-    labels:
-      - 'dependencies'
-      - 'python'
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: 'deps(pip)'
     groups:
-      ai-dependencies:
+      # ai-service/tests/contracts/test_python_dependency_audit.py checks these exact versions, and
+      # ai-service/docker/Dockerfile.inference repeats some. Update those files in the same PR.
+      pins-checked-by-tests:
         patterns:
-          - 'torch*'
-          - 'numpy'
-          - 'scipy'
+          - 'aiohttp'
+          - 'black'
+          - 'fastapi'
+          - 'filelock'
+          - 'msgpack'
+          - 'opentelemetry-*'
+          - 'starlette'
+      python-dependencies:
+        patterns:
+          - '*'
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      # A new version of these can change how a network is evaluated, and so how a computer level
+      # plays. Update them by hand, with a strength and parity check. `torch*` includes torchvision
+      # and the optional torch-geometric packages.
+      - dependency-name: 'torch*'
         update-types:
-          - 'minor'
-          - 'patch'
+          - 'version-update:semver-patch'
+          - 'version-update:semver-minor'
+          - 'version-update:semver-major'
+      - dependency-name: 'numpy'
+        update-types:
+          - 'version-update:semver-patch'
+          - 'version-update:semver-minor'
+          - 'version-update:semver-major'
+      - dependency-name: 'scipy'
+        update-types:
+          - 'version-update:semver-patch'
+          - 'version-update:semver-minor'
+          - 'version-update:semver-major'
 
-  # GitHub Actions updates
+  # GitHub Actions, major versions included
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
@@ -66,11 +105,11 @@ updates:
       day: 'monday'
       time: '09:00'
       timezone: 'UTC'
-    open-pull-requests-limit: 3
-    reviewers:
-      - 'armand'
-    labels:
-      - 'dependencies'
-      - 'github-actions'
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: 'deps(actions)'
+    groups:
+      github-actions:
+        patterns:
+          - '*'
