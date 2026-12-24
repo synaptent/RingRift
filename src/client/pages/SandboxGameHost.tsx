@@ -44,6 +44,7 @@ import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
+  describeChain,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -80,6 +81,7 @@ import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
+import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import {
   toBoardViewModel,
@@ -772,6 +774,7 @@ export const SandboxGameHost: React.FC = () => {
 
   const {
     handleCellClick: handleSandboxCellClick,
+    handleMissedDrop: handleSandboxMissedDrop,
     handleCellDoubleClick: handleSandboxCellDoubleClick,
     handleCellContextMenu: handleSandboxCellContextMenu,
     maybeRunSandboxAiIfNeeded,
@@ -1751,6 +1754,21 @@ export const SandboxGameHost: React.FC = () => {
   // geometry is always visible while the capture UI is open.
   const activePendingChoice: PlayerChoice | null = sandboxCaptureChoice ?? sandboxPendingChoice;
 
+  const stackDrag =
+    isPersonsTurn &&
+    sandboxGameState?.gameStatus === 'active' &&
+    canPickStacks(sandboxGameState.currentPhase) &&
+    !activePendingChoice &&
+    !sandboxRingPlacementCountPrompt &&
+    sandboxRecoveryChoices.length === 0 &&
+    !sandboxTerritoryRegionPrompt
+      ? {
+          player: sandboxGameState.currentPlayer,
+          targets: selected ? validTargets : [],
+          onMiss: handleSandboxMissedDrop,
+        }
+      : undefined;
+
   // Escape puts a picked stack back, except once a ring is down and has to move.
   const canUnpick =
     !!selected &&
@@ -2155,6 +2173,7 @@ export const SandboxGameHost: React.FC = () => {
         !placement &&
         placementTargets.some((to) => positionToString(to) === positionToString(selected)),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
+      chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
     });
 
@@ -2502,6 +2521,7 @@ export const SandboxGameHost: React.FC = () => {
                   }}
                   decisionHighlights={decisionHighlights}
                   onCellClick={handleSandboxCellClick}
+                  stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
                   onCellLongPress={handleSandboxCellContextMenu}

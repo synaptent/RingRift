@@ -143,6 +143,7 @@ describe('SandboxGameHost', () => {
       handleCellClick: jest.fn(),
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: jest.fn(),
     } as any);
   });
@@ -250,6 +251,7 @@ describe('SandboxGameHost', () => {
         mockedUseSandboxInteractions.mockReturnValue({
           handleCellClick: jest.fn(),
           clearSelection: jest.fn(),
+          recoveryChoices: [],
           maybeRunSandboxAiIfNeeded: jest.fn(),
         } as any);
         render(

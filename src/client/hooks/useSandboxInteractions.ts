@@ -23,7 +23,7 @@ import { useEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
-import { useInvalidMoveFeedback } from './useInvalidMoveFeedback';
+import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
 import { useSandboxAILoop } from './useSandboxAILoop';
 import { useSandboxDecisionHandlers } from './useSandboxDecisionHandlers';
 import { useSandboxRingPlacement } from './useSandboxRingPlacement';
@@ -399,10 +399,16 @@ export function useSandboxInteractions({
     }
   };
 
+  /** A dragged stack was let go over a space it cannot land on. */
+  const handleMissedDrop = (pos: Position) => {
+    if (position) triggerInvalidMove(pos, missedDropReason(position.currentPhase, validTargets));
+  };
+
   return {
     shakingCellKey,
     invalidMoveMessage,
     handleCellClick,
+    handleMissedDrop,
     handleCellDoubleClick,
     handleCellContextMenu,
     maybeRunSandboxAiIfNeeded,

@@ -8,6 +8,7 @@ import {
   type RingEliminationChoice,
 } from '../../../shared/types/game';
 import { isDeparture } from '../../../shared/engine/departures';
+import { formatPosition } from '../../../shared/engine/notation';
 import type { TeachingTopic } from '../TeachingOverlay';
 
 /** An optional step a player may turn down, in the order they can come up. */
@@ -50,6 +51,8 @@ export interface TurnGuideInput {
   canAddRing?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** The stack in the middle of a chain of jumps, and what it can jump next. */
+  chain?: { from: string; over: string[] } | null | undefined;
   /** What the player has to give up rings for, while the choice itself has yet to arrive. */
   owesRingsFor?: RingEliminationChoice['eliminationContext'];
   optionalStep?: OptionalStep | null | undefined;
@@ -63,6 +66,27 @@ export interface TurnGuide {
 
 const sentences = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(' ');
+
+const listed = (names: string[]) =>
+  names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+
+/** Which stack has to go on jumping, and over what. The board shows both, but not which is which. */
+export function describeChain(moves: readonly Move[], board: BoardState): TurnGuideInput['chain'] {
+  const jumps = moves.filter((move) => move.type === 'continue_capture_segment');
+  const from = jumps[0]?.from;
+  if (!from) return null;
+  const name = (p: Position) =>
+    formatPosition(p, {
+      boardType: board.type,
+      squareRankFromBottom: board.type === 'square8' || board.type === 'square19',
+    });
+  const over = new Set(
+    jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))
+  );
+  return over.size > 0 ? { from: name(from), over: [...over] } : null;
+}
 
 /** Start-of-turn titles say whose turn it is. Later steps in the same turn do not. */
 function opening(actor: TurnGuideInput['actor'], action: string): string {
@@ -146,7 +170,9 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   if (phase === 'chain_capture') {
     return {
       title: 'Keep jumping',
-      text: 'Once you start, you jump until there is nothing left to take. Press a marked space.',
+      text: input.chain
+        ? `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}. Press a marked space to land there.`
+        : 'Once you start, you jump until there is nothing left to take. Press a marked space.',
       topic: 'chain_capture',
     };
   }
