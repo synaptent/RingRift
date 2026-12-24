@@ -167,6 +167,7 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
     import numpy as np
 
     from app.training.data_quality import compute_array_checksum
+    from app.training.replay_filter import add_left_out
 
     live = Path(output_path)
     try:
@@ -206,6 +207,8 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
                         "game_count": first["game_count"] + second["game_count"],
                         "newest_game_time": max((t for t in times if t), default=None),
                     })
+                elif name == "games_left_out":
+                    result[name] = np.asarray(add_left_out(prior.item(), new.item()))
                 elif name == "max_policy_index":
                     result[name] = np.maximum(prior, new)
                 elif np.array_equal(prior, new):

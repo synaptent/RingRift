@@ -1,0 +1,191 @@
+"""Decide whether a stored game may be used for training.
+
+A game is used only if it replays completely under today's rules and ends as
+recorded. Otherwise the whole game is left out: its positions, moves or winner may
+come from older rules, or from a record that lost some of its moves.
+
+The check only reads. It never changes or deletes a game.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import zlib
+from collections import Counter
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from app.models import GameState, Move
+
+# Written into every training file. Raise it when a change of the check, or of the
+# rules, could make it decide differently, so that cached exports are made again.
+REPLAY_FILTER_VERSION = 1
+
+# Reasons for leaving a game out, counted under these names
+INCOMPLETE = "incomplete"  # Fewer or more moves than total_moves says, or a gap in the numbers
+UNREADABLE_MOVES = "unreadable_moves"
+OTHER_PLAYER = "other_player"  # A move by a player whose turn it isn't
+ILLEGAL_MOVE = "illegal_move"
+OTHER_POSITION = "other_position"  # A saved position has other rings, markers or territory
+UNREADABLE_POSITION = "unreadable_position"
+OVER_EARLIER = "over_earlier"  # Moves follow after the game is over
+NOT_OVER = "not_over"
+OTHER_WINNER = "other_winner"
+
+# Names for one kind of decision. A record may use either.
+_SAME_DECISION = {
+    "choose_line_option": "process_line",
+    "choose_line_reward": "process_line",
+    "choose_territory_option": "process_territory_region",
+}
+
+
+def _pieces(state: GameState) -> tuple:
+    """Board and rings. Leaves out the territory count, which older versions often saved wrong."""
+    board = state.board
+    return (
+        {key: tuple(stack.rings) for key, stack in board.stacks.items()},
+        {key: marker.player for key, marker in board.markers.items()},
+        dict(board.collapsed_spaces),
+        [(player.rings_in_hand, player.eliminated_rings) for player in state.players],
+    )
+
+
+def _same_position(one: GameState, other: GameState) -> bool:
+    return (one.game_status, one.winner, one.current_player, one.current_phase, _pieces(one)) == (
+        other.game_status, other.winner, other.current_player, other.current_phase, _pieces(other)
+    )
+
+
+def _play(state: GameState, move: Move) -> GameState:
+    from app.game_engine import GameEngine
+
+    return GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+
+
+def _is_legal(state: GameState, move: Move, after: GameState) -> bool:
+    """Whether the rules offer this move, or one of another name that does exactly the same."""
+    from app.ai.mcts_tree import policy_move_key
+    from app.training.search_policy import policy_moves
+
+    legal = policy_moves(state)
+    key = policy_move_key(move)
+    if any(policy_move_key(candidate) == key for candidate in legal):
+        return True
+
+    # Records differ in details that change nothing: another name, a from on a placement,
+    # or a square on a move that only passes. The position afterwards decides.
+    def kind(candidate: Move) -> str:
+        name = candidate.type.value
+        return _SAME_DECISION.get(name, name)
+
+    return any(
+        kind(candidate) == kind(move) and _same_position(_play(state, candidate), after) for candidate in legal
+    )
+
+
+def replay_problem(
+    initial_state: GameState,
+    moves: list[Move],
+    winner: int | None,
+    saved_positions: Mapping[int, GameState] | None = None,
+) -> str | None:
+    """Replay a game under today's rules. Return the first problem, or None.
+
+    saved_positions maps the index of a move to the position saved after it.
+    """
+    from app.models import GameStatus
+
+    state = initial_state
+    for index, move in enumerate(moves):
+        if state.game_status != GameStatus.ACTIVE:
+            return OVER_EARLIER
+        if move.player != state.current_player:
+            return OTHER_PLAYER
+        try:
+            after = _play(state, move)
+            legal = _is_legal(state, move, after)
+        except (ValueError, RuntimeError, TypeError, KeyError, AttributeError, IndexError):
+            return ILLEGAL_MOVE
+        if not legal:
+            return ILLEGAL_MOVE
+        state = after
+        saved = saved_positions.get(index) if saved_positions else None
+        if saved is not None and _pieces(saved) != _pieces(state):
+            return OTHER_POSITION
+    if state.game_status != GameStatus.COMPLETED:
+        return NOT_OVER
+    return None if (state.winner or 0) == (winner or 0) else OTHER_WINNER
+
+
+def stored_game_problem(
+    db_path: str | Path, game_id: str, initial_state: GameState, moves: list[Move]
+) -> str | None:
+    """Check a game that was read from a GameReplayDB. Return the first problem, or None.
+
+    Reads the rest of the record (count, move numbers, winner and saved positions) from
+    the database itself. A database that can't be read raises sqlite3.Error.
+    """
+    from app.db.replay_serialization import _decompress_json, _deserialize_state
+
+    # as_uri() quotes the path. mode=ro neither creates nor changes a file.
+    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    try:
+        conn.row_factory = sqlite3.Row
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+        def rows(table: str, order: str) -> list[sqlite3.Row]:
+            if table not in tables:
+                return []
+            return conn.execute(f"SELECT * FROM {table} WHERE game_id = ? ORDER BY {order}", (game_id,)).fetchall()
+
+        game = conn.execute("SELECT total_moves, winner FROM games WHERE game_id = ?", (game_id,)).fetchone()
+        numbers = [row["move_number"] for row in rows("game_moves", "move_number")]
+        snapshots = rows("game_state_snapshots", "move_number")
+    finally:
+        conn.close()
+
+    # Games whose moves are in games.moves have no numbers
+    numbers = numbers or list(range(len(moves)))
+    if not game or not moves or not game["total_moves"] == len(moves) == len(numbers):
+        return INCOMPLETE
+    if any(type(number) is not int for number in numbers) or numbers[-1] - numbers[0] != len(numbers) - 1:
+        return INCOMPLETE
+
+    saved_positions = {}
+    for row in snapshots:
+        index = row["move_number"] - numbers[0]
+        try:
+            text = _decompress_json(row["state_json"]) if row["compressed"] else row["state_json"]
+            saved_positions[index] = _deserialize_state(text)
+        except (ValueError, OSError, EOFError, zlib.error, TypeError):
+            return UNREADABLE_POSITION
+    return replay_problem(initial_state, moves, game["winner"], saved_positions)
+
+
+def filter_marks(left_out: Mapping[str, int]) -> dict[str, Any]:
+    """The arrays that tell in a training file which check its games passed, and what it left out."""
+    import numpy as np
+
+    return {
+        "replay_filter_version": np.asarray(REPLAY_FILTER_VERSION),
+        "games_left_out": np.asarray(json.dumps(dict(sorted(left_out.items())))),
+    }
+
+
+def add_left_out(first: str, second: str) -> str:
+    """Add up two games_left_out texts, for a file that gets more rows."""
+    return json.dumps(dict(sorted((Counter(json.loads(first)) + Counter(json.loads(second))).items())))
+
+
+def left_out_report(left_out: Mapping[str, int], checked: int) -> str:
+    """One line for the log."""
+    reasons = ", ".join(f"{reason} {count}" for reason, count in Counter(left_out).most_common())
+    return (
+        f"Replay filter: left out {sum(left_out.values())} of {checked} games"
+        + (f" ({reasons})" if reasons else "")
+    )

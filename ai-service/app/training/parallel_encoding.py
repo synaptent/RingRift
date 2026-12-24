@@ -173,6 +173,7 @@ class GameEncodingResult:
     game_id: str
     samples: list[EncodedSample]
     error: str | None = None
+    left_out: str | None = None  # Why the replay filter left the game out. Not an error.
 
 
 def _validate_move_data(move: Any, move_idx: int, game_id: str) -> tuple[bool, str | None]:
@@ -233,7 +234,8 @@ def _encode_single_game(
     4. Optionally extracting heuristic features for v5_heavy models
 
     Args:
-        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'
+        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'.
+            A stored game also has 'db_path' and goes through the replay filter.
         board_type_str: Board type as string (e.g., "hexagonal")
         num_players: Number of players
         encoder_version: "v2" or "v3" for hex boards
@@ -273,6 +275,14 @@ def _encode_single_game(
             # Create corrected board and state
             corrected_board = initial_state.board.model_copy(update={"size": expected_size})
             initial_state = initial_state.model_copy(update={"board": corrected_board})
+
+        # A stored game must replay completely under today's rules and end as recorded
+        if "db_path" in game_data:
+            from app.training.replay_filter import stored_game_problem
+
+            problem = stored_game_problem(game_data["db_path"], game_id, initial_state, moves)
+            if problem is not None:
+                return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)
 
         # Get appropriate encoder
         if is_hex:
@@ -642,6 +652,9 @@ class ParallelEncoder:
             num_workers = min(num_workers, 2)
         self.num_workers = max(1, num_workers)
 
+        # Stored games that failed the replay filter, by reason
+        self.games_left_out: Counter[str] = Counter()
+
         # Create process pool
         self._executor: ProcessPoolExecutor | None = None
 
@@ -723,6 +736,8 @@ class ParallelEncoder:
                 for result in results:
                     if result.samples:
                         all_samples.extend(result.samples)
+                    if result.left_out:
+                        self.games_left_out[result.left_out] += 1
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
 

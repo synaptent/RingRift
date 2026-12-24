@@ -57,6 +57,7 @@ logger = setup_script_logging("export_replay_dataset_parallel")
 from app.db import GameReplayDB
 from app.models import BoardType
 from app.training.export_cache import get_export_cache
+from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 from scripts.lib.cli import BOARD_TYPE_MAP
 
 
@@ -184,6 +185,7 @@ def load_games_from_db(
                 "moves": moves,
                 "final_state": None,  # Computed by worker
                 "winner": meta.get("winner"),  # From DB - used for value computation
+                "db_path": db_path,  # The worker checks the game against its record there
             })
 
             total_loaded += 1
@@ -278,6 +280,7 @@ def export_parallel(
             # Earlier entries could describe a different writer's file.
             "publication_identity_version": 2,
             "evaluation_exclusions_version": 2,
+            "replay_filter_version": REPLAY_FILTER_VERSION,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
             "require_completed": require_completed,
@@ -366,9 +369,11 @@ def export_parallel(
         samples, errors = encoder.encode_games_batch(
             games, num_players, show_progress=True
         )
+        games_left_out = encoder.games_left_out
 
     encode_time = time.time() - encode_start
     logger.info(f"Encoded {len(samples)} samples in {encode_time:.1f}s")
+    logger.info(left_out_report(games_left_out, len(games)))
 
     if errors:
         # The batch omits failed games or entire chunks. Don't replace a
@@ -404,6 +409,7 @@ def export_parallel(
     arrays["encoder_version"] = np.asarray(effective_encoder)
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
+    arrays.update(filter_marks(games_left_out))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:
@@ -455,7 +461,7 @@ def export_parallel(
 
     total_time = time.time() - start_time
     logger.info(
-        f"Exported {len(samples)} samples from {len(games)} games "
+        f"Exported {len(samples)} samples from {len(games) - games_left_out.total()} games "
         f"to {output_path} in {total_time:.1f}s"
     )
     logger.info(
@@ -479,7 +485,7 @@ def export_parallel(
             feature_version=feature_version,
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             samples_exported=len(samples),
-            games_exported=len(games),
+            games_exported=len(games) - games_left_out.total(),
         )
 
     return len(samples)

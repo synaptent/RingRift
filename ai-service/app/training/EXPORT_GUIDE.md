@@ -19,7 +19,7 @@
 | --------------------------------- | ----- | ----------------------------------- |
 | `export_replay_dataset.py`        | 1,312 | **Primary CLI** - full pipeline     |
 | `export_gumbel_kl_dataset.py`     | 405   | Gumbel MCTS policy targets          |
-| `export_training_from_cluster.py` | 288   | Cluster-wide data collection        |
+| `export_training_from_cluster.py` | 133   | Lists databases; no longer exports  |
 | `export_state_pool.py`            | 300   | State pool for distributed training |
 | `export_canonical_to_jsonl.py`    | 192   | DB → JSONL conversion               |
 | `export_from_metadata_json.py`    | 275   | Metadata-based export               |
@@ -55,15 +55,16 @@ python scripts/export_gumbel_kl_dataset.py \
     --output data/training/sq8_gumbel.npz
 ```
 
-### Cluster-Wide Export
+### Which games are used
 
-```bash
-# Collect data from all cluster nodes
-python scripts/export_training_from_cluster.py \
-    --board-type hex8 \
-    --num-players 2 \
-    --output data/training/hex8_2p_cluster.npz
-```
+`export_replay_dataset.py` uses a stored game only if it replays completely under today's
+rules and ends as recorded (`replay_filter.py`). Every move must be there, be legal, and be
+made by the player to move. Saved positions must match, and the game must be over exactly
+after its last move, with the recorded winner. Any other game is left out as a whole. No
+option switches this off, and no game is changed or deleted.
+
+The export prints how many games it left out and why. The training file holds the same
+counts in `games_left_out` (JSON) and the version of the check in `replay_filter_version`.
 
 ## Module Roles
 

@@ -1,0 +1,278 @@
+"""The replay filter: which stored games may be used for training."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from app.db.game_replay import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType, GameStatus, MoveType
+from app.training.initial_state import create_initial_state
+from app.training.replay_filter import REPLAY_FILTER_VERSION, replay_problem, stored_game_problem
+from app.training.search_policy import policy_moves
+from app.utils.numpy_utils import safe_load_npz
+
+ROOT = Path(__file__).parents[3]
+
+
+def _play(board: BoardType, players: int, seed: int):
+    rng = random.Random(seed)
+    start = state = create_initial_state(board, num_players=players)
+    moves = []
+    while state.game_status == GameStatus.ACTIVE:
+        moves.append(rng.choice(policy_moves(state)))
+        state = GameEngine.apply_move(state, moves[-1])
+    return start, moves, state
+
+
+@pytest.fixture(scope="module")
+def game():
+    return _play(BoardType.HEX8, 2, seed=1)
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_manifest(monkeypatch):
+    def no_manifest():
+        raise RuntimeError("tests must not touch the real cluster manifest")
+
+    monkeypatch.setattr("app.distributed.cluster_manifest.get_cluster_manifest", no_manifest)
+
+
+def _store(path: Path, game, game_id: str = "g") -> None:
+    start, moves, final = game
+    GameReplayDB(str(path)).store_game(
+        game_id=game_id, initial_state=start, final_state=final, moves=moves,
+        metadata={"source": "test", "termination_reason": "territory"}, store_history_entries=False,
+    )
+
+
+def _check(path: Path, game_id: str = "g") -> str | None:
+    db = GameReplayDB(str(path))
+    return stored_game_problem(path, game_id, db.get_initial_state(game_id), db.get_moves(game_id))
+
+
+def _change(path: Path, *statements: str) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
+
+
+def _remove_moves(first: int, count: int) -> list[str]:
+    """Remove moves and hide it: the count and the numbers look right afterwards."""
+    return [
+        "DELETE FROM game_state_snapshots",
+        f"DELETE FROM game_moves WHERE move_number BETWEEN {first} AND {first + count - 1}",
+        # In two steps, as move numbers are unique
+        f"UPDATE game_moves SET move_number = -move_number WHERE move_number >= {first + count}",
+        f"UPDATE game_moves SET move_number = -move_number - {count} WHERE move_number < 0",
+        "UPDATE games SET total_moves = (SELECT COUNT(*) FROM game_moves)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("board", "players"),
+    [(BoardType.SQUARE8, 2), (BoardType.SQUARE8, 3), (BoardType.HEX8, 2), (BoardType.HEX8, 4)],
+)
+def test_games_played_today_pass(tmp_path, board, players) -> None:
+    for seed in range(3, 6):  # hex8 with seed 5 has a forced elimination
+        path = tmp_path / f"{seed}.db"
+        _store(path, _play(board, players, seed))
+        assert _check(path) is None
+
+
+@pytest.mark.parametrize(("board", "size", "players"), [(BoardType.SQUARE8, 8, 4), (BoardType.HEX8, 9, 2)])
+def test_imported_simulator_games_pass(board, size, players) -> None:
+    """Their records differ in small ways, such as a from on a placement."""
+    import torch
+
+    from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
+    from app.ai.gpu_parallel_games import ParallelGameRunner
+    from scripts.import_gpu_selfplay_to_db import expand_gpu_jsonl_moves_to_canonical, parse_move
+
+    torch.manual_seed(7)
+    runner = ParallelGameRunner(
+        batch_size=4, board_size=size, num_players=players, device=torch.device("cpu"), board_type=board.value
+    )
+    winners = runner.run_games(max_moves=10_000)["winners"]
+    start = create_initial_state(board, num_players=players)
+    for index, winner in enumerate(winners):
+        records = convert_gpu_history_to_canonical(runner.state, index, board.value)
+        parsed = [parse_move(record, number, start.created_at, board) for number, record in enumerate(records, 1)]
+        moves, _ = expand_gpu_jsonl_moves_to_canonical(parsed, start)
+        assert replay_problem(start, moves, winner) is None
+
+
+def test_the_check_changes_nothing(tmp_path, game) -> None:
+    path = tmp_path / "games.db"
+    _store(path, game)
+    _change(path, "PRAGMA journal_mode = DELETE", "UPDATE games SET winner = 3 - winner")
+    db = GameReplayDB(str(path))
+    start, moves = db.get_initial_state("g"), db.get_moves("g")
+    db.close()
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert stored_game_problem(path, "g", start, moves) == "other_winner"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
+@pytest.mark.parametrize(
+    ("statements", "problem"),
+    [
+        (["DELETE FROM game_moves WHERE move_number = 7"], "incomplete"),
+        (["UPDATE games SET total_moves = total_moves + 1"], "incomplete"),
+        # As many moves as total_moves says, but with a gap
+        (
+            [
+                "DELETE FROM game_moves WHERE move_number = 7",
+                "UPDATE games SET total_moves = total_moves - 1",
+            ],
+            "incomplete",
+        ),
+        (["UPDATE games SET winner = 3 - winner"], "other_winner"),
+        (["UPDATE games SET winner = NULL"], "other_winner"),
+        (
+            [
+                "UPDATE game_state_snapshots SET compressed = 0, state_json = "
+                "(SELECT state_json FROM game_state_snapshots WHERE move_number = 39) WHERE move_number = 19"
+            ],
+            "other_position",
+        ),
+        (["UPDATE game_state_snapshots SET compressed = 0, state_json = '{'"], "unreadable_position"),
+        (["UPDATE game_state_snapshots SET compressed = 1, state_json = x'00'"], "unreadable_position"),
+    ],
+)
+def test_damaged_records(tmp_path, game, statements, problem) -> None:
+    path = tmp_path / "games.db"
+    _store(path, game)
+    _change(path, *statements)
+    assert _check(path) == problem
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_hidden_loss_of_moves_is_noticed_anywhere(tmp_path, game, count) -> None:
+    total = len(game[1])
+    for first in range(0, total - count, total // 12):
+        path = tmp_path / f"{first}.db"
+        _store(path, game)
+        _change(path, *_remove_moves(first, count))
+        assert _check(path) in {"other_player", "illegal_move", "not_over", "over_earlier"}, first
+
+
+def test_lost_last_moves_are_noticed(tmp_path, game) -> None:
+    path = tmp_path / "games.db"
+    _store(path, game)
+    _change(path, *_remove_moves(len(game[1]) - 5, 5))
+    assert _check(path) == "not_over"
+
+
+def test_other_problems_in_the_moves(game) -> None:
+    start, moves, final = game
+    assert replay_problem(start, moves, final.winner) is None
+    assert replay_problem(start, [*moves, moves[0]], final.winner) == "over_earlier"
+
+    other = moves[0].model_copy(update={"player": 2})
+    assert replay_problem(start, [other, *moves[1:]], final.winner) == "other_player"
+
+    at = next(i for i, move in enumerate(moves) if i > 20 and move.type == MoveType.PLACE_RING)
+    off_board = moves[at].to.model_copy(update={"x": 50, "y": 50})
+    broken = [*moves[:at], moves[at].model_copy(update={"to": off_board}), *moves[at + 1:]]
+    assert replay_problem(start, broken, final.winner) == "illegal_move"
+
+
+def test_the_old_territory_count_is_ignored(game) -> None:
+    start, moves, final = game
+    saved = GameEngine.apply_move(start, moves[0], trace_mode=True, recorded_replay=True)
+    other_count = [player.model_copy(update={"territory_spaces": 9}) for player in saved.players]
+    assert replay_problem(start, moves, final.winner, {0: saved.model_copy(update={"players": other_count})}) is None
+    other_rings = [player.model_copy(update={"rings_in_hand": 9}) for player in saved.players]
+    assert (
+        replay_problem(start, moves, final.winner, {0: saved.model_copy(update={"players": other_rings})})
+        == "other_position"
+    )
+
+
+def test_a_legal_move_under_another_name_passes() -> None:
+    """Older records call it process_territory_region where the rules now offer choose_territory_option."""
+    start, moves, final = _play(BoardType.SQUARE8, 2, seed=0)
+    record = [
+        move.model_copy(update={"type": MoveType.PROCESS_TERRITORY_REGION})
+        if move.type == MoveType.CHOOSE_TERRITORY_OPTION else move
+        for move in moves
+    ]
+    assert record != moves
+    assert replay_problem(start, record, final.winner) is None
+
+
+def _export(db: Path, out: Path, *extra: str) -> int:
+    from scripts.export_replay_dataset import main
+
+    return main([
+        "--db", str(db), "--board-type", "hex8", "--num-players", "2", "--output", str(out),
+        "--encoder-version", "v2", "--board-aware-encoding", "--allow-noncanonical", "--no-strict",
+        "--min-moves", "2", *extra,
+    ])
+
+
+@pytest.fixture
+def mixed_db(tmp_path, game) -> Path:
+    """Two good games, one with another winner and one without its last moves."""
+    path = tmp_path / "games.db"
+    for game_id, seed in (("good", 1), ("winner", 2), ("cut", 3), ("good2", 4)):
+        _store(path, _play(BoardType.HEX8, 2, seed), game_id)
+    _change(
+        path,
+        "UPDATE games SET winner = 3 - winner WHERE game_id = 'winner'",
+        "DELETE FROM game_moves WHERE game_id = 'cut' AND move_number > 30",
+    )
+    return path
+
+
+@pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
+def test_both_exports_use_only_games_that_pass(tmp_path, mixed_db, path_option) -> None:
+    out = tmp_path / "experimental_out.npz"
+    assert _export(mixed_db, out, *path_option) == 0
+    with safe_load_npz(out) as data:
+        assert set(map(str, data["game_ids"])) == {"good", "good2"}
+        assert int(data["replay_filter_version"]) == REPLAY_FILTER_VERSION
+        assert json.loads(data["games_left_out"].item()) == {"incomplete": 1, "other_winner": 1}
+
+
+@pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
+def test_nothing_is_written_when_no_game_passes(tmp_path, game, path_option) -> None:
+    path, out = tmp_path / "games.db", tmp_path / "experimental_out.npz"
+    _store(path, game)
+    _change(path, "UPDATE games SET winner = 3 - winner")
+    out.write_bytes(b"previous")
+    _export(path, out, *path_option)
+    assert out.read_bytes() == b"previous"
+
+
+def test_appending_adds_up_the_counts(tmp_path, mixed_db) -> None:
+    out = tmp_path / "experimental_out.npz"
+    assert _export(mixed_db, out, "--single-threaded") == 0
+    second = tmp_path / "second.db"
+    for game_id, seed in (("good3", 5), ("winner3", 6)):
+        _store(second, _play(BoardType.HEX8, 2, seed), game_id)
+    _change(second, "UPDATE games SET winner = 3 - winner WHERE game_id = 'winner3'")
+    assert _export(second, out, "--single-threaded", "--append") == 0
+    with safe_load_npz(out) as data:
+        assert set(map(str, data["game_ids"])) == {"good", "good2", "good3"}
+        assert json.loads(data["games_left_out"].item()) == {"incomplete": 1, "other_winner": 2}
+
+
+def test_the_export_without_a_replay_refuses(tmp_path) -> None:
+    result = subprocess.run(
+        [sys.executable, "scripts/export_training_from_cluster.py", "--board", "hex8", "--db-dir", str(tmp_path)],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert "Nothing exported" in result.stderr
