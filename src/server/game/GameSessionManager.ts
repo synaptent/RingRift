@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from './GameSession';
+import { GamePersistenceService } from '../services/GamePersistenceService';
 import { PythonRulesClient } from '../services/PythonRulesClient';
 import { getCacheService } from '../cache/redis';
 import { logger } from '../utils/logger';
@@ -143,12 +144,17 @@ export class GameSessionManager {
     this.draining = true;
     this.stopCleanupInterval();
     const saves: Array<() => Promise<void>> = [];
-    for (const { session } of this.sessions.values()) {
-      const save = session.suspendForRestart();
-      if (save) saves.push(save);
+    let failures = 0;
+    for (const [gameId, { session }] of this.sessions.entries()) {
+      try {
+        const save = session.suspendForRestart();
+        if (save) saves.push(save);
+      } catch (error) {
+        ++failures;
+        logger.error('Failed to suspend game session during shutdown', { gameId, error });
+      }
     }
     await Promise.all(this.localLockTails.values());
-    let failures = 0;
     for (const save of saves) {
       try {
         await save();
@@ -210,6 +216,33 @@ export class GameSessionManager {
         this.pendingInitializations.delete(gameId);
       }
     }
+  }
+
+  /**
+   * Load the games a restart interrupted that nobody has opened again, so that
+   * their clocks run and they can finish. Games left alone for longer than a
+   * session is kept are not touched. Returns how many could not be loaded.
+   */
+  public async resumeUnfinishedGames(): Promise<number> {
+    const since = new Date(Date.now() - GameSessionManager.MAX_SESSION_AGE_MS);
+    let resumed = 0;
+    let failed = 0;
+    for (const gameId of await GamePersistenceService.getActiveGames(since)) {
+      if (this.draining) break;
+      if (this.hasSession(gameId)) continue;
+      try {
+        await this.withGameLock(gameId, () => this.getOrCreateSession(gameId));
+        resumed++;
+      } catch (error) {
+        failed++;
+        logger.error('Could not resume an unfinished game', {
+          gameId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (resumed || failed) logger.info('Resumed unfinished games', { resumed, failed });
+    return failed;
   }
 
   /**

@@ -519,7 +519,11 @@ class TestClusterMonitorIntegration:
         monitor.game_discovery = None
 
         # Mock all external calls
-        with patch.object(monitor, "_check_connectivity", return_value=True):
+        gpu = {"utilization_percent": 45.0, "memory_used_gb": 8.0, "memory_total_gb": 80.0}
+        with (
+            patch.object(monitor, "_check_connectivity", return_value=True),
+            patch.object(monitor, "_check_gpu_metrics", return_value=gpu) as check_gpu,
+        ):
             status = monitor.get_cluster_status(
                 include_game_counts=False,
                 include_training_status=False,
@@ -527,6 +531,7 @@ class TestClusterMonitorIntegration:
                 include_sync_status=False,
             )
 
+        assert [call.args for call in check_gpu.call_args_list] == [("gpu-node-1",), ("gpu-node-2",)]
         assert status.total_nodes == 2
         assert status.active_nodes == 2
         assert status.query_duration_seconds > 0

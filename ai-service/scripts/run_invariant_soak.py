@@ -61,9 +61,8 @@ def _python_soak_for_db(db_path: Path, max_games: int) -> bool:
             _log(f"    ERROR: missing initial state for {gid}")
             return False
 
-        moves = db.get_moves(gid)
         try:
-            for mv in moves:
+            for mv in db.get_moves(gid):
                 state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
         except Exception as exc:
             _log(f"    ERROR: invariant violation while replaying {gid}: {exc}")

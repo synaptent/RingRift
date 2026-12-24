@@ -13,6 +13,7 @@ import {
   sweepExpiredInMemoryRateLimitCounters,
 } from './rateLimits';
 export { sweepExpiredInMemoryRateLimitCounters, __testInMemoryCounters } from './rateLimits';
+import { withDisplayName } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
 import { PlayerChoiceResponse, GameState } from '../../shared/types/game';
 import { GameSaveError } from '../game/GameSaveError';
@@ -48,7 +49,8 @@ import { CreateGameSchema } from '../../shared/validation/schemas';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
-import { serializeBoardState } from '../../shared/engine/contracts/serialization';
+import { toClientState } from '../game/clientState';
+import { sendGameState } from '../game/sendGameState';
 import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
@@ -73,6 +75,7 @@ export class WebSocketServer {
   private draining = false;
   private shutdownPromise?: Promise<void>;
   private cleanupTimer?: NodeJS.Timeout;
+  private resumeTimer?: NodeJS.Timeout;
   private gameRooms: Map<string, Set<string>> = new Map();
   private userSockets: Map<string, string> = new Map();
   private sessionManager: GameSessionManager;
@@ -176,6 +179,33 @@ export class WebSocketServer {
     this.cleanupTimer.unref?.();
   }
 
+  /**
+   * After a restart, unfinished games go on by their clocks even if nobody opens
+   * them again. Players get the usual time to return first, so that the restart
+   * costs them nothing. Several hosts share out the games by connection, so none
+   * of them can tell which unopened games are its own.
+   */
+  public scheduleUnfinishedGames(
+    delayMs = config.server.wsReconnectionTimeoutMs,
+    attempts = 10
+  ): void {
+    if (this.draining || attempts <= 0 || config.app.topology !== 'single') return;
+    this.resumeTimer = setTimeout(() => {
+      void this.sessionManager
+        .resumeUnfinishedGames()
+        .catch((error: unknown) => {
+          logger.error('Could not look for unfinished games', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return 1;
+        })
+        .then((failed) => {
+          if (failed) this.scheduleUnfinishedGames(60_000, attempts - 1);
+        });
+    }, delayMs);
+    this.resumeTimer.unref?.();
+  }
+
   /** Socket.IO owns the attached HTTP listener. Closing HTTP first would
    * wait indefinitely for upgraded connections. A transport close lets
    * clients reconnect automatically after a restart. */
@@ -183,6 +213,7 @@ export class WebSocketServer {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.draining = true;
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
     for (const { timeout } of this.pendingReconnections.values()) clearTimeout(timeout);
     this.pendingReconnections.clear();
     this.shutdownPromise = this.closeHost();
@@ -190,7 +221,9 @@ export class WebSocketServer {
   }
 
   private async closeHost(): Promise<void> {
-    await Promise.all([
+    // The process exits as soon as this ends. A failure in one part must not
+    // cut off another, above all the saving of running clocks.
+    const results = await Promise.allSettled([
       this.sessionManager.shutdown(),
       this.matchmakingService.shutdown(),
       new Promise<void>((resolve, reject) => {
@@ -200,6 +233,10 @@ export class WebSocketServer {
     this.userSockets.clear();
     this.gameRooms.clear();
     this.playerConnectionStates.clear();
+    const [first, ...others] = results.filter((result) => result.status === 'rejected');
+    // The caller logs the failure thrown here, so log the others now.
+    for (const { reason } of others) logger.error('Part of the shutdown failed', { error: reason });
+    if (first) throw first.reason;
   }
 
   private setupMiddleware() {
@@ -1111,7 +1148,7 @@ export class WebSocketServer {
         type: 'player_disconnected',
         data: {
           gameId,
-          player: { id: player.id, username: player.username },
+          player: withDisplayName({ id: player.id, username: player.username }),
           reconnectionWindowMs: presence.deadlineAt - now,
         },
         timestamp: new Date(now).toISOString(),
@@ -1251,23 +1288,19 @@ export class WebSocketServer {
         timestamp: new Date().toISOString(),
       });
     }
-    this.playerConnectionStates.set(
-      key,
-      markConnected(gameId, userId, number, this.playerConnectionStates.get(key))
-    );
+    const previous = this.playerConnectionStates.get(key);
+    this.playerConnectionStates.set(key, markConnected(gameId, userId, number, previous));
     const intermediate = live.intermediateState ?? latest;
-    socket.emit('game_state', {
+    sendGameState(socket, {
       type: 'game_update',
       data: {
         gameId,
-        gameState: {
-          ...intermediate,
-          board: serializeBoardState(intermediate.board),
-        } as unknown as GameState,
+        gameState: toClientState(intermediate),
         validMoves: [],
       },
       timestamp: new Date().toISOString(),
     });
+    this.renewReconnectionWindows(socket, gameId, latest, previous?.kind !== 'connected');
     this.sendPendingAbsences(socket, gameId, latest);
     // The choice can expire between the preview and the final deadline check.
     // The seat has already joined, so only refresh its settled board in that case.
@@ -1437,9 +1470,11 @@ export class WebSocketServer {
       }
 
       // Update per-player connection state diagnostics for this game.
+      let wasAway = false;
       if (socket.userId) {
         const key = `${gameId}:${socket.userId}`;
         const previous = this.playerConnectionStates.get(key);
+        wasAway = previous?.kind !== 'connected';
         const player = gameState.players.find((p) => p.id === socket.userId);
         const playerNumber = player?.playerNumber;
         const nextState = markConnected(gameId, socket.userId, playerNumber, previous);
@@ -1447,13 +1482,7 @@ export class WebSocketServer {
       }
 
       // Send current game state with full RingRift state
-      // Serialize board Maps to plain objects for JSON transport while keeping
-      // all other GameState fields intact. The client's hydrateBoardState()
-      // reconstructs Maps from the plain objects.
-      const transportState = {
-        ...gameState,
-        board: serializeBoardState(gameState.board),
-      };
+      const transportState = toClientState(gameState);
 
       const aiFallback = session.getAIFallbackMeta?.();
       const delivered = resumed && resumed.sent;
@@ -1462,11 +1491,11 @@ export class WebSocketServer {
         (!delivered.result &&
           (!delivered.state || !isDeepStrictEqual(delivered.state, transportState)))
       ) {
-        socket.emit('game_state', {
+        sendGameState(socket, {
           type: 'game_update' as const,
           data: {
             gameId,
-            gameState: transportState as unknown as GameState,
+            gameState: transportState,
             validMoves:
               isPlayer && gameState.gameStatus === 'active'
                 ? session.getValidMoves(gameState.currentPlayer)
@@ -1481,14 +1510,17 @@ export class WebSocketServer {
 
       // A returning peer already received the absences with the preview.
       // Subsequent disconnects and returns reach that socket through the room.
-      if (!resumed) this.sendPendingAbsences(socket, gameId, gameState);
+      if (!resumed) {
+        this.renewReconnectionWindows(socket, gameId, gameState, wasAway);
+        this.sendPendingAbsences(socket, gameId, gameState);
+      }
 
       // A replacement session may have a final result without a room broadcast.
       const gameResult = !(delivered && delivered.result) && session.getFinalResult?.();
       if (gameResult && ['completed', 'abandoned'].includes(gameState.gameStatus)) {
         socket.emit('game_over', {
           type: 'game_over',
-          data: { gameId, gameState: transportState as unknown as GameState, gameResult },
+          data: { gameId, gameState: transportState, gameResult },
           timestamp: new Date().toISOString(),
         });
       }
@@ -1890,59 +1922,106 @@ export class WebSocketServer {
 
           // Only set up reconnection window for actual players, not spectators
           if (player && !isSpectator) {
-            const reconnectionKey = `${gameId}:${userId}`;
-
-            // Clear any existing timeout for this user/game combo
-            const existing = this.pendingReconnections.get(reconnectionKey);
-            if (existing) {
-              clearTimeout(existing.timeout);
-            }
-
-            const timeout = setTimeout(() => {
-              // A subsequent disconnect can install a newer window for this player.
-              if (this.pendingReconnections.get(reconnectionKey)?.timeout === timeout)
-                this.handleReconnectionTimeout(gameId, userId, player.playerNumber);
-            }, config.server.wsReconnectionTimeoutMs);
-
-            this.pendingReconnections.set(reconnectionKey, {
-              timeout,
-              playerNumber: player.playerNumber,
-              gameId,
-              userId,
-            });
-
-            // Update connection state diagnostics to reflect a pending reconnect window.
-            const key = `${gameId}:${userId}`;
-            const previous = this.playerConnectionStates.get(key);
-            const nextState = markDisconnectedPendingReconnect(
-              previous,
-              gameId,
-              userId,
-              player.playerNumber,
-              config.server.wsReconnectionTimeoutMs
-            );
-            this.playerConnectionStates.set(key, nextState);
-
             // A spectator leaving or a second tab closing creates no window.
-            socket.to(gameId).emit('player_disconnected', {
-              type: 'player_disconnected',
-              data: {
-                gameId,
-                player: { id: userId, username: player.username ?? socket.username ?? '' },
-                reconnectionWindowMs: config.server.wsReconnectionTimeoutMs,
-              },
-              timestamp: new Date().toISOString(),
-            });
-
-            logger.info('Reconnection window started', {
-              userId,
+            this.startReconnectionWindow(
               gameId,
-              playerNumber: player.playerNumber,
-              timeoutMs: config.server.wsReconnectionTimeoutMs,
-            });
+              { ...player, username: player.username ?? socket.username ?? '' },
+              socket.to(gameId)
+            );
           }
         }
       }
+    }
+  }
+
+  /** Give an absent player time to come back, and tell the room until when. */
+  private startReconnectionWindow(
+    gameId: string,
+    player: { id: string; username: string; playerNumber: number },
+    room: Pick<ReturnType<AuthenticatedSocket['to']>, 'emit'>
+  ): void {
+    const { id: userId, username, playerNumber } = player;
+    const timeoutMs = config.server.wsReconnectionTimeoutMs;
+    const key = `${gameId}:${userId}`;
+
+    // Clear any existing timeout for this user/game combo
+    const existing = this.pendingReconnections.get(key);
+    if (existing) clearTimeout(existing.timeout);
+
+    const timeout = setTimeout(() => {
+      // A subsequent disconnect can install a newer window for this player.
+      if (this.pendingReconnections.get(key)?.timeout === timeout)
+        this.handleReconnectionTimeout(gameId, userId, playerNumber);
+    }, timeoutMs);
+    this.pendingReconnections.set(key, { timeout, playerNumber, gameId, userId });
+
+    // Update connection state diagnostics to reflect a pending reconnect window.
+    this.playerConnectionStates.set(
+      key,
+      markDisconnectedPendingReconnect(
+        this.playerConnectionStates.get(key),
+        gameId,
+        userId,
+        playerNumber,
+        timeoutMs
+      )
+    );
+
+    room.emit('player_disconnected', {
+      type: 'player_disconnected',
+      data: {
+        gameId,
+        player: withDisplayName({ id: userId, username }),
+        reconnectionWindowMs: timeoutMs,
+      },
+      timestamp: new Date().toISOString(),
+    });
+
+    logger.info('Reconnection window started', { userId, gameId, playerNumber, timeoutMs });
+  }
+
+  /**
+   * The people still playing against this user: not beaten, and not already
+   * leaving. Computer players and spectators do not count.
+   */
+  private humanOpponents(gameId: string, state: GameState, userId: string) {
+    const session = this.sessionManager.getSession(gameId);
+    return state.players.filter(
+      (p) =>
+        p.type === 'human' &&
+        p.id !== userId &&
+        !isBeatenSeat(state, p.playerNumber) &&
+        !session?.isLeaving(p.playerNumber)
+    );
+  }
+
+  /**
+   * Someone is back in a game where nobody was connected. Those still missing get
+   * a new window, also if their old one has not quite ended: after a fault on our
+   * side, whoever happens to return first must not win at once. If an opponent was
+   * there all along, windows that are still running are left alone. The returning
+   * player hears of them from sendPendingAbsences.
+   */
+  private renewReconnectionWindows(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    state: GameState,
+    wasAway: boolean
+  ): void {
+    if (state.gameStatus !== 'active') return;
+    const seat = state.players.find((p) => p.id === socket.userId && p.type === 'human');
+    if (!seat || isBeatenSeat(state, seat.playerNumber)) return;
+    const opponents = this.humanOpponents(gameId, state, seat.id);
+    const nobodyWasHere =
+      wasAway &&
+      opponents.every((p) => this.findLiveSocketIdForUser(p.id, '', gameId) === undefined);
+    for (const player of opponents) {
+      const key = `${gameId}:${player.id}`;
+      const kind = this.playerConnectionStates.get(key)?.kind;
+      if (kind !== 'disconnected_expired' && kind !== 'disconnected_pending_reconnect') continue;
+      // Still running, or ended and waiting for the game lock.
+      if (this.pendingReconnections.has(key) && !nobodyWasHere) continue;
+      this.startReconnectionWindow(gameId, player, socket.to(gameId));
     }
   }
 
@@ -2033,15 +2112,19 @@ export class WebSocketServer {
 
         // The seat may have been beaten while its reconnect window was open.
         if (isBeatenSeat(state, playerNumber)) return;
-        const otherHumans = humanPlayers.filter(
-          (p) => p.id !== userId && !isBeatenSeat(state, p.playerNumber)
+        // A missing player loses to somebody who is really there. A player who is
+        // still within their own window is missing too: after a fault on our side,
+        // whoever happened to drop last must not win for that.
+        const opponentConnected = this.humanOpponents(gameId, state, userId).some(
+          (p) => this.findLiveSocketIdForUser(p.id, '', gameId) !== undefined
         );
 
-        // Against AI only, nobody is waiting on this player: keep the game
-        // open so they can rejoin (a closed laptop lid or locked phone used
-        // to end the game after 30 s). Stale sessions are evicted later.
-        if (otherHumans.length === 0) {
-          logger.info('Reconnection window expired in a game without other humans; kept open', {
+        // Nobody is waiting on this player: keep the game open so that people can
+        // return (a closed laptop lid or locked phone used to end a game against
+        // computers after 30 s). The clock keeps running, so if nobody returns the
+        // player to move runs out of time. See renewReconnectionWindows for a return.
+        if (!opponentConnected) {
+          logger.info('Reconnection window expired with no opponent connected; game kept open', {
             userId,
             gameId,
             playerNumber,
@@ -2049,16 +2132,10 @@ export class WebSocketServer {
           return;
         }
 
-        // Determine whether at least one human opponent remains connected
-        // or within their own reconnect window.
-        const anyOpponentStillAlive = otherHumans.some((p) => {
-          const s = this.playerConnectionStates.get(`${gameId}:${p.id}`);
-          return s && s.kind !== 'disconnected_expired';
-        });
-
-        // With three or four players the others play on, rated or not.
+        // Unrated games of three or four that were started before the others could
+        // play on keep the ending without a winner that they were given.
         const shouldAwardWin =
-          (state.isRated || playsOnAfterDeparture(state)) && anyOpponentStillAlive;
+          state.isRated || state.players.length === 2 || playsOnAfterDeparture(state);
 
         await lockedSession.handleAbandonmentForDisconnectedPlayer(playerNumber, shouldAwardWin);
       })

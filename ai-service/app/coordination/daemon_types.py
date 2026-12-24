@@ -505,7 +505,7 @@ class DaemonType(Enum):
     # Online Model Merge Daemon (January 2026)
     # =========================================================================
     # Validates and merges shadow models (from online learning) into canonical.
-    # Part of human game training pipeline - learns from human wins against AI.
+    # Human games no longer update shadow models: they stay out of training.
     # Runs mini-gauntlet before merge to ensure shadow model improves quality.
     # =========================================================================
     ONLINE_MERGE = "online_merge"

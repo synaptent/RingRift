@@ -30,7 +30,7 @@ if [ -d "ai-service" ]; then
     if command -v pytest &> /dev/null; then
         pytest --collect-only -q 2>/dev/null | tail -1 || echo "  (Run 'cd ai-service && pytest' for detailed results)"
     elif [ -f "requirements.txt" ]; then
-        echo "  pytest not installed - run 'pip install -r requirements.txt'"
+        echo "  pytest not installed - run 'pip install -r requirements-dev.txt'"
     fi
     cd ..
 else

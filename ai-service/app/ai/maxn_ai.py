@@ -30,11 +30,15 @@ import logging
 import math
 import os
 import time
+from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
 from ..rules.mutable_state import MutableGameState
+from ..rules.recorded_departure import departed_seats
 from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import HeuristicAI
@@ -63,6 +67,92 @@ def _is_non_scalar_sequence(val: Any) -> bool:
     return hasattr(val, "__iter__") and hasattr(val, "__len__")
 
 
+def _load_trained_network(
+    player_number: int, config: AIConfig, board_type: BoardType | None, num_players: int
+) -> tuple[Any, Any]:
+    """Load the network a player asked for: (MultiPlayerNNUE, None) or (None, NeuralNetAI).
+
+    ``config.nn_model_id`` names it: an NNUE file or id has "nnue" in its name,
+    everything else is a full network. Without a name, 3 and 4 players get the
+    board's trained NNUE and 2 players the board's full network.
+    """
+    wanted = str(getattr(config, "nn_model_id", None) or "").strip()
+    is_nnue = "nnue" in os.path.basename(wanted).lower() if wanted else num_players >= 3
+    label = wanted or ("the trained NNUE" if is_nnue else "the default network")
+    try:
+        if board_type is None:
+            raise ValueError("the board is unknown")
+        if is_nnue:
+            return _load_trained_nnue(wanted, board_type, num_players), None
+
+        from .neural_net import NeuralNetAI
+
+        config = config.model_copy(update={"allow_fresh_weights": False})
+        return None, NeuralNetAI(player_number, config, board_type=board_type, num_players=num_players)
+    except Exception as e:
+        board = board_type.value if board_type is not None else "unknown board"
+        raise NetworkRequiredError(
+            f"MaxN/BRS asked for a network ({label}, {board}, {num_players} players) "
+            f"and cannot play without it: {e}. Name a trained network with nn_model_id, "
+            "or set use_neural_net=False for the hand-written evaluation."
+        ) from e
+
+
+def _load_trained_nnue(wanted: str, board_type: BoardType, num_players: int) -> Any:
+    from .nnue import MultiPlayerNNUE, get_nnue_model_path
+    from .serving_checkpoint import checkpoint_digest, checkpoint_permitted
+
+    if num_players < 3:
+        raise ValueError("the NNUE for MaxN and BRS is for 3 or 4 players")
+    path = Path(wanted) if wanted else get_nnue_model_path(board_type, num_players)
+    if wanted and not path.exists() and path.name == wanted:
+        path = get_nnue_model_path(board_type, num_players, wanted)
+    digest = checkpoint_digest(path)
+    if digest is None:
+        raise FileNotFoundError(f"no such file, or an empty one: {path}")
+    if not checkpoint_permitted(path, digest):
+        raise ValueError(f"{path} is blocked or does not match its checksum")
+    model = MultiPlayerNNUE.from_checkpoint(str(path), board_type=board_type, num_players=num_players)
+    if model.num_players != num_players:
+        raise ValueError(f"{path} is for {model.num_players} players")
+    logger.info("Loaded trained MultiPlayerNNUE from %s", path)
+    return model
+
+
+class _SeatValues:
+    """Ask a network for the value of each seat separately."""
+
+    _neural_net: Any
+    _multi_player_nnue: Any
+
+    def _nnue_seat_values(self, state: GameState, seats: Iterable[int]) -> dict[int, float] | None:
+        """One pass of the 3 or 4 player NNUE per seat, all in one batch.
+
+        Its outputs are not "seat 1, seat 2, ...": training gave them all the same
+        target, so each says how good the position is for the seat it was encoded
+        for. Minimax averages them as well (nnue._collapse_multiplayer_output).
+        A player who left the game has lost (R185). One without rings has not: they
+        can still win, for example by territory.
+        """
+        scores = dict.fromkeys(seats, -100000.0)
+        gone = departed_seats(state)
+        playing = [seat for seat in scores if seat not in gone]
+        if playing:
+            values = self._multi_player_nnue.evaluate_batch([state] * len(playing), playing)
+            scores.update(zip(playing, (values.mean(dim=1) * 100.0).tolist(), strict=True))
+        return scores if all(math.isfinite(v) for v in scores.values()) else None
+
+    def _has_seat_values(self) -> bool:
+        return getattr(self._neural_net, "per_player_value_heads_trained", False) is True
+
+    def _seat_values(self, state: GameState, seats: Any) -> dict[int, float] | None:
+        scores = {}
+        for seat in seats:
+            values, _ = self._neural_net.evaluate_batch([state], value_head=seat - 1)
+            scores[seat] = float(values[0]) * 100.0
+        return scores if all(math.isfinite(v) for v in scores.values()) else None
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, "") or default)
@@ -78,7 +168,7 @@ _GPU_MAXN_SHADOW_VALIDATE = os.environ.get("RINGRIFT_GPU_MAXN_SHADOW_VALIDATE", 
 )
 
 
-class MaxNAI(HeuristicAI):
+class MaxNAI(_SeatValues, HeuristicAI):
     """AI using Max-N search for multiplayer games.
 
     Max-N assumes each player maximizes their own score independently,
@@ -98,9 +188,14 @@ class MaxNAI(HeuristicAI):
     Neural Network Evaluation (optional, Dec 2025):
         - Set use_neural_net=True in AIConfig to enable
         - Uses per-player value heads from full NN or NNUE
-        - Falls back to heuristic if NN unavailable
+        - Stops with NetworkRequiredError if the network is unavailable; only the
+          live service plays on without it (require_trained_network = False)
         - Control: RINGRIFT_MAXN_USE_NEURAL_NET=1 to force enable
     """
+
+    # A player that asks for a network gets trained weights or stops. The live
+    # service alone switches this off (app.main._create_ai_for_request).
+    require_trained_network: bool = True
 
     def __init__(self, player_number: int, config: AIConfig) -> None:
         super().__init__(player_number, config)
@@ -422,6 +517,16 @@ class MaxNAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        if self.require_trained_network:
+            try:
+                self._multi_player_nnue, self._neural_net = _load_trained_network(
+                    self.player_number, self.config, self._board_type, num_players
+                )
+            except NetworkRequiredError:
+                self._nn_initialized = False  # the next move must stop as well
+                raise
+            return True
+
         load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
@@ -502,7 +607,7 @@ class MaxNAI(HeuristicAI):
         Returns None if NN not available (caller should fall back to heuristic).
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for MaxN/BRS)
+            1. MultiPlayerNNUE - asked once per seat
             2. Full NN - per-player value head
             3. NNUE - single value converted to per-player perspective
         """
@@ -512,9 +617,11 @@ class MaxNAI(HeuristicAI):
         immutable = state.to_immutable()
         num_players = self._num_players or 2
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    return self._nnue_seat_values(immutable, range(1, num_players + 1))
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 per_player_values = self._multi_player_nnue.forward_single(features)
@@ -530,12 +637,16 @@ class MaxNAI(HeuristicAI):
                         scores[p] = 0.0
                 return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"MaxNAI: the network failed on a position: {e}") from e
                 logger.debug(f"MaxNAI: MultiPlayerNNUE evaluation failed: {e}")
                 # Fall through to other NN types
 
         if self._neural_net is not None:
             # Full NN: Get per-player value estimates
             try:
+                if self.require_trained_network and self._has_seat_values():
+                    return self._seat_values(immutable, range(1, num_players + 1))
                 # Use vector value head for multiplayer
                 values, _ = self._neural_net.evaluate_batch(
                     [immutable],
@@ -570,6 +681,8 @@ class MaxNAI(HeuristicAI):
                                 scores[p] = -v * 100.0 / denom
                         return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"MaxNAI: the network failed on a position: {e}") from e
                 logger.debug(f"MaxNAI: NN evaluation failed: {e}")
                 return None
 
@@ -616,6 +729,10 @@ class MaxNAI(HeuristicAI):
         self._detect_board_config(game_state)
         if self._num_players is None:
             self._num_players = len(game_state.players)
+
+        # Before the clock starts, and before any move is chosen.
+        if self.use_neural_net and self.require_trained_network:
+            self._ensure_nn_initialized()
 
         # Initialize GPU on first use (after board config detected)
         if self._gpu_enabled and self._gpu_available is None:
@@ -1104,6 +1221,10 @@ class MaxNAI(HeuristicAI):
             nn_result = self._evaluate_all_players_nn(state)
             if nn_result is not None:
                 return nn_result
+            if self.require_trained_network:
+                raise NetworkRequiredError(
+                    f"{type(self).__name__}: the network gave no usable value for a position"
+                )
             # Fall through to heuristic if NN unavailable
 
         # GPU path: buffer for batch evaluation
@@ -1127,7 +1248,7 @@ class MaxNAI(HeuristicAI):
         return self._evaluate_all_players_cpu(state)
 
 
-class BRSAI(HeuristicAI):
+class BRSAI(_SeatValues, HeuristicAI):
     """AI using Best-Reply Search (BRS) for multiplayer games.
 
     BRS is a simplified multi-player search where each player
@@ -1139,9 +1260,14 @@ class BRSAI(HeuristicAI):
     Neural Network Evaluation (optional, Dec 2025):
         - Set use_neural_net=True in AIConfig to enable
         - Uses Full NN or NNUE for position evaluation
-        - Falls back to heuristic if NN unavailable
+        - Stops with NetworkRequiredError if the network is unavailable; only the
+          live service plays on without it (require_trained_network = False)
         - Control: RINGRIFT_BRS_USE_NEURAL_NET=1 to force enable
     """
+
+    # A player that asks for a network gets trained weights or stops. The live
+    # service alone switches this off (app.main._create_ai_for_request).
+    require_trained_network: bool = True
 
     def __init__(self, player_number: int, config: AIConfig) -> None:
         super().__init__(player_number, config)
@@ -1198,6 +1324,16 @@ class BRSAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        if self.require_trained_network:
+            try:
+                self._multi_player_nnue, self._neural_net = _load_trained_network(
+                    self.player_number, self.config, self._board_type, num_players
+                )
+            except NetworkRequiredError:
+                self._nn_initialized = False  # the next move must stop as well
+                raise
+            return True
+
         load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
@@ -1276,7 +1412,7 @@ class BRSAI(HeuristicAI):
         """Evaluate position using neural network. Returns None if unavailable.
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for BRS)
+            1. MultiPlayerNNUE - asked for this seat
             2. Full NN - per-player value head
             3. NNUE - single value (current player perspective)
         """
@@ -1285,9 +1421,12 @@ class BRSAI(HeuristicAI):
 
         immutable = state.to_immutable()
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    scores = self._nnue_seat_values(immutable, [self.player_number])
+                    return None if scores is None else scores[self.player_number]
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 # Use evaluate_for_player to get this player's score directly
@@ -1297,11 +1436,15 @@ class BRSAI(HeuristicAI):
                 # Scale from [-1, 1] to heuristic range [-100, 100]
                 return score * 100.0
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"BRSAI: the network failed on a position: {e}") from e
                 logger.debug(f"BRSAI: MultiPlayerNNUE evaluation failed: {e}")
                 # Fall through to other NN types
 
         if self._neural_net is not None:
             try:
+                if self.require_trained_network and self._has_seat_values():
+                    return self._seat_values(immutable, [self.player_number])[self.player_number]
                 values, _ = self._neural_net.evaluate_batch([immutable])
                 if values is not None and len(values) > 0:
                     val = values[0]
@@ -1323,6 +1466,8 @@ class BRSAI(HeuristicAI):
                     num_players = self._num_players or 2
                     return -v * 100.0 / max(1, num_players - 1)
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"BRSAI: the network failed on a position: {e}") from e
                 logger.debug(f"BRSAI: NN evaluation failed: {e}")
                 return None
 
@@ -1365,6 +1510,10 @@ class BRSAI(HeuristicAI):
             self._board_type = getattr(game_state, 'board_type', None) or getattr(
                 game_state.board, 'type', None
             )
+
+        # Before the clock starts, and before any move is chosen.
+        if self.use_neural_net and self.require_trained_network:
+            self._ensure_nn_initialized()
 
         # Initialize search parameters
         self.start_time = time.time()
@@ -1576,6 +1725,10 @@ class BRSAI(HeuristicAI):
             nn_result = self._evaluate_for_me_nn(state)
             if nn_result is not None:
                 return nn_result
+            if self.require_trained_network:
+                raise NetworkRequiredError(
+                    f"{type(self).__name__}: the network gave no usable value for a position"
+                )
             # Fall through to heuristic if NN unavailable
 
         immutable = state.to_immutable()

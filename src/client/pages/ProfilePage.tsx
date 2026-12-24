@@ -57,12 +57,22 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   // Keep loaded data, edit drafts and pending saves within one account.
-  return user ? <AccountProfile key={user.id} userId={user.id} /> : <ProfileSkeleton />;
+  return user ? (
+    <AccountProfile key={user.id} userId={user.id} onUserUpdated={updateUser} />
+  ) : (
+    <ProfileSkeleton />
+  );
 }
 
-function AccountProfile({ userId }: { userId: string }) {
+function AccountProfile({
+  userId,
+  onUserUpdated,
+}: {
+  userId: string;
+  onUserUpdated?: (userData: Partial<User>) => void;
+}) {
   const [profile, setProfile] = useState<User | null>(null);
 
   const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[] | null>(null);
@@ -194,6 +204,8 @@ function AccountProfile({ userId }: { userId: string }) {
         return;
       }
       setProfile(updatedUser);
+      setEditForm({ username: updatedUser.username });
+      onUserUpdated?.(updatedUser);
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {

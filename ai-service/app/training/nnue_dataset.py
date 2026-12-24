@@ -29,6 +29,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, IterableDataset, Sampler
 
+from app.db.replay_serialization import UnreadableMovesError, read_all_moves
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -37,7 +38,7 @@ from ..ai.nnue import (
     get_board_size,
     get_feature_dim,
 )
-from ..models import BoardType, GameState, Move
+from ..models import BoardType, GameState
 from ..rules.default_engine import DefaultRulesEngine
 from ..rules.legacy.replay_compatibility import CANONICAL_SCHEMA_VERSION
 
@@ -529,6 +530,8 @@ class NNUESQLiteDataset(Dataset):
 
         self.feature_dim = get_feature_dim(self.config.board_type)
         self.samples: list[NNUESample] = []
+        # Games left out as their moves can't be read, with the reason
+        self.unreadable_games: dict[str, str] = {}
 
         # Load from cache if available
         if cache_path and os.path.exists(cache_path):
@@ -562,6 +565,12 @@ class NNUESQLiteDataset(Dataset):
             self.samples = self.samples[:self.max_samples]
 
         logger.info(f"Total NNUE samples: {len(self.samples)}")
+        if self.unreadable_games:
+            game_id, reason = next(iter(self.unreadable_games.items()))
+            logger.warning(
+                f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
+                f"such as {game_id}: {reason}"
+            )
 
         # Validate the extracted samples
         if self.samples:
@@ -1076,20 +1085,19 @@ class NNUESQLiteDataset(Dataset):
             """,
             (game_id,)
         )
-        moves = cursor.fetchall()
-
-        if not moves:
-            logger.debug(f"Skipping {game_id}: no moves found")
+        # Read them all first, so that a game with an unreadable move gives no samples
+        rows = cursor.fetchall()
+        try:
+            moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
+        except UnreadableMovesError as e:
+            self.unreadable_games[game_id] = e.reason
             return []
 
         # Create rules engine for move application
         engine = DefaultRulesEngine()
 
         # Replay game and sample positions
-        for move_row in moves:
-            move_number = move_row[0]
-            move_json_str = move_row[1]
-
+        for (move_number, _), move in zip(rows, moves, strict=True):
             # Sample every Nth position
             if move_number % self.config.sample_every_n_moves == 0:
                 # Determine which perspectives to extract from
@@ -1134,10 +1142,8 @@ class NNUESQLiteDataset(Dataset):
 
             # Apply move to advance state
             try:
-                move_dict = json.loads(move_json_str)
-                move = Move(**move_dict)
                 state = engine.apply_move(state, move)
-            except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError) as e:
+            except (ValueError, TypeError, KeyError, RuntimeError) as e:
                 logger.debug(f"Failed to apply move {move_number} for {game_id}: {e}")
                 break  # Stop replay on error
 

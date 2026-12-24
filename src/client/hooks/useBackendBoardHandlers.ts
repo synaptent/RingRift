@@ -508,6 +508,7 @@ export function useBackendBoardHandlers(
 
   const pendingMovementRef = usePendingMovement({
     owner: movementOwner,
+    lastMove: gameState?.moveHistory[gameState.moveHistory.length - 1],
     currentPhase: gameState?.currentPhase,
     validMoves,
     submitMove,
@@ -938,6 +939,7 @@ export function useBackendBoardHandlers(
               // Store the pending movement and submit the appropriate skip move
               pendingMovementRef.current = {
                 owner: movementOwner,
+                placement: placementSkipMove,
                 from: selected,
                 to: pos,
                 timestamp: Date.now(),
@@ -995,10 +997,12 @@ export function useBackendBoardHandlers(
               // Submit placement, store pending movement for after phase transition
               pendingMovementRef.current = {
                 owner: movementOwner,
+                placement: pendingPlaceMove,
                 from: pendingRingPlacement.position,
                 to: pos,
                 timestamp: Date.now(),
               };
+              openPendingPlacement.current = null;
               submitMove({
                 type: 'place_ring',
                 to: pendingPlaceMove.to,
@@ -1047,6 +1051,9 @@ export function useBackendBoardHandlers(
           const currentCount = counts[0];
           if (counts.length === 1) {
             const chosen = placeMovesAtPos[0];
+            // A direct placement replaces any preview still listening for Enter.
+            openPendingPlacement.current = null;
+            setPendingRingPlacement(null);
             submitMove({
               type: 'place_ring',
               to: chosen.to,
@@ -1607,6 +1614,8 @@ export function useBackendBoardHandlers(
           placeMovesAtPos.find((m) => (m.placementCount ?? 1) === 1) || placeMovesAtPos[0];
         if (!chosen) return;
 
+        openPendingPlacement.current = null;
+        setPendingRingPlacement(null);
         submitMove({
           type: 'place_ring',
           to: chosen.to,
@@ -1653,6 +1662,8 @@ export function useBackendBoardHandlers(
         return;
       }
 
+      openPendingPlacement.current = null;
+      setPendingRingPlacement(null);
       submitMove({
         type: 'place_ring',
         to: chosen.to,

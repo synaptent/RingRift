@@ -74,7 +74,7 @@ jest.mock('../../src/server/middleware/auth', () => ({
     next();
   },
   // authorize is called at registration time, returns middleware for per-request use
-  authorize: (_roles: string[]) => (req: any, _res: any, next: any) => {
+  authorize: (roles: string[]) => (req: any, _res: any, next: any) => {
     if (mockAuthorizeError) {
       return next(mockAuthorizeError);
     }
@@ -84,7 +84,7 @@ jest.mock('../../src/server/middleware/auth', () => ({
       err.code = 'AUTH_TOKEN_REQUIRED';
       return next(err);
     }
-    if (req.user.role !== 'admin') {
+    if (!roles.includes(req.user.role)) {
       const err = new Error('Access denied') as any;
       err.statusCode = 403;
       err.code = 'AUTH_FORBIDDEN';
@@ -127,7 +127,7 @@ describe('Admin HTTP routes', () => {
       id: 'admin-user-1',
       email: 'admin@example.com',
       username: 'admin',
-      role: 'admin',
+      role: 'ADMIN',
     };
     mockAuthError = null;
     mockAuthorizeError = null;

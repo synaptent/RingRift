@@ -1,3 +1,5 @@
+import { evaluateVictory } from '../../src/shared/engine/aggregates/VictoryAggregate';
+import { addCollapsedSpace, createTestGameState, createTestMove, pos } from '../utils/fixtures';
 import type { GameResult, GameState, Player } from '../../src/shared/types/game';
 import { describeGameResult } from '../../src/client/utils/gameResultText';
 
@@ -162,5 +164,89 @@ describe('describeGameResult', () => {
       reason: 'The game was left unfinished, so nobody won.',
     });
     expect(describeEnd('game_completed', none).title).toBe('Game over');
+  });
+});
+
+describe('territory after a departure (R185)', () => {
+  function finish(land: number[], type: 'resign' | 'timeout', tied = false) {
+    const state = createTestGameState({
+      numPlayers: land.length,
+      gameStatus: 'completed',
+      territoryVictoryMinimum: Math.floor(64 / land.length) + 1,
+      victoryThreshold: land.length === 3 ? 24 : 30,
+      rulesOptions: { departureProtocol: 'play-on-v1' },
+      moveHistory: [{ ...createTestMove(3), type }],
+    });
+    let cell = 0;
+    for (const seat of state.players) {
+      seat.ringsInHand = 0;
+      seat.eliminatedRings = tied && seat.playerNumber === 1 ? 2 : 1;
+      seat.territorySpaces = land[seat.playerNumber - 1];
+      for (let i = 0; i < seat.territorySpaces; i++, cell++) {
+        addCollapsedSpace(state.board, pos(cell % 8, Math.floor(cell / 8)), seat.playerNumber);
+      }
+    }
+
+    const reason = tied ? 'ring_elimination' : 'territory_control';
+    expect(evaluateVictory(state)).toMatchObject({ isGameOver: true, winner: 1, reason });
+    return describeGameResult({
+      result: {
+        winner: 1,
+        reason,
+        finalScore: {
+          territorySpaces: Object.fromEntries(land.map((n, i) => [i + 1, n])),
+          ringsEliminated: Object.fromEntries(
+            state.players.map((p) => [p.playerNumber, p.eliminatedRings])
+          ),
+          ringsRemaining: {},
+        },
+      },
+      gameState: state,
+      players: state.players,
+      you: 1,
+    });
+  }
+
+  it.each<[number[], 'resign' | 'timeout']>([
+    [[12, 9, 15], 'resign'],
+    [[12, 9, 12, 7], 'timeout'],
+  ])('credits the eligible territory leader with scores %j after %s', (land, type) => {
+    expect(finish(land, type)).toEqual({
+      title: 'You won',
+      reason: 'Nobody could play on. You claimed 12 spaces, the most among players who stayed.',
+      decidedBy: 'territory',
+    });
+  });
+
+  it('uses saved places when the history is missing', () => {
+    const state = createTestGameState({ numPlayers: 3, territoryVictoryMinimum: 22 });
+    const text = describeGameResult({
+      result: {
+        winner: 2,
+        reason: 'territory_control',
+        finalScore: {
+          territorySpaces: { 1: 16, 2: 13, 3: 11 },
+          ringsEliminated: {},
+          ringsRemaining: {},
+        },
+        finalRanking: { ranks: { 1: 3, 2: 1, 3: 2 }, left: [1] },
+      },
+      gameState: state,
+      players: state.players,
+    });
+    expect(text.decidedBy).toBe('territory');
+    expect(text.reason).toContain('13 spaces, the most among players who stayed');
+  });
+
+  it('still counts a departed seat against a direct territory win', () => {
+    expect(finish([22, 9, 14], 'timeout').reason).toMatch(/Nobody could play on/);
+    expect(finish([24, 9, 14], 'timeout').reason).toMatch(/more than everyone else together/);
+  });
+
+  it('only moves to the next tiebreak when the eligible leaders are level', () => {
+    expect(finish([12, 12, 15], 'resign', true)).toMatchObject({
+      reason: expect.stringMatching(/tied among players who stayed/),
+      decidedBy: null,
+    });
   });
 });

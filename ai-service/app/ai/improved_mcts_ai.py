@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.ai.base import BaseAI
@@ -248,15 +249,12 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
         if not legal_moves:
             return [], 0.0
 
-        # Try neural network evaluation
+        # A network that fails here stops the search: it would otherwise go on
+        # with the heuristic under the network's name.
         if self._model is not None:
-            try:
-                policy, value = self._nn_evaluate(game_state, legal_moves, state)
-                return policy, value
-            except Exception as e:
-                logger.debug(f"NN evaluation failed, using fallback: {e}")
+            return self._nn_evaluate(game_state, legal_moves, state)
 
-        # Fallback to heuristic
+        # Without a network by choice (use_neural_net off)
         return self._heuristic_evaluate(game_state, legal_moves, state)
 
     @staticmethod
@@ -549,7 +547,7 @@ class ImprovedMCTSAI(BaseAI):
             fpu_reduction=0.25,
         )
 
-    def _get_or_create_mcts(self) -> ImprovedMCTS:
+    def _get_or_create_mcts(self, game_state: GameState) -> ImprovedMCTS:
         """Get or create the MCTS instance with proper network adapter."""
         if self._mcts is not None:
             return self._mcts
@@ -560,10 +558,10 @@ class ImprovedMCTSAI(BaseAI):
 
             self._fallback_evaluator = HeuristicAI(self.player_number, self.config)
 
-        # Try to load neural network if enabled
+        # Load the neural network if enabled
         nn_model = None
         if self.config.use_neural_net:
-            nn_model = self._load_neural_network()
+            nn_model = self._load_neural_network(game_state)
 
         # Create network adapter with encoder info (January 2026 fix)
         self._nn_adapter = RingRiftNNAdapter(
@@ -579,54 +577,41 @@ class ImprovedMCTSAI(BaseAI):
         self._mcts = ImprovedMCTS(self._nn_adapter, self._mcts_config)
         return self._mcts
 
-    def _load_neural_network(self) -> RingRiftNNUEWithPolicy | None:
-        """Attempt to load the neural network model."""
-        try:
-            import os
+    def _load_neural_network(self, game_state: GameState) -> RingRiftNNUEWithPolicy:
+        """Load the policy network of this board and player count.
 
-            from app.ai.nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
-            from app.models import BoardType
-            from app.utils.torch_utils import safe_load_checkpoint
+        Raises an error when it is missing or cannot be loaded.
+        """
+        from app.ai.nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+        from app.utils.torch_utils import safe_load_checkpoint
 
-            # Default to square8 2P for now
-            board_type = BoardType.SQUARE8
-            num_players = 2
+        board_type = game_state.board_type
+        num_players = len(game_state.players)
+        model_path = (
+            Path(__file__).resolve().parents[2]
+            / "models"
+            / "nnue"
+            / f"nnue_policy_{board_type.value}_{num_players}p.pt"
+        )
+        if not model_path.exists():
+            raise FileNotFoundError(f"ImprovedMCTSAI: policy network not found at {model_path}")
 
-            model_path = os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "models",
-                "nnue",
-                f"nnue_policy_{board_type.value}_{num_players}p.pt",
-            )
-            model_path = os.path.normpath(model_path)
+        checkpoint = safe_load_checkpoint(str(model_path), map_location="cpu")
+        state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(checkpoint, board_type)
+        model = RingRiftNNUEWithPolicy(
+            board_type=board_type,
+            hidden_dim=hidden_dim,
+            num_hidden_layers=num_hidden_layers,
+        )
+        model.load_state_dict(state_dict)
+        model.eval()
 
-            if os.path.exists(model_path):
-                checkpoint = safe_load_checkpoint(model_path, map_location="cpu")
-                state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                    checkpoint,
-                    board_type,
-                )
+        # Store model path and board type for encoder selection (January 2026 fix)
+        self._nn_model_path = str(model_path)
+        self._nn_board_type = board_type
 
-                model = RingRiftNNUEWithPolicy(
-                    board_type=board_type,
-                    hidden_dim=hidden_dim,
-                    num_hidden_layers=num_hidden_layers,
-                )
-                model.load_state_dict(state_dict)
-                model.eval()
-
-                # Store model path and board type for encoder selection (January 2026 fix)
-                self._nn_model_path = model_path
-                self._nn_board_type = board_type
-
-                logger.info("Loaded NNUE policy model for ImprovedMCTSAI")
-                return model
-
-        except Exception as e:
-            logger.warning(f"Failed to load neural network: {e}")
-
-        return None
+        logger.info("Loaded NNUE policy model for ImprovedMCTSAI")
+        return model
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select the best move using MCTS search.
@@ -658,7 +643,7 @@ class ImprovedMCTSAI(BaseAI):
             return self.get_random_element(valid_moves)
 
         # Run MCTS search
-        mcts = self._get_or_create_mcts()
+        mcts = self._get_or_create_mcts(game_state)
 
         # Create state adapter
         state_adapter = RingRiftGameStateAdapter(

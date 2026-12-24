@@ -77,6 +77,11 @@ export const connectDatabase = async (): Promise<PrismaClient> => {
           },
         ],
         errorFormat: 'pretty',
+        // Prisma files each cached plan under the full query text, and leaves
+        // string values such as Game.gameState in it. The default of 1,000 plans
+        // kept a whole saved game per move and could use up the server's memory.
+        // (A documented option, but missing from the generated types.)
+        ...({ queryPlanCacheMaxSize: 0 } as object),
       });
 
       // Log database queries in development

@@ -702,8 +702,13 @@ class GPUSelfPlayGenerator:
             if self.runner.load_policy_model(policy_model_path):
                 logger.info("Policy-based move selection ENABLED")
             else:
-                logger.warning("Policy model not available, falling back to heuristic/center-bias")
-                self.use_policy = False
+                # Games made without it would be stored as games of the policy.
+                raise RuntimeError(
+                    "A policy network was requested, but "
+                    f"{policy_model_path or 'the default one for this board and player count'} "
+                    "is missing or cannot be loaded (the reason is logged above). "
+                    "Name another with --policy-model, or leave out --use-policy."
+                )
 
         # Statistics
         self.total_games = 0
@@ -1364,23 +1369,22 @@ def run_quality_tier_selfplay(
         config = AIConfig(difficulty=7)  # High difficulty for quality play
 
         if quality_tier == "hybrid":
-            from app.ai.hybrid_tree_policy_ai import HybridTreePolicyAI
-            ai = HybridTreePolicyAI(
-                player_number=player_num,
-                config=config,
+            from app.ai.hybrid_tree_policy_ai import create_hybrid_ai
+
+            # Prefer the v3 file; without it create_hybrid_ai uses the plain name.
+            v3_path = os.path.join(
+                os.path.dirname(__file__), "..",
+                "models", "nnue", f"nnue_policy_{board_type}_{num_players}p_v3.pt"
+            )
+            ai = create_hybrid_ai(
+                player_num,
+                board_type=board_type,
+                num_players=num_players,
+                model_path=policy_model_path or (v3_path if os.path.exists(v3_path) else None),
                 top_k=hybrid_top_k,
                 search_depth=hybrid_depth,
+                difficulty=config.difficulty,
             )
-            if policy_model_path:
-                ai.load_policy_model(policy_model_path)
-            else:
-                # Try to load default model
-                default_path = os.path.join(
-                    os.path.dirname(__file__), "..",
-                    "models", "nnue", f"nnue_policy_{board_type}_{num_players}p_v3.pt"
-                )
-                if os.path.exists(default_path):
-                    ai.load_policy_model(default_path)
             ais.append(ai)
 
         elif quality_tier == "maxn":

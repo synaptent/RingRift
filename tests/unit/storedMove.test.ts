@@ -11,11 +11,6 @@ import { readStoredMove } from '../../src/shared/replay/storedMove';
 // The only other test importing it
 // is tests/unit/replayHelpers.recordReplay.test.ts (import at :1, one call at :94).
 
-// NOTE(owner): observed by running these tests, not documented anywhere I read: a moveData that
-// is a string, number or array is not refused for being the wrong type. Object.entries of it
-// yields nothing usable, so it behaves exactly like a null moveData (the row's type, number and
-// the legacy seat are used). Without a legacy seat it is refused, because the player is missing.
-
 const SEQUENCE = 'Cannot replay move 7. The sequence, action or player is invalid.';
 const DESTINATION = 'Cannot replay move 7. Missing destination.';
 
@@ -212,23 +207,45 @@ describe('readStoredMove: sequence and player refusals', () => {
   });
 });
 
-describe('readStoredMove: payload of the wrong kind', () => {
-  it.each([
-    ['a string', 'abc'],
-    ['a number', 5],
-    ['an array', [1, 2]],
-  ])('with %s as moveData and no legacy seat, refuses (player missing)', (_name, moveData) => {
-    expectSequenceRefusal({ moveNumber: 7, moveType: 'skip_placement', moveData });
+describe('readStoredMove: serialized and malformed payloads', () => {
+  const coarse = { moveNumber: 7, moveType: 'skip_placement' };
+
+  it('uses the encoded action instead of inventing a pass by the uploader', () => {
+    const action = data({ player: 2, to: { x: 1, y: 2, z: null }, thinkTime: 23, rrn: 'b6' });
+    const row = { ...coarse, moveData: JSON.stringify(action) };
+    const expected = {
+      type: 'place_ring',
+      player: 2,
+      moveNumber: 7,
+      placementCount: 1,
+      to: { x: 1, y: 2 },
+      thinkTimeMs: 23,
+      rrn: 'b6',
+    };
+    expect(readStoredMove(row, 7, 2, 1)).toStrictEqual(expected);
+    expect(readStoredMove(row, 7, 2)).toStrictEqual(expected);
+    expect(row.moveData).toBe(JSON.stringify(action));
   });
 
   it.each([
     ['a string', 'abc'],
     ['a number', 5],
     ['an array', [1, 2]],
-  ])('with %s as moveData and a legacy seat, behaves like null moveData', (_name, moveData) => {
-    expect(
-      readStoredMove({ moveNumber: 7, moveType: 'skip_placement', moveData }, 7, 2, 2)
-    ).toStrictEqual({ type: 'skip_placement', player: 2, moveNumber: 7, thinkTimeMs: 0 });
+    ['a boolean', false],
+    ['encoded null', 'null'],
+    ['encoded array', '[]'],
+    ['encoded scalar', '3'],
+    ['a second layer of encoding', JSON.stringify(JSON.stringify(data()))],
+    ['an invalid explicit seat', JSON.stringify(data({ player: null }))],
+    ['a different sequence number', JSON.stringify(data({ moveNumber: 8 }))],
+  ])('refuses %s even when the row supplies a fallback seat', (_name, moveData) => {
+    expectSequenceRefusal({ ...coarse, moveData });
+    expectSequenceRefusal({ ...coarse, moveData }, 2, 2);
+  });
+
+  it('still validates required coordinates after decoding', () => {
+    const row = { ...coarse, moveData: JSON.stringify(data({ to: undefined })) };
+    expect(messageOf(() => readStoredMove(row, 7, 2, 2))).toBe(DESTINATION);
   });
 });
 

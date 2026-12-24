@@ -293,3 +293,79 @@
     animation: none !important;
   }
 }
+
+/* An area being claimed: marked as a whole first, then filled space by space. */
+.claim-area {
+  fill: var(--color-mark);
+  stroke: var(--color-on-wood);
+  stroke-width: 5;
+  animation: claim-area 550ms ease-in-out both;
+}
+
+@keyframes claim-area {
+  0% {
+    opacity: 0;
+  }
+  45% {
+    opacity: 0.85;
+  }
+  70% {
+    opacity: 0.4;
+  }
+  100% {
+    opacity: 0.65;
+  }
+}
+
+.claim-space {
+  animation: claim-space 200ms ease-out both;
+}
+
+@keyframes claim-space {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  60% {
+    opacity: 1;
+  }
+}
+
+/* A marker goes as its space fills. */
+.claimed-marker {
+  animation: claimed-marker 160ms ease-out forwards;
+}
+
+@keyframes claimed-marker {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Rings that are out, on their way to a player's total. */
+.leaving-rings {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.leaving-rings > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* A total that has just changed. */
+.total-changed {
+  display: inline-block;
+  transform-origin: right center;
+  animation: total-changed 500ms ease-out;
+}
+
+@keyframes total-changed {
+  35% {
+    transform: scale(1.7);
+  }
+}

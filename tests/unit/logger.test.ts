@@ -16,6 +16,10 @@ import {
   stream,
 } from '../../src/server/utils/logger';
 
+const MASKED_TEXT =
+  'GET https://example.com/reset-password?lang=en&token=[REDACTED]&page=2 failed ' +
+  '(see /verify-email?token=[REDACTED]) for /list?email=[REDACTED]&sort=name#session=[REDACTED]';
+
 describe('Logger Utilities', () => {
   describe('redactEmail', () => {
     it('should redact email showing first 3 characters of local part', () => {
@@ -98,6 +102,46 @@ describe('Logger Utilities', () => {
       expect(masked.email).toBe('tes***@example.com');
     });
 
+    it('should redact every field whose name ends in email', () => {
+      const data = { userEmail: 'test@example.com', emailVerified: true, emailCount: 2 };
+      expect(maskSensitiveData(data)).toEqual({
+        userEmail: 'tes***@example.com',
+        emailVerified: true,
+        emailCount: 2,
+      });
+    });
+
+    it('should mask sensitive query values in texts and keep the rest', () => {
+      const text =
+        'GET https://example.com/reset-password?lang=en&token=abc123def456&page=2 failed ' +
+        '(see /verify-email?token=xyz789) for /list?email=test@example.com&sort=name#session=s1';
+      expect(maskSensitiveData({ error: text, nested: [text] })).toEqual({
+        error: MASKED_TEXT,
+        nested: [MASKED_TEXT],
+      });
+      const error = new Error(text);
+      error.stack = text;
+      expect(maskSensitiveData(error)).toEqual({
+        name: 'Error',
+        message: MASKED_TEXT,
+        stack: MASKED_TEXT,
+      });
+      expect(maskHeaders({ referer: text })).toEqual({ referer: MASKED_TEXT });
+    });
+
+    it('should leave texts without sensitive query values alone', () => {
+      for (const text of ['a=b token=5', 'Is x=1? y=2', '/games?page=2&sort=name', '?=&=#=']) {
+        expect(maskSensitiveData(text)).toBe(text);
+      }
+    });
+
+    it('should mask long texts in linear time', () => {
+      const text = '?a'.repeat(50_000) + '&'.repeat(50_000) + 'x'.repeat(50_000);
+      const start = Date.now();
+      expect(maskSensitiveData(text)).toBe(text);
+      expect(Date.now() - start).toBeLessThan(1000);
+    });
+
     it('should handle nested objects', () => {
       const data = {
         user: {
@@ -127,13 +171,35 @@ describe('Logger Utilities', () => {
       expect(users[1].email).toBe('c***@d.com');
     });
 
-    it('should mask array values when key is sensitive', () => {
+    it('should mask every plain value in a list under a sensitive key', () => {
       const data = {
-        passwords: ['pass1', 'pass2'], // 'passwords' triggers sensitive detection
+        passwords: ['pass1', 'a-longer-password', 12345, true, null],
+        nested: { token: [['inner-token-value'], [['deepest-token-value']]] },
+        email: ['test@example.com', ['other@example.com']],
       };
-      const masked = maskSensitiveData(data) as Record<string, unknown>;
-      // Array under sensitive key gets recursed but individual strings preserved
-      expect(Array.isArray(masked.passwords)).toBe(true);
+      const before = structuredClone(data);
+      expect(maskSensitiveData(data)).toEqual({
+        passwords: ['[REDACTED]', 'a-lo...[REDACTED]', '[REDACTED]', '[REDACTED]', null],
+        nested: { token: [['inne...[REDACTED]'], [['deep...[REDACTED]']]] },
+        email: ['tes***@example.com', ['oth***@example.com']],
+      });
+      expect(data).toEqual(before);
+    });
+
+    it('should mask objects in a list under a sensitive key by their own names', () => {
+      const masked = maskSensitiveData({ tokens: [{ id: 7, value: 'shown', secret: 'hidden' }] });
+      expect(masked).toEqual({ tokens: [{ id: 7, value: 'shown', secret: '[REDACTED]' }] });
+    });
+
+    it('should stop at a list that contains itself and at the depth limit', () => {
+      const tokens: unknown[] = ['a-secret-token'];
+      tokens.push(tokens);
+      expect(maskSensitiveData({ tokens })).toEqual({
+        tokens: ['a-se...[REDACTED]', '[Circular]'],
+      });
+      expect(maskSensitiveData({ tokens: [['a-secret-token']] }, 2)).toEqual({
+        tokens: ['[MAX_DEPTH_EXCEEDED]'],
+      });
     });
 
     it('should handle short sensitive values', () => {

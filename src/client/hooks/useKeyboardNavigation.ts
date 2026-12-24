@@ -332,9 +332,12 @@ export interface GlobalGameShortcuts {
  * ```
  */
 export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
+  const shortcutsRef = useRef(shortcuts);
+  shortcutsRef.current = shortcuts;
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) {
+      if (e.defaultPrevented || e.isComposing) {
         return;
       }
       // Don't trigger shortcuts when typing in an input, textarea, select, or editable element
@@ -344,7 +347,9 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          (typeof target.closest === 'function' &&
+            Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'))))
       ) {
         return;
       }
@@ -353,41 +358,49 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
         return;
       }
 
+      const current = shortcutsRef.current;
       const isModifier = e.ctrlKey || e.metaKey;
       const hasAnyModifier = isModifier || e.altKey;
 
       switch (e.key.toLowerCase()) {
         case '?':
-          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (!hasAnyModifier && current.onShowHelp) {
             e.preventDefault();
-            shortcuts.onShowHelp?.();
+            if (!e.repeat) {
+              current.onShowHelp();
+            }
           }
           break;
         case 'r':
-          if (!hasAnyModifier) {
+          if (!hasAnyModifier && current.onResign) {
             e.preventDefault();
-            shortcuts.onResign?.();
+            if (!e.repeat) {
+              current.onResign();
+            }
           }
           break;
         case 'm':
-          if (!hasAnyModifier) {
+          if (!hasAnyModifier && current.onToggleMute) {
             e.preventDefault();
-            shortcuts.onToggleMute?.();
+            if (!e.repeat) {
+              current.onToggleMute();
+            }
           }
           break;
         case 'f':
-          if (!hasAnyModifier) {
+          if (!hasAnyModifier && current.onToggleFullscreen) {
             e.preventDefault();
-            shortcuts.onToggleFullscreen?.();
+            if (!e.repeat) {
+              current.onToggleFullscreen();
+            }
           }
           break;
         case 'z':
-          if (isModifier) {
-            e.preventDefault();
-            if (e.shiftKey) {
-              shortcuts.onRedo?.();
-            } else {
-              shortcuts.onUndo?.();
+          if (isModifier && !e.altKey) {
+            const handler = e.shiftKey ? current.onRedo : current.onUndo;
+            if (handler) {
+              e.preventDefault();
+              handler();
             }
           }
           break;
@@ -398,7 +411,7 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [shortcuts]);
+  }, []);
 }
 
 /**

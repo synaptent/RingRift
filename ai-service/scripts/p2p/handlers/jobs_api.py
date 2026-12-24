@@ -54,6 +54,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    nnue_training_refusal,
+    report_nnue_training_blocked,
+)
 from app.core.async_context import safe_create_task
 from scripts.p2p.network import NonBlockingAsyncLockWrapper
 
@@ -237,6 +242,10 @@ class JobsApiHandlersMixin(BaseP2PHandler):
                     "success": False,
                     "error": "job_type is required",
                 }, status=400)
+
+            if job_type == "nnue" and NNUE_CLUSTER_TRAINING_BLOCKED:
+                report_nnue_training_blocked(logger, "POST /api/jobs")
+                return web.json_response(nnue_training_refusal(), status=400)
 
             if job_type in ["nnue", "cmaes"]:
                 board_type = data.get("board_type", "square8")

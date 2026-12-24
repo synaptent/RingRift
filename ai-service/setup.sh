@@ -33,8 +33,8 @@ echo "📦 Upgrading pip..."
 pip install --upgrade pip
 
 # Install dependencies
-echo "📦 Installing dependencies from requirements.txt..."
-pip install -r requirements.txt
+echo "📦 Installing dependencies from requirements-dev.txt..."
+pip install -r requirements-dev.txt
 
 echo ""
 echo "✅ Setup complete!"

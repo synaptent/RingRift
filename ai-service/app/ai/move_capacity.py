@@ -35,6 +35,11 @@ class MoveCapacity:
         """Drain outstanding native work between isolated local probes."""
         return self._idle.wait(timeout)
 
+    def is_active(self, seat: tuple[str, int] | None) -> bool:
+        """Whether a request for this seat, or a worker it left behind, still runs."""
+        with self._lock:
+            return seat in self._active
+
     def reserve(self, game_id: str, player: int) -> MoveSlot:
         return self.reserve_many([(game_id, player)])
 

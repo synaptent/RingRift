@@ -313,16 +313,6 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
@@ -568,6 +558,10 @@ describe('SandboxGameHost - Controls, Stall Warning, Victory', () => {
       expect(mockStoreGame).toHaveBeenCalled();
     });
 
+    // The final position stays up first. A key press skips to the result.
+    expect(screen.queryByText('Return to Lobby')).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    fireEvent.keyUp(document.body, { key: 'Enter' });
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('Return to Lobby'));

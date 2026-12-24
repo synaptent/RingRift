@@ -65,6 +65,19 @@ class FullCollections:
             if not self._searches and self._usual is not None and self._quiet is None:
                 self._quiet = _later(QUIET_SECONDS, self.hand_back)
 
+    def collect_when_quiet(self) -> None:
+        """Collect in a thread now, unless a search is running or one has just ended.
+
+        Then a collection is coming anyway. Without one, objects that point at
+        each other would stay until enough new requests arrive.
+        """
+        if self._usual is None:
+            _later(0, self._collect_unless_searching)
+
+    def _collect_unless_searching(self) -> None:
+        if not self._searches:
+            self._collect()
+
     def hand_back(self) -> None:
         """No search for a while: collect once more and let Python decide again."""
         if self._searches:

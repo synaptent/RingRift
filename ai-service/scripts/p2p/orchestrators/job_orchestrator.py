@@ -1007,6 +1007,10 @@ class JobOrchestrator(BaseOrchestrator):
         high-priority work and dispatch it. This ensures queued work gets done
         before falling back to selfplay auto-scaling.
 
+        Queued selfplay is left alone: nodes ask for it themselves every few
+        seconds (WorkerPullLoop) and report how it went. A pushed item was never
+        reported back, so it ran until its timeout and was then played again.
+
         Returns:
             Number of work items dispatched
         """
@@ -1085,6 +1089,10 @@ class JobOrchestrator(BaseOrchestrator):
                         allowed = list(pm.get_allowed_work_types(peer.node_id))
                     except ImportError:
                         allowed = ["training", "gpu_cmaes", "tournament", "selfplay"]
+
+                    allowed = [work_type for work_type in allowed if work_type != "selfplay"]
+                    if not allowed:
+                        continue  # An empty list would let the queue hand out any work
 
                     idle_nodes.append({
                         "node_id": peer.node_id,

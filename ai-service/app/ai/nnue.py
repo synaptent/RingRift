@@ -1369,6 +1369,26 @@ def nnue_checkpoint_metadata(board_type: BoardType, num_players: int) -> dict[st
     }
 
 
+def without_spectral_norm(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Rewrite spectral-norm layers as the plain weights they compute with.
+
+    Training with spectral norm stores a layer as ``weight_orig`` plus the
+    vectors ``weight_u`` and ``weight_v``, which only a network built with
+    spectral norm can load. Players build plain networks, so exports must
+    hold ``weight``: the same division torch does before every evaluation.
+    Any other entry is kept as it is.
+    """
+    plain = {}
+    for key, value in state_dict.items():
+        if key.endswith(".weight_orig"):
+            name = key.removesuffix("_orig")
+            u, v = (state_dict[name + end] for end in ("_u", "_v"))
+            plain[name] = value / torch.dot(u, torch.mv(value.flatten(1), v))
+        elif not (key.endswith((".weight_u", ".weight_v")) and key[:-2] + "_orig" in state_dict):
+            plain[key] = value
+    return plain
+
+
 def get_nnue_model_path(
     board_type: BoardType,
     num_players: int = 2,

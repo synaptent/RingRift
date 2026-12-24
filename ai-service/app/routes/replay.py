@@ -245,6 +245,12 @@ async def list_games(
     Returns paginated list of games matching the specified criteria.
     Games are ordered by creation date (newest first).
     """
+    if min_moves is not None and max_moves is not None and min_moves > max_moves:
+        raise HTTPException(
+            status_code=400,
+            detail=f"min_moves ({min_moves}) cannot exceed max_moves ({max_moves})",
+        )
+
     try:
         db = get_replay_db()
 
@@ -302,6 +308,8 @@ async def list_games(
 
         return GameListResponse(games=game_list, total=total, hasMore=has_more)
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing games: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
@@ -478,6 +486,12 @@ async def get_moves(
         meta = await asyncio.to_thread(db.get_game_metadata, game_id)
         if meta is None:
             raise HTTPException(status_code=404, detail=f"Game {game_id} not found")
+
+        if end is not None and end < start:
+            raise HTTPException(
+                status_code=400,
+                detail=f"end ({end}) cannot be less than start ({start})",
+            )
 
         effective_end = start + limit
         if end is not None:

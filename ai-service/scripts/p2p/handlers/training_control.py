@@ -14,24 +14,24 @@ Must be mixed into a class that provides:
 - self.training_coordinator: TrainingCoordinator
 - self.notifier: NotificationManager
 - self.improvement_cycle_manager: Optional[ImprovementCycleManager]
-- self._get_ai_service_path() -> str
-- self.get_data_directory() -> Path
 - self._save_state()
-- self._monitor_training_process(job_id, proc, output_path)
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import sqlite3
-import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    nnue_training_refusal,
+    report_nnue_training_blocked,
+)
 from app.core.async_context import safe_create_task
 from scripts.p2p.db_helpers import p2p_db_connection
 
@@ -57,10 +57,10 @@ class TrainingControlHandlersMixin:
     - GET /training/status - Get training job status
     - GET /training/progress - Get training progress with Elo deltas
     - POST /training/update - Update training job status from worker
-    - POST /training/trigger - Trigger training for a config
+    - POST /training/trigger - Refused (only started small networks)
     - GET /training/trigger-decision/{config_key} - Get training trigger decision
     - GET /training/trigger-configs - Get list of tracked training configs
-    - POST /nnue/start - Start NNUE training subprocess
+    - POST /training/nnue/start - Refused (see app/config/nnue_cluster_training.py)
     """
 
     async def handle_training_start(self, request: web.Request) -> web.Response:
@@ -70,6 +70,10 @@ class TrainingControlHandlersMixin:
             job_type = data.get("job_type", "nnue")
             board_type = data.get("board_type", "square8")
             num_players = data.get("num_players", 2)
+
+            if job_type == "nnue" and NNUE_CLUSTER_TRAINING_BLOCKED:
+                report_nnue_training_blocked(logger, "POST /training/start")
+                return web.json_response(nnue_training_refusal())
 
             if self.role != NodeRole.LEADER:
                 return web.json_response({
@@ -335,126 +339,15 @@ class TrainingControlHandlersMixin:
             return web.json_response({"success": False, "error": str(e)})
 
     async def handle_training_trigger(self, request: web.Request) -> web.Response:
-        """Handle request to trigger training for a config (December 30, 2025).
+        """Refuse to trigger training for a config.
 
         Endpoint: POST /training/trigger
 
-        This provides programmatic control over training triggers, allowing
-        operators to bypass the daemon's automatic trigger logic when needed.
-
-        Request body:
-            {
-                "config_key": "hex8_2p",
-                "priority": "normal",  // "low", "normal", "high", "urgent"
-                "force": false,        // Skip freshness/cooldown checks
-                "data_path": null      // Optional: override NPZ path
-            }
-
-        Returns:
-            Success: job_id, worker_node, trigger_reason, data_info
-            Failure: success=false with reason
+        This endpoint only ever started small (NNUE) networks, which is blocked.
+        See app/config/nnue_cluster_training.py.
         """
-        try:
-            data = await request.json()
-            config_key = data.get("config_key")
-            priority = data.get("priority", "normal")
-            force = data.get("force", False)
-            data_path = data.get("data_path")
-
-            # Validate config_key format
-            if not config_key or "_" not in config_key:
-                return web.json_response({
-                    "success": False,
-                    "error": "Invalid config_key format (expected: board_Np, e.g., hex8_2p)"
-                }, status=400)
-
-            # Only leader can trigger training
-            if self.role != NodeRole.LEADER:
-                return web.json_response({
-                    "success": False,
-                    "error": "Only leader can trigger training"
-                }, status=403)
-
-            # Get training trigger daemon for decision checking
-            try:
-                from app.coordination.training_trigger_daemon import (
-                    get_training_trigger_daemon,
-                )
-                daemon = get_training_trigger_daemon()
-            except ImportError:
-                daemon = None
-
-            trigger_reason = "force=true" if force else "conditions met"
-            decision_info = None
-
-            # If not forcing, check conditions via daemon
-            if not force and daemon:
-                decision = await daemon.get_training_decision(config_key)
-                decision_info = decision.to_dict()
-
-                if not decision.can_trigger:
-                    return web.json_response({
-                        "success": False,
-                        "triggered": False,
-                        "reason": decision.reason,
-                        "decision": decision_info,
-                    })
-
-                trigger_reason = decision.reason
-
-            # Parse config_key to get board_type and num_players
-            parts = config_key.rsplit("_", 1)
-            if len(parts) != 2:
-                return web.json_response({
-                    "success": False,
-                    "error": f"Cannot parse config_key: {config_key}"
-                }, status=400)
-
-            board_type = parts[0]
-            try:
-                num_players = int(parts[1].rstrip("p"))
-            except ValueError:
-                return web.json_response({
-                    "success": False,
-                    "error": f"Invalid player count in config_key: {config_key}"
-                }, status=400)
-
-            # Dispatch training job
-            job_config = {
-                "job_type": "nnue",
-                "board_type": board_type,
-                "num_players": num_players,
-                "config_key": config_key,
-                "priority": priority,
-                "data_path": data_path,
-                "triggered_by": "rpc",
-            }
-
-            job = await self.training_coordinator.dispatch_training_job(job_config)
-
-            if job:
-                return web.json_response({
-                    "success": True,
-                    "triggered": True,
-                    "job_id": job.job_id,
-                    "worker_node": job.worker_node,
-                    "trigger_reason": trigger_reason,
-                    "decision": decision_info,
-                })
-            else:
-                return web.json_response({
-                    "success": False,
-                    "triggered": False,
-                    "error": "No suitable worker available",
-                    "decision": decision_info,
-                })
-
-        except Exception as e:  # noqa: BLE001
-            logger.exception(f"[P2POrchestrator] Training trigger failed: {e}")
-            return web.json_response({
-                "success": False,
-                "error": str(e)
-            }, status=500)
+        report_nnue_training_blocked(logger, "POST /training/trigger")
+        return web.json_response({**nnue_training_refusal(), "triggered": False})
 
     async def handle_training_trigger_decision(self, request: web.Request) -> web.Response:
         """Get training trigger decision for a config (December 30, 2025).
@@ -529,133 +422,9 @@ class TrainingControlHandlersMixin:
             }, status=500)
 
     async def handle_nnue_start(self, request: web.Request) -> web.Response:
-        """Handle NNUE training start request (worker endpoint)."""
-        try:
-            data = await request.json()
-            job_id = data.get("job_id")
-            board_type = data.get("board_type", "square8")
-            num_players = data.get("num_players", 2)
-            epochs = data.get("epochs", 100)
-            batch_size = data.get("batch_size", 4096)
-            learning_rate = data.get("learning_rate", None)
+        """Refuse to train a small (NNUE) network (worker endpoint).
 
-            # Start NNUE training subprocess
-            # December 29, 2025: Use canonical model paths for consistent naming
-            output_path = os.path.join(
-                self._get_ai_service_path(), "models",
-                f"canonical_{board_type}_{num_players}p.pth"
-            )
-
-            # Collect local selfplay databases. The NNUE trainer requires at
-            # least one DB (it can replay moves when snapshots are absent).
-            data_dir = self.get_data_directory()
-            board_tokens = [str(board_type).lower()]
-            if "hex" in board_tokens[0]:
-                board_tokens = ["hexagonal", "hex"]
-            players_token = f"_{int(num_players)}p"
-
-            candidate_dbs: list[Path] = []
-            for pattern in ("selfplay/**/*.db", "games/**/*.db"):
-                for db_path in data_dir.glob(pattern):
-                    if not db_path.is_file():
-                        continue
-                    path_lower = str(db_path).lower()
-                    if players_token not in path_lower:
-                        continue
-                    if not any(tok in path_lower for tok in board_tokens):
-                        continue
-                    candidate_dbs.append(db_path)
-
-            # Fallback: if naming conventions differ, use any selfplay DBs.
-            if not candidate_dbs:
-                candidate_dbs = [p for p in data_dir.glob("selfplay/**/*.db") if p.is_file()]
-
-            # De-dupe + prefer newest DBs (avoid overlong argv on large clusters).
-            unique_dbs = list({p.resolve() for p in candidate_dbs})
-            unique_dbs.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
-            max_dbs = 64
-            unique_dbs = unique_dbs[:max_dbs]
-
-            if not unique_dbs:
-                return web.json_response(
-                    {
-                        "success": False,
-                        "error": f"No selfplay DBs found under {data_dir} for {board_type} {num_players}p",
-                    },
-                    status=400,
-                )
-
-            cmd = [
-                sys.executable, "-m", "scripts.train_nnue",
-                "--db", *[str(p) for p in unique_dbs],
-                "--board-type", board_type,
-                "--num-players", str(num_players),
-                "--epochs", str(epochs),
-                "--batch-size", str(batch_size),
-                "--save-path", output_path,
-                # Jan 2026: Skip canonical registry check - cluster nodes may not have registry file
-                "--allow-noncanonical",
-                # Phase 1: Core Training Optimizations
-                "--spectral-norm",  # Gradient stability
-                "--cyclic-lr", "--cyclic-lr-period", "5",  # Cyclic LR
-                "--mixed-precision", "--amp-dtype", "bfloat16",  # BF16 speed
-                "--warmup-epochs", "3",  # LR warmup
-                # Phase 2: Advanced Training
-                "--value-whitening",  # Value head stability
-                "--ema",  # Exponential Moving Average
-                "--stochastic-depth", "--stochastic-depth-prob", "0.1",
-                "--adaptive-warmup",  # Dataset-aware warmup
-                "--hard-example-mining", "--hard-example-top-k", "0.3",
-                # Phase 2: Optimizer Enhancements
-                "--lookahead", "--lookahead-k", "5", "--lookahead-alpha", "0.5",
-                "--adaptive-clip",  # Adaptive gradient clipping
-                "--board-nas",  # Board-specific NAS
-                "--online-bootstrap", "--bootstrap-temperature", "1.5",
-                # Phase 2: Data Pipeline
-                "--prefetch-gpu",  # GPU prefetching
-                "--difficulty-curriculum",  # Curriculum learning
-                "--quantized-eval",  # Fast validation
-                # Phase 3: Advanced Learning
-                "--grokking-detection",  # Detect delayed generalization
-                "--policy-label-smoothing", "0.05",  # Prevent overconfidence
-                "--sampling-weights", "victory_type",  # Balanced sampling
-                # Phase 4: Training Stability (optional, enabled for production)
-                "--adaptive-accumulation",  # Dynamic gradient accumulation
-                # Phase 5: Production Optimization (selective)
-                "--dynamic-loss-scaling",  # Adaptive FP16 loss scaling
-                # Phase 6: Auto-Promotion (Jan 2026)
-                "--auto-promote",  # Run gauntlet and promote if criteria met
-                "--auto-promote-games", "30",  # Quick evaluation (30 games per opponent)
-            ]
-            # Add hex symmetry augmentation for hex boards (12x effective data)
-            if board_type in ('hex8', 'hexagonal', 'hex'):
-                cmd.append("--augment-hex-symmetry")
-            # Add profiling for debug jobs
-            if os.environ.get("RINGRIFT_PROFILE_TRAINING"):
-                cmd.extend(["--profile", "--profile-dir", str(Path(output_path).parent / "profile")])
-            if learning_rate is not None:
-                cmd.extend(["--learning-rate", str(learning_rate)])
-
-            env = os.environ.copy()
-            env["PYTHONPATH"] = self._get_ai_service_path()
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                cwd=self._get_ai_service_path(),
-            )
-
-            logger.info(f"Started NNUE training subprocess (PID {proc.pid}) for job {job_id}")
-
-            # Don't wait - let it run in background
-            safe_create_task(self._monitor_training_process(job_id, proc, output_path), name="training-monitor-nnue")
-
-            return web.json_response({
-                "success": True,
-                "pid": proc.pid,
-            })
-
-        except Exception as e:  # noqa: BLE001
-            return web.json_response({"success": False, "error": str(e)})
+        Nothing is read, started or written. See app/config/nnue_cluster_training.py.
+        """
+        report_nnue_training_blocked(logger, "POST /training/nnue/start")
+        return web.json_response(nnue_training_refusal())

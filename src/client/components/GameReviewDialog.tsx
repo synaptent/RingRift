@@ -93,12 +93,13 @@ export function GameReviewDialog({
   onBack,
   backLabel = 'Back to result',
   offline = false,
-  nameOf = (player) => `Player ${player}`,
+  nameOf,
 }: {
   load: GameReviewLoader;
   onBack: () => void;
   backLabel?: string;
   offline?: boolean;
+  /** Look up a person by their seat at the end of the game. */
   nameOf?: (player: number) => string;
 }) {
   const [review, setReview] = useState<GameReview | null>(null);
@@ -150,6 +151,16 @@ export function GameReviewDialog({
   }, [load, attempt, offline]);
   const board = review?.boardAt(step);
   const last = review?.moves[step - 1];
+  const swapIndex = useMemo(
+    () => review?.moves.findIndex((move) => move.type === 'swap_sides') ?? -1,
+    [review]
+  );
+  function nameAtStep(seat: number) {
+    if (!nameOf) return `Player ${seat}`;
+    // R180 exchanges people after the chooser acts. The swap itself still
+    // belongs to the opening occupant of seat 2.
+    return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
+  }
   const decisionHighlights = markStep(last);
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
@@ -167,7 +178,7 @@ export function GameReviewDialog({
     // RGN names seed the opening seats. Replay will apply the recorded swap again.
     // Keep the result and move numbers in the seats where they occurred.
     const players =
-      finalState?.players.length === 2 && review.moves.some((move) => move.type === 'swap_sides')
+      finalState?.players.length === 2 && swapIndex !== -1
         ? applySwapSidesIdentitySwap(finalState.players)
         : finalState?.players;
     const playerNames: Record<number, string> | undefined = players?.length
@@ -194,7 +205,7 @@ export function GameReviewDialog({
         : finalState && { gameStatus: finalState.gameStatus }),
       ...(playerNames && Object.keys(playerNames).length > 0 && { playerNames }),
     });
-  }, [showExport, review, board]);
+  }, [showExport, review, board, swapIndex]);
 
   const handleCopyNotation = async () => {
     if (!exportedNotation) return;
@@ -280,7 +291,9 @@ export function GameReviewDialog({
               data-testid="review-step"
               className="min-h-12 text-center text-base wrap-anywhere"
             >
-              {last ? describeStep(last, board.type, nameOf) : 'The board before the first move.'}
+              {last
+                ? describeStep(last, board.type, nameAtStep)
+                : 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
               reviewOnly

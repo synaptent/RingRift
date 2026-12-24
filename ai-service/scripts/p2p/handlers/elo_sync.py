@@ -22,7 +22,6 @@ Sync Mechanism:
 from __future__ import annotations
 
 import logging
-import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -154,7 +153,7 @@ class EloSyncHandlersMixin(BaseP2PHandler):
 
     @handler_timeout(HANDLER_TIMEOUT_TOURNAMENT)
     async def handle_elo_sync_upload(self, request: web.Request) -> web.Response:
-        """POST /elo/sync/upload - Upload/merge unified_elo.db from another node.
+        """POST /elo/sync/upload - Add the matches of another node's unified_elo.db.
 
         Dec 2025: Added optional auth token check for security.
         Set RINGRIFT_ADMIN_TOKEN to require auth, or leave unset for open access.
@@ -182,14 +181,8 @@ class EloSyncHandlersMixin(BaseP2PHandler):
                 temp_path = Path(f.name)
 
             try:
-                # Use merge if enabled
-                if self.elo_sync_manager.enable_merge:
-                    success = await self.elo_sync_manager._merge_databases(temp_path)
-                else:
-                    # Simple replace
-                    shutil.copy(temp_path, self.elo_sync_manager.db_path)
-                    success = True
-
+                # Never replaces the database: it can have matches that the sender lacks
+                success = await self.elo_sync_manager._merge_databases(temp_path)
                 self.elo_sync_manager._update_local_stats()
 
                 return self.json_response({

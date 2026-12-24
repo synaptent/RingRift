@@ -47,6 +47,10 @@ from app.coordination.event_handler_utils import extract_config_key, extract_mod
 from app.coordination.event_utils import parse_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 
 logger = logging.getLogger(__name__)
 DEFAULT_STATE_PATH = Path("data/nnue_training_state.json")
@@ -363,6 +367,10 @@ class NNUETrainingDaemon(HandlerBase):
         Returns:
             True if training should be triggered
         """
+        if NNUE_CLUSTER_TRAINING_BLOCKED:
+            report_nnue_training_blocked(logger, "NNUETrainingDaemon")
+            return False
+
         # Check if already training
         if config_key in self._state.active_trainings:
             return False

@@ -145,6 +145,11 @@ export interface ScenarioMetadata {
 export interface LoadableScenario extends ScenarioMetadata {
   /** Serialized game state to load */
   state: SerializedGameState;
+  /**
+   * The position before the first move of a saved game. Undo and the history slider
+   * start from it. Older saves lack it, and only games from an empty board manage without.
+   */
+  opening?: SerializedGameState;
   /** Optional: suggested move for learning scenarios */
   suggestedMove?: Move;
   /** Keep the people and computers chosen on the setup page, as for an imported game. */

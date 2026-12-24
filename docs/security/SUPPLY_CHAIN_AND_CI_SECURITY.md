@@ -95,6 +95,7 @@ The CI workflow currently defines the following human‑readable job display nam
 - Orchestrator Parity (TS orchestrator + Python contracts)
 - Python Rules Parity (fixture-based)
 - Python Core Tests (non-parity)
+- Python Unit Tests (five parts)
 - Python AI Self-Play Healthcheck
 - Python Dependency Audit
 - Playwright E2E Tests (three functional parts plus the move latency contract)
@@ -147,7 +148,7 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
 - **Python core tests**
   - `python-core` (**"Python Core Tests (non-parity)" job**) – runs the non‑parity pytest suite (engine correctness, env interface, AI unit tests) under Python 3.11.
 - **Python dependency audit**
-  - `python-dependency-audit` (**"Python Dependency Audit" job**) – installs `ai-service/requirements.txt` and a **pinned** `pip-audit` CLI (`pip-audit>=2.7.0,<3.0.0`), runs the audit-policy contract tests, then runs the fail-closed wrapper. The wrapper rejects unknown, fixable, or expired findings and permits only evidence-backed, unfixable findings recorded in the expiring exception ledger. See [`PYTHON_AUDIT_EXCEPTIONS.md`](PYTHON_AUDIT_EXCEPTIONS.md) for the policy and review requirements. For local runs:
+  - `python-dependency-audit` (**"Python Dependency Audit" job**) – installs `ai-service/requirements-dev.txt` (the runtime packages plus the test and check tools) and a **pinned** `pip-audit` CLI (`pip-audit>=2.7.0,<3.0.0`), runs the audit-policy contract tests, then runs the fail-closed wrapper. The wrapper rejects unknown, fixable, or expired findings and permits only evidence-backed, unfixable findings recorded in the expiring exception ledger. See [`PYTHON_AUDIT_EXCEPTIONS.md`](PYTHON_AUDIT_EXCEPTIONS.md) for the policy and review requirements. For local runs:
 
     ```bash
     cd ai-service

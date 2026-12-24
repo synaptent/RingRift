@@ -24,7 +24,7 @@ const router = Router();
 router.get(
   '/orchestrator/status',
   authenticate,
-  authorize(['admin']),
+  authorize(['ADMIN']),
   (_req: AuthenticatedRequest, res) => {
     const orchestratorConfig = config.featureFlags.orchestrator;
     const cbState = orchestratorRollout.getCircuitBreakerState();

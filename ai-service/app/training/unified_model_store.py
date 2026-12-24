@@ -255,8 +255,9 @@ class UnifiedModelStore:
             not isinstance(win_rate, (int, float))
             or isinstance(win_rate, bool)
             or not math.isfinite(win_rate)
+            or not (0.0 <= float(win_rate) <= 1.0)
         ):
-            raise ValueError(f"win_rate must be a finite number, got {win_rate!r}")
+            raise ValueError(f"win_rate must be a finite number in [0.0, 1.0], got {win_rate!r}")
 
         model_path = Path(model_path)
 

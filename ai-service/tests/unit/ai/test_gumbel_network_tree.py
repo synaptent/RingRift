@@ -4,12 +4,14 @@ The matches behind those levels set the search with RINGRIFT_GUMBEL_*
 variables. The service must reach the same search without any of them.
 """
 
+import time
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
 
 from app import main
-from app.ai import tensor_gumbel_tree
+from app.ai import tensor_gumbel_tree, turn_budget
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, AIType, BoardType
 from app.training.initial_state import create_initial_state
@@ -137,3 +139,60 @@ def test_service_builds_the_level_with_the_switch(monkeypatch, tmp_path, board, 
     if ai_type == AIType.GUMBEL_MCTS:
         assert config.use_gpu_tree is True
         assert config.gpu_tree_eval_mode == "nn"
+
+
+def _deadline_during_search(ai, monkeypatch):
+    seen = []
+
+    def search(state, moves):
+        seen.append(turn_budget.active_deadline())
+        return moves[0]
+
+    monkeypatch.setattr(ai, "_gumbel_mcts_search", search)
+    ai.select_move(create_initial_state(BoardType.HEX8, 2))
+    deadline, = seen
+    return deadline
+
+
+def _player(**kwargs):
+    config = {"difficulty": 9, "think_time": 5000, "use_gpu_tree": True, "use_neural_net": False, **kwargs}
+    ai = GumbelMCTSAI(1, AIConfig(**config), BoardType.HEX8, neural_net=object())
+    ai.neural_net = None
+    return ai
+
+
+def test_a_direct_tree_search_stops_at_its_think_time(monkeypatch):
+    before = time.monotonic()
+    deadline = _deadline_during_search(_player(), monkeypatch)
+    assert before + 5 <= deadline <= time.monotonic() + 5
+    assert turn_budget.active_deadline() is None
+
+
+@pytest.mark.parametrize("allowed_ms", [2000, 20000])
+def test_the_services_own_deadline_is_left_alone(monkeypatch, allowed_ms):
+    """Shorter or longer than think_time: the live levels search as before."""
+    ai = _player()
+    with turn_budget.selection_deadline(allowed_ms):
+        assert _deadline_during_search(ai, monkeypatch) == turn_budget.active_deadline()
+
+
+@pytest.mark.parametrize("change", ["no think time", "self-play", "no tree"])
+def test_searches_that_count_simulations_get_no_deadline(monkeypatch, change):
+    ai = _player(
+        think_time=None if change == "no think time" else 5000, use_gpu_tree=change != "no tree",
+    )
+    ai.self_play = change == "self-play"
+    assert _deadline_during_search(ai, monkeypatch) is None
+
+
+def test_an_oversized_plan_is_cut_when_time_runs_out(monkeypatch):
+    """A counted clock: each look costs 50 ms, so 5 s allow about 100 looks."""
+    clock = count(step=0.05)
+    monkeypatch.setattr(turn_budget, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    ai = _player(gpu_tree_eval_mode="heuristic")
+    ai._gpu_tree_search_mode = "tree"
+    monkeypatch.setattr(ai, "_heuristic_root_value", lambda *_: 0.0)
+    monkeypatch.setattr(ai, "_time_filled_budget", lambda *_: 3000)
+    move = ai.select_move(create_initial_state(BoardType.HEX8, 2))
+    assert move is not None
+    assert 0 < ai._last_search_stats["total_simulations"] < 2000

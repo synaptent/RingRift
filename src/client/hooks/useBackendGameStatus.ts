@@ -23,6 +23,7 @@
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import { gameApi } from '../services/api';
+import { isPlayerEliminated } from '../../shared/engine/aggregates/VictoryAggregate';
 import type { GameState, GameResult } from '../../shared/types/game';
 import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
@@ -42,6 +43,8 @@ export interface FatalGameError {
 export interface UseBackendGameStatusDeps {
   /** Game ID from the backend */
   gameId: string | null;
+  /** Current uninterrupted connection with a confirmed board. */
+  boardSession: AbortSignal | null;
   /** Current game state */
   gameState: GameState | null;
   /** Victory/end state */
@@ -74,6 +77,10 @@ export interface UseBackendGameStatusReturn {
   dismissVictoryModal: () => void;
   /** Bring the dismissed result back */
   showVictoryModal: () => void;
+  /** Whether this session can still offer resignation. */
+  canResign: boolean;
+  /** An eliminated seat may watch a continuing room or return to the lobby. */
+  watchingAfterElimination: boolean;
   /** Whether a resignation is in progress */
   isResigning: boolean;
   /** Whether the server took the resignation, though the game may go on. */
@@ -101,6 +108,7 @@ export interface UseBackendGameStatusReturn {
  */
 export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackendGameStatusReturn {
   const {
+    boardSession,
     gameId,
     gameState,
     victoryState,
@@ -120,16 +128,23 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
 
   // Route changes can precede the socket's new board. Only a matching active
   // game may own a confirmation, including when returning to the same room.
-  const eligible = gameId === routeGameId && gameState?.gameStatus === 'active' && !victoryState;
+  const playing = gameId === routeGameId && gameState?.gameStatus === 'active' && !victoryState;
+  const viewer = gameState?.players.find((player) => player.id === viewerId);
+  const multiplayer = playing && gameState.players.length > 2;
+  const eliminated = multiplayer && !!viewer && isPlayerEliminated(gameState, viewer.playerNumber);
+  const eligible = playing && (!multiplayer || (!!viewer && !eliminated));
   const session = useMemo(
     () => ({ routeGameId, viewerId, eligible }),
     [routeGameId, viewerId, eligible]
   );
+  const confirmed = !!boardSession && !boardSession.aborted;
   const active = useRef<typeof session | null>(null);
   const submitted = useRef<typeof session | null>(null);
   const [resigning, setResigning] = useState<typeof session | null>(null);
   const [resigned, setResigned] = useState<typeof session | null>(null);
-  const [confirming, setConfirming] = useState<typeof session | null>(null);
+  // An in-flight HTTP request outlives a reconnect. Unsubmitted intent does not.
+  const confirmation = useMemo(() => ({ session, boardSession }), [session, boardSession]);
+  const [confirming, setConfirming] = useState<typeof confirmation | null>(null);
   useLayoutEffect(() => {
     active.current = session;
     return () => {
@@ -139,9 +154,10 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
   const setIsResignConfirmOpen = useCallback(
     (open: boolean) => {
       if (active.current !== session || !session.eligible || submitted.current === session) return;
-      setConfirming(open ? session : null);
+      if (open && (!boardSession || boardSession.aborted)) return;
+      setConfirming(open ? confirmation : null);
     },
-    [session]
+    [session, boardSession, confirmation]
   );
 
   // Reset victory modal dismissal whenever the active game or victory state changes
@@ -157,6 +173,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
 
   // Handle resignation with telemetry
   const handleResign = useCallback(async () => {
+    if (!boardSession || boardSession.aborted) return;
     if (!gameId || !session.eligible || active.current !== session || submitted.current === session)
       return;
 
@@ -230,6 +247,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
       setResigning(null);
     }
   }, [
+    boardSession,
     gameId,
     session,
     gameState,
@@ -245,9 +263,11 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     isVictoryModalDismissed,
     dismissVictoryModal,
     showVictoryModal,
+    canResign: eligible && confirmed,
+    watchingAfterElimination: eliminated && confirmed,
     isResigning: resigning === session,
     hasResigned: resigned === session,
-    isResignConfirmOpen: confirming === session,
+    isResignConfirmOpen: eligible && confirmed && confirming === confirmation,
     setIsResignConfirmOpen,
     handleResign,
   };

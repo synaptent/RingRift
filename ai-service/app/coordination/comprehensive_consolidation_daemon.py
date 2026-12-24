@@ -35,6 +35,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.canonical_schema import (
+    CREATE_MOVES_TRIGGER,
+    DROP_MOVES_TRIGGER,
+    copy_game_data,
+    ensure_canonical_schema,
+    read_moves,
+    refuse_damaged,
+)
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
@@ -42,7 +50,6 @@ from app.coordination.event_emission_helpers import safe_emit_event
 from app.utils.game_discovery import GameDiscovery, DatabaseInfo, ALL_BOARD_TYPES, ALL_PLAYER_COUNTS
 from app.config.thresholds import SQLITE_TIMEOUT
 from app.utils.sqlite_utils import connect_safe
-from app.db.game_replay import SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -384,7 +391,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
 
                 # Get or create canonical database
                 canonical_db = self._get_canonical_db_path(board_type, num_players)
-                await asyncio.to_thread(self._ensure_canonical_schema, canonical_db)
+                await asyncio.to_thread(ensure_canonical_schema, canonical_db)
 
                 # Get existing game IDs for deduplication
                 existing_ids = await asyncio.to_thread(
@@ -562,6 +569,12 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             source_conn = connect_safe(source_db, timeout=SQLITE_TIMEOUT)
             target_conn = connect_safe(target_db, timeout=SQLITE_TIMEOUT, row_factory=None)
 
+            # Temporarily disable enforce_moves_on_insert inside a single transaction
+            # so games can be inserted before game_moves (FK constraint) while
+            # guaranteeing the trigger is restored on rollback or commit.
+            target_conn.execute("BEGIN")
+            target_conn.execute(DROP_MOVES_TRIGGER)
+
             # Get target columns
             target_cursor = target_conn.execute("PRAGMA table_info(games)")
             target_columns = {row[1] for row in target_cursor.fetchall()}
@@ -576,8 +589,10 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             source_columns = [desc[0] for desc in cursor.description]
             common_cols = [c for c in source_columns if c in target_columns]
             col_indices = [source_columns.index(c) for c in common_cols]
+            min_moves_required = max(5, self._daemon_config.min_moves_for_valid)
 
             now = time.time()
+            checked = False
 
             for row in cursor:
                 stats["scanned"] += 1
@@ -594,9 +609,12 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                     stats["invalid"] += 1
                     continue
 
+                if not checked:  # Only now, as it reads the whole file
+                    refuse_damaged(source_conn, source_db)
+                    checked = True
                 stats["valid"] += 1
 
-                # Insert game
+                # Insert game and related rows atomically via SAVEPOINT
                 try:
                     cols = common_cols.copy()
                     raw_row = list(row)
@@ -611,25 +629,49 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                         values.append(now)
 
                     placeholders = ",".join("?" * len(cols))
-                    target_conn.execute(
-                        f"INSERT OR IGNORE INTO games ({','.join(cols)}) VALUES ({placeholders})",
+                    target_conn.execute("SAVEPOINT merge_game")
+                    inserted = target_conn.execute(
+                        f"INSERT INTO games ({','.join(cols)}) VALUES ({placeholders}) "
+                        "ON CONFLICT (game_id) DO NOTHING",
                         values,
                     )
+                    if not inserted.rowcount:
+                        target_conn.execute("RELEASE merge_game")
+                        stats["duplicate"] += 1
+                        continue
 
                     # Copy related tables
-                    self._copy_game_data(source_conn, target_conn, game_id)
+                    copy_game_data(source_conn, target_conn, game_id)
 
+                    # Post-insert validation to prevent orphan games
+                    move_count = len(read_moves(target_conn, game_id))
+                    if move_count < min_moves_required:
+                        target_conn.execute("ROLLBACK TO merge_game")
+                        target_conn.execute("RELEASE merge_game")
+                        stats["invalid"] += 1
+                        continue
+
+                    target_conn.execute("RELEASE merge_game")
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
-                except sqlite3.Error as e:
-                    logger.debug(f"[ComprehensiveConsolidation] Insert error for {game_id}: {e}")
+                except Exception as e:  # Any error, or a part of the game would stay
+                    if not target_conn.in_transaction:
+                        raise
+                    target_conn.execute("ROLLBACK TO merge_game")
+                    target_conn.execute("RELEASE merge_game")
+                    logger.warning(f"[ComprehensiveConsolidation] Left out game {game_id}: {e}")
                     stats["invalid"] += 1
 
+            target_conn.execute(CREATE_MOVES_TRIGGER)
             target_conn.commit()
 
         except sqlite3.Error as e:
-            logger.debug(f"[ComprehensiveConsolidation] Database error: {e}")
+            if target_conn and target_conn.in_transaction:
+                target_conn.rollback()
+            stats["merged"] = 0
+            stats["new_ids"] = set()
+            logger.warning(f"[ComprehensiveConsolidation] Nothing merged from {source_db}: {e}")
         finally:
             if source_conn:
                 source_conn.close()
@@ -637,153 +679,6 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                 target_conn.close()
 
         return stats
-
-    def _copy_game_data(
-        self,
-        source_conn: sqlite3.Connection,
-        target_conn: sqlite3.Connection,
-        game_id: str,
-    ) -> None:
-        """Copy related game data (moves, states, players)."""
-        tables = ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"]
-
-        for table in tables:
-            try:
-                # Get target columns
-                target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
-                target_cols = {row[1] for row in target_cursor.fetchall()}
-                if not target_cols:
-                    continue
-
-                # Query source
-                cursor = source_conn.execute(
-                    f"SELECT * FROM {table} WHERE game_id = ?",
-                    (game_id,),
-                )
-                rows = cursor.fetchall()
-                if not rows:
-                    continue
-
-                # Filter columns
-                source_cols = [desc[0] for desc in cursor.description]
-                common_cols = [c for c in source_cols if c in target_cols]
-                col_indices = [source_cols.index(c) for c in common_cols]
-
-                # Insert rows
-                filtered_rows = [
-                    tuple(row[i] for i in col_indices)
-                    for row in rows
-                ]
-                placeholders = ",".join("?" * len(common_cols))
-                target_conn.executemany(
-                    f"INSERT OR IGNORE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
-                    filtered_rows,
-                )
-
-            except sqlite3.Error as e:
-                logger.debug(f"[ComprehensiveConsolidation] Error copying {table}: {e}")
-
-    def _ensure_canonical_schema(self, db_path: Path) -> None:
-        """Ensure canonical database has correct schema."""
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
-            # Main games table - January 2026: Use canonical SCHEMA_VERSION
-            conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS games (
-                    game_id TEXT PRIMARY KEY,
-                    board_type TEXT NOT NULL,
-                    num_players INTEGER NOT NULL,
-                    rng_seed INTEGER,
-                    created_at TEXT NOT NULL,
-                    completed_at TEXT,
-                    game_status TEXT NOT NULL,
-                    winner INTEGER,
-                    termination_reason TEXT,
-                    total_moves INTEGER NOT NULL,
-                    total_turns INTEGER NOT NULL,
-                    duration_ms INTEGER,
-                    source TEXT,
-                    schema_version INTEGER NOT NULL DEFAULT {SCHEMA_VERSION},
-                    time_control_type TEXT DEFAULT 'none',
-                    initial_time_ms INTEGER,
-                    time_increment_ms INTEGER,
-                    metadata_json TEXT,
-                    quality_score REAL,
-                    quality_category TEXT,
-                    consolidated_at REAL
-                )
-            """)
-
-            # Moves table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_moves (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    player INTEGER NOT NULL,
-                    position_q INTEGER,
-                    position_r INTEGER,
-                    move_type TEXT,
-                    move_probs TEXT,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Initial state table (must use initial_state_json to match TypeScript)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_initial_state (
-                    game_id TEXT PRIMARY KEY,
-                    initial_state_json TEXT NOT NULL,
-                    compressed INTEGER DEFAULT 0,
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # State snapshots table
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_state_snapshots (
-                    game_id TEXT NOT NULL,
-                    move_number INTEGER NOT NULL,
-                    state_json TEXT NOT NULL,
-                    PRIMARY KEY (game_id, move_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id)
-                )
-            """)
-
-            # Players table (must match TypeScript schema in SelfPlayGameService)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS game_players (
-                    game_id TEXT NOT NULL,
-                    player_number INTEGER NOT NULL,
-                    player_type TEXT,
-                    ai_type TEXT,
-                    ai_difficulty INTEGER,
-                    ai_profile_id TEXT,
-                    final_eliminated_rings INTEGER,
-                    final_territory_spaces INTEGER,
-                    final_rings_in_hand INTEGER,
-                    model_version TEXT,
-                    PRIMARY KEY (game_id, player_number),
-                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-                )
-            """)
-
-            # Performance indexes
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_board_players
-                ON games(board_type, num_players)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_games_consolidated_at
-                ON games(consolidated_at)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_moves_game_id
-                ON game_moves(game_id)
-            """)
-
-            conn.commit()
 
     def _ensure_tracking_schema(self) -> None:
         """Ensure tracking database has correct schema."""

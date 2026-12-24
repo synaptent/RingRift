@@ -1,6 +1,6 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
-import { summarizeBoard } from '../../../src/shared/engine/core';
+import { legacyFingerprintGameState, summarizeBoard } from '../../../src/shared/engine/core';
 import { reconstructStateAtMoveWithOptions } from '../../../src/shared/engine/replayHelpers';
 import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
@@ -53,6 +53,71 @@ describe('completed sandbox review', () => {
         await engine.applyCanonicalMove(moves[(i * 31 + 11) % moves.length]);
       }
       expect(engine.getGameState().gameStatus).toBe('completed');
+    });
+
+    function frameAt(step: number) {
+      const frame = engine.getStateAtMoveIndex(step);
+      if (!frame) throw new Error(`Missing fixture frame ${step}`);
+      return frame;
+    }
+
+    it.each(['before', 'after', 'both'])(
+      'rejects a different buried ring in a middle snapshot with %s stack evidence',
+      async (available) => {
+        const game = engine.getGameState();
+        for (let step = 1; step < game.moveHistory.length; step++) {
+          const frame = frameAt(step);
+          for (const [key, stack] of frame.board.stacks) {
+            // Leave the cap and the first ring below it intact.
+            if (stack.rings.length < stack.capHeight + 2) continue;
+            const rings = stack.rings.slice();
+            const last = rings.length - 1;
+            rings[last] = rings[last] === 1 ? 2 : 1;
+            const stacks = new Map(frame.board.stacks);
+            stacks.set(key, { ...stack, rings });
+            const changed = { ...frame, board: { ...frame.board, stacks } };
+            expect(summarizeBoard(changed.board)).toEqual(summarizeBoard(frame.board));
+
+            const history = game.history.map((entry) => ({ ...entry }));
+            if (available === 'before') delete history[step - 1].stateHashAfter;
+            if (available === 'after') delete history[step].stateHashBefore;
+            await expect(
+              loadSandboxReview({ ...game, history }, (index) =>
+                index === step ? changed : frameAt(index)
+              )
+            ).rejects.toThrow(/no complete set of snapshots/i);
+            return;
+          }
+        }
+        throw new Error('Expected a stack with a buried ring in this fixture');
+      }
+    );
+
+    it.each(['before', 'after'])(
+      'rejects a conflicting %s fingerprint even when the other one matches',
+      async (side) => {
+        const game = engine.getGameState();
+        const history = game.history.map((entry) => ({ ...entry }));
+        // The opening has no stack. The first placement adds one.
+        const opening = history[0].stateHashBefore;
+        if (!opening?.includes('#rings-v2:')) throw new Error('Missing opening ring order');
+        if (side === 'before') history[1].stateHashBefore = opening;
+        else history[0].stateHashAfter = opening;
+        await expect(loadSandboxReview({ ...game, history }, frameAt)).rejects.toThrow(
+          /no complete set of snapshots/i
+        );
+      }
+    );
+
+    it('accepts a complete review with legacy fingerprints and board summaries', async () => {
+      const game = engine.getGameState();
+      const history = game.history.map((entry, step) => ({
+        ...entry,
+        stateHashBefore: legacyFingerprintGameState(frameAt(step)),
+        stateHashAfter: legacyFingerprintGameState(frameAt(step + 1)),
+      }));
+      const review = await loadSandboxReview({ ...game, history }, frameAt);
+      expect(review.boardAt(1)).toEqual(frameAt(1).board);
     });
 
     it.each(['missing middle', 'missing final', 'wrong game', 'wrong step', 'wrong final'])(
@@ -152,8 +217,10 @@ describe('completed sandbox review', () => {
       const game = engine.getGameState();
       const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
       const moves = game.moveHistory.map((m) => moveToMoveRecord(m));
+      const fixture = games.find((g) => g.board === boardType && g.players === 2);
+      if (!fixture || game.winner === undefined) throw new Error('Expected a completed fixture');
       const record = {
-        ...toRecord(games.find((g) => g.board === boardType && g.players === 2)!),
+        ...toRecord(fixture),
         moves,
         totalMoves: moves.length,
         winner: game.winner,

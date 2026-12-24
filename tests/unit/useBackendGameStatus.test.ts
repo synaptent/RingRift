@@ -11,6 +11,7 @@
  * @jest-environment jsdom
  */
 
+import { createTestGameState } from '../utils/fixtures';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useBackendGameStatus } from '../../src/client/hooks/useBackendGameStatus';
 import type { UseBackendGameStatusDeps } from '../../src/client/hooks/useBackendGameStatus';
@@ -85,6 +86,7 @@ const createVictoryState = (overrides: Partial<GameResult> = {}): GameResult => 
 const createDeps = (
   overrides: Partial<UseBackendGameStatusDeps> = {}
 ): UseBackendGameStatusDeps => ({
+  boardSession: new AbortController().signal,
   gameId: 'test-game-123',
   gameState: createGameState(),
   victoryState: null,
@@ -266,21 +268,28 @@ describe('useBackendGameStatus', () => {
     });
 
     it('knows that a player has resigned while the others play on', async () => {
-      const gameState = createGameState({
-        players: [1, 2, 3].map((playerNumber) => ({ playerNumber, type: 'human' })),
-        rulesOptions: { departureProtocol: 'play-on-v1' },
-      } as Partial<GameState>);
-      const { result } = renderHook(() => useBackendGameStatus(createDeps({ gameState })));
+      const gameState = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+      gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+      const deps = createDeps({
+        gameState,
+        gameId: gameState.id,
+        routeGameId: gameState.id,
+        viewerId: gameState.players[0].id,
+      });
+      const { result } = renderHook(() => useBackendGameStatus(deps));
 
       mockLeaveGame.mockRejectedValueOnce(new Error('offline'));
       await act(async () => {
         await result.current.handleResign();
       });
+      expect(mockLeaveGame).toHaveBeenCalledTimes(1);
+      expect(mockToast.error).toHaveBeenCalledWith('offline');
       expect(result.current.hasResigned).toBe(false);
 
       await act(async () => {
         await result.current.handleResign();
       });
+      expect(mockLeaveGame).toHaveBeenCalledTimes(2);
       expect(result.current.hasResigned).toBe(true);
       expect(mockToast.success).toHaveBeenCalledWith('You have left the game. The others play on.');
     });

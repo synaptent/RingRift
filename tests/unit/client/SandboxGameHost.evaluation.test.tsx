@@ -326,16 +326,6 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},

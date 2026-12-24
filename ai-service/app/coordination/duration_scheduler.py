@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -43,7 +44,9 @@ from pathlib import Path
 from typing import Any
 
 # Default database location
-DEFAULT_SCHEDULER_DB = Path("/tmp/ringrift_coordination/duration_scheduler.db")
+DEFAULT_SCHEDULER_DB = (
+    Path(os.environ.get("RINGRIFT_COORDINATION_DIR") or "/tmp/ringrift_coordination") / "duration_scheduler.db"
+)
 
 logger = logging.getLogger(__name__)
 

@@ -39,7 +39,20 @@ async function countSend(key: string, ttlSeconds: number, now: number): Promise<
   if (redis) {
     try {
       const count = await redis.incr(key);
-      if (count === 1) await redis.expire(key, ttlSeconds);
+      try {
+        if (count === 1) {
+          await redis.expire(key, ttlSeconds);
+        } else if (typeof redis.ttl === 'function') {
+          const remainingTtl = await redis.ttl(key);
+          if (remainingTtl < 0) {
+            await redis.expire(key, ttlSeconds);
+          }
+        }
+      } catch (ttlError) {
+        logger.warn('Failed to ensure Redis TTL for email limit key', {
+          error: ttlError instanceof Error ? ttlError.message : String(ttlError),
+        });
+      }
       return count;
     } catch (error) {
       logger.warn('Email limits: Redis unavailable, counting in memory', {

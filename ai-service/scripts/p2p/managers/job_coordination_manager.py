@@ -728,43 +728,12 @@ class JobCoordinationManager:
                         "num_players": config.get("num_players", 2),
                         "work_id": work_id,
                     }
-                elif work_type == WorkType.SELFPLAY:
-                    try:
-                        from app.config.node_roles import node_allows_work_type
-
-                        config_key = f"{config.get('board_type', 'square8')}_{config.get('num_players', 2)}p"
-                        if not node_allows_work_type(
-                            peer_node_id,
-                            "selfplay",
-                            config_key=config_key,
-                        ):
-                            logger.info(
-                                "Skipping selfplay push dispatch to %s: node role policy "
-                                "disallows config %s",
-                                peer_node_id,
-                                config_key,
-                            )
-                            return False
-                    except Exception as exc:
-                        logger.debug(
-                            "Selfplay push node-role lookup failed for %s: %s",
-                            peer_node_id,
-                            exc,
-                        )
-
-                    url = self._url_for_peer(peer, "/selfplay/start")
-                    payload = {
-                        "board_type": config.get("board_type", "square8"),
-                        "num_players": config.get("num_players", 2),
-                        "num_games": config.get("num_games", 500),
-                        "work_id": work_id,
-                    }
-                elif work_type == WorkType.GAUNTLET:
-                    # Feb 27, 2026: Gauntlet uses pull model (WorkerPullLoop), not push.
-                    # /gauntlet/start was never implemented on workers (returns 404).
-                    # Work items are added to the work queue and claimed by workers.
+                elif work_type in (WorkType.SELFPLAY, WorkType.GAUNTLET):
+                    # Workers claim these themselves (WorkerPullLoop) and report the
+                    # result. /selfplay/start ignores the work_id, so nobody would
+                    # report a pushed item, and /gauntlet/start doesn't exist.
                     logger.debug(
-                        f"Gauntlet work {work_id} uses pull model, skipping push dispatch"
+                        f"{work_type.value} work {work_id} uses pull model, skipping push dispatch"
                     )
                     return False
                 else:

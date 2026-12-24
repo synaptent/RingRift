@@ -116,9 +116,8 @@ describe('redactInvitePath', () => {
     expect(redactInvitePath(`/invite/?code=${CODE}`)).toBe(`/invite/?code=${CODE}`);
   });
 
-  it('NOTE: does not redact when the prefix is percent-encoded', () => {
-    // NOTE: "%69nvite" decodes to "invite" but the regex works on the raw string.
-    expect(redactInvitePath(`/%69nvite/${CODE}`)).toBe(`/%69nvite/${CODE}`);
+  it('redacts when the prefix is percent-encoded', () => {
+    expectRedacted(`/%69nvite/${CODE}`, '/%69nvite/:code');
   });
 
   it('NOTE: stops the code at whitespace, so a code with a space leaks its tail', () => {

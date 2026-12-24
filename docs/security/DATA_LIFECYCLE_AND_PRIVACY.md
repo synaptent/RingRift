@@ -81,7 +81,7 @@ The policies below describe target behaviour for a production deployment. Where 
 | Refresh tokens (rows in [`RefreshToken`](../../prisma/schema.prisma))                                                             | Rows with `expiresAt` in the past should be removed within **7–30 days** via a periodic cleanup job. | Simple hard delete of expired rows; no anonymisation needed as they do not contain user PII beyond the foreign key.                                                                                                                      | Keeps the table small and limits the blast radius of historic session identifiers.       |
 | Login lockout or abuse-tracking state                                                                                             | Retain only as long as needed to enforce lockouts (for example **24–72 hours**).                     | Implemented via short-lived DB or Redis state; no export or long-term retention.                                                                                                                                                         | Balances abuse protection with privacy by avoiding long-lived behavioural profiling.     |
 
-_Implemented in S-05.E.4: [`DataRetentionService`](../../src/server/services/DataRetentionService.ts) provides background cleanup for soft-deleted users, expired tokens, and unverified accounts. See S-05.E.1 for account deletion endpoint._
+_Implemented in S-05.E.4: [`DataRetentionService`](../../src/server/services/DataRetentionService.ts) provides background cleanup for soft-deleted users, expired tokens, and unverified accounts. An unverified account it removes gets the same placeholders as one its owner deleted, so the email address and username can be used again at once. See S-05.E.1 for account deletion endpoint._
 
 ### 3.2 Game data and ratings
 
@@ -153,8 +153,9 @@ When a deletion request is accepted, the backend performs the following steps **
    - Implementation: [`user.ts:986-1001`](../../src/server/routes/user.ts)
 
 3. **Anonymise PII in the account record** ✅
-   - Replaces `email` with `deleted+<user-id>@example.invalid` via [`anonymizedEmail()`](../../src/server/routes/user.ts)
-   - Replaces `username` with `DeletedPlayer_<last-8-chars-of-id>` via [`anonymizedUsername()`](../../src/server/routes/user.ts)
+   - Replaces `email` with `deleted+<user-id>@example.invalid` via [`deletedAccountData()`](../../src/server/utils/deletedUsers.ts)
+   - Replaces `username` with `DeletedPlayer_<last-8-chars-of-id>` via [`deletedAccountData()`](../../src/server/utils/deletedUsers.ts)
+   - Frees the original email address and username for a new account
    - Preserves non-PII fields: `rating`, `gamesPlayed`, `gamesWon` for rating integrity.
    - Implementation: [`user.ts:992-994`](../../src/server/routes/user.ts)
 
@@ -253,7 +254,7 @@ The following tracks were completed in Pass 6 (2025-11-27).
   - [`DELETE /api/users/me`](../../src/server/routes/user.ts) endpoint
   - `deletedAt` field in User model (Prisma schema)
   - Token revocation via `tokenVersion` increment
-  - PII anonymization via [`anonymizedEmail()`](../../src/server/routes/user.ts) and [`anonymizedUsername()`](../../src/server/routes/user.ts)
+  - PII anonymization via [`deletedAccountData()`](../../src/server/utils/deletedUsers.ts)
   - WebSocket session termination via [`terminateUserSessions()`](../../src/server/websocket/server.ts)
 - **Tests:** [`tests/integration/accountDeletion.test.ts`](../../tests/integration/accountDeletion.test.ts) - 10 tests
 

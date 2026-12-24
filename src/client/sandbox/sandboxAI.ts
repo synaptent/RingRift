@@ -600,6 +600,11 @@ export function selectSandboxMovementMove(
   return selectMoveWithDifficulty(playerNumber, gameState, candidates, rng, difficulty);
 }
 
+// A resumed chain must take the same landing as uninterrupted local play.
+function compareCaptureLandings(a: Position, b: Position): number {
+  return a.x - b.x || a.y - b.y || (a.z ?? 0) - (b.z ?? 0);
+}
+
 /**
  * Run a single AI turn in sandbox mode.
  *
@@ -1504,11 +1509,19 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             const baseMoveNumber = state.history.length + 1;
             playerStacks.forEach((stack, idx) => {
               const key = positionToString(stack.position);
+              const capHeight = stack.capHeight || 0;
               decisionCandidates.push({
                 id: `eliminate-${key}`,
                 type: 'eliminate_rings_from_stack',
                 player: currentPlayer,
                 to: stack.position,
+                eliminatedRings: [{ player: currentPlayer, count: 1 }],
+                eliminationFromStack: {
+                  position: stack.position,
+                  capHeight,
+                  totalHeight: stack.stackHeight,
+                },
+                eliminationContext: 'line',
                 timestamp: new Date(),
                 thinkTime: 0,
                 moveNumber: baseMoveNumber + idx,
@@ -1618,7 +1631,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
             if (eligibleStack) {
               const capHeight = eligibleStack.capHeight || 0;
-              const count = Math.max(1, capHeight);
+              const count = 1;
               const fallbackMove: Move = {
                 id: `line-elim-fallback-${Date.now()}`,
                 type: 'eliminate_rings_from_stack',
@@ -1630,6 +1643,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                   capHeight,
                   totalHeight: eligibleStack.stackHeight,
                 },
+                eliminationContext: 'line',
                 timestamp: new Date(),
                 thinkTime: 0,
                 moveNumber: gameState.history.length + 1,
@@ -1863,9 +1877,11 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       (p) => p.playerNumber === movementState.currentPlayer
     );
 
-    // Early exit if phase has advanced past movement/capture or it's not an AI's turn
+    const resumingChain = movementState.currentPhase === 'chain_capture';
     if (
-      (movementState.currentPhase !== 'movement' && movementState.currentPhase !== 'capture') ||
+      (movementState.currentPhase !== 'movement' &&
+        movementState.currentPhase !== 'capture' &&
+        !resumingChain) ||
       !movementPlayer ||
       movementPlayer.type !== 'ai' ||
       movementState.gameStatus !== 'active'
@@ -1904,6 +1920,13 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
           movementCandidates = fallback.candidates;
         }
       }
+    } else if (resumingChain) {
+      // Pausing at a browser yield leaves the chain in progress. Only the
+      // current host can say which continuations from the last landing are legal.
+      movementCandidates = allMoves.filter(
+        (m) => m.type === 'continue_capture_segment' && m.player === playerNumber
+      );
+      if (movementCandidates.length === 0) return;
     } else {
       // capture phase: consider overtaking_capture vs skip_capture.
       movementCandidates = allMoves.filter(
@@ -1994,26 +2017,27 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       return;
     }
 
-    const selectedMove = selectSandboxMovementMove(
-      movementState,
-      movementCandidates,
-      rng,
-      parityMode,
-      aiDifficulty
-    );
+    const selectedMove = resumingChain
+      ? movementCandidates.reduce((best, move) =>
+          compareCaptureLandings(move.to, best.to) < 0 ? move : best
+        )
+      : selectSandboxMovementMove(movementState, movementCandidates, rng, parityMode, aiDifficulty);
 
     if (!selectedMove) {
       return;
     }
 
-    if (selectedMove.type === 'overtaking_capture') {
+    if (
+      selectedMove.type === 'overtaking_capture' ||
+      selectedMove.type === 'continue_capture_segment'
+    ) {
       const stateBeforeCapture = hooks.getGameState();
 
       // Validate we're still in the expected phase and it's still our turn before applying
       if (
         stateBeforeCapture.currentPlayer !== selectedMove.player ||
-        (stateBeforeCapture.currentPhase !== 'movement' &&
-          stateBeforeCapture.currentPhase !== 'capture')
+        stateBeforeCapture.gameStatus !== 'active' ||
+        stateBeforeCapture.currentPhase !== movementState.currentPhase
       ) {
         // State has changed since we enumerated moves - abort this iteration
         return;
@@ -2097,22 +2121,9 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
           break;
         }
 
-        const nextSeg = options.reduce((best, current) => {
-          const bx = best.landing.x;
-          const by = best.landing.y;
-          const bz = best.landing.z !== undefined ? best.landing.z : 0;
-          const cx = current.landing.x;
-          const cy = current.landing.y;
-          const cz = current.landing.z !== undefined ? current.landing.z : 0;
-
-          if (cx < bx) return current;
-          if (cx > bx) return best;
-          if (cy < by) return current;
-          if (cy > by) return best;
-          if (cz < bz) return current;
-          if (cz > bz) return best;
-          return best;
-        }, options[0]);
+        const nextSeg = options.reduce((best, current) =>
+          compareCaptureLandings(current.landing, best.landing) < 0 ? current : best
+        );
 
         const stateForMove = hooks.getGameState();
         const continuationMoveNumber = stateForMove.history.length + 1;

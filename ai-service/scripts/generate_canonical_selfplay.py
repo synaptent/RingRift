@@ -58,6 +58,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
 
@@ -529,7 +530,19 @@ def _run_canonical_history_check(
             ]
             continue
 
-        moves = db.get_moves(gid)
+        try:
+            moves = db.get_moves(gid)
+        except UnreadableMovesError as exc:
+            issues_by_game[gid] = [
+                {
+                    "move_number": -1,
+                    "phase_before": None,
+                    "move_type": None,
+                    "player": None,
+                    "reason": f"unreadable_moves: {exc}",
+                }
+            ]
+            continue
         for move_idx, mv in enumerate(moves):
             try:
                 state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)

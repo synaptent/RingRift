@@ -7,6 +7,7 @@ import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeout
  * Integrated with ServiceStatusManager for graceful degradation.
  */
 
+import http from 'http';
 import axios, { AxiosInstance } from 'axios';
 import { config } from '../config';
 import { throwIfAborted, type CancellationToken } from '../../shared/utils/cancellation';
@@ -42,6 +43,9 @@ export type AIServiceErrorCode =
   | 'AI_SERVICE_ERROR'
   | 'AI_SERVICE_OVERLOADED';
 
+/** A connection that the service had closed fails at once, a search that dies does not. */
+const CLOSED_CONNECTION_MS = 1_000;
+
 /** Longest pause before asking a busy service again. */
 const MAX_BUSY_WAIT_MS = 2_000;
 
@@ -68,6 +72,26 @@ function busyWaitMs(error: unknown): number | undefined {
     return undefined;
   const seconds = Number(response.headers?.['retry-after']);
   return seconds > 0 ? Math.min(seconds * 1000, MAX_BUSY_WAIT_MS) : 1000;
+}
+
+/**
+ * True if the service closed an idle connection just as a request was sent on
+ * it, and nothing came back. A new connection that breaks is a real failure.
+ */
+function sentOnClosedConnection(error: unknown): boolean {
+  const { code, response, request } = (error ?? {}) as {
+    code?: string;
+    response?: unknown;
+    // Axios sends through follow-redirects, which holds Node's own request.
+    request?: { _currentRequest?: { reusedSocket?: boolean; res?: unknown } };
+  };
+  const sent = request?._currentRequest;
+  return (
+    (code === 'EPIPE' || code === 'ECONNRESET') &&
+    !response &&
+    sent?.reusedSocket === true &&
+    !sent.res
+  );
 }
 
 /** Wait, but no longer than until the turn is canceled. */
@@ -332,6 +356,8 @@ export interface MoveResponse {
   fallback_used?: boolean | null;
   /** Why the requested neural engine did not serve this move (null when it did). */
   fallback_reason?: string | null;
+  /** An optional move-ordering network this level played without. Not a fallback. */
+  optional_network_missing?: string | null;
 }
 
 export interface EvaluationRequest {
@@ -436,39 +462,6 @@ export interface CaptureDirectionChoiceResponsePayload {
   selectedOption: CaptureDirectionChoice['options'][number];
   aiType: string;
   difficulty: number;
-}
-
-// Online learning types (January 2026)
-export interface OnlineLearningMoveRecord {
-  from_pos: { x: number; y: number; z?: number } | null;
-  to_pos: { x: number; y: number; z?: number } | null;
-  move_type: string;
-}
-
-export interface OnlineLearningRequest {
-  board_type: string;
-  num_players: number;
-  moves: OnlineLearningMoveRecord[];
-  winner: number;
-  human_player: number;
-  human_won: boolean;
-  ai_difficulty?: number;
-}
-
-export interface OnlineLearningMetrics {
-  total_loss: number;
-  td_loss: number;
-  outcome_loss: number;
-  num_transitions: number;
-  games_in_buffer: number;
-  model_updated: boolean;
-  shadow_model_path: string | null;
-}
-
-export interface OnlineLearningResponse {
-  success: boolean;
-  metrics: OnlineLearningMetrics | null;
-  message: string;
 }
 
 export interface AIServiceRequestOptions {
@@ -642,6 +635,13 @@ export class AIServiceClient {
           });
           throw error;
         }
+        if (sentOnClosedConnection(error)) {
+          logger.info('AI service closed an idle connection as it was used', {
+            code: error.code,
+            requestId: context?.requestId,
+          });
+          throw error;
+        }
         logger.error('AI Service error:', {
           type: errorType,
           message: error.message,
@@ -781,6 +781,7 @@ export class AIServiceClient {
               evalMode: response.data.eval_mode,
               simulationBudget: response.data.simulation_budget,
               device: response.data.device,
+              optionalNetworkMissing: response.data.optional_network_missing,
               searchStatsSummary: response.data.search_stats_summary,
             });
             AIServiceClient.recordMoveSuccess();
@@ -891,6 +892,11 @@ export class AIServiceClient {
    * one move properly. The stand-in move it then sends is not of this level, so
    * ask once more; if that happens again the caller refuses it. All attempts share the time that one move is allowed. The last one starts
    * early enough to leave time for a search of this level.
+   *
+   * A request sent just as the service closes an idle connection is lost. Send it
+   * once more, on a new connection. That cannot play a move twice: the service
+   * only suggests a move for the position it is sent and keeps no game, and the
+   * caller gets, checks and plays one answer.
    */
   private async postMove(request: MoveRequest, options?: AIServiceRequestOptions) {
     const { difficulty } = request;
@@ -900,12 +906,16 @@ export class AIServiceClient {
     const searchTime = Math.min(expectedAIThinkMs(difficulty), allowed / 2);
     let timeout = difficulty >= 7 ? allowed : undefined;
     let mayRepeatSearch = true;
+    let mayResend = true;
+    let httpAgent: http.Agent | undefined;
     for (;;) {
+      const sentAt = performance.now();
       try {
         const response = await (timeout || signal
           ? this.client.post<MoveResponse>('/ai/move', request, {
               ...(signal && { signal }),
               ...(timeout && { timeout }),
+              ...(httpAgent && { httpAgent }),
             })
           : this.client.post<MoveResponse>('/ai/move', request));
         const left = deadline - performance.now();
@@ -921,12 +931,21 @@ export class AIServiceClient {
         logger.info('AI search ran out of time, asking once more', { difficulty });
         timeout = Math.round(left);
       } catch (error) {
-        const wait = busyWaitMs(error);
+        const resend =
+          mayResend &&
+          sentOnClosedConnection(error) &&
+          performance.now() - sentAt < CLOSED_CONNECTION_MS;
+        const wait = resend ? 0 : busyWaitMs(error);
         const left = deadline - performance.now() - (wait ?? 0);
         if (wait === undefined || left < searchTime) throw error;
-        await pause(wait, signal);
+        if (resend) {
+          mayResend = false;
+          httpAgent = new http.Agent(); // Never one of the idle connections.
+        } else {
+          await pause(wait, signal);
+        }
         throwIfAborted(signal);
-        options?.token?.throwIfCanceled('while the AI service was busy');
+        options?.token?.throwIfCanceled('before asking the AI service again');
         timeout = Math.round(left);
       }
     }
@@ -1678,92 +1697,6 @@ export class AIServiceClient {
       return response.data;
     } catch (error) {
       logger.error('Failed to get model versions', { error });
-      return null;
-    }
-  }
-
-  /**
-   * Trigger online learning from a completed game.
-   *
-   * January 2026: Human game training enhancement.
-   * When a human wins against AI, this triggers immediate learning
-   * on a shadow model. The shadow model is periodically validated
-   * and merged into the canonical model if it shows improvement.
-   *
-   * @param boardType - Board type (e.g., 'hex8', 'square8')
-   * @param numPlayers - Number of players (2-4)
-   * @param moves - List of moves from the game
-   * @param winner - Player number who won (1-indexed)
-   * @param humanPlayer - Which player number was human
-   * @returns Learning metrics or null if learning was skipped/failed
-   */
-  async learnFromGame(
-    boardType: BoardType,
-    numPlayers: number,
-    moves: Move[],
-    winner: number,
-    humanPlayer: number
-  ): Promise<OnlineLearningResponse | null> {
-    const humanWon = winner === humanPlayer;
-
-    // Only trigger learning for human wins (highest quality signal)
-    if (!humanWon) {
-      logger.debug('Skipping online learning: human did not win', {
-        boardType,
-        numPlayers,
-        winner,
-        humanPlayer,
-      });
-      return null;
-    }
-
-    try {
-      const request: OnlineLearningRequest = {
-        board_type: boardType,
-        num_players: numPlayers,
-        moves: moves.map((m) => ({
-          from_pos: m.from
-            ? {
-                x: m.from.x,
-                y: m.from.y,
-                ...(typeof m.from.z === 'number' ? { z: m.from.z } : {}),
-              }
-            : null,
-          to_pos: m.to
-            ? {
-                x: m.to.x,
-                y: m.to.y,
-                ...(typeof m.to.z === 'number' ? { z: m.to.z } : {}),
-              }
-            : null,
-          move_type: m.type,
-        })),
-        winner,
-        human_player: humanPlayer,
-        human_won: humanWon,
-      };
-
-      const response = await this.client.post<OnlineLearningResponse>(
-        '/api/online-learning/learn_from_game',
-        request
-      );
-
-      logger.info('Online learning completed', {
-        boardType,
-        numPlayers,
-        success: response.data.success,
-        totalLoss: response.data.metrics?.total_loss,
-        transitions: response.data.metrics?.num_transitions,
-      });
-
-      return response.data;
-    } catch (error) {
-      // Non-fatal: online learning failures should not affect game completion
-      logger.warn('Online learning request failed', {
-        boardType,
-        numPlayers,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
       return null;
     }
   }

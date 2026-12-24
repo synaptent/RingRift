@@ -64,6 +64,17 @@ describe('rated matchmaking', () => {
       }).success
     ).toBe(false);
   });
+  it('accepts a rating range only as far as the database can store it', () => {
+    const accepts = (min: number, max: number) =>
+      MatchmakingJoinPayloadSchema.safeParse({
+        preferences: { ...preferences, ratingRange: { min, max } },
+      }).success;
+    expect(accepts(0, 200)).toBe(true);
+    expect(accepts(1000, 1400)).toBe(true);
+    expect(accepts(0, 2_147_483_647)).toBe(true);
+    expect(accepts(0, 2_147_483_648)).toBe(false);
+    expect(accepts(2_147_483_648, 2_147_483_648)).toBe(false);
+  });
   it('discards a leave arriving before the search write starts', async () => {
     const { service, tickets, add } = setup();
     const join = add('a');

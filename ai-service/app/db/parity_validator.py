@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
+from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.models import BoardType
 
@@ -1110,7 +1111,16 @@ def validate_game_python_only(
             error_message=f"Game {game_id} not found",
         )
 
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return PythonParityResult(
+            game_id=game_id,
+            passed=False,
+            moves_replayed=0,
+            total_moves=int(meta.get("total_moves") or 0),
+            error_message=str(e),
+        )
     total_moves = len(moves)
 
     if total_moves == 0:
@@ -1575,7 +1585,16 @@ def validate_game_against_ts_hashes(
     total_ts_hashes = len(ts_hashes)
 
     # Get moves
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return TSHashParityResult(
+            game_id=game_id,
+            passed=False,
+            moves_checked=0,
+            total_ts_hashes=total_ts_hashes,
+            error_message=str(e),
+        )
     if not moves:
         return TSHashParityResult(
             game_id=game_id,

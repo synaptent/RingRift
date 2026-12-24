@@ -549,6 +549,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
 
 A player leaves by resigning, running out of time or being removed. A permanently eliminated player has nothing left to give up, so closing the game then is not a departure.
 
+- **Staying disconnected:** a player who does not return in time is removed only while a human opponent still in the game is connected (computer players do not count). While none is, the game stays open and the clock keeps running.
 - **Two players:** the other player wins at once.
 - **Three or four players:** the others play on.
   1. On the leaver's own turn the departure takes effect at once, even mid-turn. On another player's turn it takes effect when that turn is complete, or at once if that player has not acted yet.

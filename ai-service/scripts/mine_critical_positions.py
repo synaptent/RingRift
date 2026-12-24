@@ -230,6 +230,8 @@ def iterate_db_trajectories(
         if count >= limit:
             break
         yield load_trajectory_from_db(db, game_meta, initial_state, moves)
+    if db.unreadable_games:
+        print(f"Left out {len(db.unreadable_games)} games whose moves can't be read")
 
 
 def extract_critical_positions(

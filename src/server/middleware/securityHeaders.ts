@@ -274,75 +274,10 @@ export const corsMiddleware: RequestHandler = cors({
 });
 
 // ====================================================================
-// Origin Validation Middleware
-// ====================================================================
-
-/**
- * Additional origin validation for state-changing requests.
- * This provides defense-in-depth by validating Origin/Referer headers
- * on mutating requests.
- *
- * NOTE: This is complementary to CORS. CORS handles browser preflight and
- * response headers, while this validates the actual Origin header on the
- * request for defense-in-depth.
- */
-export const originValidationMiddleware: RequestHandler = (req, res, next) => {
-  // Skip for safe HTTP methods (GET, HEAD, OPTIONS)
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
-    return next();
-  }
-
-  // Skip origin validation in development for easier testing
-  if (config.isDevelopment) {
-    return next();
-  }
-
-  const origin = req.get('Origin');
-  const referer = req.get('Referer');
-
-  // If no Origin header, check Referer (some older browsers)
-  // An unparsable Referer fails closed: it is treated as a disallowed origin.
-  let refererUnparsable = false;
-  let refererOrigin: string | null = null;
-  if (!origin && referer) {
-    try {
-      refererOrigin = new URL(referer).origin;
-    } catch {
-      refererUnparsable = true;
-    }
-  }
-  const requestOrigin = origin || refererOrigin;
-
-  // Allow requests without origin (server-to-server, mobile apps)
-  if (!requestOrigin && !refererUnparsable) {
-    return next();
-  }
-
-  const allowedOrigins = getAllowedOrigins();
-
-  const isAllowed = requestOrigin !== null && matchesAllowedOrigin(requestOrigin, allowedOrigins);
-
-  if (!isAllowed) {
-    res.status(403).json({
-      success: false,
-      error: {
-        message: 'Origin not allowed',
-        code: 'FORBIDDEN_ORIGIN',
-        timestamp: new Date(),
-      },
-    });
-    return;
-  }
-
-  next();
-};
-
-// ====================================================================
 // Export all security middleware
 // ====================================================================
 
 export const securityMiddleware = {
   headers: securityHeaders,
   cors: corsMiddleware,
-  originValidation: originValidationMiddleware,
 };

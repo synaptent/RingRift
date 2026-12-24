@@ -34,6 +34,8 @@ export class SelfPlayRecordDamagedError extends Error {
   }
 }
 
+const MAX_DECOMPRESSED_RECORDING_BYTES = 16 * 1024 * 1024;
+
 function parseRecordingJson(
   gameId: string,
   part: RecordingPart,
@@ -45,7 +47,10 @@ function parseRecordingJson(
     throw new SelfPlayRecordDamagedError(gameId, part);
   }
   try {
-    const json = compressed && isBinary ? gunzipSync(data) : data;
+    const json =
+      compressed && isBinary
+        ? gunzipSync(data, { maxOutputLength: MAX_DECOMPRESSED_RECORDING_BYTES })
+        : data;
     return JSON.parse(typeof json === 'string' ? json : Buffer.from(json).toString('utf8'));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
@@ -53,7 +58,9 @@ function parseRecordingJson(
       error instanceof SyntaxError ||
       code === 'Z_DATA_ERROR' ||
       code === 'Z_BUF_ERROR' ||
-      code === 'Z_NEED_DICT'
+      code === 'Z_NEED_DICT' ||
+      code === 'ERR_BUFFER_TOO_LARGE' ||
+      code === 'ERR_BUFFER_OUT_OF_RANGE'
     ) {
       throw new SelfPlayRecordDamagedError(gameId, part);
     }
@@ -134,7 +141,7 @@ function completionSql(db: Database.Database) {
     ? "NULLIF(completed_at, '') IS NOT NULL"
     : 'CASE WHEN winner IS NOT NULL THEN 1 END';
   const completed = names.has('game_status')
-    ? `COALESCE(NULLIF(game_status, '') = 'completed', ${legacy})`
+    ? `COALESCE(NULLIF(game_status, '') IN ('completed', 'finished'), ${legacy})`
     : legacy;
   return { completed, timestamp: names.has('completed_at') ? 'completed_at' : 'NULL' };
 }
@@ -188,7 +195,11 @@ export class SelfPlayGameService {
         return cached.db;
       }
       this.dbCache.delete(dbPath);
-      cached.db.close();
+      try {
+        cached.db.close();
+      } catch {
+        // Best-effort cleanup of replaced database reader.
+      }
     }
     if (!file) throw new Error(`Database not found: ${dbPath}`);
 
@@ -200,7 +211,11 @@ export class SelfPlayGameService {
         if (!oldest.done) {
           const [key, reader] = oldest.value;
           this.dbCache.delete(key);
-          reader.db.close();
+          try {
+            reader.db.close();
+          } catch {
+            // Best-effort cleanup of evicted database reader.
+          }
         }
       }
     }
@@ -211,10 +226,15 @@ export class SelfPlayGameService {
    * Close all open database connections.
    */
   closeAll(): void {
-    for (const { db } of this.dbCache.values()) {
-      db.close();
-    }
+    const entries = Array.from(this.dbCache.values());
     this.dbCache.clear();
+    for (const { db } of entries) {
+      try {
+        db.close();
+      } catch {
+        // Best-effort cleanup so one failing handle cannot leak remaining readers.
+      }
+    }
   }
 
   /**
@@ -392,13 +412,17 @@ export class SelfPlayGameService {
 
     let initialState: unknown = null;
     if (stateRow) {
-      const raw = parseRecordingJson(
+      const parsed = parseRecordingJson(
         gameId,
         'initial state',
         stateRow.initial_state_json,
         Boolean(stateRow.compressed)
-      ) as SerializedGameState;
-      if (raw?.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
+      );
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SelfPlayRecordDamagedError(gameId, 'initial state');
+      }
+      const raw = parsed as SerializedGameState;
+      if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
       initialState = raw;
     }
 

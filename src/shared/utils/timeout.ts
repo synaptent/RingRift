@@ -12,9 +12,13 @@
 
 import type { CancellationReason, CancellationToken } from './cancellation';
 
+/** Private symbol marking timeout errors created by runWithTimeout itself. */
+const OWN_TIMEOUT_SYMBOL = Symbol('runWithTimeout.ownTimeout');
+
 /** Error type augmented with timeout marker */
 interface TimeoutError extends Error {
   isTimeout: true;
+  [OWN_TIMEOUT_SYMBOL]: true;
 }
 
 /** Error type augmented with cancellation info */
@@ -23,11 +27,13 @@ interface CancellationError extends Error {
 }
 
 function isTimeoutError(error: unknown): error is TimeoutError {
-  return error instanceof Error && (error as TimeoutError).isTimeout === true;
+  return error instanceof Error && (error as Partial<TimeoutError>)[OWN_TIMEOUT_SYMBOL] === true;
 }
 
 function isCancellationError(error: unknown): error is CancellationError {
-  return error instanceof Error && (error as CancellationError).cancellationReason !== undefined;
+  return (
+    error instanceof Error && Object.prototype.hasOwnProperty.call(error, 'cancellationReason')
+  );
 }
 
 export type TimedOperationOutcome = 'ok' | 'timeout' | 'canceled';
@@ -106,6 +112,7 @@ export async function runWithTimeout<T>(
             new Error('Timed operation exceeded timeoutMs'),
             {
               isTimeout: true as const,
+              [OWN_TIMEOUT_SYMBOL]: true as const,
             }
           );
           reject(error);
