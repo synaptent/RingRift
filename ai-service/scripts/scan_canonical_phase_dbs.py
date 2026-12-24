@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 """
-Scan all replay databases for canonical phase-history compliance and
-optionally delete non-canonical DBs and models trained on them.
+Scan all replay databases for canonical phase-history compliance and report
+results (optionally deleting models trained on non-canonical DBs).
+
+Deleting databases (--delete-bad-dbs) is disabled and refused because failing
+or unreadable databases may still hold recoverable games.
 
 This is a thin orchestrator over scripts.check_canonical_phase_history
 and a simple JSON model registry.
@@ -29,23 +32,29 @@ Usage:
       --pattern \"*.db\" \\
       --model-registry models/registry.json
 
-To aggressively delete non-canonical DBs and models:
+To delete models trained on non-canonical DBs (databases are never deleted):
 
   PYTHONPATH=. python -m scripts.scan_canonical_phase_dbs \\
       --root data/games \\
       --pattern \"*.db\" \\
       --model-registry models/registry.json \\
-      --delete-bad-dbs \\
       --delete-bad-models
 """
 
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 from scripts.check_canonical_phase_history import check_db
+
+_DELETE_BAD_DBS_REFUSAL_MSG = (
+    "Refused: --delete-bad-dbs is disabled because databases failing canonical "
+    "phase-history checks or read errors (including those missing move_json) may "
+    "still hold recoverable games. Omit --delete-bad-dbs to scan and report."
+)
 
 
 def load_model_registry(path: Path) -> dict[str, Any]:
@@ -66,6 +75,9 @@ def scan_databases(
     pattern: str,
     delete_bad_dbs: bool,
 ) -> dict[str, Any]:
+    if delete_bad_dbs:
+        raise ValueError(_DELETE_BAD_DBS_REFUSAL_MSG)
+
     db_paths = sorted(root.glob(pattern))
     report: dict[str, Any] = {
         "root": str(root),
@@ -86,12 +98,6 @@ def scan_databases(
         else:
             report["bad_databases"].append(db_str)
             bad_db_set.add(db_str)
-            if delete_bad_dbs:
-                try:
-                    os.remove(db_str)
-                except OSError as e:
-                    # Surface the failure but continue scanning others.
-                    report.setdefault("delete_errors", []).append({"path": db_str, "error": str(e)})
 
     report["bad_database_count"] = len(report["bad_databases"])
     report["ok_database_count"] = len(report["ok_databases"])
@@ -142,7 +148,10 @@ def scan_models(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Scan replay DBs for canonical phase-history compliance and optionally delete bad DBs/models."
+        description=(
+            "Scan replay DBs for canonical phase-history compliance and optionally "
+            "delete bad models (database deletion is disabled)."
+        )
     )
     parser.add_argument(
         "--root",
@@ -162,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--delete-bad-dbs",
         action="store_true",
-        help="If set, delete databases that fail the canonical phase-history check",
+        help="Disabled (refused): database deletion is not permitted",
     )
     parser.add_argument(
         "--delete-bad-models",
@@ -172,8 +181,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.delete_bad_dbs:
+        print(_DELETE_BAD_DBS_REFUSAL_MSG, file=sys.stderr)
+        return 2
+
     root = Path(args.root)
-    db_result = scan_databases(root, args.pattern, delete_bad_dbs=args.delete_bad_dbs)
+    db_result = scan_databases(root, args.pattern, delete_bad_dbs=False)
     bad_db_set: set[str] = db_result["bad_db_set"]
 
     model_report: dict[str, Any] = {}
