@@ -74,8 +74,8 @@ export function describeLineLengthRequirement(ctx?: TeachingRulesContext | null)
 export function describeOverlengthLineOptions(ctx?: TeachingRulesContext | null): string {
   const n = knownLineLength(ctx);
   return n !== null
-    ? `A line longer than ${n} gives you a choice: take all of it and give up a ring, or take ${n} spaces of it for free.`
-    : 'A line longer than it needs to be gives you a choice: take all of it and give up a ring, or take just the length it needs for free.';
+    ? `A line longer than ${n} gives you a choice: take all of it and give up a ring, or take any ${n} in a row for free.`
+    : 'A line longer than it needs to be gives you a choice: take all of it and give up a ring, or take just the length it needs, in a row, for free.';
 }
 
 const card = (topic: string) => {
@@ -89,7 +89,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'The top ring decides who owns a stack, so adding a ring to a rival’s stack makes it yours.',
       'You can only place a ring where the stack will then be able to move or jump.',
-      'If one of your stacks can already move, you may skip placing. If none can and you have rings left, you have to place.',
+      'If one of your stacks can already move, you may skip placing. If none can and you have rings left, you have to place, unless you can come back with a marker.',
     ],
   },
   stack_movement: {
@@ -146,15 +146,16 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count towards your rings out.',
       'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. Without such a stack you cannot claim it.',
+      'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
     ],
   },
   active_no_moves: {
     ...card('active_no_moves'),
     alsoKnownAs: 'no legal moves',
     tips: [
-      'If you still have stacks, you have to give up the rings of your colour on top of one of them.',
+      'If you still have stacks, you have to give up the rings of your colour on top of one of them, unless you claim an area this turn. You choose the stack.',
       'If you have no stacks, you may still be able to slide one of your markers.',
-      'If only one player can place, move or jump for three full rounds in a row, that player wins.',
+      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn.',
     ],
   },
   forced_elimination: {
@@ -173,7 +174,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'If any slide would make a line, you have to choose one that does. The line becomes your territory.',
       'If no slide can make a line, move the marker to an empty space, or onto a stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
-      'It costs you one buried ring. If your line is longer than it needs to be, you can take just the length it needs for free.',
+      'It costs you one buried ring. If your line is longer than it needs to be, you can take just the length it needs for free, but that part must include the marker you just moved.',
       'You can do this even with rings left to place, if you skip placing. You can also skip the slide and keep your buried ring.',
     ],
   },
@@ -182,7 +183,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'ring elimination victory',
     tips: [
       'Each player’s panel shows the target. With two players on a small board it is 18.',
-      'Rings go out when you land on a marker, take a line, claim an area or are stuck. Your own rings count too.',
+      'Rings go out when you land on a marker, take a line, claim an area, come back with a marker or are stuck. Your own rings count too.',
       'A ring you take by jumping stays in the game inside your stack, so it does not count.',
     ],
   },
@@ -201,7 +202,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'What counts is whether you can place, move or jump, not whether you do.',
       'Giving up rings because you are stuck does not count, and neither does sliding a marker with no stacks left.',
-      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, then the most markers, then whoever played last. Rings nobody has placed yet count as rings out for their owner.',
+      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
     ],
   },
 };

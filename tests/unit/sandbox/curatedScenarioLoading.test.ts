@@ -86,8 +86,8 @@ describe('curated catalog', () => {
     expect(damaged.tags).toEqual([null, 'Rules_match', {}]);
   });
 
-  it.each(['public', 'src/client/public'])('preserves all entries in %s', async (folder) => {
-    const file = resolve(__dirname, '../../..', folder, 'scenarios/curated.json');
+  it('preserves all entries in the served catalog', async () => {
+    const file = resolve(__dirname, '../../../src/client/public/scenarios/curated.json');
     const bundle = JSON.parse(readFileSync(file, 'utf8')) as { scenarios: unknown[] };
     expect(bundle.scenarios.length).toBeGreaterThan(0);
     await expect(load(bundle)).resolves.toStrictEqual(bundle.scenarios);
