@@ -248,7 +248,7 @@ async def get_sync_status():
         pending_syncs=status.get("pending_games"),
         models_synced=stats.get("models_synced"),
         bytes_transferred=stats.get("bytes_transferred"),
-        errors=["A sync has failed. The details are in the log"] if stats.get("last_error") else [],
+        errors=["A sync has failed. The details are in the log"] if stats.get("failed_syncs") else [],
     )
 
 
@@ -324,7 +324,8 @@ async def get_node_details(node_id: str):
     node = _describe_node(manifest, node_id, peers)
 
     known = node_id in peers or node_id in (manifest.node_id, p2p_status.get("node_id"))
-    has_data = node.game_count or node.model_count or node.npz_count
+    # The manifest's own node list leaves out nodes whose disk was last measured over an hour ago
+    has_data = node.game_count or node.model_count or node.npz_count or node.disk_free_gb is not None
     if not known and not has_data and node_id not in manifest.get_all_nodes():
         raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
     return node

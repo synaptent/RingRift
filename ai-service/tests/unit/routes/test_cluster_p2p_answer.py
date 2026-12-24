@@ -118,6 +118,17 @@ def test_a_node_that_only_has_data_is_known(client, manifest):
     assert (data["game_count"], data["last_seen"]) == (1, None)
 
 
+def test_a_node_whose_disk_was_measured_long_ago_is_known(client, manifest):
+    manifest.update_node_capacity("quiet", total_bytes=4 * 1024**3, used_bytes=1024**3, free_bytes=3 * 1024**3)
+    with manifest._connection() as conn:
+        conn.execute("UPDATE node_capacity SET last_updated = ? WHERE node_id = 'quiet'", (NOW - 7200,))
+        conn.commit()
+    assert "quiet" not in manifest.get_all_nodes()
+    response = client.get("/cluster/nodes/quiet")
+    assert response.status_code == 200
+    assert response.json()["disk_free_gb"] == 3.0
+
+
 def test_a_made_up_node_is_not_found(client, manifest):
     response = client.get("/cluster/nodes/no-such-machine")
     assert response.status_code == 404

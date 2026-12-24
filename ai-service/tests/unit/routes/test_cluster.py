@@ -92,7 +92,7 @@ def mock_sync_daemon():
     daemon.get_status.return_value = {
         "node_id": "test-node",
         "running": True,
-        "stats": {"last_sync_time": 1234567890.0, "games_synced": 1000, "last_error": "disk full"},
+        "stats": {"last_sync_time": 1234567890.0, "games_synced": 1000, "failed_syncs": 1},
     }
     daemon._running = True
     return daemon

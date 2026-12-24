@@ -259,8 +259,12 @@ def _sync_daemon_answer(**stats):
     return auto_sync_daemon.AutoSyncDaemon.get_status(parts)
 
 
-def test_sync_status_leaves_out_what_the_daemon_does_not_send(nothing_runs, ask, monkeypatch):
-    status = _sync_daemon_answer(games_synced=9, last_check_time=5.0, bytes_synced=12345, last_error="/secret: full")
+# A TimeoutError has no text
+@pytest.mark.parametrize("last_error", ["/secret: full", ""])
+def test_sync_status_leaves_out_what_the_daemon_does_not_send(last_error, nothing_runs, ask, monkeypatch):
+    status = _sync_daemon_answer(
+        games_synced=9, last_check_time=5.0, bytes_synced=12345, syncs_failed=1, last_error=last_error
+    )
     monkeypatch.setattr(auto_sync_daemon, "_auto_sync_daemon", SimpleNamespace(get_status=lambda: status))
     answer, _ = ask("/cluster/sync/status")
     assert (answer.running, answer.games_synced, answer.last_sync_time) == (True, 9, 5.0)
