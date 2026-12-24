@@ -44,6 +44,7 @@ from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
 from ..utils.torch_utils import ModelCorruptionError
 from .bounded_transposition_table import MCTS_TABLES, SharedLimitTable
+from .finished_trees import tree_cleaner
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
@@ -428,7 +429,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         else:
             self.dynamic_sizer = dynamic_sizer
 
-        # Lightweight tree root for incremental search
+        # The branch of the move played, per search mode: the next move can go on from it
+        self.last_root: MCTSNode | None = None
         self.last_root_lite: MCTSNodeLite | None = None
         self._search_session: tuple | None = None
 
@@ -436,6 +438,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # This allows extraction of visit count distributions for soft policy targets
         self._training_root: MCTSNode | None = None
         self._training_root_lite: MCTSNodeLite | None = None
+        # False only in the live service, where nothing reads the finished tree
+        # (get_visit_distribution and get_last_search_root then find none).
+        self.keep_finished_tree: bool = True
 
         # Self-play exploration controls (AlphaZero-style).
         # These are enabled only when AIConfig.self_play is True.
@@ -698,8 +703,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select the best move using MCTS."""
+        if self.keep_finished_tree:
+            move, _ = self.select_move_and_policy(game_state)
+            return move
+        before = [self.last_root, self.last_root_lite]
         move, _ = self.select_move_and_policy(game_state)
+        self._release_finished_tree(before)
         return move
+
+    def _release_finished_tree(self, before: list[Any]) -> None:
+        """Free all but the branch that the next move can go on from.
+
+        ``before``: what the search just done could go on from. Its other
+        branches are of no use any more either.
+        """
+        finished = [*before, self._training_root, self._training_root_lite]
+        self._training_root = self._training_root_lite = None
+        if any(root is not None for root in finished):
+            tree_cleaner.add(finished, [self.last_root, self.last_root_lite])
 
     def select_move_and_policy(
         self,
