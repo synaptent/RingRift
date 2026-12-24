@@ -282,7 +282,7 @@ def test_cleanup_never_deletes_it(tmp_path, monkeypatch):
     path = _make_db(tmp_path / "data" / "games" / "lost.db")
     _drop_move_json(path)
     monkeypatch.setattr(cleanup_useless_replay_dbs, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["cleanup", "--delete"])
+    monkeypatch.setattr(sys, "argv", ["cleanup"])
     cleanup_useless_replay_dbs.main()
     # The file alone proves nothing: closing the reader makes a deleted one again, empty
     assert _run_sql(path, "SELECT COUNT(*) FROM games") == [(3,)]

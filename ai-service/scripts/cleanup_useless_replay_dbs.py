@@ -1,45 +1,53 @@
-"""Cleanup script: delete GameReplayDB files with no structurally 'good' games.
+"""Report GameReplayDB files with no structurally 'good' games. Never deletes a file.
 
 We treat a game as "useful for debugging" when:
   - initial_state has empty move_history and an empty board (no stacks/markers/
     collapsedSpaces), and
-  - get_state_at_move(game_id, 0) matches initial_state for currentPhase,
-    currentPlayer, and gameStatus.
+  - the first move can be read if the game claims to have moves.
 
 Any game whose initial_state already contains history or board content, or
-whose reconstructed move-0 state disagrees with its initial_state, is treated
-as a structural anomaly for parity/replay debugging.
+whose first claimed move cannot be read, has a structural anomaly for
+parity/replay debugging.
 
 This script scans the same locations as the parity checker:
   - data/games
   - ai-service/data/games
   - ai-service/logs/cmaes
 
-For each DB:
+Inspection does not initialize or migrate files. Linked paths and files with
+SQLite sidecars are skipped. Incomplete scans, unreadable records and unknown
+databases are never reported as useless.
+A verified replay DB is reported as useless for replay/parity debugging:
   - If it contains zero games, or
-  - If none of its games classify as "good",
-    then the DB is considered useless for replay/parity debugging and is
-    deleted when run with --delete. By default it only reports.
+  - If every game is confirmed mid-snapshot, or claims moves with no play
+    recorded at all.
+"Useless" is no reason to delete a file. If it holds games, their results or
+positions may be the only copy. If it holds none, a program may have created it
+for its first game: between two calls such a file looks closed. The integrity
+check reads the whole file, so large databases take a while.
 
 Usage (from ai-service/):
 
-  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py        # dry-run
-  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py --delete
+  PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
+import sqlite3
+import stat
+from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_validation import closed_snapshot_path
 from scripts.lib.paths import REPO_ROOT
 
 
 def find_dbs() -> list[Path]:
-    root = REPO_ROOT
+    root = REPO_ROOT.resolve()
     search_paths = [
         root / "data" / "games",
         root / "ai-service" / "logs" / "cmaes",
@@ -52,15 +60,20 @@ def find_dbs() -> list[Path]:
     def walk(dir_path: Path, depth: int) -> None:
         if depth <= 0:
             return
-        real = dir_path.resolve()
-        if real in visited or not real.exists():
-            return
-        visited.add(real)
         try:
-            entries = list(real.iterdir())
-        except OSError:
+            if dir_path.is_symlink() or dir_path.resolve() != dir_path:
+                print(f"[cleanup-useless-replay-dbs] Skipping linked directory {dir_path}")
+                return
+            if dir_path in visited or not dir_path.exists():
+                return
+            visited.add(dir_path)
+            entries = list(dir_path.iterdir())
+        except (OSError, RuntimeError) as exc:
+            print(f"[cleanup-useless-replay-dbs] Skipping {dir_path}: {exc}")
             return
         for entry in entries:
+            if entry.is_symlink():
+                continue
             if entry.is_dir():
                 walk(entry, depth - 1)
             elif entry.is_file() and (entry.name == "games.db" or entry.name.endswith(".db")):
@@ -117,18 +130,130 @@ def classify_game_structure(db: GameReplayDB, game_id: str) -> tuple[str, str]:
     return "good", ""
 
 
+def _require_closed_file(path: Path) -> None:
+    """Require an unaliased file that no program is known to have open."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve(strict=True) != path:
+        raise ValueError("not a standalone replay file")
+    for suffix in ("-wal", "-shm", "-journal"):
+        # Even an empty file or dangling link means this path is not standalone.
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(f"possible pending writes ({suffix} present)")
+
+
+def _replay_inventory(path: Path) -> tuple[int, str | None]:
+    """Check the unfiltered population before trusting a sample or an empty result."""
+    snapshot = closed_snapshot_path(path)
+    with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "games" not in tables:
+            return 0, "no replay games table"
+        total = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+        if not {"game_moves", "game_initial_state"} <= tables:
+            return total, "incomplete replay schema"
+        check = conn.execute("PRAGMA integrity_check(1)").fetchone()[0]
+        if check != "ok":
+            return total, f"damaged database ({check})"
+        if total == 0:
+            # A previous writable open could have added empty replay tables to
+            # an unrelated database. Also preserve any orphaned replay rows.
+            for table in tables - {"games", "schema_metadata"}:
+                if table.startswith("sqlite_"):
+                    continue
+                quoted = table.replace('"', '""')
+                if conn.execute(f'SELECT 1 FROM "{quoted}" LIMIT 1').fetchone():
+                    return total, "empty games table but other data remains"
+        return total, None
+
+
+def _has_recorded_play(db: GameReplayDB, game_id: str) -> bool:
+    """A missing first move does not prove that the rest of the game is gone."""
+    with db._get_conn() as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return any(
+            conn.execute(f"SELECT 1 FROM {table} WHERE game_id = ? LIMIT 1", (game_id,)).fetchone()
+            for table in (
+                "game_moves",
+                "game_history_entries",
+                "game_choices",
+                "game_state_snapshots",
+                "game_nnue_features",
+            )
+            if table in tables
+        )
+
+
+def _inspect_db(path: Path, limit: int, row: dict[str, object]) -> str | None:
+    """Return a retention reason for inconclusive inputs. Only complete negatives qualify."""
+    try:
+        total, reason = _replay_inventory(path)
+        row["total_games"] = total
+        if reason:
+            return reason
+        if not total:
+            row["marked_useless"] = True
+            return None
+        db = GameReplayDB(str(path), read_only_snapshot=True)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return f"inspection failed ({exc})"
+
+    with db:
+        # Training eligibility has no bearing on an archive's value for replay.
+        # Keep the existing memory bound and detect truncation using the raw count.
+        if total > 1_000_000:
+            return "archive exceeds the inspection limit of 1000000 games"
+        games = db.query_games(
+            limit=total + 1,
+            exclude_training_excluded=False,
+            exclude_non_canonical=False,
+        )
+        if len(games) != total:
+            return f"incomplete query ({len(games)} returned, {total} stored)"
+
+        counts: Counter[str] = Counter()
+        row.update(
+            board_type_counts=Counter(str(game.get("board_type") or "") for game in games),
+            num_players_counts=Counter(int(game.get("num_players") or 0) for game in games),
+            source_counts=Counter(str(game.get("source") or "") for game in games),
+            termination_reason_counts=Counter(str(game.get("termination_reason") or "") for game in games),
+            structure_counts=counts,
+        )
+        for index, game in enumerate(games):
+            if limit and index >= limit:
+                return f"incomplete scan ({index} inspected, {total} stored)"
+            game_id = game["game_id"]
+            row["games_inspected"] = index + 1
+            try:
+                structure, _ = classify_game_structure(db, game_id)
+                partial = structure == "internal_inconsistent" and _has_recorded_play(db, game_id)
+            except Exception as exc:  # noqa: BLE001 - never discard data on a classifier failure
+                return f"classification error for {game_id} ({exc})"
+            counts[structure] += 1
+            if structure == "good":
+                return None
+            if partial:
+                return f"part of {game_id} is still recorded"
+            if structure not in {"mid_snapshot", "internal_inconsistent"}:
+                # Legacy archives can lack initial states. The read-only reader
+                # deliberately does not generate replacements during inspection.
+                return f"unverified replay information for {game_id}"
+
+    row["marked_useless"] = True
+    return None
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Delete GameReplayDBs that contain no structurally 'good' games.")
-    parser.add_argument(
-        "--delete",
-        action="store_true",
-        help="Actually delete useless DBs. Without this flag, runs in dry-run mode.",
+    parser = argparse.ArgumentParser(
+        description="Report GameReplayDBs with no structurally 'good' games. Never deletes a file."
     )
     parser.add_argument(
         "--limit-games-per-db",
         type=int,
         default=0,
-        help="Optional cap on games inspected per DB (0 = all).",
+        help="Inspect at most this many games per DB (0 = all). A partial scan proves nothing about the rest.",
     )
     parser.add_argument(
         "--summary-json",
@@ -141,147 +266,44 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if args.limit_games_per_db < 0:
+        parser.error("--limit-games-per-db must be non-negative")
+
     db_paths = find_dbs()
     if not db_paths:
         print("No GameReplayDB databases found.")
         return
 
-    useless_dbs: list[Path] = []
     per_db_summaries: list[dict[str, object]] = []
 
     for db_path in db_paths:
+        row: dict[str, object] = {
+            "db_path": str(db_path),
+            "total_games": 0,
+            "games_inspected": 0,
+            "structure_counts": {},
+            "board_type_counts": {},
+            "num_players_counts": {},
+            "source_counts": {},
+            "termination_reason_counts": {},
+            "marked_useless": False,
+        }
+        per_db_summaries.append(row)
         try:
-            db = GameReplayDB(str(db_path))
-        except Exception as exc:  # pragma: no cover - defensive
-            print(f"[cleanup-useless-replay-dbs] Skipping {db_path}: failed to open ({exc})")
-            continue
-
-        games_all = db.query_games(limit=1000000)
-        if not games_all:
-            print(f"[cleanup-useless-replay-dbs] {db_path} has 0 games -> marked useless")
-            useless_dbs.append(db_path)
-            per_db_summaries.append(
-                {
-                    "db_path": str(db_path),
-                    "total_games": 0,
-                    "games_inspected": 0,
-                    "structure_counts": {},
-                    "board_type_counts": {},
-                    "num_players_counts": {},
-                    "source_counts": {},
-                    "termination_reason_counts": {},
-                    "marked_useless": True,
-                }
-            )
-            continue
-
-        # Aggregate basic metadata distributions over all games in this DB.
-        board_type_counts: dict[str, int] = {}
-        num_players_counts: dict[int, int] = {}
-        source_counts: dict[str, int] = {}
-        termination_reason_counts: dict[str, int] = {}
-
-        for meta in games_all:
-            bt = str(meta.get("board_type") or "")
-            board_type_counts[bt] = board_type_counts.get(bt, 0) + 1
-
-            np = int(meta.get("num_players") or 0)
-            num_players_counts[np] = num_players_counts.get(np, 0) + 1
-
-            src = str(meta.get("source") or "")
-            source_counts[src] = source_counts.get(src, 0) + 1
-
-            term = str(meta.get("termination_reason") or "")
-            termination_reason_counts[term] = termination_reason_counts.get(term, 0) + 1
-
-        # For structural classification we optionally cap the number of games
-        # inspected per DB for performance.
-        limit = args.limit_games_per_db or len(games_all)
-        games = games_all[:limit]
-
-        # A game that can't be read may still be recovered, so its database is never useless
-        has_good = has_unreadable = False
-        structure_counts: dict[str, int] = {}
-        for meta in games:
-            game_id = meta["game_id"]
-            try:
-                structure, _ = classify_game_structure(db, game_id)
-            except Exception as exc:  # pragma: no cover - defensive
-                print(f"[cleanup-useless-replay-dbs] {db_path} game {game_id}: classification error ({exc})")
-                has_unreadable = True
-                continue
-            structure_counts[structure] = structure_counts.get(structure, 0) + 1
-            if structure == "good":
-                has_good = True
-                break
-
-        if has_unreadable and not has_good:
-            print(f"[cleanup-useless-replay-dbs] {db_path} has games that can't be read -> kept")
-            marked_useless = False
-        elif not has_good:
-            print(
-                f"[cleanup-useless-replay-dbs] {db_path} has no structurally good games "
-                f"in first {limit} inspected -> marked useless"
-            )
-            useless_dbs.append(db_path)
-            marked_useless = True
+            _require_closed_file(db_path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            reason = str(exc)
         else:
-            marked_useless = False
+            reason = _inspect_db(db_path, args.limit_games_per_db, row)
+            if row["marked_useless"]:
+                found = "no structurally good games" if row["total_games"] else "no games"
+                print(f"[cleanup-useless-replay-dbs] {db_path}: {found}")
+        if reason:
+            row["retained_reason"] = reason
+            print(f"[cleanup-useless-replay-dbs] Not judged useless: {db_path}: {reason}")
 
-        per_db_summaries.append(
-            {
-                "db_path": str(db_path),
-                "total_games": len(games_all),
-                "games_inspected": len(games),
-                "structure_counts": structure_counts,
-                "board_type_counts": board_type_counts,
-                "num_players_counts": num_players_counts,
-                "source_counts": source_counts,
-                "termination_reason_counts": termination_reason_counts,
-                "marked_useless": marked_useless,
-            }
-        )
-
-    if not useless_dbs:
-        print("[cleanup-useless-replay-dbs] No useless DBs found.")
-        if args.summary_json:
-            summary = {
-                "total_databases": len(db_paths),
-                "databases": per_db_summaries,
-            }
-            with open(args.summary_json, "w", encoding="utf-8") as f:
-                json.dump(summary, f, indent=2, sort_keys=True)
-        return
-
-    if not args.delete:
-        print("[cleanup-useless-replay-dbs] Dry run; the following DBs would be deleted:")
-        for p in useless_dbs:
-            print(f"  - {p}")
-        if args.summary_json:
-            summary = {
-                "total_databases": len(db_paths),
-                "databases": per_db_summaries,
-            }
-            with open(args.summary_json, "w", encoding="utf-8") as f:
-                json.dump(summary, f, indent=2, sort_keys=True)
-        return
-
-    for p in useless_dbs:
-        try:
-            os.remove(p)
-            print(f"[cleanup-useless-replay-dbs] Deleted {p}")
-        except OSError as exc:
-            print(f"[cleanup-useless-replay-dbs] Failed to delete {p}: {exc}")
-            continue
-
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(str(p) + suffix)
-            if sidecar.exists():
-                try:
-                    os.remove(sidecar)
-                    print(f"[cleanup-useless-replay-dbs] Deleted sidecar {sidecar}")
-                except OSError as exc:
-                    print(f"[cleanup-useless-replay-dbs] Failed to delete sidecar {sidecar}: {exc}")
+    if not any(entry["marked_useless"] for entry in per_db_summaries):
+        print("[cleanup-useless-replay-dbs] No DBs proven useless.")
 
     if args.summary_json:
         summary = {
