@@ -6,14 +6,14 @@
 # environment, and documentation remain aligned.
 
 # Core FastAPI dependencies (Python 3.13 compatible)
-fastapi==0.139.2
-starlette==1.3.1
+fastapi==0.168.1
+starlette==1.10.0
 uvicorn[standard]==0.38.0
 pydantic==2.10.5
 
 # Utilities
 python-dotenv==1.2.2
-aiohttp==3.14.4
+aiohttp==3.14.5
 aiohttp-socks==0.10.1  # SOCKS proxy for userspace Tailscale in containers (Vast.ai, RunPod)
 redis==7.1.0
 httpx==0.28.1
@@ -30,7 +30,7 @@ pytest-asyncio==1.3.0
 pytest-timeout==2.4.0  # Global test timeout for CI safety
 pytest-cov==7.0.0  # Coverage reporting with pytest
 hypothesis==6.116.0
-black==26.10.1
+black==26.12.0
 flake8==7.3.0
 mypy==1.19.1  # Static type checking for Python/TS parity
 vulture==2.14  # Dead code detection
@@ -48,7 +48,7 @@ scikit-learn==1.6.1
 # PyTorch - Neural networks for position evaluation and policy learning
 # TorchVision 0.28.0 declares an exact torch 2.13.0 requirement. Keep this pair
 # synchronized and validate it with the dl-torch guardrails after either pin moves.
-filelock>=4.3.0
+filelock>=4.6.1
 torch==2.13.0
 torchvision==0.28.0
 
@@ -83,7 +83,7 @@ matplotlib==3.10.0
 # JIT compilation can be added later when numba supports Python 3.13
 
 # Memory optimization for experience replay
-msgpack==1.2.3
+msgpack==1.2.4
 lz4==4.4.5
 
 # Progress bars and monitoring
@@ -105,12 +105,12 @@ cryptography>=42.0.0  # pysyncobj needs it to encrypt Raft traffic with the clus
 pysyncobj>=0.3.14
 
 # OpenTelemetry for distributed tracing (per Section 4.3)
-opentelemetry-api==1.45.2
-opentelemetry-sdk==1.45.2
-opentelemetry-exporter-otlp==1.45.2
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp==1.46.1
 # Note: Jaeger Thrift exporter is deprecated (1.21.0 is final version).
 # Use OTLP exporter with Jaeger's native OTLP endpoint instead.
 # Kept for backward compatibility; set OTEL_EXPORTER=otlp for new deployments.
 opentelemetry-exporter-jaeger-thrift==1.21.0
-opentelemetry-instrumentation-fastapi==0.66b2
+opentelemetry-instrumentation-fastapi==0.67b1
 paramiko>=3.0.0
