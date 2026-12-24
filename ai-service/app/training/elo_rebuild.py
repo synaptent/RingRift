@@ -225,7 +225,7 @@ def _replay(cursor: sqlite3.Cursor, unchecked: set[str]) -> RebuildReport:
             # The row of a reused name can still have the games of a model it stood for before
             contents = models[key[0]] | _known_contents(cursor, key[0])
             others = sum(games[(content, *key[1:])] for content in {*contents, key[0]})
-            if len(contents) > 1 and old[1] <= others:
+            if new is not None and len(contents) > 1 and old[1] <= others:
                 continue
             unrated = min(lost, against_candidates[key])
             missing_games = lost - unrated

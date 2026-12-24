@@ -226,6 +226,22 @@ def test_games_of_the_model_a_name_stood_for_before_are_not_lost(db, service, tm
     assert set(rebuild_ratings(db).unexplained) == {(BEST, *BOARD)}
 
 
+def test_a_rating_is_never_deleted_silently(db, service, tmp_path):
+    """Its games are all from a gauntlet, but other names played more with the same models."""
+    for version in ("v1", "v2"):
+        promote(service, tmp_path, version)
+        for _ in range(3):
+            service.record_match(version, "m1", version, *BOARD)
+    change(db, "DELETE FROM participant_aliases")
+    change(db, f"DELETE FROM elo_ratings WHERE participant_id = '{BEST}'")
+    change(db, "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating, games_played) "
+               f"VALUES ('{BEST}', 'square8', 2, 1650, 4)")
+    before = content(db)
+    report = rebuild_ratings(db, apply=True)
+    assert report.unexplained == {(BEST, *BOARD): "4 of 4 games are not in the match history"}
+    assert content(db) == before
+
+
 def test_a_start_that_no_match_explains_is_not_dropped_silently(db, service):
     service.record_match("m0", "m2", "m2", *BOARD)
     change(db, "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating) VALUES ('m1', 'square8', 2, 1800)")
