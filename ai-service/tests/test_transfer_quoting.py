@@ -2529,3 +2529,94 @@ def test_large_file_without_remote_checksum_tool_is_fetched_once(
     assert len(rsync_log.read_text().splitlines()) == 1
     assert daemon._sync_stats.databases_verified == 0
     assert daemon._sync_stats.databases_verification_failed == 0
+
+
+# =============================================================================
+# Item 2 (Batch 23): Honest remote checksums (md5-only, unreadable, ~/space)
+# =============================================================================
+
+
+def test_compute_remote_checksum_on_node_with_only_md5(remote_home, tmp_path):
+    from app.coordination.sync_integrity import compute_remote_checksum, verify_sync_checksum
+
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    remote_db = remote_home / "games" / "x.db"
+    remote_db.parent.mkdir(parents=True, exist_ok=True)
+    remote_db.write_bytes(local_db.read_bytes())
+
+    remote_bin = _make_remote_bin(tmp_path, ("sh", "cut", "md5"))
+    if not (remote_bin / "md5").exists():
+        md5_script = remote_bin / "md5"
+        md5_script.write_text(
+            f"#!{sys.executable}\n"
+            "import hashlib, sys\n"
+            "assert sys.argv[1:] == ['-q']\n"
+            "print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())\n"
+        )
+        md5_script.chmod(0o755)
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace("exec /bin/sh", f'PATH="{remote_bin}" exec /bin/sh')
+    )
+
+    digest = asyncio.run(
+        compute_remote_checksum("node", "~/games/x.db", ssh_user="user", algorithm="md5")
+    )
+    assert digest == file_md5(local_db)
+
+    verified = asyncio.run(
+        verify_sync_checksum(str(local_db), "~/games/x.db", ssh_host="node", ssh_user="user", algorithm="md5")
+    )
+    assert verified[0] is True
+    assert not verified.is_not_checked
+
+
+def test_database_sync_manager_unreadable_remote_file_returns_none_not_mismatch(
+    remote_home, tmp_path, monkeypatch
+):
+    from app.tournament import elo_sync_manager
+    from app.tournament.elo_sync_manager import EloSyncManager
+
+    monkeypatch.setattr(elo_sync_manager, "SYNC_STATE_PATH", tmp_path / "elo_state.json")
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    unreadable = _make_games_db(remote_home / "unreadable.db", {"g1": 10})
+    different = _make_games_db(remote_home / "different.db", {"g1": 10, "g2": 12})
+    mgr = EloSyncManager(db_path=local_db, coordinator_host="192.0.2.1")
+
+    unreadable.chmod(0o000)
+    try:
+        with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+            assert asyncio.run(mgr._compute_remote_checksum("node", "~/unreadable.db")) is None
+            assert asyncio.run(mgr._verify_push("node", "~/unreadable.db")) is True
+            # A readable file with different bytes still fails verification
+            diff_sum = asyncio.run(mgr._compute_remote_checksum("node", "~/different.db"))
+            assert diff_sum == hashlib.sha256(different.read_bytes()).hexdigest()
+            assert asyncio.run(mgr._verify_push("node", "~/different.db")) is False
+    finally:
+        unreadable.chmod(0o644)
+
+
+def test_remote_checksums_below_home_with_space_in_folder_name(remote_home, tmp_path, monkeypatch):
+    from app.coordination.sync_integrity import compute_remote_checksum
+    from app.tournament import elo_sync_manager
+    from app.tournament.elo_sync_manager import EloSyncManager
+
+    monkeypatch.setattr(elo_sync_manager, "SYNC_STATE_PATH", tmp_path / "elo_state.json")
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    remote_db = remote_home / "my games" / "x.db"
+    remote_db.parent.mkdir(parents=True, exist_ok=True)
+    remote_db.write_bytes(local_db.read_bytes())
+
+    expected_sha256 = hashlib.sha256(local_db.read_bytes()).hexdigest()
+    expected_md5 = file_md5(local_db)
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    mgr = EloSyncManager(db_path=local_db, coordinator_host="192.0.2.1")
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert (
+            asyncio.run(compute_remote_checksum("node", "~/my games/x.db", ssh_user="user", algorithm="md5"))
+            == expected_md5
+        )
+        assert asyncio.run(mgr._compute_remote_checksum("node", "~/my games/x.db")) == expected_sha256
+        assert asyncio.run(mgr._verify_push("node", "~/my games/x.db")) is True
+        assert _fetch_remote_checksum(host, "~/my games/x.db") == expected_sha256
