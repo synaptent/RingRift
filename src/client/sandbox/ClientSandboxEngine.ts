@@ -1667,7 +1667,7 @@ export class ClientSandboxEngine {
       lastMoveAt: move.timestamp,
     };
 
-    this.appendHistoryEntry(before, move);
+    this.appendHistoryEntry(before, move, { skipMoveHistory: true });
     return true;
   }
 
