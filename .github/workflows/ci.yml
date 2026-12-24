@@ -951,7 +951,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run database migrations

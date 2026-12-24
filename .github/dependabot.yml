@@ -38,12 +38,6 @@ updates:
       # eslint 10: eslint-plugin-react does not support it yet.
       - dependency-name: 'eslint'
         update-types: ['version-update:semver-major']
-      # rollup-plugin-visualizer 7 needs Node 22. CI and the production image use Node 20.
-      - dependency-name: 'rollup-plugin-visualizer'
-        update-types: ['version-update:semver-major']
-      # better-sqlite3 12.10 and later have no prebuilt binaries for Node 20.
-      - dependency-name: 'better-sqlite3'
-        update-types: ['version-update:semver-minor', 'version-update:semver-major']
 
   # AI service
   - package-ecosystem: 'pip'
