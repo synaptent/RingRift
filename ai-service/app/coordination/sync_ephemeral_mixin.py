@@ -39,13 +39,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_PREPARE_RETRY_INTERVAL = 600.0  # 10 minutes before retrying an unchanged failed preparation
-
 
 def _database_identity(db_path: Path) -> str | None:
-    """Short stable identifier for a database from its first game (lowest rowid).
+    """Name a database after its first game: it keeps that as it grows, a new one has another.
 
-    Returns None when the database has no games or cannot be read.
+    Returns None if it has no games or can't be read.
     """
     try:
         with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
@@ -164,7 +162,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             logger.debug(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
 
     def _rewrite_wal(self) -> None:
-        """Rewrite the pending-games WAL atomically with only waiting games."""
+        """Write the file anew with the games that still wait. If that fails, the old one stays."""
         if not self._wal_initialized or not hasattr(self, "_wal_path"):
             return
 
@@ -183,22 +181,6 @@ class SyncEphemeralMixin(SyncMixinBase):
             with suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
             logger.debug(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
-
-    def _clear_wal(self) -> None:
-        """Clear WAL after successful sync of all pending games.
-
-        December 2025: Consolidated from ephemeral_sync.py
-        Called when all pending games have been confirmed synced.
-        """
-        if not self._wal_initialized or not hasattr(self, "_wal_path"):
-            return
-
-        try:
-            self._wal_path.write_text('')
-            logger.debug("[AutoSyncDaemon] WAL cleared after successful sync")
-
-        except OSError as e:
-            logger.debug(f"[AutoSyncDaemon] Failed to clear WAL: {e}")
 
     def _init_pending_writes_file(self) -> None:
         """Initialize the pending writes retry queue file.
@@ -486,48 +468,28 @@ class SyncEphemeralMixin(SyncMixinBase):
         return True
 
     def _prepare_for_push(self, db_path: str, *, force: bool = False) -> bool:
-        """Prepare a database once before pushing, backing off on unchanged failures."""
-        from app.coordination.canonical_schema import import_version
+        """Prepare a database for sending, unless that has just failed."""
         from app.db.write_lock import is_database_safe_to_sync
 
         if not is_database_safe_to_sync(db_path):
-            logger.debug(
-                f"[AutoSyncDaemon] Database {db_path} has active write lock, skipping sync"
-            )
+            logger.debug(f"[AutoSyncDaemon] Database {db_path} has active write lock, skipping sync")
             return False
 
-        source = Path(db_path)
-        try:
-            version = import_version(source)
-        except OSError:
+        try_again_at: dict[str, float] = self.__dict__.setdefault("_prepare_again_at", {})
+        started = time.monotonic()
+        if not force and started < try_again_at.get(db_path, 0.0):
             return False
-
-        failures: dict[str, tuple[float, tuple[int, ...]]] = self.__dict__.setdefault(
-            "_prepare_failures", {}
-        )
-        if not force and db_path in failures:
-            failed_at, failed_version = failures[db_path]
-            if (
-                failed_version == version
-                and (time.monotonic() - failed_at) < _PREPARE_RETRY_INTERVAL
-            ):
-                return False
-
         try:
-            prep_success, msg = sync_integrity.prepare_database_for_transfer(source)
-            if not prep_success:
-                failures[db_path] = (time.monotonic(), version)
-                logger.error(
-                    f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
-                )
-                return False
+            is_ready, message = sync_integrity.prepare_database_for_transfer(Path(db_path))
         except (OSError, sqlite3.Error) as e:
-            failures[db_path] = (time.monotonic(), version)
-            logger.error(f"[AutoSyncDaemon] Error preparing database {db_path}: {e}")
-            return False
-
-        failures.pop(db_path, None)
-        return True
+            is_ready, message = False, str(e)
+        if not is_ready:
+            # A damaged database is read completely each time, which can take minutes, so
+            # spend at most a tenth of the time on it. A small or busy one is soon tried again.
+            now = time.monotonic()
+            try_again_at[db_path] = now + 9 * (now - started)
+            logger.error(f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {message}")
+        return is_ready
 
     async def _push_pending_games_with_confirmation(self, *, force: bool = False) -> bool:
         """Push the databases of all pending games, and return True if every one was sent.
@@ -549,11 +511,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             sent_to: dict[str, str] = {}
             for db_path in dict.fromkeys(game.get("db_path") for game in games):
                 own = [game for game in games if game.get("db_path") == db_path]
-                target = (
-                    await self._push_to_first(db_path, targets[:3], force=force)
-                    if db_path and Path(db_path).exists()
-                    else None
-                )
+                target = await self._push_to_first(db_path, targets[:3], force) if db_path else None
                 if target is not None:
                     sent_to[db_path] = target
                     for game in own:
@@ -574,34 +532,21 @@ class SyncEphemeralMixin(SyncMixinBase):
                     target_nodes=list(dict.fromkeys(sent_to.values())),
                     db_paths=list(sent_to),
                 )
-            if not self._pending_games:
-                self._clear_wal()
-            elif sent_to:
-                self._rewrite_wal()
+            self._rewrite_wal()
 
             return all(game.get("synced") for game in games)
 
-    async def _push_to_first(
-        self,
-        db_path: str,
-        targets: list[str],
-        *,
-        force: bool = False,
-    ) -> str | None:
+    async def _push_to_first(self, db_path: str, targets: list[str], force: bool = False) -> str | None:
         """Send a database to the first of the targets that takes it, and return that one."""
-        if not targets or not self._prepare_for_push(db_path, force=force):
+        if not targets or not Path(db_path).exists() or not self._prepare_for_push(db_path, force=force):
             return None
-        self._prepared_in_push = db_path
-        try:
-            for target in targets:
-                try:
-                    if await self._rsync_to_target(db_path, target):
-                        return target
-                except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-                    logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
-            return None
-        finally:
-            self._prepared_in_push = None
+        for target in targets:
+            try:
+                if await self._send_prepared(db_path, target):
+                    return target
+            except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+                logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
+        return None
 
     async def _push_pending_games(self, force: bool = False) -> None:
         """Push the databases of all pending games."""
@@ -630,7 +575,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             return []
 
     def _ephemeral_remote_name(self, db_path: Path) -> str | None:
-        """Build ``{node_id}/{stem}-{identity}.db`` for an ephemeral push, or None."""
+        """Name the copy on another node, or return None if this database can't be sent.
+
+        Many nodes use the same file names, so a copy must not replace another node's, nor one
+        of an earlier database here.
+        """
         node_id = getattr(self, "node_id", "")
         if not node_id or not SAFE_FILE_NAME.fullmatch(node_id):
             logger.warning(f"[AutoSyncDaemon] Not syncing with unsafe node_id: {node_id!r}")
@@ -644,35 +593,16 @@ class SyncEphemeralMixin(SyncMixinBase):
             return None
         return f"{node_id}/{db_path.stem}-{identity}.db"
 
-    async def _rsync_to_target(
-        self,
-        db_path: str,
-        target_node: str,
-        verify_checksum: bool = True,
-    ) -> bool:
-        """Rsync a database to a target node.
+    async def _rsync_to_target(self, db_path: str, target_node: str) -> bool:
+        """Prepare a database and send it to a target node. Returns True if it arrived."""
+        return self._prepare_for_push(db_path) and await self._send_prepared(db_path, target_node)
 
-        December 2025: Consolidated from ephemeral_sync.py
-        December 2025: Added sync mutex to prevent concurrent syncs to same target
-        December 2025: Added circuit breaker for fault tolerance
-        December 2025: Added write lock check to prevent syncing incomplete data
-        December 2025: Added checksum verification after sync
-
-        Args:
-            db_path: Local database path
-            target_node: Target node ID
-            verify_checksum: If True, verify checksum after sync (default: True)
-
-        Returns:
-            True if successful (and checksum verified if enabled)
-        """
+    async def _send_prepared(self, db_path: str, target_node: str) -> bool:
+        """Send a prepared database to a target node. Returns True if the checksum there is right."""
         from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 
         source = Path(db_path)
-
-        if getattr(self, "_prepared_in_push", None) != db_path and not self._prepare_for_push(db_path):
-            return False
 
         rel_name = self._ephemeral_remote_name(source)
         if not rel_name:
@@ -712,7 +642,7 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         success = False
         try:
-            success = await self._direct_rsync(db_path, target_node, remote_dest=remote_path)
+            success = await self._direct_rsync(db_path, target_node, remote_path)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")
             # Emit sync failure event (Dec 2025)
@@ -724,11 +654,9 @@ class SyncEphemeralMixin(SyncMixinBase):
             await asyncio.to_thread(release_sync_lock, lock_key)
 
         # December 2025: Checksum verification after sync
-        if success and verify_checksum:
+        if success:
             try:
-                from app.coordination.sync_integrity import verify_pushed_copy
-
-                checksum_result = await verify_pushed_copy(
+                checksum_result = await sync_integrity.verify_pushed_copy(
                     source_path=db_path,
                     dest_path=remote_path,
                     ssh_host=ssh_info["host"],
@@ -757,8 +685,6 @@ class SyncEphemeralMixin(SyncMixinBase):
                         f"[AutoSyncDaemon] Checksum verified: {db_path} -> {target_node}"
                     )
 
-            except ImportError:
-                logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
             except Exception as e:
                 logger.warning(f"[AutoSyncDaemon] Checksum verification error: {e}")
                 success = False
@@ -773,13 +699,8 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         return success
 
-    async def _direct_rsync(
-        self,
-        db_path: str,
-        target_node: str,
-        remote_dest: str | None = None,
-    ) -> bool:
-        """Push a prepared database to {games}/synced/{node_id}/{stem}-{identity}.db.
+    async def _direct_rsync(self, db_path: str, target_node: str, remote_dest: str) -> bool:
+        """Copy a prepared database to remote_dest on a target node.
 
         December 2025: Consolidated from ephemeral_sync.py
         December 2025: Updated to use cluster_config helpers instead of inline YAML
@@ -801,14 +722,6 @@ class SyncEphemeralMixin(SyncMixinBase):
             ssh_user = node.ssh_user or "ubuntu"
             ssh_key = os.path.expanduser(node.ssh_key or "~/.ssh/id_cluster")
 
-            source = Path(db_path)
-            if remote_dest is None:
-                rel_name = self._ephemeral_remote_name(source)
-                if not rel_name:
-                    return False
-                remote_games_path = node.get_storage_path("games").rstrip("/")
-                remote_dest = f"{remote_games_path}/synced/{rel_name}"
-
             # Get bandwidth limit for this node
             bwlimit_args = []
             try:
@@ -828,7 +741,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             # Use centralized timeout (Dec 2025)
             from app.config.thresholds import RSYNC_TIMEOUT
             returncode, stderr = await push_database(
-                source,
+                Path(db_path),
                 f"{ssh_user}@{ssh_host}",
                 remote_dest,
                 ssh_opts,

@@ -161,18 +161,10 @@ class SyncPullMixin(SyncMixinBase):
 
     async def _merge_kept_databases(self, source_node: str, node_dir: Path, games_dir: Path) -> int:
         """Try again to merge the copies of a node's databases that were kept earlier."""
-        attempts: dict[Path, tuple[tuple[tuple[int, ...], tuple[int, ...] | None], int]] = (
-            self.__dict__.setdefault("_kept_merge_attempts", {})
-        )
+        attempts: dict[Path, tuple[tuple[int, ...], int]] = self.__dict__.setdefault("_kept_merge_attempts", {})
         merged_games = 0
         for kept in kept_databases(node_dir):
-            canonical = games_dir / self._get_canonical_name(kept.name)
-            try:
-                canonical_version: tuple[int, ...] | None = import_version(canonical)
-            except FileNotFoundError:
-                canonical_version = None
-            kept_version = import_version(kept)
-            version = (kept_version, canonical_version)
+            version = import_version(kept)
             tried_version, tries = attempts.get(kept, (version, 0))
             if tried_version != version:
                 tries = 0
@@ -190,11 +182,7 @@ class SyncPullMixin(SyncMixinBase):
                 delete_pulled(kept)
                 attempts.pop(kept, None)
             else:
-                try:
-                    after_canonical_version: tuple[int, ...] | None = import_version(canonical)
-                except FileNotFoundError:
-                    after_canonical_version = None
-                attempts[kept] = ((kept_version, after_canonical_version), tries + 1)
+                attempts[kept] = (version, tries + 1)
                 logger.warning(
                     f"[AutoSyncDaemon] {kept} still has games that aren't merged "
                     f"(attempt {tries + 1} of {MAX_KEPT_MERGE_ATTEMPTS}). It stays there"
@@ -286,7 +274,7 @@ class SyncPullMixin(SyncMixinBase):
                 if (incoming_dir / remote_db).exists():
                     aside = await asyncio.to_thread(set_aside, incoming_dir / remote_db, node_dir)
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
-                    # That set_aside may have made the third older copy
+                    # That may have been the last one allowed, see above
                     await asyncio.to_thread(check_kept, node_dir / remote_db)
 
                 # Pull database (December 2025: pass source_node for ResilientTransfer)

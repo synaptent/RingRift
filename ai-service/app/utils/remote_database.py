@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import re
 import shlex
+from contextlib import suppress
 from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
@@ -129,11 +130,7 @@ async def push_database(
     rsync_args: list[str],
     timeout: float,
 ) -> tuple[int | None, bytes]:
-    """Copy a prepared database to staged_path() on node and put it in place.
-
-    Returns (returncode, stderr). Uses prepare_command(), rsync, and install_command()
-    so the remote copy is never mixed with old side files.
-    """
+    """Copy a prepared database to node and put it in place. Returns the exit code and the error."""
     digest = await asyncio.to_thread(file_md5, source)
     cmd = [
         "rsync",
@@ -150,7 +147,12 @@ async def push_database(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except BaseException:  # Also if cancelled, or it would run on beside the next push
+            with suppress(ProcessLookupError):
+                proc.kill()
+            raise
         return proc.returncode, stdout, stderr
 
     on_node = [*shlex.split(ssh_opts), node]

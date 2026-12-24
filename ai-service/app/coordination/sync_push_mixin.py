@@ -608,9 +608,7 @@ class SyncPushMixin(SyncMixinBase):
                 verify_checksum = target.get("verify_checksum", True)
                 if verify_checksum and node_config:
                     try:
-                        from app.coordination.sync_integrity import verify_pushed_copy
-
-                        checksum_result = await verify_pushed_copy(
+                        checksum_result = await sync_integrity.verify_pushed_copy(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
@@ -648,8 +646,6 @@ class SyncPushMixin(SyncMixinBase):
                                 f"{source.name} -> {target['node_id']}"
                             )
 
-                    except ImportError:
-                        logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
                     except Exception as e:
                         logger.warning(f"[AutoSyncDaemon] Broadcast checksum verification error: {e}")
                         self._sync_stats.databases_verification_not_checked += 1

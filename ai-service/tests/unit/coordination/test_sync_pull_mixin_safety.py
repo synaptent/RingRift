@@ -271,33 +271,6 @@ def test_unchanged_kept_copy_is_tried_a_limited_number_of_times(daemon, tmp_path
     assert _all_files(games / "pulled") == {f"node-a/{DB}"}
 
 
-def test_kept_copy_is_retried_without_restart_after_damaged_canonical_is_repaired(
-    daemon, tmp_path, games, make_db
-):
-    canonical = games / "canonical_hex8_2p.db"
-    make_db(canonical, {"old": 8})
-    _free_used_pages(canonical)
-    make_db(games / "pulled" / "node-a" / DB, {"new": 8})
-
-    with (
-        patch("app.config.cluster_config.get_cluster_nodes", return_value={}),
-        patch.object(daemon, "_merge_into_canonical", wraps=daemon._merge_into_canonical) as merge,
-    ):
-        for _ in range(MAX_KEPT_MERGE_ATTEMPTS + 2):
-            assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 0
-        assert merge.call_count == MAX_KEPT_MERGE_ATTEMPTS
-        assert _all_files(games / "pulled") == {f"node-a/{DB}"}
-
-        # Repair canonical on the same daemon instance (no restart) -> retried and merged
-        canonical.unlink()
-        make_db(canonical, {"old": 8})
-        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
-        assert merge.call_count == MAX_KEPT_MERGE_ATTEMPTS + 1
-
-    assert _move_counts(canonical) == {"old": 8, "new": 8}
-    assert _all_files(games / "pulled") == set()
-
-
 def test_third_older_copy_from_incoming_stops_the_next_download(daemon, tmp_path, games, make_db):
     node_dir = games / "pulled" / "node-a"
     for suffix in ("20261224_000001", "20261224_000002"):
