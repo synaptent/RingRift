@@ -21,7 +21,19 @@ def wait_for(check):
 @pytest.fixture
 def full(monkeypatch):
     """A fresh counter, the times of full collections, and the thresholds put back."""
+    # The service's own counter may still hold Python back after an earlier test.
+    real = search_gc.full_collections
+
+    def idle():  # a worker of that test may still be finishing
+        with real._lock:
+            return not real._searches and not real._waiting
+
+    wait_for(idle)
+    if real._quiet is not None:
+        real._quiet.cancel()
+        real.hand_back()
     usual = gc.get_threshold()
+    assert usual[2] != NEVER
     counter, times = FullCollections(), []
 
     def note(phase, info):
