@@ -267,3 +267,29 @@ def test_recheck_each_target_even_if_prior_removal_failed(run, tmp_path, monkeyp
     assert rows[0]["marked_useless"] is True
     assert "read-only example" in rows[0]["retained_reason"]
     assert "pending writes" in rows[1]["retained_reason"]
+
+
+@pytest.mark.parametrize(
+    "remaining, kept",
+    [
+        ("INSERT INTO game_moves VALUES ('0', 1)", True),
+        ("INSERT INTO game_history_entries VALUES ('0', 0)", True),
+        ("INSERT INTO game_state_snapshots VALUES ('0', 4)", True),
+        ("INSERT INTO game_choices VALUES ('0', 2)", True),
+        ("INSERT INTO game_moves VALUES ('another game', 1)", False),
+        (None, False),
+    ],
+)
+def test_a_game_that_lost_only_its_first_move_is_kept(run, tmp_path, monkeypatch, remaining, kept):
+    path = replay(tmp_path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for table in ("game_moves", "game_history_entries", "game_state_snapshots", "game_choices"):
+            conn.execute(f"DROP TABLE {table}")
+            conn.execute(f"CREATE TABLE {table} (game_id TEXT, move_number INTEGER)")
+        if remaining:
+            conn.execute(remaining)
+    monkeypatch.setattr(cleanup, "classify_game_structure", lambda *_: ("internal_inconsistent", ""))
+    rows, removed = run([path], "--delete")
+    assert removed == ([] if kept else [path])
+    assert rows[0]["marked_useless"] is not kept
+    assert rows[0].get("retained_reason") == ("part of 0 is still recorded" if kept else None)

@@ -21,7 +21,8 @@ Linked paths and files with SQLite sidecars are never cleanup targets.
 Incomplete scans, unreadable records and unknown databases are retained.
 For each verified replay DB:
   - If it contains zero games, or
-  - If every game is confirmed mid-snapshot or internally inconsistent,
+  - If every game is confirmed mid-snapshot, or claims moves with no play
+    recorded at all (a game that lost only its first move is kept),
     then the DB is considered useless for replay/parity debugging and is
     deleted when run with --delete. By default it only reports.
 
@@ -168,6 +169,17 @@ def _replay_inventory(path: Path) -> tuple[int, str | None]:
         return total, None
 
 
+def _has_recorded_play(db: GameReplayDB, game_id: str) -> bool:
+    """A missing first move does not prove that the rest of the game is gone."""
+    with db._get_conn() as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return any(
+            conn.execute(f"SELECT 1 FROM {table} WHERE game_id = ? LIMIT 1", (game_id,)).fetchone()
+            for table in ("game_moves", "game_history_entries", "game_choices", "game_state_snapshots")
+            if table in tables
+        )
+
+
 def _inspect_db(path: Path, limit: int, row: dict[str, object]) -> str | None:
     """Return a retention reason for inconclusive inputs. Only complete negatives qualify."""
     try:
@@ -210,11 +222,14 @@ def _inspect_db(path: Path, limit: int, row: dict[str, object]) -> str | None:
             row["games_inspected"] = index + 1
             try:
                 structure, _ = classify_game_structure(db, game_id)
+                partial = structure == "internal_inconsistent" and _has_recorded_play(db, game_id)
             except Exception as exc:  # noqa: BLE001 - never discard data on a classifier failure
                 return f"classification error for {game_id} ({exc})"
             counts[structure] += 1
             if structure == "good":
                 return None
+            if partial:
+                return f"part of {game_id} is still recorded"
             if structure not in {"mid_snapshot", "internal_inconsistent"}:
                 # Legacy archives can lack initial states. The read-only reader
                 # deliberately does not generate replacements during inspection.
