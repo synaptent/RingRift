@@ -8,41 +8,41 @@
 # Core FastAPI dependencies (Python 3.13 compatible)
 fastapi==0.139.2
 starlette==1.3.1
-uvicorn[standard]==0.38.0
-pydantic==2.10.5
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
 
 # Utilities
-python-dotenv==1.2.2
+python-dotenv==1.2.4
 aiohttp==3.14.4
-aiohttp-socks==0.10.1  # SOCKS proxy for userspace Tailscale in containers (Vast.ai, RunPod)
-redis==7.1.0
-httpx==0.28.1
-prometheus_client==0.23.1
+aiohttp-socks==0.12.0  # SOCKS proxy for userspace Tailscale in containers (Vast.ai, RunPod)
+redis==7.4.1
+httpx==0.29.0
+prometheus_client==0.27.0
 sdnotify==0.3.2  # Systemd watchdog notifications for P2P orchestrator
 
 # Dashboard server
 flask==3.1.3
-flask-cors==6.0.0
+flask-cors==6.0.5
 
 # Development tools (Wave 3-A tooling stack validated with pytest 9.x)
-pytest==9.0.3
-pytest-asyncio==1.3.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
 pytest-timeout==2.4.0  # Global test timeout for CI safety
-pytest-cov==7.0.0  # Coverage reporting with pytest
-hypothesis==6.116.0
+pytest-cov==7.1.0  # Coverage reporting with pytest
+hypothesis==6.177.1
 black==26.10.1
-flake8==7.3.0
-mypy==1.19.1  # Static type checking for Python/TS parity
-vulture==2.14  # Dead code detection
-mutmut>=2.5.0,<3.0.0  # Mutation testing for test quality validation (2.x is more stable)
-bandit>=1.7.0  # Security vulnerability scanner
-safety>=3.0.0  # Dependency vulnerability checker
-import-linter>=2.0  # Architecture/dependency validation
+flake8==7.5.0
+mypy==1.20.2  # Static type checking for Python/TS parity
+vulture==2.16  # Dead code detection
+mutmut>=3.10.0,<4.0.0  # Mutation testing for test quality validation (2.x is more stable)
+bandit>=1.9.4  # Security vulnerability scanner
+safety>=3.8.1  # Dependency vulnerability checker
+import-linter>=2.17  # Architecture/dependency validation
 
 # Core ML/Data Science libraries (Latest versions with numpy 2.x)
 numpy==2.2.6
 scipy==1.15.3
-scikit-learn==1.6.1
+scikit-learn==1.9.1
 
 # Deep Learning for Self-Improving AI
 # PyTorch - Neural networks for position evaluation and policy learning
@@ -53,15 +53,15 @@ torch==2.13.0
 torchvision==0.28.0
 
 # TensorBoard - Training monitoring and visualization
-tensorboard==2.20.0
-tensorboardX==2.6.4
+tensorboard==2.22.0
+tensorboardX==2.6.5
 
 # Optional GNN extras live in requirements-gnn.txt.
 # Keep the base runtime/CI install free of PyG native-extension packages so
 # audit and smoke jobs don't fail on environments that don't need graph models.
 
 # CMA-ES for heuristic weight optimization
-cma>=3.3.0
+cma>=3.4.0
 # EvoTorch for GPU-native CMA-ES (v0.6.1+ supports Python 3.12/3.13)
 # Note: If import fails on Python 3.13, use cma directly as fallback
 evotorch>=0.6.1
@@ -71,12 +71,12 @@ evotorch>=0.6.1
 # This gives us more control and flexibility for RingRift-specific RL
 
 # Model serialization and management
-cloudpickle==3.1.0
-h5py==3.13.0
+cloudpickle==3.1.3
+h5py==3.16.0
 
 # Data processing for game replay analysis
-pandas==2.2.3
-matplotlib==3.10.0
+pandas==2.3.3
+matplotlib==3.11.2
 
 # Performance optimization
 # Note: numba removed - not yet compatible with Python 3.13
@@ -87,22 +87,22 @@ msgpack==1.2.3
 lz4==4.4.5
 
 # Progress bars and monitoring
-tqdm==4.67.1
+tqdm==4.70.2
 
 # System monitoring
-psutil==7.1.3
+psutil==7.2.2
 
 # Distributed training (cluster worker discovery)
-zeroconf>=0.100.0
+zeroconf>=0.154.1
 
 # P2P gossip-based membership (SWIM protocol)
 # Provides leaderless failure detection with O(1) bandwidth, <5s failure detection
-swim-p2p>=1.2.0
+swim-p2p>=1.2.6
 
 # PySyncObj - Raft consensus for replicated state (work queue, job assignments)
 # Provides automatic leader election with sub-second failover, distributed locks
-cryptography>=42.0.0  # pysyncobj needs it to encrypt Raft traffic with the cluster token
-pysyncobj>=0.3.14
+cryptography>=42.0.8  # pysyncobj needs it to encrypt Raft traffic with the cluster token
+pysyncobj>=0.3.17
 
 # OpenTelemetry for distributed tracing (per Section 4.3)
 opentelemetry-api==1.45.2
@@ -113,4 +113,4 @@ opentelemetry-exporter-otlp==1.45.2
 # Kept for backward compatibility; set OTEL_EXPORTER=otlp for new deployments.
 opentelemetry-exporter-jaeger-thrift==1.21.0
 opentelemetry-instrumentation-fastapi==0.66b2
-paramiko>=3.0.0
+paramiko>=3.5.1
