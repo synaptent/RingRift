@@ -1,0 +1,150 @@
+"""A player that searches whole turns (square8 and hex8, two players).
+
+Every other method searches single decisions, of which a turn has several, and
+so it sees the ring race late: how many rings each side can remove per turn.
+This one lists the positions a whole turn can end in and searches over those,
+in the compiled core (``native/turn_search.cpp``, ``Player``).
+
+``select_move`` thinks once per turn, for ``AIConfig.think_time`` ms, and plays
+the turn it chose for as long as the game follows it. Before a turn is played
+it is replayed through GameEngine; a difference switches the core off.
+
+Not connected to any difficulty level or to AIFactory.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from ..models import AIConfig, BoardType, GameState, GameStatus, Move
+from . import fast_turn_search as fts
+from .base import BaseAI
+from .turn_tactics import _moves_for
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_THINK_MS = 1000
+
+# Weights of the terms of ``terms`` in turn_search.cpp, in log-odds of winning.
+# Fitted by logistic regression to who won about 560 games of this player
+# against itself on each board (openings 1000 to 1149 of the match script).
+# Territory, landings on markers and possible captures were tried as terms too:
+# without them the player was not weaker (175 of 360 games between the two sets).
+WEIGHTS = {
+    BoardType.SQUARE8: (0.317, 0.078, 0.217, 0.111, -0.154, 0.105, 0.060, 0.386),
+    BoardType.HEX8: (0.310, 0.143, 0.230, 0.143, 0.161, 0.066, -0.015, 0.926),
+}
+
+
+def static_value(state: GameState, player: int, weights: dict | None = None) -> float | None:
+    """The terms' value for ``player`` in log-odds (+-1000: the game is over), or None if the core does not cover it."""
+    if state.game_status != GameStatus.ACTIVE:
+        return 0.0 if state.winner is None else 1000.0 if state.winner == player else -1000.0
+    core = fts.get_core()
+    if core is None:
+        return None
+    try:
+        terms = core.terms(fts.encode(state))
+    except fts.Unsupported:
+        return None
+    value = sum(w * t for w, t in zip((weights or WEIGHTS)[state.board.type], terms, strict=True))
+    return value if state.current_player == player else -value
+
+
+class TurnRaceAI(BaseAI):
+    """Whole-turn search. ``thoughts`` holds what each search found, latest last."""
+
+    def __init__(self, player_number: int, config: AIConfig, **search_options) -> None:
+        super().__init__(player_number, config)
+        self.search_options = search_options
+        self.weights = WEIGHTS
+        self.plan: list[tuple[bytes, tuple]] = []  # (position before the step, step)
+        self.thoughts: list[dict] = []
+
+    def select_move(self, game_state: GameState) -> Move | None:
+        moves = _moves_for(game_state)
+        if not moves:
+            return None
+        swap = self.maybe_select_swap_move(game_state, moves)
+        if swap is not None:
+            return swap
+        try:
+            return self._planned(game_state, moves)
+        except fts.Unsupported:
+            self.plan = []
+            return self._without_core(game_state, moves)
+
+    def evaluate_position(self, game_state: GameState) -> float:
+        """The static value for this player, in log-odds."""
+        value = static_value(game_state, self.player_number, self.weights)
+        return 0.0 if value is None else value
+
+    def _planned(self, state: GameState, moves: list[Move]) -> Move:
+        encoded = fts.encode(state)
+        while self.plan:
+            before, key = self.plan.pop(0)
+            if before == bytes(encoded):
+                return next(m for m in moves if fts.move_key(state.board.type, m) == key)
+        core = fts.get_core()
+        if core is None:
+            raise fts.Unsupported
+        if len(moves) == 1:
+            return moves[0]
+        seconds = (self.config.think_time or DEFAULT_THINK_MS) / 1000
+        line, found, after = core.think(encoded, seconds, self.weights[state.board.type], seed=self.rng.getrandbits(32),
+                                        **self.search_options)
+        self.thoughts.append({
+            "value": round(found.value, 2), "exact": bool(found.exact), "expansions": found.expansions,
+            "plan_turns": found.plan_turns, "deepest": found.deepest, "root_turns": found.root_turns,
+            "all_listed": bool(found.root_complete), "nodes": found.nodes, "steps": len(line),
+            "judged": found.judged, "safe": found.safe, "bytes": found.bytes,
+        })
+        self.plan = self._confirm(state, line, after)
+        return self._planned(state, moves)
+
+    def _confirm(self, state: GameState, line: list[fts.RtMove], after: fts.RtState) -> list[tuple[bytes, tuple]]:
+        """The plan, if GameEngine allows every step and reaches the same position."""
+        from app.game_engine import GameEngine
+
+        me, plan, start = state.current_player, [], state
+        for step in line:
+            key = fts.core_key(step)
+            move = None
+            if state.game_status == GameStatus.ACTIVE and state.current_player == me:
+                move = next((m for m in _moves_for(state) if fts.move_key(state.board.type, m) == key), None)
+            if move is None:
+                fts._switch_off(f"GameEngine does not allow a step of a planned turn in game {start.id}")
+                raise fts.Unsupported
+            plan.append((bytes(fts.encode(state)), key))
+            state = GameEngine.apply_move(state, move)
+        # The core's own fields after the game is over are not compared, only the result.
+        same = (state.game_status != GameStatus.ACTIVE, state.winner or 0) == (bool(after.completed), after.winner)
+        if same and state.game_status == GameStatus.ACTIVE:
+            same = position(fts.encode(state)) == position(after)
+        if not same:
+            fts._switch_off(f"GameEngine reaches another position after a planned turn in game {start.id}")
+            raise fts.Unsupported
+        return plan
+
+    def _without_core(self, state: GameState, moves: list[Move]) -> Move | None:
+        from .heuristic_ai import HeuristicAI
+
+        self.thoughts.append({"fallback": True})
+        return moves[0] if len(moves) == 1 else HeuristicAI(self.player_number, self.config).select_move(state)
+
+
+def position(s: fts.RtState) -> tuple:
+    """What the rest of a game depends on, whatever order pieces are stored in."""
+    paying = s.last_type == fts.TYPES.index(fts.MoveType.CHOOSE_TERRITORY_OPTION) and s.last_player == s.player
+    return (
+        tuple(sorted((s.stack_cell[i], s.stack_height[i], s.stack_rings[i]) for i in range(s.n_stacks))),
+        tuple(sorted((s.marker_cell[i], s.marker_owner[i]) for i in range(s.n_markers))),
+        tuple(s.collapsed), tuple(s.hand), tuple(s.eliminated), tuple(s.territory),
+        s.phase, s.player, s.completed, s.winner, s.must_move, s.chain_at, s.pending_line, s.last_actor,
+        s.last_to if s.phase == fts.PHASES.index(fts.GamePhase.CAPTURE) else -1,
+        (s.streak_recovery, s.streak_change) if s.streak_player == s.player else (0, 0),
+        s.pending_region if paying else 0, paying, s.lps_first, s.lps_player, s.lps_count,
+        tuple((c.seat, c.player, c.spent, c.rounds, tuple(tuple(c.turns[k]) for k in range(c.n)))
+              for c in s.lps[:s.n_lps]),
+        tuple(tuple(row) for row in s.rows[:s.n_rows]),
+    )
