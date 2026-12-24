@@ -11,7 +11,7 @@ import { positionToString } from '../../src/shared/types/game';
 import type { BoardType, GameState, Move, Position } from '../../src/shared/types/game';
 import { addMarker, createTestBoard, createTestGameState } from '../utils/fixtures';
 
-type Case = (typeof fixture.cases)[number];
+type Case = Pick<(typeof fixture.cases)[number], 'board' | 'from' | 'to' | 'stack' | 'lines'>;
 
 const at = ([x, y, z]: number[]): Position => (z === undefined ? { x, y } : { x, y, z });
 const keys = (cells: number[][]) => cells.map((c) => positionToString(at(c))).sort();
@@ -121,5 +121,16 @@ describe('Recovery slide completing several lines', () => {
     const after = apply(state, older as Move);
     expect([...after.board.collapsedSpaces.keys()].sort()).toEqual(keys(c.lines[0]));
     expect(after.totalRingsEliminated).toBe(1);
+  });
+
+  it('offers and accepts a free part only if it includes the marker that moved', () => {
+    const c = { ...fixture.freePart, lines: [fixture.freePart.line] };
+    const state = boardFor(c);
+    const free = slides(state, c).filter((m) => m.recoveryOption === 2);
+    expect(free.map(played)).toEqual([keys(c.offered)]);
+    expect([...apply(state, free[0]).board.collapsedSpaces.keys()].sort()).toEqual(keys(c.offered));
+    expect(() => apply(state, { ...free[0], collapsePositions: c.refused.map(at) })).toThrow(
+      /must include the destination/
+    );
   });
 });

@@ -197,7 +197,7 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
 3. **Skip option:** If a recovery slide is legal, you may skip recovery entirely, preserving buried rings for later. With no legal slide you record `no_movement_action` instead.
 4. **Line recovery (condition a):** If the line exceeds `lineLength`:
    - **Option 1:** Collapse all markers and pay self-elimination (one buried ring extraction).
-   - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination.
+   - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination. They must include the marker that just moved.
    - **Several lines at once:** If the slide completes two or more lines, choose which one to collapse, whatever their lengths (as in Section 5.2). An exact-length line costs one buried ring; Options 1 and 2 apply to a longer one. Only the chosen line collapses.
 5. **Fallback recovery (condition b):** Costs one buried ring extraction, no line processing (but it may still trigger territory processing if it disconnects regions).
 6. **Buried ring extraction:** Extract your bottommost ring from any stack containing your buried rings:

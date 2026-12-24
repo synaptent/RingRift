@@ -602,7 +602,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 • **Line Recovery (Condition a):** If the completed line is longer than the minimum required length, the player chooses between:
 
 - **Option 1:** Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
-- **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
+- **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The chosen markers must include the one that just moved, on the space where it landed. The remaining markers stay on the board.
   This mirrors normal line reward semantics and increases the strategic value of recovery actions.
 
   If the slide completes **two or more lines at once**, the player chooses which one to collapse, whatever their lengths, just as with ordinary moves (Section 11.3). The choice between the options then applies to that line: a line of exactly `lineLength` costs one buried ring; a longer line is collapsed whole at that cost, or collapsed to `lineLength` for free. The slide collapses only the chosen line.

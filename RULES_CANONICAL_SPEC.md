@@ -684,7 +684,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - `hexagonal`: 4 markers.
   - **Line recovery (condition a):** Overlength lines (longer than `lineLength`) are permitted. When an overlength line is formed:
     - **Option 1** (if chosen): Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
-    - **Option 2** (if chosen): Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
+    - **Option 2** (if chosen): Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The chosen markers must include the one that just moved, on the cell where it landed. The remaining markers stay on the board.
     - This mirrors normal line reward semantics (RR-CANON-R130–R134).
     - **Several lines at once:** If the slide completes two or more lines of at least `lineLength`, P chooses which one to collapse, whatever their lengths, as RR-CANON-R121 provides for ordinary moves. The choices above then apply to the chosen line: an exact-length line costs one buried ring; an overlength line is either collapsed whole at that cost or collapsed to `lineLength` for free. The recovery slide collapses only the chosen line.
   - **Fallback-class recovery (condition b):** If no line-forming slide exists, P may either:
@@ -728,7 +728,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
         "to": Position,                    // adjacent destination
         "recoveryMode": "line" | "fallback" | "stack_strike",
         "recoveryOption": 1 | 2,           // line mode only (overlength); exact-length uses Option 1
-        "collapsePositions": Position[],   // Option 2: exactly lineLength positions. Option 1: the whole chosen line, only when the slide completes several lines
+        "collapsePositions": Position[],   // Option 2: exactly lineLength positions, including `to`. Option 1: the whole chosen line, only when the slide completes several lines
         "extractionStacks": PosKey[]       // 1 stack for Option 1/fallback/stack_strike; empty for Option 2
       }
       ```

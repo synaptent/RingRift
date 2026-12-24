@@ -16,7 +16,8 @@ from app.rules.serialization import deserialize_move, serialize_move
 from tests.rules.test_recovery import add_marker, add_stack, create_test_state
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests/fixtures/recovery-line-choices.json"
-CASES = json.loads(FIXTURE.read_text())["cases"]
+SHARED = json.loads(FIXTURE.read_text())
+CASES = SHARED["cases"]
 every_case = pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 
 
@@ -96,3 +97,15 @@ def test_older_records_that_did_not_name_the_line_still_replay() -> None:
     paid = next(m for m in slides(state, case) if m.recovery_option == 1)
     assert apply_recovery_slide(state, paid.model_copy(update={"collapse_positions": None})).success
     assert set(state.board.collapsed_spaces) == keys(case["lines"][0])
+
+
+def test_a_free_part_must_include_the_marker_that_moved() -> None:
+    case = {**SHARED["freePart"], "lines": [SHARED["freePart"]["line"]]}
+    state = board_for(case)
+    free = [m for m in slides(state, case) if m.recovery_option == 2]
+    assert [played(m) for m in free] == [keys(case["offered"])]
+    assert validate_recovery_slide(state, free[0]).valid
+    other = tuple(at(cell) for cell in case["refused"])
+    result = validate_recovery_slide(state, free[0].model_copy(update={"collapse_positions": other}))
+    assert not result.valid, "a part without the landing cell was accepted"
+    assert "destination" in result.reason.lower()
