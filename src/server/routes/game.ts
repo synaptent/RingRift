@@ -24,7 +24,6 @@ import {
   DELETED_USER_DISPLAY_NAME,
   getDisplayUsername,
   withDisplayName,
-  withDisplayNames,
 } from '../utils/deletedUsers';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
@@ -37,6 +36,7 @@ import {
 import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
+import { toGameReply } from './game/gameReply';
 import { joinGame } from './game/joinGame';
 import { registerCreateGameRoute } from './game/createGameRoute';
 import { registerLeaveGameRoute } from './game/leaveGameRoute';
@@ -734,7 +734,7 @@ router.get(
       }
 
       return {
-        ...withDisplayNames(game),
+        ...toGameReply(game),
         ...(resultReason && { resultReason }),
       };
     });
@@ -998,7 +998,7 @@ router.get(
 
     res.json({
       success: true,
-      data: { game: { ...withDisplayNames(game), winner, moves } },
+      data: { game: { ...toGameReply(game), winner, moves } },
     });
   })
 );
@@ -2224,7 +2224,7 @@ router.get(
 
     res.json({
       success: true,
-      data: { games: games.map(withDisplayNames) },
+      data: { games: games.map(toGameReply) },
     });
   })
 );

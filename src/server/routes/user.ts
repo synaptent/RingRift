@@ -34,6 +34,7 @@ import { RatingService } from '../services/RatingService';
 import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
+import { toGameReply } from './game/gameReply';
 
 export {
   DELETED_USER_DISPLAY_NAME,
@@ -625,7 +626,7 @@ router.get(
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data.map(withDisplayNames);
+    const games = gamesResult.data.map(toGameReply);
 
     const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
 
