@@ -162,7 +162,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: false,
     learningObjectiveShort:
-      'Understand the four-step tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) Who made the last real action.',
+      'Understand the four-step tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) The tied player who most recently completed a turn action.',
     difficultyTag: 'intermediate',
   },
 
@@ -203,7 +203,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: false,
     showInTutorialCarousel: false,
     learningObjectiveShort:
-      'Understand LPS requires THREE consecutive rounds: across all three rounds you must have and take real actions while others have none, confirming you remain the only active player.',
+      'Understand LPS requires THREE consecutive rounds: in all three rounds you can take real actions and nobody else can. What counts is whether you can, not whether you do.',
     difficultyTag: 'intermediate',
   },
 
@@ -264,7 +264,7 @@ export const TEACHING_SCENARIOS: readonly TeachingScenarioMetadata[] = [
     showInSandboxPresets: true,
     showInTutorialCarousel: false,
     learningObjectiveShort:
-      'Apply the mandatory self-elimination cost correctly – you must have a stack OUTSIDE the region to pay the elimination cost.',
+      'Pay for a region correctly – if you claim it, you eliminate the entire cap of one stack you control OUTSIDE the region. Without such a stack you cannot claim it.',
     difficultyTag: 'advanced',
   },
 

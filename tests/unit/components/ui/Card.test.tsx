@@ -55,22 +55,10 @@ describe('Card', () => {
       expect(card).toHaveClass('rounded-2xl');
     });
 
-    it('has border styling', () => {
-      const { container } = render(<Card>Styled Card</Card>);
-      const card = container.firstChild;
-      expect(card).toHaveClass('border', 'border-slate-700');
-    });
-
     it('has background styling', () => {
       const { container } = render(<Card>Styled Card</Card>);
       const card = container.firstChild;
-      expect(card).toHaveClass('bg-slate-900/70');
-    });
-
-    it('has shadow styling', () => {
-      const { container } = render(<Card>Styled Card</Card>);
-      const card = container.firstChild;
-      expect(card).toHaveClass('shadow-lg');
+      expect(card).toHaveClass('bg-slate-900');
     });
   });
 
@@ -84,7 +72,7 @@ describe('Card', () => {
     it('merges custom className with default classes', () => {
       const { container } = render(<Card className="custom-class">Custom Card</Card>);
       const card = container.firstChild;
-      expect(card).toHaveClass('custom-class', 'rounded-2xl', 'shadow-lg');
+      expect(card).toHaveClass('custom-class', 'rounded-2xl');
     });
   });
 

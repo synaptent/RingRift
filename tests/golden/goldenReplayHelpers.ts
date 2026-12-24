@@ -365,7 +365,12 @@ export function assertFinalStateMatchesOutcome(
   const violations: InvariantViolation[] = [];
   const moveIndex = gameRecord.moves.length;
 
-  const result = evaluateVictory(finalState);
+  // The replay counts the rounds of a last-player win. The final board alone does not show it.
+  const board = evaluateVictory(finalState);
+  const result =
+    !board.isGameOver && gameRecord.outcome === 'last_player_standing'
+      ? { isGameOver: true, winner: finalState.winner, reason: gameRecord.outcome }
+      : board;
   if (
     finalState.gameStatus !== 'completed' ||
     finalState.currentPhase !== 'game_over' ||

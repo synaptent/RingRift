@@ -141,7 +141,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<LocalConfig>({
     numPlayers: 2,
     boardType: 'square8',
-    playerTypes: ['human', 'human', 'ai', 'ai'],
+    playerTypes: ['human', 'ai', 'ai', 'ai'],
     aiDifficulties: [
       DEFAULT_AI_DIFFICULTY,
       DEFAULT_AI_DIFFICULTY,
@@ -249,7 +249,7 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
     const POLL_INTERVAL_MS = 1000;
 
     const warning =
-      'Potential AI stall detected: sandbox AI has not advanced the game state for several seconds while an AI player is to move.';
+      'The computer is taking longer than it should. You can keep waiting, or start the game again.';
     // The AI loop stamps completed steps, not the intervening human turns.
     // Compare snapshots outside the state updater, which React may replay.
     let since = sandboxLastProgressAt;

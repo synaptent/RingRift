@@ -13,30 +13,30 @@ export function chooseLocalAI(
   const dialog = document.createElement('dialog');
   if (!dialog.showModal && allowNativeConfirm) {
     try {
-      return Promise.resolve(window.confirm(message + ' Play with weaker local AI?') === true);
+      return Promise.resolve(window.confirm(message + ' Play a weaker opponent?') === true);
     } catch {
       // Some browsers block native prompts. Keep both choices available in the page.
     }
   }
   dialog.className =
-    'm-auto w-11/12 max-w-sm rounded-xl border border-amber-500/40 bg-slate-900 p-6 text-slate-100 shadow-xl backdrop:bg-black/70';
-  dialog.setAttribute('aria-label', 'Choose AI opponent');
+    'm-auto w-11/12 max-w-sm rounded-xl border-2 border-line bg-raised p-6 text-ink shadow-xl backdrop:bg-black/70';
+  dialog.setAttribute('aria-label', 'Choose your opponent');
   const title = document.createElement('h2');
-  title.textContent = 'Choose AI opponent';
-  title.className = 'mb-2 text-lg font-semibold';
+  title.textContent = 'Choose your opponent';
+  title.className = 'mb-2 text-2xl';
   const copy = document.createElement('p');
   copy.textContent = message;
-  copy.className = 'mb-4 text-sm leading-relaxed text-slate-200';
+  copy.className = 'mb-4 text-base';
   dialog.append(title, copy);
   for (const [value, label] of [
     ['back', alternative],
-    ['local', 'Play with weaker local AI'],
+    ['local', 'Play a weaker opponent'],
   ]) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
     button.className =
-      'mt-2 block w-full rounded border border-slate-500 px-3 py-2 hover:bg-slate-700 focus:ring-2 focus:ring-amber-300';
+      'mt-2 block min-h-11 w-full rounded-xl border-2 border-soft px-4 py-2 font-display font-bold hover:bg-ground';
     button.value = value;
     dialog.append(button);
   }
@@ -74,7 +74,7 @@ export function chooseLocalAI(
     // Keep that action pending and let the player decide on the page.
     panel = document.createElement('div');
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', 'Choose AI opponent');
+    panel.setAttribute('aria-label', 'Choose your opponent');
     panel.className = `fixed inset-x-0 top-4 z-50 max-h-[90vh] overflow-y-auto ${dialog.className}`;
     panel.replaceChildren(...Array.from(dialog.childNodes));
     panel.onkeydown = (event) => {
@@ -127,11 +127,12 @@ export async function checkOpponents(
   const unavailable = requested.filter((_, i) => !checks[i]);
   if (!unavailable.length) return 'service';
   if (calibration)
-    throw new Error('The selected AI is unavailable. Calibration requires the full engine.');
+    throw new Error(
+      "That level can't play right now. This kind of game needs it at full strength."
+    );
   const accepted = await chooseLocalAI(
-    'Unavailable AI levels for this board and player count — ' +
-      unavailable.join(', ') +
-      '. You can use local heuristics for all AI seats in this game. This opponent has no trained network.',
+    `Level ${unavailable.join(' and level ')} can't play on this board right now. ` +
+      'You can play against a much simpler opponent instead.',
     'Back to setup',
     signal
   );
@@ -199,10 +200,10 @@ export class SandboxOpponents {
       if (reply && !reply.fallbackReason && legal(reply)) return reply;
       // A swap moves the AI to another seat. Consent still follows its identity.
       const seat = this.seatFor?.(id);
-      const opponent = seat === undefined ? '' : ` for Player ${seat}`;
+      const who = seat === undefined ? 'The computer' : `Player ${seat}`;
       const accepted = await chooseLocalAI(
-        `Level ${level} is unavailable${opponent}. The turn is paused. Switch this opponent to local heuristics for the rest of the game?`,
-        'Retry level ' + level,
+        `${who} (level ${level}) is not answering, so the game is waiting. You can try again, or play the rest against a much simpler opponent.`,
+        `Try level ${level} again`,
         signal,
         allowNativeConfirm
       );

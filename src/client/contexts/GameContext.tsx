@@ -518,7 +518,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
 
         if (status === 'reconnecting') {
-          toast('Reconnecting...', { icon: '🔄', id: 'reconnecting' });
+          toast('Reconnecting…', { id: 'reconnecting' });
         } else if (status === 'connected') {
           // Clear any connection-related error when we successfully reconnect.
           // While onGameState will also clear the error, this provides more
@@ -606,10 +606,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           toast.success('Rematch accepted!');
         } else if (payload.status === 'declined') {
           setRematchLastStatus('declined');
-          toast('Rematch declined', { icon: '❌' });
+          toast('The rematch was declined');
         } else if (payload.status === 'expired') {
           setRematchLastStatus('expired');
-          toast('Rematch request expired', { icon: '⏰' });
+          toast('The rematch request ran out of time');
         } else {
           return;
         }
@@ -641,11 +641,13 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         });
         // Show a toast notification for UX with reconnection window info
         const windowSecs = reconnectionWindowMs ? Math.round(reconnectionWindowMs / 1000) : 30;
-        toast(`${player.username ?? 'A player'} disconnected (${windowSecs}s to reconnect)`, {
-          icon: '⚠️',
-          id: `disconnect-${player.id}`,
-          duration: 5000,
-        });
+        toast(
+          `${player.username ?? 'A player'} lost their connection. They have ${windowSecs} seconds to return.`,
+          {
+            id: `disconnect-${player.id}`,
+            duration: 5000,
+          }
+        );
       },
       onPlayerReconnected: (payload: PlayerReconnectedPayload) => {
         if (!isCurrentGame(payload?.data?.gameId)) return;
@@ -741,14 +743,11 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Show toast when a decision is auto-resolved due to timeout
   useEffect(() => {
     if (decisionAutoResolved) {
-      const reason =
-        decisionAutoResolved.reason === 'timeout'
-          ? 'timed out'
-          : decisionAutoResolved.reason === 'disconnected'
-            ? 'disconnected'
-            : 'auto-resolved';
-      toast(`Decision ${reason} - move applied automatically`, {
-        icon: '⏱️',
+      const why = {
+        timeout: 'Time ran out, so the game',
+        disconnected: 'The connection was lost, so the game',
+      }[decisionAutoResolved.reason as string];
+      toast(`${why ?? 'The game'} made the choice.`, {
         id: 'decision-auto-resolved',
         duration: 4000,
       });

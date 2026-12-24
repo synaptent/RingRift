@@ -20,23 +20,21 @@ function createBoard(type: 'square8' | 'square19' | 'hexagonal', size: number): 
 describe('BoardView movement grid overlay', () => {
   it('renders movement grid SVG when showMovementGrid is true (square8)', () => {
     const board = createBoard('square8', 8);
-    const { container } = render(
-      <BoardView boardType="square8" board={board} showMovementGrid={true} />
-    );
+    render(<BoardView boardType="square8" board={board} showMovementGrid={true} />);
 
-    // Movement overlay is an SVG with line/circle elements layered over the board.
-    const overlay = container.querySelector('svg');
-    expect(overlay).toBeInTheDocument();
-    expect(overlay?.querySelectorAll('circle').length).toBeGreaterThan(0);
-    expect(overlay?.querySelectorAll('line').length).toBeGreaterThan(0);
+    const lines = screen.getByTestId('movement-grid');
+    // 7 per row and column each way, and 49 for each diagonal direction.
+    expect(lines.querySelectorAll('line')).toHaveLength(7 * 8 * 2 + 49 * 2);
+    expect(lines.querySelectorAll('circle')).toHaveLength(64);
   });
 
   it('renders movement grid for hex boards using cube coordinates', () => {
     const board = createBoard('hexagonal', 3);
     render(<BoardView boardType="hexagonal" board={board} showMovementGrid={true} />);
 
-    const grid = screen.getByTestId('board-view').querySelector('svg');
-    expect(grid).toBeInTheDocument();
-    expect(grid?.querySelectorAll('circle').length).toBeGreaterThan(0);
+    // Seven spaces, one in the middle: six spokes and six sides.
+    const lines = screen.getByTestId('movement-grid');
+    expect(lines.querySelectorAll('line')).toHaveLength(12);
+    expect(lines.querySelectorAll('circle')).toHaveLength(7);
   });
 });

@@ -1145,6 +1145,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             "lps_current_round_first_player",
             "lps_consecutive_exclusive_rounds",
             "lps_consecutive_exclusive_player",
+            "lps_counts",
         )
         if any(getattr(a, f) != getattr(b, f) for f in lps_fields):
             return False

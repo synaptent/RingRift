@@ -8,8 +8,14 @@ import {
   AccessibilityProvider,
   type ColorVisionMode,
 } from '../../../src/client/contexts/AccessibilityContext';
+import { ThemeProvider } from '../../../src/client/contexts/ThemeContext';
 import { getPlayerColors } from '../../../src/client/adapters/gameViewModels';
 import { compactChainBank, type ChainPuzzle } from '../../../src/shared/puzzles/compactChainBank';
+
+// The site navigation on this page asks who is signed in.
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, logout: jest.fn() }),
+}));
 
 jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
 
@@ -76,7 +82,7 @@ describe('puzzle loading', () => {
       const stale = { ...bank, count: 1, puzzles: bank.puzzles.slice(0, 1) };
       release(stage === 'fetch' ? { ok: true, json: async () => stale } : stale);
       await advance(9000);
-      expect(screen.getByText('Hex8 · Puzzle 1 of ' + bank.count)).toBeVisible();
+      expect(screen.getByText('Puzzle 1 of ' + bank.count)).toBeVisible();
       expect(screen.queryByRole('alert')).toBeNull();
     }
   );
@@ -90,8 +96,8 @@ describe('puzzle loading', () => {
     });
 
     it.each<[ColorVisionMode, number, string]>([
-      ['normal', 1, 'green'],
-      ['normal', 2, 'blue'],
+      ['normal', 1, 'orange'],
+      ['normal', 2, 'teal'],
       ['deuteranopia', 1, 'blue'],
       ['deuteranopia', 2, 'orange'],
       ['protanopia', 1, 'blue'],
@@ -114,6 +120,29 @@ describe('puzzle loading', () => {
       expect(legend).toHaveTextContent('Player ' + player + ' (' + name + ')');
       const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
       expect(legend.querySelector('[aria-hidden="true"]')).toHaveClass(ring, ringBorder);
+    });
+
+    it.each([
+      ['poster', 1, 'blue'],
+      ['poster', 2, 'yellow'],
+      ['chart', 1, 'plum'],
+      ['chart', 2, 'blue'],
+      ['notebook', 1, 'blue'],
+      ['notebook', 2, 'rust'],
+    ])("names the %s look's own colour for player %i", async (look, player, name) => {
+      const puzzle = bank.puzzles.find((p: ChainPuzzle) => p.state.currentPlayer === player);
+      localStorage.setItem('ringrift:look', look);
+      request.mockResolvedValueOnce(good);
+      render(
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/puzzles?id=' + encodeURIComponent(puzzle.id)]}>
+            <ChainPuzzlePage />
+          </MemoryRouter>
+        </ThemeProvider>
+      );
+      await advance(0);
+      expect(screen.getByText(/^Player [12] /)).toHaveTextContent(`Player ${player} (${name})`);
+      localStorage.removeItem('ringrift:look');
     });
   });
 

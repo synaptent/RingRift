@@ -296,8 +296,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           if (newCount !== null) setPendingLocalGames(newCount);
         }
         toast.success(
-          localOnly ? 'Game saved locally' : 'Game saved locally (will sync when server available)',
-          { icon: '💾' }
+          localOnly
+            ? 'Game saved on this device'
+            : 'Game saved on this device. It joins your account when the connection is back.'
         );
       };
 

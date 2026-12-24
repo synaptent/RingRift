@@ -207,7 +207,7 @@ curl http://localhost:8790/health
 curl http://localhost:8790/ready
 
 # Detailed metrics
-curl http://localhost:8790/metrics
+curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/metrics
 ```
 
 ## Programmatic Access

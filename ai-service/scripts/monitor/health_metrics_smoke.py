@@ -3,6 +3,8 @@
 
 Fetches the health server /metrics endpoint and verifies key metrics exist.
 Exits non-zero if required metrics are missing.
+
+The endpoint needs the cluster token (see app/config/cluster_auth.py).
 """
 
 from __future__ import annotations
@@ -11,7 +13,11 @@ import argparse
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
 
 DEFAULT_URL = "http://localhost:8790/metrics"
 DEFAULT_METRICS = [
@@ -22,7 +28,8 @@ DEFAULT_METRICS = [
 
 
 def fetch_metrics(url: str, timeout: float) -> str:
-    with urllib.request.urlopen(url, timeout=timeout) as response:
+    request = urllib.request.Request(url, headers=cluster_auth_headers())
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = response.read()
     return payload.decode("utf-8", errors="replace")
 

@@ -62,6 +62,7 @@ import {
   findDisconnectedRegions as findDisconnectedRegionsShared,
   matchesLegacyIslandLabel,
 } from '../territoryDetection';
+import { didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
 import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -252,20 +253,6 @@ function computeNextMoveNumber(state: GameState): number {
   }
 
   return 1;
-}
-
-function didCurrentTurnIncludeRecoverySlide(state: GameState, player: number): boolean {
-  const history = state.moveHistory;
-  for (let i = history.length - 1; i >= 0; i--) {
-    const move = history[i];
-    if (move.player !== player) {
-      break;
-    }
-    if (move.type === 'recovery_slide') {
-      return true;
-    }
-  }
-  return false;
 }
 
 function getPendingTerritorySelfEliminationRegion(

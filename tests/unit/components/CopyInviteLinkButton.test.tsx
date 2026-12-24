@@ -60,10 +60,12 @@ describe('invite copy feedback', () => {
       await act(async () => {
         pending[finish]();
       });
-      expect(button()).toHaveTextContent(finish === 'succeed' ? 'Copied!' : 'Copy Invite Link');
+      expect(button()).toHaveTextContent(
+        finish === 'succeed' ? 'Link copied' : 'Copy the invite link'
+      );
       expect(link).toHaveFocus();
       advance(2000);
-      expect(button()).toHaveTextContent('Copy Invite Link');
+      expect(button()).toHaveTextContent('Copy the invite link');
       expect(link).toHaveFocus();
       expect(link).toHaveValue(url);
     }
@@ -81,7 +83,7 @@ describe('invite copy feedback', () => {
       first.succeed();
     });
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(button()).toHaveTextContent('Copy Invite Link');
+    expect(button()).toHaveTextContent('Copy the invite link');
     advance(1000);
     expect(screen.getByRole('textbox')).toBeVisible();
   });
@@ -119,7 +121,7 @@ describe('invite copy feedback', () => {
       advance(1500);
       if (finish === 'succeed') {
         expect(screen.queryByRole('textbox')).toBeNull();
-        expect(button()).toHaveTextContent('Copied!');
+        expect(button()).toHaveTextContent('Link copied');
       } else {
         expect(screen.getByRole('textbox')).toBeVisible();
       }
@@ -144,7 +146,7 @@ describe('invite copy feedback', () => {
     expect(input).toHaveAttribute('readonly');
     fireEvent.focus(input);
     expect(input).toHaveProperty('selectionEnd', url.length);
-    expect(button()).toHaveTextContent('Copy Invite Link');
+    expect(button()).toHaveTextContent('Copy the invite link');
   });
 
   it('ignores an older failure after successful retry', async () => {
@@ -155,7 +157,7 @@ describe('invite copy feedback', () => {
     await act(async () => {
       old.fail();
     });
-    expect(button()).toHaveTextContent('Copied!');
+    expect(button()).toHaveTextContent('Link copied');
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
@@ -168,10 +170,10 @@ describe('invite copy feedback', () => {
     await act(async () => {
       old.fail();
     });
-    expect(button()).toHaveTextContent('Copied!');
+    expect(button()).toHaveTextContent('Link copied');
     rerender(invite());
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(button()).toHaveTextContent('Copy Invite Link');
+    expect(button()).toHaveTextContent('Copy the invite link');
   });
 
   it('renews the full confirmation time for each successful copy', async () => {
@@ -184,11 +186,11 @@ describe('invite copy feedback', () => {
     act(() => {
       jest.advanceTimersByTime(1999);
     });
-    expect(button()).toHaveTextContent('Copied!');
+    expect(button()).toHaveTextContent('Link copied');
     act(() => {
       jest.advanceTimersByTime(1);
     });
-    expect(button()).toHaveTextContent('Copy Invite Link');
+    expect(button()).toHaveTextContent('Copy the invite link');
   });
 
   it('does not restore a previous manual fallback when a code returns', async () => {

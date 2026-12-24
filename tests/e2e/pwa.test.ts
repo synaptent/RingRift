@@ -38,6 +38,6 @@ test.describe('PWA Support', () => {
   test('HTML includes theme-color meta', async ({ page }) => {
     await page.goto('/');
     const meta = page.locator('meta[name="theme-color"]');
-    await expect(meta).toHaveAttribute('content', '#0f172a');
+    await expect(meta).toHaveAttribute('content', '#33202f');
   });
 });

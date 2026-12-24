@@ -13,7 +13,7 @@ import { useMemo } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
-import { useTutorialHints } from '../../../src/client/hooks/useTutorialHints';
+import { getTurnGuide } from '../../../src/client/components/game/turnGuide';
 import { analyzeInvalidMove } from '../../../src/client/hooks/useInvalidMoveFeedback';
 import type { SandboxInteractionHandler } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
@@ -37,15 +37,19 @@ function useDisplayedTurn() {
   const sandbox = useSandbox();
   const { sandboxEngine: engine, sandboxStateVersion: version } = sandbox;
   const state = useMemo(() => engine?.getGameState() ?? null, [engine, version]);
-  const { currentHint } = useTutorialHints({
-    gameState: state,
-    isLearnMode: true,
-    hintsEnabled: true,
-    seenPhases: [],
-  });
+  const moves = state && engine ? engine.getValidMoves(state.currentPlayer) : [];
+  const guide =
+    state &&
+    getTurnGuide({
+      phase: state.currentPhase,
+      actor: { name: 'You', kind: 'you' },
+      canPlace: moves.some((move) => move.type === 'place_ring'),
+      canMoveNow: true,
+      mustSlide: moves.some((move) => move.type === 'recovery_slide'),
+    });
   const phase =
     state && toHUDViewModel(state, { connectionStatus: 'connected', isSpectator: false }).phase;
-  return { sandbox, state, phase, currentHint };
+  return { sandbox, state, phase, guide };
 }
 
 /** Player 1 moves; player 2 then starts a turn with an empty hand. */
@@ -95,7 +99,7 @@ describe('sandbox prompt for a player with no rings in hand', () => {
     expect(engine.getGameState().moveHistory.at(-1)?.type).toBe('no_placement_action');
     expect(view.result.current.phase?.label).toBe('Move');
     expect(view.result.current.phase?.actionHint).toMatch(/Select your stack/);
-    expect(view.result.current.currentHint?.title).toBe('Move Your Stacks');
+    expect(view.result.current.guide?.title).toBe('Your turn: pick a stack');
   });
 
   it('asks for a marker when the player controls no stacks', async () => {
@@ -110,9 +114,8 @@ describe('sandbox prompt for a player with no rings in hand', () => {
       label: 'Slide a Marker',
       actionHint: 'Click one of your markers, then a highlighted space',
     });
-    expect(view.result.current.currentHint).toMatchObject({
-      phase: 'movement',
-      title: 'Slide a Marker',
+    expect(view.result.current.guide).toMatchObject({
+      title: 'Your turn: slide a marker',
       topic: 'recovery_action',
     });
     // Neither an empty space nor an opponent's stack can be picked up.
