@@ -129,8 +129,15 @@ class PositionHistory:
 
     def _is_root(self, state: Any, moves: list[Any]) -> bool:
         root = self._root.state
+        # The position is compared too: games from set-up positions can share an id and an empty move list.
         return root is not None and (
-            state is root or (state.id == self._game and len(moves) == len(self._moves) and moves == self._moves)
+            state is root
+            or (
+                state.id == self._game
+                and moves == self._moves
+                and state.zobrist_hash is not None
+                and state.zobrist_hash == root.zobrist_hash
+            )
         )
 
     def _clear(self, root_state: Any) -> None:

@@ -169,3 +169,19 @@ def test_the_next_move_starts_from_the_new_position():
     nn.begin_search(second)
     assert np.array_equal(_input(nn, second), encode_state_with_history(nn, second, before + path, 3)[0])
     assert nn._position_history.stats["roots"] == 2
+
+
+def test_set_up_positions_with_the_same_game_id_do_not_share_history():
+    """Two games can both be called "self-play" and start with no moves."""
+    first, second = (
+        _play(create_initial_state(BoardType.SQUARE8, 2), 16, seed)[0].model_copy(update={"move_history": []})
+        for seed in (1, 2)
+    )
+    assert first.id == second.id
+    shared, fresh = _network(BoardType.SQUARE8, "real"), _network(BoardType.SQUARE8, "real")
+    shared.begin_search(first)
+    _input(shared, _play(first, 2, seed=3)[0])
+    child, _ = _play(second, 1, seed=3)
+    for nn in (shared, fresh):
+        nn.begin_search(second)
+    assert np.array_equal(_input(shared, child), _input(fresh, child))
