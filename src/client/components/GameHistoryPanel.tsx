@@ -514,10 +514,13 @@ export function GameHistoryPanel({
           {/* Terminal result summary, when available */}
           {history?.result && !loading && !error && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
-              <span className="font-bold">
-                Result: {formatVictoryReason(history.result.reason)}
-              </span>
-              {history.result.winner !== undefined && history.result.winner !== null && (
+              {/* Older saves can group a decided game under draw without the tiebreak reason. */}
+              {(history.result.reason !== 'draw' || history.result.winner == null) && (
+                <span className="font-bold">
+                  Result: {formatVictoryReason(history.result.reason)}
+                </span>
+              )}
+              {history.result.winner != null && (
                 <span className="text-soft">Won by player {history.result.winner}</span>
               )}
             </div>

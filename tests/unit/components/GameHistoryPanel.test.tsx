@@ -334,7 +334,29 @@ describe('GameHistoryPanel', () => {
     expect(screen.queryByTestId('auto-resolved-badge')).not.toBeInTheDocument();
   });
 
+  it('shows only the winning seat when a legacy draw category lacks the tiebreak reason', async () => {
+    mockGetGameHistory.mockResolvedValue({
+      gameId: 'game-terminal',
+      moves: [createMove()],
+      totalMoves: 1,
+      result: { reason: 'draw', winner: 2 },
+    });
+
+    render(<GameHistoryPanel gameId="game-terminal" />);
+
+    expect(await screen.findByText('Won by player 2')).toBeVisible();
+    expect(screen.queryByText('Result: Draw')).not.toBeInTheDocument();
+    expect(screen.queryByText('Result: Structural Stalemate')).not.toBeInTheDocument();
+  });
+
   it.each([
+    { reason: 'draw', winner: null, expectedLabel: 'Result: Draw', expectWinner: false },
+    {
+      reason: 'game_completed',
+      winner: 1,
+      expectedLabel: 'Result: Structural Stalemate',
+      expectWinner: true,
+    },
     { reason: 'timeout', winner: 1, expectedLabel: 'Result: Timeout', expectWinner: true },
     {
       reason: 'resignation',
