@@ -1,23 +1,19 @@
 # RingRift – Simple Human Rules (Canonical Summary)
 
-> **Version:** 1.2 | **Last Updated:** 2025-12-17 | **Spec Alignment:** RR-CANON v1.0 (Territory eligibility per RR-CANON-R022/R145)
+> **Version:** 1.3 | **Last Updated:** 2026-12-23 | **Spec Alignment:** RR-CANON v1.0
 >
-> This document is a human-oriented summary of the current RingRift rules.
-> When there is any doubt, the **single sources of truth** are:
+> This document is an informal summary of the current RingRift rules. It never
+> overrides the formal texts. If texts differ, this is the order that decides:
 >
-> - `COMPLETE_RULES.md` – the full rulebook.
-> - `RULES_CANONICAL_SPEC.md` – the formal, parameterised spec (RR‑CANON).
->
-> This file keeps language informal and explanatory while following those
-> documents closely. When older prose elsewhere disagrees (for example, about
-> exact line lengths on 8×8), treat **this document and RR‑CANON** as
-> authoritative.
+> 1. `RULES_CANONICAL_SPEC.md` – the formal, parameterised spec (RR‑CANON).
+> 2. `COMPACT_RULES.md` – the short version for engine authors.
+> 3. `COMPLETE_RULES.md` – the full rulebook, with examples.
 
 Quick canonical reminders:
 
-- On **8×8**, required line length is **4 for 2-player** and **3 for 3–4 player** games.
+- On **8×8 and Hex8**, required line length is **4 for 2-player** and **3 for 3–4 player** games. On 19×19 and Hexagonal it is always **4**.
 - Movement and capture landings may be on empty spaces or markers of **any** colour; if you land on a marker, remove it and eliminate the top ring of the landing stack.
-- In **2-player** games only, after Player 1's first full turn, Player 2 may choose a one-time **swap sides** (pie rule) instead of taking a normal turn.
+- **Swap sides (pie rule)** is an option for **2-player** games and is off by default. After Player 1's first full turn, Player 2 may take over Player 1's colour, once. The second colour then moves next, now played by the person who made the opening move.
 - In digital/engine play, forced steps are still explicit recorded moves (no silent “automatic” transitions).
 
 ---
@@ -58,7 +54,7 @@ There are four standard boards:
   - Territory victory: minimum **33** (2p), **22** (3p), **17** (4p) AND more than opponents combined.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
-- **Hex8** (small hex, radius 4; 9 cells per side)
+- **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
   - Each player has **18 rings**.
   - Territory victory: minimum **31** (2p), **21** (3p), **16** (4p) AND more than opponents combined.
@@ -70,7 +66,7 @@ There are four standard boards:
   - Territory victory: minimum **181** (2p), **121** (3p), **91** (4p) AND more than opponents combined.
   - Lines: **4+** markers in a row.
 
-- **Hexagonal** (radius 12; 13 cells per side)
+- **Hexagonal** (radius 12; 13 cells per side, 25 across the middle)
   - 469 spaces.
   - **96 rings** per player.
   - Territory victory: minimum **235** (2p), **157** (3p), **118** (4p) AND more than opponents combined.
@@ -94,6 +90,8 @@ RR‑CANON‑R001 and are the base for all variants.
     downward, that match the controlling player's colour.
   - Example: Blue, Blue, Blue, Red → cap height for Blue is 3.
   - **Elimination costs vary by context:**
+    - **Landing on a marker:** Eliminate the **top ring** of the stack that landed.
+    - **Recovery:** Eliminate **one of your buried rings** (Section 3.5).
     - **Line processing:** Eliminate **one ring** from the top of any stack you control (including standalone rings).
     - **Territory processing:** Eliminate your **entire cap** from any stack you control—**including standalone rings (height 1)**. All controlled stacks are eligible per RR-CANON-R022/R145.
     - **Forced elimination:** Eliminate your **entire cap** from **any** stack you control—**including standalone rings**.
@@ -105,8 +103,9 @@ RR‑CANON‑R001 and are the base for all variants.
     detection.
 
 - **Collapsed space (territory)**
-  - When a line or region is processed, some spaces become permanently
-    collapsed territory for a player.
+  - Spaces become permanently collapsed territory for a player when a line or
+    region is processed, or when that player's stack passes over one of their
+    own markers.
   - Collapsed spaces:
     - Never revert.
     - Block movement and capture.
@@ -119,19 +118,28 @@ RR‑CANON‑R001 and are the base for all variants.
 On your turn, with `currentPlayer = P`, the rules engine walks through
 phases in this fixed order:
 
-1. **Ring Placement** (optional in most cases).
-2. **Movement** (required if any legal move/capture exists).
-3. **Capture / Chain Capture** (optional to start from landing position only;
-   if a capture starts, you must continue while legal segments exist).
-4. **Line Processing** (resolve completed lines).
-5. **Territory Processing** (resolve disconnected regions).
-6. **Victory / Termination Check**.
+1. **Ring Placement** (optional while one of your stacks can move or capture).
+2. **Movement** (required if any legal move/capture exists). The move may
+   itself be a capture.
+3. **Capture / Chain Capture** (after a plain move, optional to start, from the
+   landing position only; once a capture is made, you must continue while legal
+   segments exist).
+4. **Line Processing** (mandatory for every completed line of yours).
+5. **Territory Processing** (claim any eligible regions you want).
+6. **Forced Elimination** (only if you were blocked and changed nothing on the
+   board this turn).
+7. **Victory / Termination Check**.
 
 ### 3.1 Ring placement
 
 - If you have rings in hand, you may place:
   - **1–3 rings** on an **empty** space, or
-  - **1 ring** onto an existing stack.
+  - **1 ring** onto an existing stack, yours or anyone else's. Your ring goes on
+    top, so you take control of that stack.
+- An empty space means no stack, no marker and no collapsed territory.
+- **You must place** if a legal placement exists and either:
+  - you control no stacks (unless you choose to recover instead, Section 3.5), or
+  - none of your stacks can move or capture.
 - Placement is limited by:
   - Your **own‑colour ring supply** (`ringsPerPlayer` cap); this is a cap on
     your own rings that can be in play (on board + in hand).
@@ -140,14 +148,14 @@ phases in this fixed order:
 - **No‑dead‑placement rule**:
   - You may not place a stack that will have **no legal movement or capture**
     immediately after placement.
-  - This ensures newly placed stacks will always have something they could
-    do on a future movement/capture phase.
+  - This matters because you must move that stack in the same turn.
 
 ### 3.2 Movement
 
 After (or instead of) placing, you **move** a stack you control:
 
-- Choose a stack where the top ring is your colour.
+- **If you placed rings this turn, you must move (or capture with) the stack you
+  placed them on.** Otherwise choose any stack where the top ring is your colour.
 - Move it in a straight line:
   - Square: 8 directions (orthogonal + diagonal).
   - Hex: 6 hex directions.
@@ -155,22 +163,40 @@ After (or instead of) placing, you **move** a stack you control:
   - Must be at least the stack’s total height.
 - You cannot:
   - Move through other stacks or collapsed spaces.
-  - Land on collapsed spaces.
+  - Land on collapsed spaces, or on another stack.
+- **Passing over markers**:
+  - An opponent's marker **flips** to your colour.
+  - Your own marker **collapses** into your territory.
 - **Landing on markers**:
   - You may land on any marker (yours or an opponent's).
-  - When you do, the marker is removed and the top ring of your stack's
-    cap is immediately eliminated (credited to you).
+  - When you do, the marker is removed and the top ring of your stack
+    is immediately eliminated (credited to you).
 - As you leave a space, you always leave a **marker** of your colour
   behind.
 
 ### 3.3 Overtaking captures and capture chains
 
-If your move jumps over another stack and lands beyond it on a legal space,
-that is an **overtaking capture**:
+If your stack jumps over another stack and lands beyond it on a legal space,
+that is an **overtaking capture**. It can be your move for the turn, or an
+optional follow-up from the space where a plain move landed.
+
+It is legal only if:
+
+- Your stack's **cap height is at least the cap height** of the stack you jump.
+  Total height does not matter for this test.
+- You move in a straight line and jump exactly **one** stack, with no other
+  stack and no collapsed space on the way.
+- The whole distance, from start to landing, is at least your stack's **total
+  height**.
+- You land on an empty space or a marker beyond the stack.
+
+The stack you jump may belong to anyone, **including you**. Markers you pass or
+land on are treated as in Section 3.2. When you capture:
 
 - You take one ring from the top of the overtaken stack, (or the ring if it is a single ring).
-- You add this overtaken ring to the **bottom** of your overtaking stack.
-- It stays in play but now sits at the bottom of your overtaking stack.
+- You add this overtaken ring to the **bottom** of your overtaking stack, where
+  it stays in play. Your stack is now one ring taller, so its next jump must be
+  at least that long.
 
 **Capture chains**:
 
@@ -188,18 +214,17 @@ The chain ends only when **no further legal capture segment** is available.
 
 ### 3.4 Forced elimination when blocked
 
-At the **start of your turn**, before placement or movement:
+You are **blocked** on your turn if you control at least one stack but have **no
+legal placements**, **no legal movements**, and **no legal overtaking captures**
+anywhere.
 
-- If you:
-  - Control at least one stack on the board, **and**
-  - Have **no legal placements**, **no legal movements**, and **no legal
-    overtaking captures** anywhere,
-- Then you are **blocked** and must perform a **forced elimination**:
+- You may still claim an eligible region, if there is one (Section 4.2). If you
+  do, nothing more is required.
+- Otherwise, at the end of your turn, you must perform a **forced elimination**:
   - You must eliminate the **entire cap** of **one** stack you control.
   - All those rings are removed from play and added to your **eliminated
     rings** total.
-  - This is treated as a legal action and counts toward your ring‑elimination
-    progress.
+  - Your turn then ends, even if this frees one of your stacks to move.
 
 Forced elimination ensures that as long as any stacks exist on the board,
 **someone** always has a legal action: either movement/capture, placement, or
@@ -210,7 +235,7 @@ forced elimination.
 > **Key Mechanic:** Recovery actions let you stay in the game even after losing all your stacks! Keep some of your rings buried in opponents' stacks as "survival insurance."
 
 If you control **no stacks** but have **markers on the board** and **buried rings**
-(your rings at the bottom of opponents' stacks), you may perform a **recovery action**.
+(your rings anywhere below the top of a stack), you may perform a **recovery action**.
 Recovery eligibility is independent of rings in hand; even if you have rings in hand,
 you may skip placement and take recovery instead:
 
@@ -218,7 +243,7 @@ you may skip placement and take recovery instead:
    - **Empty cell** (normal recovery slide), or
    - **Adjacent stack** (stack-strike, only in fallback-class recovery).
 2. The slide is legal if **either**:
-   - **(a) Line formation:** Completes a line of **at least** `lineLength` of your markers (4 for 8×8 2-player, 3 for 8×8 3–4 player, 4 for 19×19/Hex).
+   - **(a) Line formation:** Completes a line of **at least** `lineLength` of your markers (3 on 8×8 and Hex8 with 3–4 players, otherwise 4).
    - **(b) Fallback-class recovery:** If no line-forming slide exists, one of the following adjacent recovery actions is permitted:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack; your marker is removed and the stack's top ring is eliminated and credited to you.
@@ -227,11 +252,12 @@ you may skip placement and take recovery instead:
    there is nothing to skip: you record "no movement" instead.
 4. **Line recovery (a):** Overlength lines follow standard Option 1 / Option 2 semantics:
    - **Option 1:** Collapse all markers; pay one buried ring extraction.
-   - **Option 2:** Collapse exactly `lineLength` markers of your choice; pay nothing.
+   - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice, including the one that just moved; pay nothing.
+   - If the slide completes several lines at once, you choose which one to collapse.
 5. **Fallback-class recovery (b):** Costs one buried ring extraction and does not trigger line processing. In stack-strike (b2), the marker is sacrificed and the attacked stack's top ring is also eliminated.
 6. **Pay the cost** by extracting your bottommost ring from any stack containing your buried rings:
    - That ring is permanently eliminated (credited to you).
-   - The stack shrinks by 1; its new top ring determines control.
+   - The stack shrinks by 1 and keeps its top ring, so it stays under the same control.
 7. **Territory disconnection:** If your recovery slide (line or fallback) results in
    claimable **disconnected regions**, you may claim them by extracting additional buried rings
    (one per region, from stacks outside each region).
@@ -255,11 +281,11 @@ handle the following **global effects** in this strict order:
 A **line** is a straight contiguous run of your **markers** of at least
 a certain length for the board:
 
-- 8×8: **4+** markers (2-player) or **3+** markers (3–4 player).
-- 19×19 and Hex: **4+** markers in a row.
+- 8×8 and Hex8: **4+** markers (2-player) or **3+** markers (3–4 player).
+- 19×19 and Hexagonal: **4+** markers in a row.
 
-For each line that is eligible, you process it one at a time in an order
-**you choose**:
+Collapsing your lines is **mandatory**. You process them one at a time in an
+order **you choose**:
 
 1. **Lines of exactly required length**:
    - Replace all markers in that line with **collapsed spaces** of your
@@ -287,12 +313,12 @@ After lines, inspect the board for **disconnected regions**:
 
 - Intuitively: areas cut off from other areas by markers of a specific color and collapsed spaces so
   that they cannot be reached by standard adjacency from outside.
-- For square boards, the inside cannot be reached by moves from orthogonally adjacent spaces without crossing over markers of a particular color or collapsed spaces, because it is fully separated from other areas by a complete border of markers of a particular color plus collapsed spaces.
-- For hex boards, the inside cannot be reached by moves from hex adjacent spaces without crossing over markers of a particular color or collapsed spaces, because it is fully separated from other areas by a complete border of markers of a particular color plus collapsed spaces.
-- The border can be formed by markers of any particular color plus collapsed spaces, but all the markers in the border must be of the same color.
-- There can be multiple disconnected regions that can exist simultaneously, and depending on which color marker is helping form the border, they can partially overlap.
+- Spaces are connected **orthogonally** (4 neighbours) on square boards and to all 6 neighbours on hex boards. A diagonal gap in a border on a square board is therefore still closed.
+- The border is made of board edges, collapsed spaces of any colour, and markers of **one** colour. That colour may be any player's, not only yours. A border that needs markers of two colours does not count.
+- **Stacks are never part of a border.** A stack belongs to the region it stands in.
+- Several disconnected regions can exist at the same time, and they can overlap when their borders use different marker colours.
 
-You can only process a disconnected region if you can afford self elimination for it. A region is eligible for processing when it lacks representation from at least one active player (meaning at least one player with rings on the board has no stack in that region). **Empty regions** (containing no stacks at all, only empty cells and/or markers) automatically lack representation from all players and are thus fully eligible for processing.
+You can only process a disconnected region if you can afford self elimination for it. A region is eligible for processing when it lacks representation from at least one active player (meaning at least one player with rings on the board controls no stack in that region). A player whose only rings are buried counts as active but controls nothing, so they are missing from every region. **Empty regions** (containing no stacks at all, only empty cells and/or markers) automatically lack representation from all players and are thus fully eligible for processing.
 
 When you process a disconnected region:
 
@@ -338,17 +364,22 @@ hand. In multi-player games, the threshold increases with player count.
 
 Thresholds:
 
-- 8×8 (18 rings/player): **18** (2p), **24** (3p), **30** (4p) rings eliminated.
+- 8×8 and Hex8 (18 rings/player): **18** (2p), **24** (3p), **30** (4p) rings eliminated.
 - 19×19 (72 rings/player): **72** (2p), **96** (3p), **120** (4p) rings eliminated.
-- Hex (96 rings/player): **96** (2p), **128** (3p), **160** (4p) rings eliminated.
+- Hexagonal (96 rings/player): **96** (2p), **128** (3p), **160** (4p) rings eliminated.
 
 Your eliminated‑rings total includes:
 
 - Rings you eliminate from:
-  - Line rewards,
+  - Line costs,
+  - Collapsing disconnected regions (all rings inside are credited to you),
   - Territory self‑elimination,
+  - Landing on a marker (the top ring of your stack),
   - Forced elimination when blocked,
-  - Collapsing disconnected regions (all rings inside are credited to you).
+  - Recovery (the buried ring you pay, and the ring a stack-strike removes).
+
+Your own rings count for you when you eliminate them. If an opponent
+eliminates your rings, they count for that opponent.
 
 It does **not** include:
 
@@ -356,8 +387,8 @@ It does **not** include:
 - Rings captured by overtaking but not eliminated.
 
 Because only the acting player's eliminated total can increase on their turn
-and the game ends immediately when the threshold is reached, **no two players
-can meet this condition simultaneously**.
+and the game ends at the end of the turn on which the threshold is reached,
+**no two players can meet this condition simultaneously**.
 
 ### 5.2 Territory Victory
 
@@ -369,8 +400,9 @@ You win by satisfying **both** conditions:
 Minimum thresholds by board and player count:
 
 - 8×8 (64 spaces): 33 (2p), 22 (3p), 17 (4p)
+- Hex8 (61 spaces): 31 (2p), 21 (3p), 16 (4p)
 - 19×19 (361 spaces): 181 (2p), 121 (3p), 91 (4p)
-- Hex (469 spaces): 235 (2p), 157 (3p), 118 (4p)
+- Hexagonal (469 spaces): 235 (2p), 157 (3p), 118 (4p)
 
 Because the dominance condition requires strictly more territory than all
 opponents combined, only one player can satisfy this at a time.
@@ -507,7 +539,7 @@ During the game, players can lose the ability to act in two different ways:
   game—none controlled, none buried, none in hand. This is irreversible.
 
 The distinction matters for ranking: **only permanently eliminated players**
-receive an elimination rank at the turn they reach zero rings. Temporarily
+have an elimination turn, the turn on which they reach zero rings. Temporarily
 eliminated players remain "in contention" until they either recover or the
 game ends.
 
@@ -519,14 +551,13 @@ game ends.
 
 2. **Remaining players**: All non‑winners are ranked by the following
    tiebreakers (in order):
-   1. Later permanent elimination turn (or never eliminated) beats earlier.
-   2. More collapsed spaces (territory).
-   3. More eliminated rings credited.
-   4. More markers on the board.
-   5. Later last valid turn action.
+   1. More collapsed spaces (territory).
+   2. More eliminated rings credited.
+   3. More markers on the board.
+   4. Later permanent elimination turn (never eliminated beats any turn).
 
-Players with identical values across all tiebreakers share the same rank
-(standard 1‑2‑2‑4 competition ranking).
+Players with identical values across all four share the same rank
+(for example 1‑2‑2‑4). Only first place is never shared.
 
 ---
 
@@ -541,9 +572,9 @@ Internally, the rules are justified by a simple monotone progress measure:
 
 Key facts:
 
-- Moves and capture chains always either:
-  - Increase markers, or
-  - Increase eliminated rings, or both.
+- Every move or capture increases `S`: it leaves a marker behind, and landing
+  on a marker trades that marker for an eliminated ring.
+- Placement uses up rings in hand, which are never refilled.
 - Collapses and territory keep `M + C` non‑decreasing.
 - Eliminations never decrease.
 - Forced elimination always increases `E`.
@@ -552,10 +583,12 @@ The total possible amount of progress is bounded by:
 
 `S ≤ 2·(boardSpaces) + (totalRings)`.
 
-So there can only be **finitely many** real actions in any game. Eventually:
+(A free recovery line leaves `S` unchanged but still adds territory, which is
+also limited.) So there can only be **finitely many** real actions in any game.
+Eventually:
 
 - Someone hits a ring‑elimination or territory threshold, or
 - The LPS condition is satisfied, or
 - No one can act at all and the stalemate tiebreakers apply.
 
-In all cases, the game ends in **finite time** with a single winner.t
+In all cases, the game ends in **finite time** with a single winner.

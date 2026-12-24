@@ -30,8 +30,9 @@ Important terms:
 - A **marker** is what you leave behind when a stack moves away.
 - **Territory** is a collapsed area that permanently belongs to one player.
 
-In `2`-player games only, Player 2 may use a one-time **swap sides** option
-after Player 1's first full turn.
+Some `2`-player games turn on the optional **swap sides** rule: after Player 1's
+first full turn, Player 2 may take over Player 1's color, once. The second color
+then moves next.
 
 ## 2. What You Do On A Turn
 
@@ -42,21 +43,28 @@ Every turn follows the same broad rhythm:
 3. overtaking captures and any forced chain captures
 4. line processing
 5. territory processing
-6. victory check
+6. forced elimination, only if you were blocked
+7. victory check
 
 ### Ring placement
 
 If you still have rings in hand, you may place:
 
 - `1-3` rings on an empty space
-- `1` ring onto an existing stack
+- `1` ring onto an existing stack, even an opponent's, which gives you control
+  of it
+
+You must place if you can and either control no stacks or have no stack that can
+move or capture. (A player who can recover may do that instead; see section 5.)
 
 You may not place a stack that would be immediately dead with no legal move or
 capture.
 
 ### Movement
 
-Choose a stack you control and move it in a straight line.
+Choose a stack you control and move it in a straight line. If you placed rings
+this turn, you must move the stack you placed them on. Moving is required
+whenever you can.
 
 - On square boards you can move in `8` directions.
 - On hex boards you can move in `6` directions.
@@ -66,20 +74,31 @@ Choose a stack you control and move it in a straight line.
 
 When the stack leaves its starting space, it leaves one of your markers behind.
 
-If you land on any marker, that marker is removed and one ring from the top of
-your own cap is eliminated immediately.
+When you pass over markers, opponents' markers flip to your color, and your own
+markers collapse into your permanent territory.
+
+If you land on any marker, that marker is removed and the top ring of your stack
+is eliminated immediately.
 
 ## 3. How Captures Work
 
 RingRift's main tactical capture is an **overtaking capture**.
 
-If your moving stack jumps over another stack and lands legally beyond it:
+A capture can be your move, or an optional extra after a plain move, from the
+space where that move landed. You may jump one stack in a straight line if:
+
+- your **cap** (the rings of your color in a row from the top) is at least as
+  tall as its cap
+- the whole jump, from start to landing, is at least your stack's total height
+- no other stack and no collapsed space is in the way
+
+You may even jump your own stacks. When you land legally beyond it:
 
 - you take one ring from the top of the overtaken stack
 - that captured ring goes to the **bottom** of your moving stack
 - the ring stays in play, but now it is buried inside your stack
 
-If another overtaking capture is available from the new landing point, you must
+Starting a capture is optional, but once you do, if another capture is available from the new landing point, you must
 continue the chain until no further legal capture segment exists.
 
 This means capture turns can change direction, swing back over earlier stacks,
@@ -92,7 +111,8 @@ effects.
 
 ### Lines
 
-A line is a straight run of your markers of the required length.
+A line is a straight run of your markers of at least the required length. You
+must process every line you have.
 
 When you process a line, you usually:
 
@@ -100,19 +120,22 @@ When you process a line, you usually:
 - pay a ring cost by eliminating one ring from the top of a stack you control
 
 If the line is longer than required, you may choose a smaller partial collapse
-to avoid paying that cost.
+to avoid paying that cost. If you control no stack, there is no cost.
 
 ### Territory
 
-After line collapse, the board may contain disconnected regions surrounded by
-one player's markers plus existing collapsed spaces.
+After line collapse, the board may contain disconnected regions, walled off by
+markers of one single color (any player's), collapsed spaces and board edges.
+Stacks are never walls.
 
-If a region is eligible, the acting player may:
+A region is eligible if at least one player with rings on the board controls no
+stack inside it, and you control a stack outside it to pay with. For each
+eligible region, the acting player may:
 
 - eliminate every stack inside that region
 - claim every space in that region as permanent territory, together with the
   border markers that touch the region side-on (diagonal corners stay as markers)
-- pay a self-elimination cost outside the region
+- in return, eliminate the entire cap of one of their stacks outside the region
 
 This is one of the game's signature ideas: the biggest territorial gain often
 requires sacrificing some of your own material too.
@@ -121,25 +144,34 @@ requires sacrificing some of your own material too.
 
 ### Forced elimination
 
-If your turn begins and you still control stacks but have no legal placement,
-movement, or capture anywhere, you are blocked.
+If you control stacks but have no legal placement, movement, or capture anywhere
+on your turn, you are blocked.
 
-Instead of passing, you must eliminate the entire cap of one stack you control.
+Unless you can claim a region that turn, you must eliminate the entire cap of
+one stack you control instead of passing.
 
 That keeps the game progressing and also means "having no move" is not always
 safe.
 
 ### Recovery
 
-If you control no stacks but still have markers on the board and buried rings
-inside opponents' stacks, you may be able to recover.
+If you control no stacks but still have a marker on the board and a ring buried
+below the top of some stack, you may recover, even if you have rings in hand.
 
-Recovery actions let a player who looks eliminated fight back by moving a
-marker, forming a line, or paying buried-ring costs to re-enter the game.
+Slide one of your markers to a neighboring space:
+
+- if any slide can complete a line, only line-completing slides are allowed, and
+  the line collapses into your territory
+- otherwise, slide to an empty space, or into a neighboring stack: that uses up
+  the marker and eliminates the stack's top ring for you
+
+It costs one of your buried rings. A line longer than required can be partly
+collapsed for free.
 
 ## 6. How You Win
 
-You win immediately if you satisfy any one of these conditions first.
+Victory is checked at the end of each turn. The first player to satisfy any one
+of these conditions wins.
 
 ### Ring elimination victory
 
@@ -154,12 +186,14 @@ Common thresholds:
 | `square19`  |     `72` |     `96` |    `120` |
 | `hexagonal` |     `96` |    `128` |    `160` |
 
-Your total includes rings you eliminated through:
+Your total includes every ring you eliminated, your own or an opponent's:
 
 - line costs
 - territory costs
-- forced elimination
 - clearing disconnected regions
+- landing on markers
+- forced elimination
+- recovery
 
 ### Territory victory
 
@@ -175,15 +209,17 @@ So you need both a big footprint and true board dominance.
 This victory is about **real actions**, not merely surviving.
 
 A real action means you can still place, move, or overtake-capture. Forced
-elimination alone does not count.
+elimination and recovery do not count.
 
-If you are the only player still taking real actions for three consecutive
-rounds, you win by Last Player Standing.
+If you are the only player who has a real action available for three consecutive
+full rounds, and still are at the start of your next turn, you win by Last Player
+Standing.
 
 ### Global stalemate
 
 If nobody can do anything at all anymore, the game ends in a structured
-stalemate. Territory breaks the tie first, then eliminated rings, then markers,
+stalemate. Territory breaks the tie first, then eliminated rings (rings left in hand count
+as eliminated for their owner), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
 
