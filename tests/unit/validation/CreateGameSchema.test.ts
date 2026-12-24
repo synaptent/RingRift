@@ -1,5 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { z } from 'zod';
-import { CreateGameSchema } from '../../../src/shared/validation/schemas';
+import { CreateGameSchema, UNAVAILABLE_AI_TYPES } from '../../../src/shared/validation/schemas';
 
 describe('CreateGameSchema', () => {
   it.each([{ aiType: 'heuristic' }, { aiTypes: ['random'] }, { aiTypes: ['descent', 'random'] }])(
@@ -22,6 +24,45 @@ describe('CreateGameSchema', () => {
       );
     }
   );
+
+  describe('AI types that the AI service refuses to play', () => {
+    const settings = CreateGameSchema.shape.aiOpponents.unwrap();
+    const known = settings.shape.aiType.unwrap().options;
+    const create = (override: object) =>
+      CreateGameSchema.safeParse({
+        boardType: 'square8',
+        maxPlayers: 3,
+        timeControl: { type: 'rapid', initialTime: 600, increment: 0 },
+        isRated: false,
+        aiOpponents: { count: 2, difficulty: [2, 6], mode: 'service', ...override },
+      });
+
+    it("are the same as in the service's own list", () => {
+      const service = path.join(__dirname, '../../../ai-service/app');
+      const read = (file: string) => fs.readFileSync(path.join(service, file), 'utf8');
+      const list = read('main.py').match(/^_UNAVAILABLE_AI_TYPES = frozenset\(\{([^}]*)\}\)/m)![1];
+      const names = [...list.matchAll(/AIType\.(\w+)/g)].map(([, name]) => name);
+      const models = read('models/core.py');
+      const refused = names.map(
+        (name) => models.match(new RegExp(`^    ${name} = "(\\w+)"`, 'm'))![1]
+      );
+      expect(refused.length).toBeGreaterThan(0);
+      expect([...UNAVAILABLE_AI_TYPES].sort()).toEqual(
+        known.filter((type) => refused.includes(type)).sort()
+      );
+    });
+
+    it.each(known)('%s: a new game may ask for it only if it can be played', (type) => {
+      const playable = !UNAVAILABLE_AI_TYPES.has(type);
+      for (const result of [create({ aiType: type }), create({ aiTypes: ['random', type] })]) {
+        expect(result.success).toBe(playable);
+        if (!playable)
+          expect(result.error!.issues[0].message).toContain(`${type} is not available`);
+      }
+      // Settings that were saved earlier stay readable.
+      expect(settings.safeParse({ count: 1, difficulty: [5], aiType: type }).success).toBe(true);
+    });
+  });
 
   it('accepts a minimal valid payload and applies defaults', () => {
     const input = {
