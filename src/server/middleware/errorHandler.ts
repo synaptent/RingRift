@@ -348,7 +348,7 @@ export const createError = (
 export const notFoundHandler = (req: Request, _res: Response, next: NextFunction) => {
   const error = new ApiError({
     code: ErrorCodes.RESOURCE_ROUTE_NOT_FOUND,
-    message: `Route ${redactInvitePath(req.originalUrl)} not found`,
+    message: `Route ${safeErrorLogUrl(req.originalUrl)} not found`,
   });
   next(error);
 };
