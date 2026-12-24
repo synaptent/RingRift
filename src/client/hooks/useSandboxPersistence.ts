@@ -130,7 +130,7 @@ interface Recording {
   listeners: Set<(status: GameSaveStatus) => void>;
 }
 
-// Keep guest openings and any started save with the retained engine.
+// Keep guest and account-bound openings with the retained engine.
 // Without an account identity, never resume an unstarted server write.
 const recordings = new WeakMap<ClientSandboxEngine, Recording>();
 
@@ -143,6 +143,8 @@ export function continueRecording(
   to: ClientSandboxEngine,
   gameId: string
 ) {
+  // Undo can replace the engine before the next host effect runs.
+  if (recordingDisabled.has(from)) recordingDisabled.add(to);
   const recording = recordings.get(from);
   if (!recording) return;
   const { opening, localOnly, accountId } = recording;
@@ -219,6 +221,22 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   // Capture initial game state when engine is created for game storage
   useEffect(() => {
     let recording = engine && recordings.get(engine);
+    if (
+      engine &&
+      recording?.accountId &&
+      recording.status === 'idle' &&
+      engine.getUndoIndex?.() === null
+    ) {
+      // No person has moved yet. The game belongs to whoever plays it, not to
+      // an account that only opened the board and left.
+      recordings.delete(engine);
+      recording = {
+        opening: recording.opening,
+        status: 'idle',
+        localOnly: null,
+        listeners: new Set(),
+      };
+    }
     if (engine && !recording) {
       const opening = engine.getGameState();
       if (
@@ -276,8 +294,10 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     // is off. Signing in later must not turn a guest game into an upload.
     if (recording.localOnly === null) {
       recording.localOnly = !serverPersistenceEnabled;
-      if (serverPersistenceEnabled) recording.accountId = accountId;
-      if (recording.localOnly) recordings.set(engine, recording);
+      if (serverPersistenceEnabled && accountId) recording.accountId = accountId;
+      // Undo can leave a nonempty prefix on a fresh engine. Keep move zero
+      // and the original owner together before the first save is attempted.
+      if (recording.localOnly || recording.accountId) recordings.set(engine, recording);
     }
     if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
 
