@@ -437,7 +437,7 @@ from Python scripts.
         - `structure_counts` (good/mid_snapshot/invalid/internal_inconsistent).
         - `board_type_counts`, `num_players_counts`.
         - `source_counts`, `termination_reason_counts`.
-        - `marked_useless` (whether the DB would be / was deleted).
+        - `marked_useless` (no good games; never a reason to delete the DB).
 
 Other scripts (CMA‑ES, tournaments, training) follow a similar pattern
 and now get full metadata persistence “for free” via
