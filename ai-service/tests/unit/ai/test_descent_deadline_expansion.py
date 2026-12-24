@@ -153,3 +153,22 @@ def test_scoring_that_fits_stays_one_call(incremental, monkeypatch) -> None:
     _, stored = _open(ai, incremental, depth=1, deadline=60.0)
 
     assert len(network.calls) == 1 and stored is not None
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_stopped_scoring_leaves_the_parents_moves_as_they_were(incremental, monkeypatch) -> None:
+    """No move is judged on a part of its replies: the parent keeps its old scores."""
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    # Every position is worth the same however it is scored, as with the real network.
+    monkeypatch.setattr(ai, "evaluate_position", lambda state: 0.0)
+    monkeypatch.setattr(ai, "_evaluate_mutable", lambda state: 0.0)
+    _, stored = _open(ai, incremental, depth=0, deadline=1000.0)
+    before = {key: child[1] for key, child in ai._unpack_tt_entry(stored)[1].items()}
+    size = len(ai.transposition_table)
+
+    _, stored = _open(ai, incremental, depth=0, deadline=network.now + 0.25)
+
+    assert 0 < network.calls[1] < 21  # some of the 21 replies were scored, then the time ran out
+    assert {key: child[1] for key, child in ai._unpack_tt_entry(stored)[1].items()} == before
+    assert len(ai.transposition_table) == size
