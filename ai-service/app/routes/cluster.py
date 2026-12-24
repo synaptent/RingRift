@@ -4,7 +4,7 @@ Provides admin/debug endpoints for cluster health and sync status:
 - GET /cluster/status - Cluster health summary
 - GET /cluster/sync/status - Sync daemon status
 - GET /cluster/manifest - Manifest inspection
-- POST /cluster/sync/trigger - Manual sync trigger
+- POST /cluster/sync/trigger - Manual sync trigger (admin)
 - GET /cluster/nodes - Node inventory list
 - GET /cluster/nodes/{node_id} - Specific node details
 
@@ -12,9 +12,9 @@ The GET routes only report what already runs in this service. They never create 
 that is missing: its values are null, or the answer is 503 "... not running".
 
 Usage:
-    from app.routes import cluster_router
+    from app.routes import include_all_routes
 
-    app.include_router(cluster_router, prefix="/api", tags=["cluster"])
+    include_all_routes(app, verify_admin=verify_admin_api_key)
 """
 
 from __future__ import annotations
@@ -39,8 +39,10 @@ from app.routes.running_parts import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cluster", tags=["cluster"])
+# Actions, not reports. include_all_routes mounts these behind the admin check.
+admin_router = APIRouter(prefix="/cluster", tags=["cluster"])
 
-__all__ = ["router"]
+__all__ = ["admin_router", "router"]
 
 
 # =============================================================================
@@ -331,7 +333,7 @@ async def get_node_details(node_id: str):
     return node
 
 
-@router.post("/sync/trigger", response_model=SyncTriggerResponse)
+@admin_router.post("/sync/trigger", response_model=SyncTriggerResponse)
 async def trigger_sync(request: SyncTriggerRequest | None = None):
     """Manually trigger a sync operation.
 
