@@ -14,6 +14,7 @@ import { createError, asyncHandler } from '../middleware/errorHandler';
 import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
 import { logger, httpLogger, redactEmail } from '../utils/logger';
+import { p2002Target } from '../utils/prismaErrors';
 import {
   audit,
   auditLoginSuccess,
@@ -536,13 +537,10 @@ router.post(
         'code' in err &&
         (err as { code: string }).code === 'P2002'
       ) {
-        const metaTarget = (err as { meta?: { target?: unknown } }).meta?.target;
-        const targets = Array.isArray(metaTarget)
-          ? metaTarget.map(String)
-          : typeof metaTarget === 'string'
-            ? [metaTarget]
-            : [];
-        if (targets.includes('username') && !targets.includes('email')) {
+        const targets = p2002Target((err as { meta?: unknown }).meta);
+        const isUsername = targets.some((t) => t.toLowerCase().includes('username'));
+        const isEmail = targets.some((t) => t.toLowerCase().includes('email'));
+        if (isUsername && !isEmail) {
           throw createError('Username already taken', 409, 'USERNAME_EXISTS');
         }
         throw createError('Email or username already registered', 409, 'EMAIL_EXISTS');
