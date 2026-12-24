@@ -489,7 +489,23 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
 }
 
 export default function LobbyPage() {
+  const { user } = useAuth();
+  return <AccountLobby key={user?.id} user={user} />;
+}
+
+function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const launch = useGameLaunch();
+  // A request may still succeed on the server after this player leaves.
+  // Retire its local actions before another route or account takes over.
+  const lobbyActive = useRef(false);
+  React.useLayoutEffect(() => {
+    lobbyActive.current = true;
+    return () => {
+      lobbyActive.current = false;
+      launch.cancel();
+    };
+  }, [launch]);
+
   useDocumentTitle(
     'Lobby',
     'Create or join live multiplayer RingRift games. Play rated matches on square and hexagonal boards.'
@@ -506,7 +522,6 @@ export default function LobbyPage() {
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingJoinGamesRef = useRef<Set<string>>(new Set());
   const pendingCancelGamesRef = useRef<Set<string>>(new Set());
-  const { user } = useAuth();
   const currentUserId = user?.id ?? '';
   const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
     useLobbyGames(currentUserId);
@@ -593,6 +608,7 @@ export default function LobbyPage() {
     await prepareAIRequest(payload, signal);
     if (signal.aborted) return;
     const game = await gameApi.createGame(payload);
+    if (signal.aborted) return;
 
     if (isCalibration) {
       storeDifficultyCalibrationSession(game.id, {
@@ -668,8 +684,9 @@ export default function LobbyPage() {
     try {
       setJoinError(null);
       await gameApi.joinGame(gameId);
-      navigate(`/game/${gameId}`);
+      if (lobbyActive.current) navigate(`/game/${gameId}`);
     } catch (error: unknown) {
+      if (!lobbyActive.current) return;
       setJoinError(extractErrorMessage(error, 'Failed to join game'));
       fetchAvailableGames();
     } finally {
@@ -689,8 +706,9 @@ export default function LobbyPage() {
     try {
       setJoinError(null);
       await gameApi.leaveGame(gameId, 'waiting');
-      removeGame(gameId);
+      if (lobbyActive.current) removeGame(gameId);
     } catch (error: unknown) {
+      if (!lobbyActive.current) return;
       setJoinError(extractErrorMessage(error, 'Failed to cancel game'));
       await fetchAvailableGames();
     } finally {
