@@ -1700,11 +1700,16 @@ function applyMoveWithChainInfo(
     }
 
     case 'skip_capture': {
-      // RR-CANON-R070: Skip optional capture after movement, proceed to line processing
+      // RR-CANON-R070: Skip optional capture after movement, proceed to line processing.
+      // This enters line_processing directly, so processPostMovePhases does not
+      // clear the capture-phase cursors: a leftover must-move stack hid the
+      // player's other stacks and made forced elimination look available.
       return {
         nextState: {
           ...state,
           currentPhase: 'line_processing' as GamePhase,
+          mustMoveFromStackKey: undefined,
+          chainCapturePosition: undefined,
         },
       };
     }
