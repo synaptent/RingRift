@@ -8,10 +8,9 @@ GPU nodes generate selfplay data that needs to be synced to the coordinator
 This daemon:
 1. At 50% disk: Starts pushing completed games to coordinator
 2. At 70% disk: Pushes urgently (higher priority)
-3. At 75% disk: Cleans up files with 2+ verified copies
-4. Never deletes files without verified sync receipts
+3. At 75% disk: Reports local databases taking disk space (never deletes them)
 
-Key principle: Data is only deleted after N verified copies exist elsewhere.
+Key principle: Databases are never deleted locally; they are reported and left in place.
 
 Usage:
     from app.coordination.sync_push_daemon import (
@@ -37,7 +36,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import fcntl
 import logging
 import os
 import shutil
@@ -107,8 +105,9 @@ class SyncPushConfig:
     Thresholds control when push and cleanup actions occur:
     - push_threshold_percent: Start pushing at this disk usage (default: 50%)
     - urgent_threshold_percent: Push aggressively at this usage (default: 70%)
-    - cleanup_threshold_percent: Safe cleanup at this usage (default: 75%)
-    - min_copies_before_delete: Require N verified copies before local delete
+    - cleanup_threshold_percent: Report local databases at this usage (default: 75%)
+    - min_copies_before_delete: Recorded copies for a database to be reported as
+      replicated (default: 2); no database is deleted, however many copies exist
 
     Interval controls:
     - check_interval_seconds: How often to check disk and push (default: 300s)
@@ -203,8 +202,8 @@ class SyncPushDaemon(HandlerBase):
     Key behaviors:
     1. At 50% disk: Start pushing completed games
     2. At 70% disk: Push urgently with higher priority
-    3. At 75% disk: Clean up files with 2+ verified copies
-    4. Never delete files without verified sync receipts
+    3. At 75% disk: Report local databases taking disk space (left in place)
+    4. Never delete database files
     """
 
     def __init__(self, config: SyncPushConfig | None = None):
@@ -228,8 +227,6 @@ class SyncPushDaemon(HandlerBase):
         # Statistics
         self._files_pushed = 0
         self._bytes_pushed = 0
-        self._files_cleaned = 0
-        self._bytes_cleaned = 0
         self._push_failures = 0
 
         # Coordinator discovery
@@ -274,7 +271,6 @@ class SyncPushDaemon(HandlerBase):
         logger.info(
             f"[{self.name}] Stats: "
             f"pushed={self._files_pushed} files ({self._bytes_pushed / 1024 / 1024:.1f} MB), "
-            f"cleaned={self._files_cleaned} files ({self._bytes_cleaned / 1024 / 1024:.1f} MB), "
             f"failures={self._push_failures}"
         )
 
@@ -343,16 +339,9 @@ class SyncPushDaemon(HandlerBase):
         if time.time() - self._last_coordinator_check > 300:
             await self._discover_coordinator()
 
-        # Priority 1: Safe cleanup if above cleanup threshold
+        # Priority 1: Report local databases if above the cleanup threshold
         if disk_usage >= self.config.cleanup_threshold_percent:
-            cleaned = await self._safe_cleanup()
-            if cleaned > 0:
-                logger.info(
-                    f"[{self.name}] Cleaned {cleaned} files "
-                    f"(disk at {disk_usage:.1f}%)"
-                )
-                # Recheck disk after cleanup
-                disk_usage = self._get_disk_usage()
+            await self._safe_cleanup()
 
         # Priority 2: Push if above push threshold
         if disk_usage >= self.config.push_threshold_percent:
@@ -618,28 +607,31 @@ class SyncPushDaemon(HandlerBase):
             return False
 
     # =========================================================================
-    # Safe Cleanup
+    # Disk Space Reporting (Never Deletes Databases)
     # =========================================================================
 
     async def _safe_cleanup(self) -> int:
-        """Delete only files with verified N-copy replication.
+        """Report local databases taking disk space; never delete a database.
 
-        This is the SAFE version - only deletes if ClusterManifest confirms
-        the file exists on at least min_copies_before_delete other nodes.
+        Manifest receipts are not checked against remote copies and another
+        process may still write to a database between calls, so databases are
+        always left in place.
 
         Returns:
-            Number of files deleted
+            0 (databases are never deleted)
         """
         if not self._manifest:
             return 0
 
-        deleted = 0
         data_dir = self._get_data_dir()
 
         if not data_dir.exists():
             return 0
 
-        for db_path in data_dir.glob("*.db"):
+        reported = 0
+        total_bytes = 0
+
+        for db_path in sorted(data_dir.glob("*.db")):
             if db_path.name.startswith("."):
                 continue
 
@@ -647,80 +639,31 @@ class SyncPushDaemon(HandlerBase):
             if "canonical" in db_path.name.lower():
                 continue
 
-            # Check if safe to delete
-            file_path = str(db_path)
-            if not self._manifest.is_safe_to_delete(
-                file_path,
+            try:
+                file_size = db_path.stat().st_size
+            except OSError:
+                continue
+
+            has_receipts = self._manifest.is_safe_to_delete(
+                str(db_path),
                 min_copies=self.config.min_copies_before_delete,
-            ):
-                continue
-
-            # Safe to delete - file has N+ verified copies
-            # Dec 29, 2025: Add file locking to prevent race with active writes (Phase 1.3)
-            # Jan 7, 2026: Wrap blocking I/O in asyncio.to_thread() for async safety
-
-            def _delete_with_lock() -> tuple[bool, int, str | None]:
-                """Blocking file deletion with lock - runs in thread pool.
-
-                Returns:
-                    (success, file_size, error_message)
-                """
-                try:
-                    stat = db_path.stat()
-                    file_size = stat.st_size
-
-                    # Try to acquire exclusive lock before deletion
-                    # This ensures no other process has the file open for writing
-                    try:
-                        with open(db_path, "r") as f:
-                            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            # Lock acquired - file is not in use, safe to delete
-                            db_path.unlink()
-                    except BlockingIOError:
-                        # File is in use by another process - skip this cycle
-                        return (False, 0, "file in use")
-                    except (OSError, PermissionError) as e:
-                        # Can't open for locking - skip
-                        return (False, 0, str(e))
-
-                    # Also remove WAL/SHM files (they're no longer needed)
-                    wal_path = db_path.with_suffix(".db-wal")
-                    shm_path = db_path.with_suffix(".db-shm")
-                    if wal_path.exists():
-                        try:
-                            wal_path.unlink()
-                        except OSError:
-                            pass  # Best effort
-                    if shm_path.exists():
-                        try:
-                            shm_path.unlink()
-                        except OSError:
-                            pass  # Best effort
-
-                    return (True, file_size, None)
-                except Exception as e:
-                    return (False, 0, str(e))
-
-            success, file_size, error = await asyncio.to_thread(_delete_with_lock)
-
-            if not success:
-                if error:
-                    logger.debug(f"[{self.name}] Skipping {db_path}: {error}")
-                continue
-
-            # Clean up receipts
-            self._manifest.delete_sync_receipts(file_path)
-
-            deleted += 1
-            self._files_cleaned += 1
-            self._bytes_cleaned += file_size
-
+            )
+            reported += 1
+            total_bytes += file_size
             logger.info(
-                f"[{self.name}] Safe delete: {db_path} "
-                f"(verified {self.config.min_copies_before_delete}+ copies)"
+                f"[{self.name}] Database {db_path.name} uses "
+                f"{file_size / 1024 / 1024:.1f} MB "
+                f"(manifest_replicated={has_receipts}); left in place"
             )
 
-        return deleted
+        if reported > 0:
+            logger.warning(
+                f"[{self.name}] Disk above cleanup threshold; {reported} "
+                f"non-canonical database(s) use {total_bytes / 1024 / 1024:.1f} MB "
+                "(left in place, never deleted)"
+            )
+
+        return 0
 
     # =========================================================================
     # Utilities
@@ -792,8 +735,6 @@ class SyncPushDaemon(HandlerBase):
         details = {
             "files_pushed": self._files_pushed,
             "bytes_pushed_mb": self._bytes_pushed / 1024 / 1024,
-            "files_cleaned": self._files_cleaned,
-            "bytes_cleaned_mb": self._bytes_cleaned / 1024 / 1024,
             "push_failures": self._push_failures,
             "coordinator_url": self._coordinator_url,
             "cycles_completed": self._stats.cycles_completed,
@@ -827,8 +768,6 @@ class SyncPushDaemon(HandlerBase):
             "stats": {
                 "files_pushed": self._files_pushed,
                 "bytes_pushed": self._bytes_pushed,
-                "files_cleaned": self._files_cleaned,
-                "bytes_cleaned": self._bytes_cleaned,
                 "push_failures": self._push_failures,
             },
             "config": {
