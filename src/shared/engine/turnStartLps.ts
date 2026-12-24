@@ -83,3 +83,13 @@ export function isLastPlayerWithRings(
     )
   );
 }
+
+/** The finished position an older host saved for such a win, or `state` itself. */
+export function asOlderLastPlayerWin(
+  state: GameState,
+  result: { reason: string; winner?: number | undefined } | null | undefined
+): GameState {
+  if (result?.reason !== 'last_player_standing' || !isLastPlayerWithRings(state, result.winner))
+    return state;
+  return { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner: result.winner };
+}
