@@ -853,21 +853,20 @@ class DiskSpaceManagerDaemon(HandlerBase):
         for db_file in owc_path.glob("*.db"):
             try:
                 stat = db_file.stat()
-                if stat.st_size:
+                if stat.st_size:  # An empty one frees nothing, and may be a copy that has just started
                     imports.append((db_file, stat))
-                elif not _size(db_file.with_name(db_file.name + "-wal")):
-                    self._delete_import(db_file)
-                    logger.debug(f"Removed zero-byte owc_import: {db_file.name}")
             except OSError as e:
                 logger.debug(f"Failed to clean owc_import {db_file.name}: {e}")
-
-        for wal in owc_path.glob("*.db-wal"):
-            if (size := _size(wal)) and not _size(wal.with_name(wal.name.removesuffix("-wal"))):
-                kept.append(f"{wal.name} ({size / (1024**3):.1f}GB: its database is empty or missing)")
 
         imports.sort(key=lambda item: item[1].st_mtime)  # Oldest first
         self._imports_kept = {f: kept for f, kept in self._imports_kept.items() if f.exists()}
         kept_before = {f: checked_at for f, (checked_at, _, _) in self._imports_kept.items()}
+        for wal in owc_path.glob("*.db-wal"):
+            if (size := _size(wal)) and not _size(wal.with_name(wal.name.removesuffix("-wal"))):
+                reason = "its database is empty or missing"
+                kept.append(f"{wal.name} ({size / (1024**3):.1f}GB: {reason})")
+                if time.time() - self._imports_kept.get(wal, (0.0, (), ""))[0] >= 86400:  # Name it once a day
+                    self._imports_kept[wal] = (time.time(), (), reason)
         total_remaining = sum(stat.st_size for _, stat in imports)
         for db_file, stat in imports:
             is_old = stat.st_mtime < cutoff
@@ -1417,8 +1416,8 @@ class CoordinatorDiskConfig(DiskSpaceConfig):
     """More aggressive disk management for coordinator-only nodes.
 
     Coordinator nodes don't run training/selfplay, so they can:
-    - Sync data to remote storage before cleanup
-    - Be more aggressive about removing local copies
+    - Copy training files and models to remote storage before cleanup
+    - Remove logs and checkpoints sooner
     - Have lower thresholds for triggering cleanup
     """
 
@@ -1465,8 +1464,8 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
     December 27, 2025: Created for permanent coordinator disk management.
 
     Features beyond base DiskSpaceManager:
-    - Syncs valuable data to remote storage (OWC) before cleanup
-    - Removes local copies of synced data
+    - Copies training files, models and the model registry to remote storage (OWC)
+      before cleanup, but no games
     - More aggressive cleanup thresholds
     """
 
@@ -1510,7 +1509,11 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
             status = DiskStatus.from_path(str(self._root_path), config)
 
     async def _sync_to_remote(self) -> None:
-        """Sync valuable data to remote storage.
+        """Copy training files, models and the model registry to remote storage.
+
+        Games are left out: rsync replaces a file of the same name, even if the one on
+        the drive has more games. That holds for data/games and for the databases and
+        JSONL files that some tools put into data/training.
 
         December 2025: Uses asyncio.create_subprocess_exec to avoid blocking the event loop.
         """
@@ -1521,8 +1524,9 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
         remote_host = config.remote_host
         remote_base = config.remote_base_path
 
+        logger.info(f"[{self.name}] Not copying games to {remote_host}: that could replace a file with more games")
+        no_games = [f"--exclude=*{ending}*" for ending in (".db", ".sqlite", ".jsonl")]
         sync_dirs = [
-            ("data/games", f"{remote_base}/cluster_games/coordinator_backup"),
             ("data/training", f"{remote_base}/training_data/coordinator_backup"),
             ("models", f"{remote_base}/trained_models/coordinator_backup"),
             ("data/model_registry", f"{remote_base}/model_registry"),
@@ -1534,12 +1538,13 @@ class CoordinatorDiskManager(DiskSpaceManagerDaemon):
                 continue
 
             try:
-                # Use rsync with progress for monitoring (non-blocking)
+                # Use rsync with progress for monitoring (non-blocking). Without --partial, as that
+                # puts what an interrupted copy got so far in the place of the file on the drive
                 proc = await asyncio.create_subprocess_exec(
                     "rsync",
                     "-avz",
                     "--progress",
-                    "--partial",
+                    *(no_games if local_dir == "data/training" else ()),
                     f"{local_path}/",
                     f"{remote_host}:{remote_path}/",
                     stdout=asyncio.subprocess.PIPE,

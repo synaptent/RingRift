@@ -164,10 +164,10 @@ async def create_coordinator_disk_manager() -> None:
     """Create and run coordinator disk manager daemon (December 27, 2025).
 
     Specialized disk management for coordinator-only nodes:
-    - Syncs data to remote storage (OWC on mac-studio) before cleanup
+    - Copies training files and models to remote storage (OWC on mac-studio) before cleanup
     - More aggressive cleanup thresholds (50% vs 60%)
-    - Removes synced training/game files after 24 hours
-    - Keeps canonical databases locally for quick access
+    - Neither copies games nor deletes them, except imports whose games are all in the
+      canonical databases
 
     January 13, 2026: Added coordinator check to prevent running on GPU nodes.
     Only runs if RINGRIFT_IS_COORDINATOR=true environment variable is set.

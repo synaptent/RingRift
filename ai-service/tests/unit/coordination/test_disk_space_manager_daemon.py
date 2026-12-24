@@ -788,6 +788,30 @@ class TestCoordinatorDiskManagerSync:
             assert mock_create.called
 
     @pytest.mark.asyncio
+    async def test_no_game_is_copied_over_one_on_the_drive(self, temp_root: Path, caplog) -> None:
+        """rsync replaces a database of the same name, even one with more games."""
+        for folder in ("models", "data/model_registry"):
+            (temp_root / folder).mkdir(parents=True)
+        daemon = CoordinatorDiskManager()  # The default config
+        daemon._root_path = temp_root
+        proc = SimpleNamespace(communicate=AsyncMock(return_value=(b"", b"")), returncode=0)
+
+        with (
+            caplog.at_level("INFO"),
+            patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as run,
+        ):
+            await daemon._sync_to_remote()
+
+        commands = {call.args[-2]: call.args for call in run.call_args_list}
+        assert set(commands) == {f"{temp_root / d}/" for d in ("data/training", "models", "data/model_registry")}
+        assert {"--exclude=*.db*", "--exclude=*.sqlite*", "--exclude=*.jsonl*"} <= set(
+            commands[f"{temp_root / 'data/training'}/"]
+        )
+        # It would put the first part of an interrupted copy in the place of the whole file
+        assert not any("--partial" in command for command in commands.values())
+        assert "Not copying games to" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_sync_error_handling(
         self, coord_daemon_with_sync: CoordinatorDiskManager, temp_root: Path
     ) -> None:

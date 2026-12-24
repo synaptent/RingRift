@@ -575,12 +575,13 @@ def test_disk_cleanup_keeps_a_wal_file_without_a_filled_database(disk_manager, t
         (imports / name).touch()
     for name in ("started.db-wal", "missing.db-wal"):
         (imports / name).write_bytes(b"x" * 100)
-    _fill_disk(disk_manager, 97)
+    before = set(imports.iterdir())
 
-    disk_manager._cleanup_old_owc_imports()
+    for _ in range(3):  # Without a full disk, they are named once a day
+        disk_manager._cleanup_old_owc_imports()
 
-    assert {path.name for path in imports.iterdir()} == {"started.db", "started.db-wal", "missing.db-wal"}
-    assert "Not deleting 2 owc_imports" in caplog.text
+    assert set(imports.iterdir()) == before  # The empty one may be a copy that has just started
+    assert caplog.text.count("Not deleting 2 owc_imports") == 1
     for name in ("started", "missing"):
         assert f"{name}.db-wal (0.0GB: its database is empty or missing)" in caplog.text
 

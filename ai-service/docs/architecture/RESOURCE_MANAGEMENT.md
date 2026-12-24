@@ -127,7 +127,7 @@ from app.coordination.disk_space_manager_daemon import get_coordinator_disk_daem
 daemon = get_coordinator_disk_daemon()
 await daemon.start()
 
-# Syncs to OWC before cleanup
+# Copies training files and models to OWC before cleanup, but no games
 # Uses lower thresholds (50% vs 60%)
 ```
 
