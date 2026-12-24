@@ -7,13 +7,14 @@ export function chooseLocalAI(
   message: string,
   alternative: string,
   signal?: AbortSignal,
-  allowNativeConfirm = true
+  allowNativeConfirm = true,
+  action = 'Play a weaker opponent'
 ): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false);
   const dialog = document.createElement('dialog');
   if (!dialog.showModal && allowNativeConfirm) {
     try {
-      return Promise.resolve(window.confirm(message + ' Play a weaker opponent?') === true);
+      return Promise.resolve(window.confirm(`${message} ${action}?`) === true);
     } catch {
       // Some browsers block native prompts. Keep both choices available in the page.
     }
@@ -30,7 +31,7 @@ export function chooseLocalAI(
   dialog.append(title, copy);
   for (const [value, label] of [
     ['back', alternative],
-    ['local', 'Play a weaker opponent'],
+    ['local', action],
   ]) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -130,11 +131,22 @@ export async function checkOpponents(
     throw new Error(
       "That level can't play right now. This kind of game needs it at full strength."
     );
+  // Setup selects one mode for the entire game. Count opponents, not
+  // distinct health checks, and include those whose level passed.
+  const multiple = levels.length > 1;
+  const players =
+    levels.length === 2 ? 'Both computer players' : `All ${levels.length} computer players`;
+  const scope =
+    unavailable.length < requested.length ? ', even those whose levels are available' : '';
+  const offer = multiple
+    ? `${players} will switch to simpler play for this game${scope}. They will play without a trained model and may be weaker.`
+    : 'You can play against a much simpler opponent instead.';
   const accepted = await chooseLocalAI(
-    `Level ${unavailable.join(' and level ')} can't play on this board right now. ` +
-      'You can play against a much simpler opponent instead.',
+    `Level ${unavailable.join(' and level ')} can't play on this board right now. ` + offer,
     'Back to setup',
-    signal
+    signal,
+    true,
+    multiple ? 'Switch all computer players' : undefined
   );
   return accepted ? 'local_heuristic' : null;
 }
