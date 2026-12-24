@@ -9,11 +9,14 @@ import pytest
 import torch
 import torch.nn as nn
 
+from app.ai.neural_net.constants import get_policy_size_for_board
+from app.ai.neural_net.hex_architectures import HexNeuralNet_v2
 from app.ai.neural_net.square_encoding import ActionEncoderSquare8
 from app.ai.unified_loader import InferredModelConfig, LoadedModel, ModelArchitecture
 from app.ai.universal_ai import UniversalAI
 from app.models import AIConfig, BoardType, Move, MoveType, Position
 from app.training.initial_state import create_initial_state
+from app.training.model_versioning import save_model_checkpoint
 
 
 class _FakeNNUEPolicyModel(nn.Module):
@@ -76,6 +79,16 @@ def _make_loaded(
         device=torch.device("cpu"),
         has_policy=arch != ModelArchitecture.NNUE_VALUE_ONLY,
         is_multiplayer_value=num_players > 1,
+    )
+
+
+def _evaluator(loaded: LoadedModel, seat: int, num_players: int) -> UniversalAI:
+    return UniversalAI(
+        player_number=seat,
+        config=AIConfig(difficulty=5, rng_seed=1),
+        loaded_model=loaded,
+        board_type=BoardType.SQUARE8,
+        num_players=num_players,
     )
 
 
@@ -177,22 +190,61 @@ def test_cnn_policy_passes_board_to_encode_move_and_picks_preferred_move() -> No
     assert (chosen.placement_count or 1) == 1
 
 
-def test_cnn_evaluate_position_passes_globals_and_selects_player_seat() -> None:
-    """evaluate_position CNN branch must pass globals_vec for v2 models and index self.player_number."""
-    state = create_initial_state(BoardType.SQUARE8, num_players=2)
-    model = _FakeCNNModel(policy_size=4096, preferred_idx=0, values=[0.25, -0.85])
-    loaded = _make_loaded(model, ModelArchitecture.CNN_V2, BoardType.SQUARE8)
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+def test_cnn_evaluate_position_reads_column_0_as_the_side_to_move(num_players: int) -> None:
+    """Only column 0 is trained in an unmarked network: the value for the player to move."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=num_players)
+    assert state.current_player == 1
+    model = _FakeCNNModel(policy_size=4096, preferred_idx=0, values=[0.25, -0.85, 0.5, 0.75])
+    loaded = _make_loaded(model, ModelArchitecture.CNN_V2, BoardType.SQUARE8, num_players=num_players)
 
-    ai = UniversalAI(
-        player_number=2,
-        config=AIConfig(difficulty=5, rng_seed=1),
-        loaded_model=loaded,
-        board_type=BoardType.SQUARE8,
+    def value(seat: int) -> float:
+        return _evaluator(loaded, seat, num_players).evaluate_position(state)
+
+    assert value(1) == pytest.approx(0.25)
+    for seat in range(2, num_players + 1):
+        assert value(seat) == pytest.approx(-0.25)
+    later = state.model_copy(update={"current_player": 2})
+    assert _evaluator(loaded, 2, num_players).evaluate_position(later) == pytest.approx(0.25)
+    assert model.calls == num_players + 1, "evaluate_position fell back to the heuristic"
+
+
+@pytest.mark.parametrize("num_players", [3, 4])
+def test_cnn_evaluate_position_reads_own_column_when_trained_per_seat(num_players: int) -> None:
+    state = create_initial_state(BoardType.SQUARE8, num_players=num_players)
+    values = [0.25, -0.85, 0.5, 0.75]
+    model = _FakeCNNModel(policy_size=4096, preferred_idx=0, values=values)
+    model.per_player_value_heads_trained = True
+    loaded = _make_loaded(model, ModelArchitecture.CNN_V2, BoardType.SQUARE8, num_players=num_players)
+
+    for seat in range(1, num_players + 1):
+        assert _evaluator(loaded, seat, num_players).evaluate_position(state) == pytest.approx(values[seat - 1])
+
+
+@pytest.mark.parametrize("trained_per_seat", [True, False, None])
+def test_loaded_checkpoint_tells_evaluate_position_which_column_to_read(tmp_path, trained_per_seat) -> None:
+    """The record made in training must survive UnifiedModelLoader."""
+    torch.manual_seed(0)
+    net = HexNeuralNet_v2(
+        in_channels=40, global_features=20, num_res_blocks=2, num_filters=32,
+        board_size=9, hex_radius=4, policy_size=get_policy_size_for_board(BoardType.HEX8),
+        num_players=4,
     )
+    if trained_per_seat is not None:
+        net.per_player_value_heads_trained = trained_per_seat
+    path = tmp_path / "net.pth"
+    save_model_checkpoint(net, str(path), board_type=BoardType.HEX8, num_players=4)
+    ai = UniversalAI.from_checkpoint(path, player_number=3, board_type=BoardType.HEX8, num_players=4)
+    state = create_initial_state(BoardType.HEX8, num_players=4)
+
+    outputs = []
+    ai.loaded_model.model.register_forward_hook(lambda _m, _i, out: outputs.append(out[0][0].tolist()))
     score = ai.evaluate_position(state)
 
-    assert model.calls == 1, "CNN evaluate_position failed to pass globals_vec and fell back to heuristic"
-    assert score == pytest.approx(-0.85)
+    assert len(outputs) == 1, "evaluate_position fell back to the heuristic"
+    columns = outputs[0]
+    assert len({abs(c) for c in columns}) == 4
+    assert score == pytest.approx(columns[2] if trained_per_seat else -columns[0])
 
 
 def test_sample_move_uses_seeded_self_rng_not_global_np_random() -> None:

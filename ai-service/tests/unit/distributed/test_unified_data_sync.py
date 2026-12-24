@@ -34,6 +34,8 @@ from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 # Suppress the deprecation warning during import for testing
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -1481,7 +1483,10 @@ class TestDeprecationWarning:
 
     def test_module_import_emits_deprecation_warning(self):
         """Importing the module should emit DeprecationWarning."""
-        with warnings.catch_warnings(record=True) as w:
+        with (
+            preserve_modules("app.distributed.unified_data_sync"),
+            warnings.catch_warnings(record=True) as w,
+        ):
             warnings.simplefilter("always")
 
             # Re-import to trigger warning

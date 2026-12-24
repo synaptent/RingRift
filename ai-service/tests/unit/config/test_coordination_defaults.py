@@ -15,24 +15,11 @@ Created: December 28, 2025
 from __future__ import annotations
 
 import os
-from importlib import reload
 from unittest.mock import patch
 
 import pytest
 
-
-# =============================================================================
-# Test Fixtures
-# =============================================================================
-
-
-@pytest.fixture
-def fresh_module():
-    """Reload the module to pick up env var changes."""
-    import app.config.coordination_defaults as cd
-    yield cd
-    # Reload to reset state after test
-    reload(cd)
+from tests.fixtures.module_state import preserve_modules
 
 
 # =============================================================================
@@ -921,24 +908,22 @@ class TestEnvironmentOverride:
 
     def test_lock_timeout_override(self):
         """RINGRIFT_LOCK_TIMEOUT env var should override LockDefaults.LOCK_TIMEOUT."""
-        with patch.dict(os.environ, {"RINGRIFT_LOCK_TIMEOUT": "9999"}):
+        with preserve_modules("app.config.coordination_defaults"), patch.dict(
+            os.environ, {"RINGRIFT_LOCK_TIMEOUT": "9999"}
+        ):
             from importlib import reload
             import app.config.coordination_defaults as cd
             reload(cd)
 
             assert cd.LockDefaults.LOCK_TIMEOUT == 9999
 
-            # Clean up
-            reload(cd)
-
     def test_http_timeout_override(self):
         """RINGRIFT_HTTP_TIMEOUT env var should override TransportDefaults.HTTP_TIMEOUT."""
-        with patch.dict(os.environ, {"RINGRIFT_HTTP_TIMEOUT": "99"}):
+        with preserve_modules("app.config.coordination_defaults"), patch.dict(
+            os.environ, {"RINGRIFT_HTTP_TIMEOUT": "99"}
+        ):
             from importlib import reload
             import app.config.coordination_defaults as cd
             reload(cd)
 
             assert cd.TransportDefaults.HTTP_TIMEOUT == 99
-
-            # Clean up
-            reload(cd)

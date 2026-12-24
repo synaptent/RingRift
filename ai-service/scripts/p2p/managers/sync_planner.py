@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.coordination_defaults import PeerDefaults, SQLiteDefaults
+from app.utils.remote_database import replace_database
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -1225,7 +1226,7 @@ class SyncPlanner(EventSubscriptionMixin):
                                         out_f.write(chunk)
                                         bytes_transferred += len(chunk)
 
-                                tmp_path.replace(dest_path)
+                                replace_database(tmp_path, dest_path)
                                 files_completed += 1
                                 success = True
                                 break

@@ -11,6 +11,8 @@ import pytest
 import time
 from unittest.mock import patch, MagicMock, PropertyMock
 
+from tests.fixtures.module_state import preserve_modules
+
 
 class MockPeer:
     """Mock peer for testing."""
@@ -351,7 +353,9 @@ class TestAdaptiveGossipEnvironmentOverrides:
         """Test that partition interval can be overridden via environment."""
         import os
 
-        with patch.dict(os.environ, {"RINGRIFT_GOSSIP_INTERVAL_PARTITION": "3.0"}):
+        with preserve_modules("scripts.p2p.gossip_protocol"), patch.dict(
+            os.environ, {"RINGRIFT_GOSSIP_INTERVAL_PARTITION": "3.0"}
+        ):
             # Need to reload the module to pick up env var
             from scripts.p2p import gossip_protocol
             import importlib
@@ -360,22 +364,16 @@ class TestAdaptiveGossipEnvironmentOverrides:
 
             assert gossip_protocol.GossipProtocolMixin.GOSSIP_INTERVAL_PARTITION == 3.0
 
-            # Reset
-            with patch.dict(os.environ, {"RINGRIFT_GOSSIP_INTERVAL_PARTITION": "5.0"}):
-                importlib.reload(gossip_protocol)
-
     def test_stability_threshold_from_env(self):
         """Test that stability threshold can be overridden via environment."""
         import os
 
-        with patch.dict(os.environ, {"RINGRIFT_GOSSIP_STABILITY_THRESHOLD": "10"}):
+        with preserve_modules("scripts.p2p.gossip_protocol"), patch.dict(
+            os.environ, {"RINGRIFT_GOSSIP_STABILITY_THRESHOLD": "10"}
+        ):
             from scripts.p2p import gossip_protocol
             import importlib
 
             importlib.reload(gossip_protocol)
 
             assert gossip_protocol.GossipProtocolMixin.GOSSIP_STABILITY_THRESHOLD == 10
-
-            # Reset
-            with patch.dict(os.environ, {"RINGRIFT_GOSSIP_STABILITY_THRESHOLD": "5"}):
-                importlib.reload(gossip_protocol)

@@ -70,94 +70,42 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Optional, Union
+
+from app.utils.remote_database import (
+    has_side_files,
+    install_command,
+    is_staged_path,
+    prepare_command,
+    quote_remote_path,
+    staged_path,
+)
 
 logger = logging.getLogger(__name__)
 
 
 # =============================================================================
-# WAL File Handling (December 2025)
+# SQLite databases
 # =============================================================================
-# SQLite databases using WAL mode have companion files (.db-wal, .db-shm)
-# that MUST be synced together with the main .db file to prevent data loss.
-
-
-def checkpoint_database(db_path: str | Path) -> bool:
-    """Force WAL checkpoint to flush pending transactions to main database.
-
-    Call this BEFORE syncing a database to minimize WAL size and ensure
-    all transactions are in the main .db file.
-
-    Args:
-        db_path: Path to the database file
-
-    Returns:
-        True if checkpoint succeeded, False otherwise
-    """
-    db_path = Path(db_path)
-    if not db_path.exists():
-        return False
-
-    try:
-        with sqlite3.connect(str(db_path), timeout=30.0) as conn:
-            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-            if mode.upper() == "WAL":
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            return True
-    except Exception as e:
-        logger.warning(f"WAL checkpoint failed for {db_path}: {e}")
-        return False
-
-
-def get_db_with_wal_files(db_path: str | Path) -> list[Path]:
-    """Get database file along with any WAL files that should be synced.
-
-    Args:
-        db_path: Path to the .db file
-
-    Returns:
-        List of paths: [.db-wal, .db-shm, .db] (existing files only)
-    """
-    db_path = Path(db_path)
-    files = []
-
-    # Add WAL files first (order matters for consistency)
-    wal_path = db_path.with_suffix(db_path.suffix + "-wal")
-    if wal_path.exists():
-        files.append(wal_path)
-
-    shm_path = db_path.with_suffix(db_path.suffix + "-shm")
-    if shm_path.exists():
-        files.append(shm_path)
-
-    # Add main database last
-    if db_path.exists():
-        files.append(db_path)
-
-    return files
+# In WAL mode, the newest rows are in x.db-wal and not yet in x.db.
 
 
 @contextmanager
-def _db_files_named(db_path: Path, name: str) -> Iterator[list[Path]]:
-    """Yield the database and its WAL files, as links to them if ``name`` differs.
-
-    SQLite finds the WAL files by the name of the database, so they are renamed too.
-    rsync cannot rename a group of files, hence the links. Follow them with -L.
-    """
-    files = get_db_with_wal_files(db_path)
-    if name == db_path.name:
-        yield files
+def _whole_database(path: Path) -> Iterator[Path]:
+    """Yield a single file with everything in the database, also what is in its WAL file."""
+    if not has_side_files(path):
+        yield path
         return
-    with tempfile.TemporaryDirectory(prefix="rsync_db_") as folder:
-        links = []
-        for file in files:
-            link = Path(folder) / (name + file.name.removeprefix(db_path.name))
-            link.symlink_to(file)
-            links.append(link)
-        yield links
+    # In the same folder, because the default one may be too small for a database
+    with tempfile.TemporaryDirectory(prefix=".push_", dir=path.parent) as folder:
+        copy = Path(folder) / "database"
+        with closing(sqlite3.connect(path, timeout=30)) as source, closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        yield copy
 
 
 # Default SSH options for robust transfers
@@ -245,17 +193,6 @@ class TransferResult:
         return 0.0
 
 
-def quote_remote_path(path: str) -> str:
-    """Quote a path for a remote shell command, keeping a leading ``~/`` expandable."""
-    if path == "~":
-        return path
-    if path.startswith("~/"):
-        return "~/" + shlex.quote(path[2:])
-    if path.startswith("-"):
-        path = f"./{path}"  # Otherwise commands read it as an option
-    return shlex.quote(path)
-
-
 def _is_plain_remote_path(path: str) -> bool:
     """Check that a path means the same to scp and rsync whether or not a shell reads it.
 
@@ -278,20 +215,87 @@ def _split_remote_target(remote_path: str, default_name: str) -> tuple[str, str]
     return folder + slash or "./", name
 
 
-def _is_remote_folder(host: str, port: int, remote_path: str, config: TransferConfig) -> bool:
-    """Check whether a remote path is a folder. False if the node cannot be asked."""
-    cmd = [
-        "ssh",
-        *config.get_ssh_options(),
-        "-p", str(port),
-        f"{config.ssh_user}@{host}",
-        f"test -d {quote_remote_path(remote_path)}",
-    ]
+def _run_on_node(host: str, port: int, command: str, config: TransferConfig) -> tuple[bool, str]:
+    """Run a command on the node. Returns whether it worked, and its output or error."""
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=30).returncode == 0
+        result = subprocess.run(
+            ["ssh", *config.get_ssh_options(), "-p", str(port), f"{config.ssh_user}@{host}", command],
+            capture_output=True,
+            text=True,
+            timeout=config.transfer_timeout,
+        )
     except (OSError, subprocess.SubprocessError) as e:
-        logger.debug(f"Failed to check for a remote folder: {e}")
-        return False
+        return False, str(e)
+    if result.returncode == 0:
+        return True, result.stdout.strip()
+    return False, result.stderr.strip() or f"Exit code {result.returncode}"
+
+
+def _replaces_databases(method: str, plain_paths_only: bool = False) -> Callable:
+    """Make a push function safe for ``.db`` files. Other files are pushed as before.
+
+    The database arrives as one file that includes its WAL file, and the node never opens
+    it together with side files of an older one. See app/utils/remote_database.py.
+    """
+
+    def decorate(push: Callable[..., TransferResult]) -> Callable[..., TransferResult]:
+        @wraps(push)
+        def wrapper(
+            local_path: str | Path,
+            host: str,
+            port: int,
+            remote_path: str,
+            config: TransferConfig,
+            *args,
+            **kwargs,
+        ) -> TransferResult:
+            local = Path(local_path).absolute()
+            folder, name = _split_remote_target(remote_path, local.name)
+            if (
+                not (local.name.endswith(".db") or name.endswith(".db"))
+                or not local.is_file()
+                or is_staged_path(remote_path)  # Called by a push that does the rest
+                or (plain_paths_only and not _is_plain_remote_path(remote_path))
+            ):
+                return push(local_path, host, port, remote_path, config, *args, **kwargs)
+
+            target = folder + name
+            result = TransferResult(success=False, method=method)
+            try:
+                with _whole_database(local.resolve()) as file:
+                    digest = compute_checksum(file)
+                    _, state = _run_on_node(host, port, prepare_command(target, digest), config)
+                    if state == "folder":
+                        result.error = f"Remote path is a folder, not a database: {target}"
+                    elif state == "unchanged":
+                        result.success = True
+                    else:
+                        staged = staged_path(target, digest)
+                        result = push(file, host, port, staged, config, *args, **kwargs)
+                        if result.success:
+                            result.success, result.error = _install(host, port, target, digest, config)
+            except (OSError, sqlite3.Error) as e:
+                result = TransferResult(success=False, method=method, error=f"Cannot read the database: {e}")
+            result.checksum_verified = result.success
+            result.source = str(local)
+            result.destination = f"{host}:{remote_path}"
+            return result
+
+        return wrapper
+
+    return decorate
+
+
+def _install(host: str, port: int, target: str, digest: str, config: TransferConfig) -> tuple[bool, str]:
+    """Put a pushed database in place. Returns whether it worked, and the error if not."""
+    error = ""
+    for attempt in range(config.max_retries):
+        if attempt:
+            time.sleep(config.retry_delay)
+        success, error = _run_on_node(host, port, install_command(target, digest), config)
+        if success:
+            return True, ""
+    return False, f"The database was copied but could not be put in place: {error}"
 
 
 def _temp_name(name: str) -> str:
@@ -434,6 +438,7 @@ def get_remote_checksum(
     return None
 
 
+@_replaces_databases("scp", plain_paths_only=True)
 def scp_push(
     local_path: str | Path,
     host: str,
@@ -656,6 +661,7 @@ def scp_pull(
     )
 
 
+@_replaces_databases("rsync", plain_paths_only=True)
 def rsync_push(
     local_path: str | Path,
     host: str,
@@ -667,8 +673,7 @@ def rsync_push(
 ) -> TransferResult:
     """Push files to remote using rsync.
 
-    A ``.db`` file takes its ``-wal`` and ``-shm`` files along. If ``remote_path``
-    gives it another name, they are renamed to match.
+    A ``.db`` file arrives as one file that includes its WAL file.
 
     Args:
         local_path: Local file or directory path
@@ -727,28 +732,19 @@ def rsync_push(
                 for pattern in exclude:
                     cmd.extend(["--exclude", pattern])
 
-            # Dec 2025: Handle database files with WAL
-            if local_path.is_file() and local_path.name.endswith(".db"):
-                # Checkpoint WAL before sync to ensure data integrity
-                checkpoint_database(local_path)
-
-                # rsync only takes several files into a folder
-                target, db_name = _split_remote_target(remote_path, local_path.name)
-                cmd.append("-L")
-                sources = _db_files_named(local_path, db_name)
-            else:
+            source = str(local_path)
+            if local_path.is_dir():
                 # Ensure trailing slash for directory sync
-                target = remote_path
-                source = f"{local_path}/" if local_path.is_dir() else str(local_path)
-                sources = nullcontext([source])
+                source += "/"
 
-            with sources as paths:
-                result = subprocess.run(
-                    [*cmd, *map(str, paths), f"{config.ssh_user}@{host}:{target}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=config.transfer_timeout,
-                )
+            cmd.extend([source, f"{config.ssh_user}@{host}:{remote_path}"])
+
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=config.transfer_timeout,
+            )
 
             if result.returncode == 0:
                 duration = time.time() - start_time
@@ -1125,6 +1121,7 @@ def verify_transfer(
     return local_checksum == remote_checksum
 
 
+@_replaces_databases("base64_push")
 def base64_push(
     local_path: str | Path,
     host: str,
@@ -1648,6 +1645,7 @@ def robust_pull(
     )
 
 
+@_replaces_databases("robust_push")
 def robust_push(
     local_path: str | Path,
     host: str,
@@ -1728,21 +1726,6 @@ def robust_push(
             logger.info(f"robust_push: Succeeded via {method_name}")
             return result
         logger.debug(f"robust_push: {method_name} failed: {result.error}")
-        if (
-            method_name == "rsync"
-            and local_path.name.endswith(".db")
-            and not remote_path.endswith("/")
-            and _is_remote_folder(host, port, remote_path, config)
-        ):
-            # Older versions of rsync_push made such folders. scp would copy into it
-            # and report success, so stop here.
-            return TransferResult(
-                success=False,
-                error=f"Remote path is a folder, not a database: {remote_path}",
-                method="robust_push",
-                source=str(local_path),
-                destination=f"{host}:{remote_path}",
-            )
 
     # All methods failed
     methods_tried = ", ".join(name for name, _ in methods)
@@ -1770,6 +1753,7 @@ def _push_single(
     return base64_push(local_path, host, port, remote_path, config)
 
 
+@_replaces_databases("chunked_push")
 def chunked_push(
     local_path: str | Path,
     host: str,
@@ -2038,6 +2022,7 @@ def chunked_push(
     )
 
 
+@_replaces_databases("chunked_push_progressive")
 def chunked_push_progressive(
     local_path: str | Path,
     host: str,

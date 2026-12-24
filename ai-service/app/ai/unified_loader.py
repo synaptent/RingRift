@@ -818,6 +818,9 @@ class UnifiedModelLoader:
                     raise
                 return self._create_fresh_model(board_type, num_players)
 
+        from app.training.model_versioning import restore_value_head_marker
+
+        restore_value_head_marker(model, metadata)
         model = model.to(self.device)
         model.eval()
 
