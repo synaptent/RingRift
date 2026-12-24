@@ -229,6 +229,13 @@ def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
 
 def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:
     """Raise sqlite3.IntegrityError if a game has fewer moves than it should, or a gap in them."""
+    # numpy numbers are stored as raw bytes, which SQLite sorts after all others
+    bad = source.execute(
+        "SELECT move_number FROM game_moves WHERE game_id = ? AND typeof(move_number) != 'integer' LIMIT 1",
+        (game_id,),
+    ).fetchone()
+    if bad:
+        raise sqlite3.IntegrityError(f"it has a move whose number is {bad[0]!r}")
     count, first, last = source.execute(
         "SELECT COUNT(DISTINCT move_number), MIN(move_number), MAX(move_number) FROM game_moves WHERE game_id = ?",
         (game_id,),
@@ -423,6 +430,8 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
     - History entries and features. Nearly every database of GameReplayDB has them, and the
       daemons don't copy them, so an import would never go. Their number is logged.
     - Intermediate positions, search statistics, and what the player rows and metadata say.
+    - ai_reasoning of a choice, unknown fields inside a move's from or to, and columns of games
+      such as parity_status, engine_mode and opponent.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
     the import is damaged, as games or moves could then be missing without a sign.

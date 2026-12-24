@@ -768,7 +768,7 @@ class ClusterConsolidationDaemon(HandlerBase):
                 except Exception as e:
                     if not target_conn.in_transaction:
                         raise
-                    logger.debug(f"[ClusterConsolidation] Error merging {source_db}: {e}")
+                    logger.warning(f"[ClusterConsolidation] Nothing more merged from {source_db}: {e}")
 
             target_conn.execute(CREATE_MOVES_TRIGGER)
             target_conn.commit()
@@ -892,7 +892,7 @@ class ClusterConsolidationDaemon(HandlerBase):
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
-                except sqlite3.Error as e:
+                except Exception as e:  # Any error, or a part of the game would stay
                     if not target_conn.in_transaction:
                         raise
                     target_conn.execute("ROLLBACK TO merge_game")

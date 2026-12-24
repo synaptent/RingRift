@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.coordination.canonical_schema import _open_read_only, ensure_canonical_schema
+from app.coordination.canonical_schema import _open_read_only, copy_game_data, ensure_canonical_schema
 from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
 from app.coordination.disk_space_manager_daemon import DiskSpaceConfig, DiskSpaceManagerDaemon, DiskStatus
 from app.db import GameReplayDB
@@ -275,6 +275,35 @@ def test_shortened_game_does_not_keep_the_full_copy_out(daemon, tmp_path, caplog
     assert _consolidate(daemon).games_merged == 1
     assert _moves_by_game(tmp_path / "canonical_square8_2p.db") == {"a": _expected(SQUARE8_2P)}
     assert not full.exists()
+
+
+@pytest.mark.parametrize("number", ["x", (3).to_bytes(8, "little")])
+def test_game_with_a_bad_move_number_is_left_out_alone(daemon, tmp_path, number):
+    games = {"a": SQUARE8_2P, "b": SQUARE8_2P, "c": SQUARE8_2P}
+    source = _make_db(tmp_path / "owc_imports" / "a.db", games)
+    _run_sql(source, "UPDATE game_moves SET move_number = ? WHERE game_id = 'b' AND move_number = 3", number)
+    assert _consolidate(daemon).games_merged == 2
+    assert source.exists()
+    canonical = tmp_path / "canonical_square8_2p.db"
+    assert _moves_by_game(canonical) == dict.fromkeys(("a", "c"), _expected(SQUARE8_2P))
+
+    _make_db(tmp_path / "owc_imports" / "b.db", games)
+    assert _consolidate(daemon).games_merged == 1
+    assert _moves_by_game(canonical) == dict.fromkeys(games, _expected(SQUARE8_2P))
+
+
+def test_unexpected_error_leaves_no_part_of_a_game(daemon, tmp_path):
+    def fail_after_b(source, target, game_id):
+        copy_game_data(source, target, game_id)
+        if game_id == "b":
+            raise TypeError("made up")
+
+    _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P, "c": SQUARE8_2P})
+    with patch("app.coordination.data_consolidation_daemon.copy_game_data", fail_after_b):
+        assert _consolidate(daemon).games_merged == 2
+    canonical = tmp_path / "canonical_square8_2p.db"
+    assert _moves_by_game(canonical) == dict.fromkeys(("a", "c"), _expected(SQUARE8_2P))
+    assert _run_sql(canonical, "SELECT COUNT(*) FROM game_moves WHERE game_id = 'b'") == [(0,)]
 
 
 def test_moves_can_be_numbered_from_1(daemon, tmp_path):

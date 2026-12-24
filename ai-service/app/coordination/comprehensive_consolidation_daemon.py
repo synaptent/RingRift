@@ -655,7 +655,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
-                except sqlite3.Error as e:
+                except Exception as e:  # Any error, or a part of the game would stay
                     if not target_conn.in_transaction:
                         raise
                     target_conn.execute("ROLLBACK TO merge_game")
