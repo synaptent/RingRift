@@ -397,6 +397,7 @@ def process_lines_batch(
     game_mask: torch.Tensor | None = None,
     option2_probability: float = 0.3,
     exact_length_games: set[int] | None = None,
+    line_ends: dict[int, tuple[int, int]] | None = None,
 ) -> dict[int, tuple[int, int]]:
     """Process one formed marker line per game (in-place).
 
@@ -417,6 +418,7 @@ def process_lines_batch(
         option2_probability: Probability of choosing Option 2 for overlength lines
         exact_length_games: If given, collects the games whose returned line has
             exactly the required length (recorded as process_line, not a choice)
+        line_ends: If given, collects the line's other end per game, as (y, x)
 
     Returns:
         Dictionary mapping game_idx to (y, x) of the first position of the processed line.
@@ -495,6 +497,8 @@ def process_lines_batch(
             line_positions[g] = min(
                 positions_to_collapse, key=lambda pos: (pos[1], -pos[0] if is_hex else pos[0])
             )
+            if line_ends is not None:
+                line_ends[g] = line.positions[0] if line_positions[g] == line.positions[-1] else line.positions[-1]
             if exact_length_games is not None and not line.is_overlength:
                 exact_length_games.add(g)
 

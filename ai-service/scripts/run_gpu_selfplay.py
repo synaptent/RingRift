@@ -57,6 +57,7 @@ from app.ai.gpu_batch import get_device
 from app.ai.gpu_canonical_export import (
     _canvas_to_cube_coords,
     convert_gpu_move_to_canonical,
+    describe_last_columns,
     gpu_move_type_to_canonical,
     gpu_phase_to_canonical,
     validate_canonical_move_sequence,
@@ -1040,6 +1041,12 @@ class GPUSelfPlayGenerator:
                                         target_y = to_y - dy
                                         target_x = to_x - dx
                                     canonical_move["captureTarget"] = _canvas_to_cube_coords(target_y, target_x, board_type_str)
+                            # Which stack paid, which line or which region: what a replay cannot guess
+                            detail = raw_move.get("extraction_stack") or raw_move.get("line_end")
+                            if "region_border" in raw_move:
+                                detail = (raw_move["region_border"], -1)
+                            if detail:
+                                canonical_move.update(describe_last_columns(canonical_type, *detail, board_type_str))
                             canonical_moves.append(canonical_move)
                         moves_for_record = canonical_moves
 

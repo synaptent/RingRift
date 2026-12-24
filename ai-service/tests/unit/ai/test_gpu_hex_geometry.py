@@ -257,7 +257,6 @@ def test_simulated_hex8_games_replay_through_the_rules_engine(num_players, capsy
             MoveType.CONTINUE_CAPTURE_SEGMENT,
         )
     }
-    same_winner = 0
     for game in range(games):
         for kind, _, y, x, to_y, to_x, *_ in state.move_history[game, : int(state.move_count[game])].tolist():
             if kind in travelling:
@@ -271,9 +270,5 @@ def test_simulated_hex8_games_replay_through_the_rules_engine(num_players, capsy
             for number, move in enumerate(record["moves"], start=1)
         ]
         start = create_initial_state(board_type=BoardType.HEX8, num_players=num_players)
-        try:
-            _, final = importer.expand_gpu_jsonl_moves_to_canonical(moves, start)
-        except RuntimeError:
-            continue  # The engine and the simulator can still end a game at different turns
-        same_winner += final.winner == int(state.winner[game])
-    assert same_winner >= 0.8 * games
+        _, final = importer.expand_gpu_jsonl_moves_to_canonical(moves, start)
+        assert final.winner == int(state.winner[game]), f"game {game}"
