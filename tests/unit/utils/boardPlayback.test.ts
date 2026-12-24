@@ -110,7 +110,11 @@ function check(states: readonly GameState[], label: string) {
 }
 
 describe('a recovery that strikes a stack', () => {
-  it('leaves no marker behind when the whole stack goes', async () => {
+  // The ring on top is struck out, and the lowest one pays for the recovery.
+  it.each([
+    ['the whole stack goes', [2, 1], undefined],
+    ['part of the stack stays', [2, 2, 1], [2]],
+  ])('draws no marker there when %s', async (_case, struck, left) => {
     const engine = new ClientSandboxEngine({
       config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
       interactionHandler: { requestChoice: jest.fn() },
@@ -124,18 +128,17 @@ describe('a recovery that strikes a stack', () => {
         }
       )
     );
-    // The ring on top is struck out, and the buried one pays for the recovery.
     const stacks = new Map(
       [
-        { position: { x: 5, y: 6 }, rings: [2, 1] },
+        { position: { x: 5, y: 6 }, rings: struck },
         { position: { x: 7, y: 3 }, rings: [2, 2] },
       ].map(({ position, rings }) => [
         `${position.x},${position.y}`,
         {
           position,
           rings,
-          stackHeight: 2,
-          capHeight: rings[0] === rings[1] ? 2 : 1,
+          stackHeight: rings.length,
+          capHeight: rings.filter((ring) => ring === 2).length,
           controllingPlayer: 2,
         },
       ])
@@ -154,11 +157,12 @@ describe('a recovery that strikes a stack', () => {
     expect(move?.to).toEqual({ x: 5, y: 6 });
     await engine.applyCanonicalMove(move!);
     const after = engine.getGameState();
-    expect(after.board.stacks.has('5,6')).toBe(false);
+    expect(after.board.stacks.get('5,6')?.rings).toEqual(left);
 
     const [{ steps }] = watch([before, after]);
     expect(steps.map((step) => step.kind)).toEqual(expect.arrayContaining(['slide', 'leave']));
     expect(steps.filter((step) => step.state.board.markers.has('5,6'))).toEqual([]);
+    expect(steps[steps.length - 1].state.board.stacks.get('5,6')?.rings).toEqual(left);
   });
 });
 
