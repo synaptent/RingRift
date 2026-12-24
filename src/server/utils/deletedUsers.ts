@@ -4,6 +4,37 @@
  */
 export const DELETED_USER_PREFIX = 'DeletedPlayer_';
 
+const DELETED_EMAIL_PREFIX = 'deleted+';
+const DELETED_EMAIL_DOMAIN = '@example.invalid';
+
+/** Matches accounts whose email address was already replaced by `deletedAccountData`. */
+export const REPLACED_EMAIL = {
+  startsWith: DELETED_EMAIL_PREFIX,
+  endsWith: DELETED_EMAIL_DOMAIN,
+};
+
+/**
+ * What changes in the user record when an account is deleted, besides `deletedAt`.
+ * The placeholders free the email address and the username, which are unique, for
+ * a new account. The id stays, so finished games keep their players.
+ *
+ * The username ends in the last eight characters of the id, not the first: ids are
+ * Prisma cuid values whose first characters are a millisecond timestamp, so accounts
+ * created within a few tens of milliseconds share them.
+ */
+export function deletedAccountData(userId: string) {
+  return {
+    isActive: false,
+    tokenVersion: { increment: 1 },
+    verificationToken: null,
+    verificationTokenExpires: null,
+    passwordResetToken: null,
+    passwordResetExpires: null,
+    email: `${DELETED_EMAIL_PREFIX}${userId}${DELETED_EMAIL_DOMAIN}`,
+    username: `${DELETED_USER_PREFIX}${userId.slice(-8)}`,
+  };
+}
+
 /**
  * Display name shown in UI for deleted/anonymized users.
  */

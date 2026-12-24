@@ -18,7 +18,9 @@ function makeMockPrisma() {
   return {
     user: {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
-      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // One unverified account past its date, none marked by an earlier version.
+      findMany: jest.fn(async ({ where }) => (where.deletedAt === null ? [{ id: 'u1' }] : [])),
     },
     refreshToken: {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),

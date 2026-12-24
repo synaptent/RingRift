@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { deletedAccountData, REPLACED_EMAIL } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
 
 // ============================================================================
@@ -185,6 +186,7 @@ export class DataRetentionService {
         this.hardDeleteExpiredUsers(),
         this.cleanupExpiredTokens(),
         this.cleanupUnverifiedAccounts(),
+        this.freeNamesOfDeletedAccounts(),
       ]);
 
       const durationMs = Date.now() - startTime;
@@ -336,8 +338,9 @@ export class DataRetentionService {
    *
    * Accounts that haven't verified their email within the retention period
    * (default: 7 days) of being sent the confirmation email are marked as
-   * deleted. They will be hard deleted after the soft-delete retention period
-   * passes. Accounts that were never sent one (email was not set up, or sending
+   * deleted, and their email address and username can be used again at once.
+   * They will be hard deleted after the soft-delete retention period passes.
+   * Accounts that were never sent one (email was not set up, or sending
    * failed) had no way to verify and are kept.
    *
    * This prevents accumulation of abandoned registrations while still
@@ -374,26 +377,72 @@ export class DataRetentionService {
     // - Not yet verified
     // - Sent the confirmation email before the cutoff date (null never matches)
     // - Not already deleted
-    const result = await this.prisma.user.updateMany({
-      where: {
+    const count = await this.releaseAccounts(
+      {
         emailVerified: false,
         verificationEmailSentAt: { lt: cutoffDate },
         deletedAt: null,
       },
-      data: {
-        deletedAt: new Date(),
-        isActive: false,
-      },
-    });
+      { deletedAt: new Date() }
+    );
 
-    if (result.count > 0) {
-      logger.info(`Soft-deleted ${result.count} unverified accounts`, {
-        count: result.count,
+    if (count > 0) {
+      logger.info(`Soft-deleted ${count} unverified accounts`, {
+        count,
         cutoffDate: cutoffDate.toISOString(),
       });
     }
 
-    return result.count;
+    return count;
+  }
+
+  /**
+   * Free the email address and username of accounts that an earlier version of
+   * the cleanup marked as deleted without replacing them. `deletedAt` stays, so
+   * they are still hard deleted on the same day.
+   *
+   * @returns Number of accounts changed
+   */
+  async freeNamesOfDeletedAccounts(): Promise<number> {
+    const count = await this.releaseAccounts({
+      deletedAt: { not: null },
+      NOT: { email: REPLACED_EMAIL },
+    });
+
+    if (count > 0) {
+      logger.info(`Freed the email address and username of ${count} deleted accounts`, { count });
+    }
+
+    return count;
+  }
+
+  /**
+   * Apply `deletedAccountData` to every matching account, one at a time because
+   * the placeholders contain the id. The update repeats the conditions, so an
+   * account that is confirmed in the meantime is left alone.
+   */
+  private async releaseAccounts(
+    where: Prisma.UserWhereInput,
+    mark: { deletedAt?: Date } = {}
+  ): Promise<number> {
+    const accounts = await this.prisma.user.findMany({ where, select: { id: true } });
+    let count = 0;
+    for (const { id } of accounts) {
+      try {
+        const result = await this.prisma.user.updateMany({
+          where: { ...where, id },
+          data: { ...deletedAccountData(id), ...mark },
+        });
+        count += result.count;
+      } catch (error) {
+        // P2002: another account already uses the placeholder. The rest go on.
+        if ((error as { code?: unknown } | null)?.code !== 'P2002') throw error;
+        logger.error('Could not free the email address and username of an account', {
+          userId: id,
+        });
+      }
+    }
+    return count;
   }
 
   // ==========================================================================
