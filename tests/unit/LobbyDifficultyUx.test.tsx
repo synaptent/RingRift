@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
@@ -206,6 +205,10 @@ describe('Lobby difficulty UX and calibration integration', () => {
         expect(screen.getByRole('button', { name: /Find Match/ })).toBeDisabled();
         expect(screen.getByText(/checking.*opponent/i)).toBeInTheDocument();
         resolve({ ok: false });
+        expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Back to setup' }));
         await screen.findByText(/Game not started/i);
         expect(gameApi.createGame).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: /Guided Intro vs AI/i })).toBeEnabled();
