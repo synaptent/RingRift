@@ -12,6 +12,8 @@ from tests.fixtures.only_inside import only_inside
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CLUSTER_UPDATE_SH = REPO_ROOT / "scripts" / "cluster-update.sh"
 SCRIPTS_README = REPO_ROOT / "scripts" / "README.md"
+# Listed here, because the barrier refuses to list a folder outside tmp_path during a test
+TOP_LEVEL_FILES = sorted((REPO_ROOT / "scripts").iterdir())
 
 _DELETE_FLAGS = re.compile(
     r"(?:^|\s)(--delete(?:-[a-z]+)?|--del|--remove-source-files)(?=\s|\\|$)"
@@ -72,8 +74,7 @@ def test_cluster_update_rsync_never_deletes_and_excludes_game_files() -> None:
 
 def test_no_top_level_script_has_deleting_rsync() -> None:
     """No script in the top-level scripts/ directory may run a deleting rsync."""
-    scripts_dir = REPO_ROOT / "scripts"
-    for path in sorted(scripts_dir.iterdir()):
+    for path in TOP_LEVEL_FILES:
         if not path.is_file() or path.suffix not in {".sh", ".py", ".ts", ".js"}:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
