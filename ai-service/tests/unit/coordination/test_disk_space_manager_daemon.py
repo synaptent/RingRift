@@ -415,20 +415,86 @@ class TestDiskSpaceManagerCleanup:
         remaining = list(checkpoints_path.glob("*.pth"))
         assert len(remaining) == daemon.config.min_checkpoints_per_config
 
-    def test_cleanup_quarantine(
-        self, daemon: DiskSpaceManagerDaemon, temp_root: Path
+    @pytest.mark.asyncio
+    async def test_a_full_disk_costs_no_games(
+        self, daemon: DiskSpaceManagerDaemon, temp_root: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Test quarantine cleanup."""
-        quarantine_path = temp_root / "data" / "quarantine"
+        """Quarantined files, .bak databases and big evaluation databases stay, under their names.
 
-        # Create some quarantined files
-        quarantined = quarantine_path / "bad_file.db"
-        quarantined.write_text("quarantined content")
+        They were emptied, deleted after 7 days, and renamed to .bak.
+        """
+        data = temp_root / "data"
+        (data / "quarantine" / "node7").mkdir()
+        files = {
+            "quarantine/selfplay.db.corrupted.1766000000": 5,
+            "quarantine/node7/games.jsonl": 5,
+            "games/gauntlet_hex8_2p.2026-03-06.bak": 5,
+            "games/gauntlet_hex8_2p.2026-03-06.bak-wal": 5,
+            "games/gauntlet_square19_4p.db": 11 * 1024**3,
+            "games/gauntlet_square19_4p.db-wal": 5,
+            "games/baseline_calibration_hex8_2p.db": 11 * 1024**3,
+            "games/tournament_square8_2p.db": 11 * 1024**3,
+            "games/tournament_hex8_2p.db": 200 * 1024,
+        }
+        month_ago = time.time() - 30 * 86400
+        for name, size in files.items():
+            with open(data / name, "wb") as file:
+                file.truncate(size)  # takes no space on the disk
+            os.utime(data / name, (month_ago, month_ago))
 
-        bytes_freed = daemon._cleanup_quarantine()
+        full = DiskStatus(
+            path=str(temp_root),
+            total_gb=100,
+            used_gb=99,
+            free_gb=1,
+            usage_percent=99,
+            needs_cleanup=True,
+            is_warning=True,
+            is_critical=True,
+            is_emergency=True,
+        )
+        module = "app.coordination.disk_space_manager_daemon"
+        with (
+            patch.object(DiskStatus, "from_path", return_value=full),
+            patch.object(daemon, "_check_owc_disk_space"),
+            patch.object(daemon, "_cleanup_cache", return_value=0),
+            patch.object(daemon, "_cleanup_s3_backed_files", return_value=0),
+            patch.object(daemon, "_cleanup_synced_databases", return_value=0),
+            patch.object(daemon, "_checkpoint_databases"),
+            patch(f"{module}.block_disk_writes"),
+            caplog.at_level("WARNING", logger=module),
+        ):
+            await daemon._run_cycle()
+            await daemon._run_cycle()
 
-        assert not quarantined.exists()
-        assert bytes_freed > 0
+        assert {name: (data / name).stat().st_size for name in files} == files
+        left = {str(f.relative_to(data)) for f in data.rglob("*") if f.is_file()}
+        assert left == set(files)
+
+        warnings = [r.getMessage() for r in caplog.records if "only copy of a game" in r.getMessage()]
+        assert len(warnings) == 1  # once an hour
+        for name in (
+            "quarantine/selfplay.db.corrupted.1766000000",
+            "quarantine/node7",
+            "games/gauntlet_hex8_2p.2026-03-06.bak",
+            "games/gauntlet_square19_4p.db (11.0GB)",
+            "games/baseline_calibration_hex8_2p.db",
+            "games/tournament_square8_2p.db",
+        ):
+            assert name in warnings[0]
+        assert "tournament_hex8_2p.db" not in warnings[0]  # small
+
+    def test_only_the_largest_kept_files_are_named(self, daemon: DiskSpaceManagerDaemon, temp_root: Path) -> None:
+        data = temp_root / "data"
+        assert daemon._files_only_a_person_may_delete(data) == ""
+        assert daemon._files_only_a_person_may_delete(data / "missing") == ""
+
+        for i in range(25):
+            (data / "quarantine" / f"file{i:02}.db").write_bytes(b"x" * i)
+        text = daemon._files_only_a_person_may_delete(data)
+        assert "25 files" in text
+        assert "file24.db" in text and "file05.db" in text
+        assert "file04.db" not in text and "and 5 smaller ones" in text
 
 
 class TestDiskSpaceManagerHealthCheck:
@@ -1372,18 +1438,6 @@ class TestErrorHandling:
 
         # Should not crash
         bytes_freed = daemon._cleanup_old_checkpoints()
-        assert bytes_freed == 0
-
-    def test_cleanup_quarantine_handles_missing_directory(
-        self, daemon: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test that cleanup handles missing quarantine directory."""
-        quarantine_path = temp_root / "data" / "quarantine"
-        if quarantine_path.exists():
-            shutil.rmtree(quarantine_path)
-
-        # Should not crash
-        bytes_freed = daemon._cleanup_quarantine()
         assert bytes_freed == 0
 
     def test_cleanup_empty_databases_handles_missing_directory(

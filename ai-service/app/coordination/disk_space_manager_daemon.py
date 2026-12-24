@@ -283,7 +283,6 @@ class DiskSpaceConfig:
             "s3_backed_data",  # 5. Files verified in S3 (non-coordinator only)
             "synced_games",  # 6. Games with verified N+ copies (NEW - Dec 2025)
             "old_checkpoints",  # 7. Old checkpoints (keep N newest)
-            "quarantine",  # 8. Quarantined databases
         ]
     )
 
@@ -418,6 +417,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
         self._current_status: DiskStatus | None = None
         # owc_imports that stay: when each was looked at, its version then, and why it stays
         self._imports_kept: dict[Path, tuple[float, tuple[int, ...], str]] = {}
+        self._last_kept_files_warning: float = 0.0
         self._manifest: "ClusterManifest | None" = None
         self._manifest_initialized: bool = False
         self._sync_cleanup_stats: dict[str, int] = {
@@ -529,11 +529,8 @@ class DiskSpaceManagerDaemon(HandlerBase):
                     f"{retention_freed / (1024**3):.1f}GB"
                 )
 
-        # Mar 2026: Rotate gauntlet/tournament DBs that exceed size threshold.
-        # These are evaluation data (not training data) and grow unboundedly.
-        # gauntlet_square19_4p.db reached 86GB on local-mac.
-        if self.config.enable_cleanup:
-            self._rotate_large_evaluation_dbs()
+        if self._current_status.needs_cleanup:
+            await asyncio.to_thread(self._warn_about_kept_files)
 
         # Full cleanup if disk usage exceeds threshold
         if self._current_status.needs_cleanup and self.config.enable_cleanup:
@@ -598,8 +595,6 @@ class DiskSpaceManagerDaemon(HandlerBase):
                     bytes_freed += await asyncio.to_thread(self._cleanup_synced_databases)
             elif priority == "old_checkpoints":
                 bytes_freed += await asyncio.to_thread(self._cleanup_old_checkpoints)
-            elif priority == "quarantine":
-                bytes_freed += await asyncio.to_thread(self._cleanup_quarantine)
 
             # Refresh status
             status = DiskStatus.from_path(str(self._root_path), self.config)
@@ -1055,27 +1050,6 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
         return bytes_freed
 
-    def _cleanup_quarantine(self) -> int:
-        """Remove quarantined databases."""
-        bytes_freed = 0
-        quarantine_path = self._root_path / "data" / "quarantine"
-        if not quarantine_path.exists():
-            return 0
-
-        for file in quarantine_path.iterdir():
-            try:
-                size = file.stat().st_size
-                if file.is_file():
-                    file.unlink()
-                elif file.is_dir():
-                    shutil.rmtree(file)
-                bytes_freed += size
-                logger.debug(f"Removed quarantined: {file.name}")
-            except (OSError, PermissionError) as e:
-                logger.debug(f"Failed to remove quarantined {file}: {e}")
-
-        return bytes_freed
-
     def _cleanup_expired_candidates(self) -> int:
         """Remove expired candidate model files based on TTL policy.
 
@@ -1217,17 +1191,19 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
             OWC_WARNING_GB = 500  # Warn below 500GB
             OWC_CRITICAL_GB = 100  # Critical below 100GB
+            kept = ""
+            if free_gb < OWC_WARNING_GB:
+                kept = self._files_only_a_person_may_delete(owc_path / "ai-service-live" / "data")
 
             if free_gb < OWC_CRITICAL_GB:
                 logger.error(
                     f"[{self.name}] OWC CRITICAL: {free_gb:.1f}GB free "
-                    f"({usage_pct:.1f}% used). Pipeline will stall if OWC fills! "
-                    f"Run: python scripts/owc_lifecycle_manager.py --target-free-gb 500"
+                    f"({usage_pct:.1f}% used). Pipeline will stall if OWC fills!{kept}"
                 )
             elif free_gb < OWC_WARNING_GB:
                 logger.warning(
                     f"[{self.name}] OWC WARNING: {free_gb:.1f}GB free "
-                    f"({usage_pct:.1f}% used). Consider cleanup."
+                    f"({usage_pct:.1f}% used).{kept}"
                 )
             else:
                 logger.info(
@@ -1236,115 +1212,57 @@ class DiskSpaceManagerDaemon(HandlerBase):
         except OSError:
             pass  # OWC may be unmounted
 
-    def _rotate_large_evaluation_dbs(self) -> None:
-        """Rotate gauntlet/tournament databases that exceed a size threshold.
+    @staticmethod
+    def _files_only_a_person_may_delete(data_path: Path) -> str:
+        """Name the files below data_path that take much space and may hold the only copy of a game.
 
-        Mar 2026: Gauntlet game databases grow unboundedly (86GB observed for
-        gauntlet_square19_4p.db). These contain evaluation game replays that
-        are NOT used for training. Rotation renames them with a date suffix
-        and lets the gauntlet system create a fresh DB on next write.
+        These are quarantined files, .bak databases, and evaluation databases (gauntlet,
+        calibration, tournament) from 10GB on. This daemon used to empty the quarantine,
+        rename the evaluation databases to .bak, and delete a .bak after 7 days. It can't
+        tell whether their games are stored elsewhere, and renaming a database that is
+        being written to can lose games, so it does none of this any more.
 
-        Rotated DBs are archived with suffix like .2026-03-06.bak and can
-        be manually deleted or uploaded to S3 for cold storage.
+        Returns:
+            Text to put after a warning about disk space; empty if there are none.
         """
-        ROTATION_THRESHOLD_GB = 10.0  # Rotate DBs larger than this
-        _ROTATION_CHECK_INTERVAL = 3600.0  # Only check once per hour
+        games_path = data_path / "games"
+        large = 10 * 1024**3
+        files = [(file, 0) for file in (*data_path.glob("quarantine/*"), *games_path.glob("*.bak"))]
+        for pattern in ("gauntlet_*.db", "baseline_calibration_*.db", "tournament_*.db"):
+            files += [(file, large) for file in games_path.glob(pattern)]
 
-        # Rate-limit rotation checks (heavy stat() calls on many DBs)
-        now = time.time()
-        last_check = getattr(self, "_last_rotation_check", 0.0)
-        if (now - last_check) < _ROTATION_CHECK_INTERVAL:
-            return
-        self._last_rotation_check = now
-
-        games_path = self._root_path / "data" / "games"
-        if not games_path.exists():
-            return
-
-        from datetime import datetime
-        date_suffix = datetime.now().strftime("%Y-%m-%d")
-
-        # Mar 18, 2026: Also rotate tournament_*.db (was missing, 76GB observed)
-        for pattern in ["gauntlet_*.db", "baseline_calibration_*.db", "tournament_*.db"]:
-            for db_file in games_path.glob(pattern):
-                if db_file.is_symlink():
-                    continue
-                # Skip already-rotated files
-                if ".bak" in db_file.name:
-                    continue
-                try:
-                    size_gb = db_file.stat().st_size / (1024**3)
-                    if size_gb < ROTATION_THRESHOLD_GB:
-                        continue
-
-                    # Rotate: rename with date suffix
-                    archive_name = f"{db_file.stem}.{date_suffix}.bak"
-                    archive_path = db_file.parent / archive_name
-                    # If archive already exists for today, skip
-                    if archive_path.exists():
-                        continue
-
-                    # Also rotate WAL and SHM files if they exist
-                    wal_file = db_file.with_suffix(".db-wal")
-                    shm_file = db_file.with_suffix(".db-shm")
-
-                    db_file.rename(archive_path)
-                    if wal_file.exists():
-                        wal_file.rename(archive_path.with_suffix(f".bak-wal"))
-                    if shm_file.exists():
-                        shm_file.rename(archive_path.with_suffix(f".bak-shm"))
-
-                    logger.info(
-                        f"[{self.name}] Rotated evaluation DB: {db_file.name} "
-                        f"({size_gb:.1f}GB) -> {archive_name}"
-                    )
-                except OSError as e:
-                    logger.warning(
-                        f"[{self.name}] Failed to rotate {db_file.name}: {e}"
-                    )
-
-        # Mar 18, 2026: Delete old .bak files to prevent unbounded disk growth.
-        # Without this, rotated evaluation DBs accumulate forever — OWC filled
-        # to 100% (34MB free on 7.3TB) causing a 7-day pipeline stall.
-        BAK_RETENTION_DAYS = 7
-        bak_cutoff = time.time() - (BAK_RETENTION_DAYS * 86400)
-        for bak_file in games_path.glob("*.bak"):
+        sizes: dict[Path, int] = {}
+        for file, min_size in files:
+            if file.is_symlink():
+                continue
             try:
-                if bak_file.stat().st_mtime < bak_cutoff:
-                    size_gb = bak_file.stat().st_size / (1024**3)
-                    bak_file.unlink()
-                    logger.info(
-                        f"[{self.name}] Deleted old rotated DB: {bak_file.name} "
-                        f"({size_gb:.1f}GB, >{BAK_RETENTION_DAYS}d old)"
-                    )
-                    # Also clean associated WAL/SHM
-                    for suffix in [".bak-wal", ".bak-shm"]:
-                        companion = bak_file.with_suffix(suffix)
-                        if companion.exists():
-                            companion.unlink()
+                parts = file.rglob("*") if file.is_dir() else [file]
+                size = sum(part.stat().st_size for part in parts if part.is_file())
             except OSError as e:
-                logger.warning(
-                    f"[{self.name}] Failed to delete old .bak {bak_file.name}: {e}"
-                )
+                logger.debug(f"Failed to get the size of {file}: {e}")
+                continue
+            if size >= min_size:
+                sizes[file] = size
+        if not sizes:
+            return ""
 
-        # Also clean .bak files on OWC if mounted
-        owc_games = Path("/Volumes/RingRift-Data/ai-service-live/data/games")
-        if owc_games.exists():
-            for bak_file in owc_games.glob("*.bak"):
-                try:
-                    if bak_file.stat().st_mtime < bak_cutoff:
-                        size_gb = bak_file.stat().st_size / (1024**3)
-                        bak_file.unlink()
-                        logger.info(
-                            f"[{self.name}] Deleted old OWC rotated DB: "
-                            f"{bak_file.name} ({size_gb:.1f}GB)"
-                        )
-                        for suffix in [".bak-wal", ".bak-shm"]:
-                            companion = bak_file.with_suffix(suffix)
-                            if companion.exists():
-                                companion.unlink()
-                except OSError as e:
-                    pass  # OWC may be unmounted or read-only
+        largest = sorted(sizes, key=lambda file: sizes[file], reverse=True)
+        names = [f"{file.relative_to(data_path)} ({sizes[file] / 1024**3:.1f}GB)" for file in largest[:20]]
+        if len(largest) > 20:
+            names.append(f"and {len(largest) - 20} smaller ones")
+        return (
+            f" {len(sizes)} files in {data_path} take {sum(sizes.values()) / 1024**3:.1f}GB. This "
+            f"daemon never deletes them, as they may hold the only copy of a game: {', '.join(names)}"
+        )
+
+    def _warn_about_kept_files(self) -> None:
+        """While the disk is filling up, name the files that only a person may delete, once an hour."""
+        now = time.time()
+        if now - self._last_kept_files_warning < 3600:
+            return
+        self._last_kept_files_warning = now
+        if kept := self._files_only_a_person_may_delete(self._root_path / "data"):
+            logger.warning(f"[{self.name}] The disk is {self._current_status.usage_percent:.0f}% full.{kept}")
 
     def _cleanup_s3_backed_files(self) -> int:
         """Remove local files that are verified to exist in S3 (oldest first).
@@ -1710,7 +1628,6 @@ class CoordinatorDiskConfig(DiskSpaceConfig):
             "synced_training",  # 4. Training data that's been synced
             "synced_games",  # 5. Game databases that are synced
             "old_checkpoints",  # 6. Old checkpoints
-            "quarantine",  # 7. Quarantined databases
         ]
     )
 
