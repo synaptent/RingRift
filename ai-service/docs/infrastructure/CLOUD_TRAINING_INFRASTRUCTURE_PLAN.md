@@ -139,6 +139,9 @@ Workers run `scripts/cluster_worker.py`, which exposes:
 - `POST /preload-pool` (board_type, num_players, pool_id)
 - `POST /evaluate` (CMA-ES evaluation task; optionally returns game replays)
 
+All but `/health` need the cluster token, and workers listen on loopback and
+Tailscale only (see [P2P_ORCHESTRATOR_AUTH.md](P2P_ORCHESTRATOR_AUTH.md)).
+
 Start a worker (on each Mac):
 
 ```bash

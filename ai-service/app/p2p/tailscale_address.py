@@ -89,3 +89,31 @@ def get_local_tailscale_ipv6() -> str:
 def get_local_tailscale_ips() -> tuple[str, str]:
     """Return this machine's Tailscale (IPv4, IPv6) addresses, empty where missing."""
     return get_local_tailscale_ipv4(), get_local_tailscale_ipv6()
+
+
+def _source_for(address: str) -> str:
+    """Return the local address this machine would use to reach the given one, or "".
+
+    Connecting a UDP socket only looks up the route. It sends nothing.
+    """
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.connect((address, 9))
+            return sock.getsockname()[0].split("%")[0]
+    except OSError:
+        return ""
+
+
+def is_reached_over_tailscale(address: str) -> bool:
+    """True if it is a Tailscale address and this machine reaches it through Tailscale.
+
+    The range alone proves little: without Tailscale here, or for an address that is
+    no peer, the traffic can go out on an ordinary network.
+    """
+    for network in (TAILSCALE_CGNAT_NETWORK, TAILSCALE_IPV6_NETWORK):
+        if _in_network(address, network):
+            # Not from the hostname: some providers use the IPv4 range for ordinary networks
+            own = _from_interfaces(network) or _from_command(network)
+            return bool(own) and _source_for(address) == own
+    return False

@@ -7,7 +7,8 @@
 #   # Run GPU training
 #   docker compose -f docker/docker-compose.gpu.yml up training
 #
-#   # Scale CMA-ES workers
+#   # Scale CMA-ES workers. They and the coordinator need the cluster token, which
+#   # comes from RINGRIFT_CLUSTER_AUTH_TOKEN_FILE or /etc/ringrift/cluster_auth_token
 #   docker compose -f docker/docker-compose.gpu.yml up --scale cmaes-worker=4
 #
 #   # Run inference server
@@ -86,7 +87,12 @@ services:
     environment:
       - RINGRIFT_SKIP_SHADOW_CONTRACTS=true
       - WORKER_PORT=8765
-    ports:
+      - WORKER_CONTAINER=1
+      - RINGRIFT_CLUSTER_AUTH_TOKEN_FILE=/run/secrets/cluster_auth_token
+    secrets:
+      - cluster_auth_token
+    # Not published on the host: the coordinator is on the same network
+    expose:
       - '8765'
     networks:
       - training-network
@@ -152,6 +158,9 @@ services:
       - RINGRIFT_CMAES_DISTRIBUTED=true
       - RINGRIFT_CMAES_OUTPUT_DIR=/app/logs/cmaes
       - STORAGE_BACKEND=local
+      - RINGRIFT_CLUSTER_AUTH_TOKEN_FILE=/run/secrets/cluster_auth_token
+    secrets:
+      - cluster_auth_token
     networks:
       - training-network
     depends_on:
@@ -170,6 +179,10 @@ services:
 networks:
   training-network:
     driver: bridge
+
+secrets:
+  cluster_auth_token:
+    file: ${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-/etc/ringrift/cluster_auth_token}
 
 volumes:
   model-data:

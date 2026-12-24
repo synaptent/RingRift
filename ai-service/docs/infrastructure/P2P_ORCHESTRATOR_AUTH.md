@@ -39,7 +39,7 @@ Any other address, `0.0.0.0` included, is refused unless
 ## Other services that use the token
 
 These listen on loopback and the node's Tailscale addresses only, with no
-override. Without Tailscale they listen on loopback until it comes up.
+override except for a CMA-ES worker in a container (see below). Without Tailscale they listen on loopback until it comes up.
 
 | Service                      | Port | Open without the token | Needs the token                 |
 | ---------------------------- | ---- | ---------------------- | ------------------------------- |
@@ -48,6 +48,8 @@ override. Without Tailscale they listen on loopback until it comes up.
 | Data server                  | 8766 | `GET /health`          | Everything else                 |
 | Elo sync coordinator         | 8766 | `GET /health`          | Everything else                 |
 | Model server                 | 8765 | `GET /health`          | Everything else                 |
+| CMA-ES worker                | 8765 | `GET /health`          | Everything else                 |
+| GPU and unified CMA-ES worker | 8766 | `GET /health`          | Everything else                 |
 | Gossip data sync             | 8771 | Nothing                | Every connection                |
 
 If no token is configured, the HTTP services answer health checks only and
@@ -74,6 +76,18 @@ authorization:
 ```
 
 Prometheus must be able to read that file.
+
+The CMA-ES workers (`scripts/cluster_worker.py`, `scripts/run_distributed_gpu_cmaes.py
+--mode worker` and `scripts/run_unified_cmaes.py --mode worker`) follow the same
+rules. Their coordinators send the token to private addresses only, and stop at the
+start if they have none. Name workers by their Tailscale address: they do not listen
+on the local network, and auto-discovery ignores a worker that this machine does not
+reach over Tailscale.
+
+A container has no Tailscale address of its own. Mount the token as a file and set
+`WORKER_CONTAINER=1`, and `cluster_worker.py` also listens on the container's own
+address. `docker/Dockerfile.cmaes-worker` shows the command, and
+`docker/docker-compose.gpu.yml` is set up this way.
 
 ## Token sources (priority order)
 
