@@ -475,13 +475,13 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
     >
       {/* Header */}
       <div className="p-4 border-b border-slate-700 flex justify-between items-center">
-        <h2 id="selfplay-browser-title" className="text-xl font-bold text-white">
+        <h2 id="selfplay-browser-title" className="text-xl font-bold text-ink">
           Self-Play Game Browser
         </h2>
         <button
           type="button"
           onClick={onClose}
-          className="text-slate-400 hover:text-white transition-colors p-1"
+          className="text-slate-400 hover:text-ink transition-colors p-1"
           aria-label="Close"
         >
           <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -505,7 +505,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
             setOffset(0);
             setPreferredDb(e.target.value || null);
           }}
-          className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           disabled={databases.length === 0}
         >
           {databases.length === 0 ? (
@@ -530,7 +530,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               setOffset(0);
               setBoardTypeFilter(e.target.value as BoardType | 'all');
             }}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
             {Object.entries(BOARD_FILTER_LABELS).map(([type, label]) => (
@@ -548,7 +548,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               setOffset(0);
               setPlayerCountFilter(e.target.value === 'all' ? 'all' : Number(e.target.value));
             }}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
             <option value="2">2P</option>
@@ -564,7 +564,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               setOffset(0);
               setSourceFilter(e.target.value);
             }}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
             {uniqueSources.map((src) => (
@@ -582,7 +582,7 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               setOffset(0);
               setHasWinnerFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true');
             }}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="all">All</option>
             <option value="true">Has Winner</option>
@@ -681,8 +681,8 @@ export const SelfPlayBrowser: React.FC<SelfPlayBrowserProps> = ({
               <tbody>
                 {games.map((game) => (
                   <tr key={game.gameId} className="border-b border-slate-800 hover:bg-slate-800/50">
-                    <td className="py-2 px-2 text-white">{game.boardType}</td>
-                    <td className="py-2 px-2 text-white">{game.numPlayers}P</td>
+                    <td className="py-2 px-2 text-ink">{game.boardType}</td>
+                    <td className="py-2 px-2 text-ink">{game.numPlayers}P</td>
                     <td className="py-2 px-2 text-slate-300">{game.totalMoves}</td>
                     <td className="py-2 px-2">
                       {game.winner != null ? (

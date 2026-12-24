@@ -71,6 +71,8 @@ export interface UseBackendGameStatusReturn {
   isVictoryModalDismissed: boolean;
   /** Dismiss the victory modal */
   dismissVictoryModal: () => void;
+  /** Bring the dismissed result back */
+  showVictoryModal: () => void;
   /** Whether a resignation is in progress */
   isResigning: boolean;
   /** Whether the resign confirmation dialog is open */
@@ -147,6 +149,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
   const dismissVictoryModal = useCallback(() => {
     setIsVictoryModalDismissed(true);
   }, []);
+  const showVictoryModal = useCallback(() => setIsVictoryModalDismissed(false), []);
 
   // Handle resignation with telemetry
   const handleResign = useCallback(async () => {
@@ -230,6 +233,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     setFatalGameError,
     isVictoryModalDismissed,
     dismissVictoryModal,
+    showVictoryModal,
     isResigning: resigning === session,
     isResignConfirmOpen: confirming === session,
     setIsResignConfirmOpen,

@@ -98,6 +98,7 @@ except ImportError:
 
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from ..models import ClusterJob, ImprovementLoopState, NodeInfo
@@ -706,7 +707,7 @@ class JobManager(EventSubscriptionMixin):
             timeout = ClientTimeout(total=30)
 
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, json=config) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json=config) as resp:
                     if resp.status == 200:
                         # Sprint 15.1.1: Record success for per-transport CB
                         record_peer_transport_success(peer_ip, "http")
@@ -2773,7 +2774,7 @@ class JobManager(EventSubscriptionMixin):
 
         for attempt in range(max_retries):
             try:
-                async with session.post(url, json=payload, timeout=timeout) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         # Sprint 15.1.1: Record success to per-transport circuit breaker
@@ -3982,7 +3983,7 @@ class JobManager(EventSubscriptionMixin):
             return []
 
         try:
-            async with session.post(url, json=payload, timeout=timeout) as resp:
+            async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
                 if resp.status == 200:
                     # Sprint 15.1.1: Record success for per-transport CB
                     if host:

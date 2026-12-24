@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useState, type ChangeEvent } from 'react';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { Button } from './ui/Button';
 
 export interface HistoryPlaybackPanelProps {
   /** Total number of moves in the history */
@@ -213,160 +214,137 @@ export function HistoryPlaybackPanel({
     return null;
   }
 
+  const atStart = currentMoveIndex === 0 && isViewingHistory;
+  const atEnd = currentMoveIndex >= totalMoves;
+  const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
+
   return (
-    <div className="p-3 border border-slate-700 rounded-2xl bg-slate-900/60 space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold text-sm text-slate-200">History Playback</h2>
-        {!reviewOnly && isViewingHistory && hasSnapshots && (
-          <button
-            type="button"
-            onClick={onExitHistoryView}
-            className="px-2 py-1 text-[10px] font-medium rounded bg-emerald-900/40 text-emerald-300 border border-emerald-700 hover:bg-emerald-800/40 transition"
-          >
-            Return to Live
-          </button>
-        )}
-      </div>
+    <div className="grid gap-3">
+      {!reviewOnly && (
+        <div className="flex min-h-9 items-center justify-between gap-2">
+          <h2 className="text-xl">Look back</h2>
+          {isViewingHistory && hasSnapshots && (
+            <Button size="sm" variant="secondary" onClick={onExitHistoryView}>
+              Back to the game
+            </Button>
+          )}
+        </div>
+      )}
 
-      {/* Playback controls */}
-      <div className="flex items-center justify-center gap-2">
+      <div className="flex items-center justify-center gap-1">
+        <StepButton
+          label="Jump to start"
+          keyName="Home"
+          onClick={handleJumpToStart}
+          disabled={!hasSnapshots || atStart}
+          path="M5 4v12M15 4l-7 6 7 6"
+        />
+        <StepButton
+          label="Step back"
+          keyName="←"
+          onClick={handleStepBack}
+          disabled={!hasSnapshots || atStart}
+          path="m13 4-7 6 7 6"
+        />
         <button
           type="button"
-          onClick={hasSnapshots ? handleJumpToStart : undefined}
-          disabled={!hasSnapshots || (currentMoveIndex === 0 && isViewingHistory)}
-          className="p-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title="Jump to start (Home)"
-          aria-label="Jump to start"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-            <path d="M4 5a1 1 0 011-1h2a1 1 0 011 1v10a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm8-1a1 1 0 00-1.447.894L8 10l2.553 5.106A1 1 0 0012 15V5a1 1 0 00-.447-.894z" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          onClick={hasSnapshots ? handleStepBack : undefined}
-          disabled={!hasSnapshots || (currentMoveIndex === 0 && isViewingHistory)}
-          className="p-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title="Step back (←)"
-          aria-label="Step back"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-            <path d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          onClick={hasSnapshots ? handlePlayPause : undefined}
-          disabled={
-            !hasSnapshots || (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory)
-          }
-          className="p-2 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
+          onClick={handlePlayPause}
+          disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}
+          className="mx-1 grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          {isPlaying ? (
-            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-              <path d="M5 4h3v12H5V4zm7 0h3v12h-3V4z" />
-            </svg>
-          ) : (
-            <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-              <path d="M6.3 2.841A1.5 1.5 0 004 4.11V15.89a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />
-            </svg>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={hasSnapshots ? handleStepForward : undefined}
-          disabled={!hasSnapshots || currentMoveIndex >= totalMoves}
-          className="p-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title="Step forward (→)"
-          aria-label="Step forward"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-            <path d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" />
+          <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+            <path d={isPlaying ? 'M4 3h4v14H4zM12 3h4v14h-4z' : 'M5 2.5v15L18 10z'} />
           </svg>
         </button>
-
-        <button
-          type="button"
-          onClick={hasSnapshots ? handleJumpToEnd : undefined}
-          disabled={!hasSnapshots || currentMoveIndex >= totalMoves}
-          className="p-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title="Jump to end (End)"
-          aria-label="Jump to end"
-        >
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-            <path d="M16 5a1 1 0 00-1 1v10a1 1 0 002 0V6a1 1 0 00-1-1zm-8 1a1 1 0 011.447-.894L12 10l-2.553 5.106A1 1 0 018 15V6z" />
-          </svg>
-        </button>
+        <StepButton
+          label="Step forward"
+          keyName="→"
+          onClick={handleStepForward}
+          disabled={!hasSnapshots || atEnd}
+          path="m7 4 7 6-7 6"
+        />
+        <StepButton
+          label="Jump to end"
+          keyName="End"
+          onClick={handleJumpToEnd}
+          disabled={!hasSnapshots || atEnd}
+          path="M15 4v12M5 4l7 6-7 6"
+        />
       </div>
 
-      {/* Scrubber */}
-      <div className="space-y-1">
+      <div className="flex items-center gap-3">
         <input
           type="range"
           min={0}
           max={totalMoves}
-          value={isViewingHistory ? currentMoveIndex : totalMoves}
+          value={shownMove}
           onChange={hasSnapshots ? handleScrubberChange : undefined}
-          className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-emerald-500 disabled:cursor-not-allowed"
+          className="h-6 min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed"
           aria-label="Move scrubber"
           disabled={!hasSnapshots}
         />
-        <div className="flex justify-between text-xs text-slate-400">
-          <span>Start</span>
-          <span>
-            Move {isViewingHistory ? currentMoveIndex : totalMoves} / {totalMoves}
-          </span>
-          <span>End</span>
-        </div>
+        <span className="text-base text-soft tabular-nums">
+          Move {shownMove} of {totalMoves}
+        </span>
       </div>
 
-      {/* Speed control */}
-      <div className="flex items-center justify-between">
-        <span className="text-xs text-slate-400">Speed</span>
-        <div className="flex gap-1">
-          {PLAYBACK_SPEEDS.map((speed) => (
-            <button
-              key={speed}
-              type="button"
-              onClick={() => setPlaybackSpeed(speed)}
-              aria-pressed={playbackSpeed === speed}
-              className={`px-2 py-1 rounded text-xs font-medium transition ${
-                playbackSpeed === speed
-                  ? 'bg-emerald-900/40 text-emerald-300 border border-emerald-700'
-                  : 'bg-slate-800 text-slate-400 border border-slate-600 hover:border-slate-500'
-              }`}
-            >
-              {speed}x
-            </button>
-          ))}
-        </div>
-      </div>
+      <fieldset className="flex items-center gap-1">
+        <legend className="float-left mr-2 text-base text-soft">Speed</legend>
+        {PLAYBACK_SPEEDS.map((speed) => (
+          <button
+            key={speed}
+            type="button"
+            onClick={() => setPlaybackSpeed(speed)}
+            aria-pressed={playbackSpeed === speed}
+            className="min-h-9 min-w-9 rounded-lg px-2 text-base font-medium hover:bg-raised aria-pressed:bg-ink aria-pressed:text-ground"
+          >
+            {speed}x
+          </button>
+        ))}
+      </fieldset>
 
       {!hasSnapshots && (
-        <p className="text-[10px] text-slate-500">
-          History scrubbing is unavailable for this scenario (no internal snapshots were recorded).
-        </p>
+        <p className="text-soft">This position was saved without its earlier moves.</p>
       )}
-
-      {/* Keyboard hints */}
-      <div className="text-xs text-slate-400 flex flex-wrap gap-x-3 gap-y-1">
-        <span>
-          <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400">←</kbd>
-          <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400 ml-0.5">→</kbd> Step
-        </span>
-        <span>
-          <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400">Space</kbd> Play/Pause
-        </span>
-        <span>
-          <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-400">Esc</kbd> Exit
-        </span>
-      </div>
     </div>
+  );
+}
+
+function StepButton({
+  label,
+  keyName,
+  path,
+  ...button
+}: {
+  label: string;
+  keyName: string;
+  path: string;
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      {...button}
+      className="grid h-11 w-11 place-items-center rounded-xl hover:bg-raised disabled:cursor-not-allowed disabled:opacity-40"
+      title={`${label} (${keyName})`}
+      aria-label={label}
+    >
+      <svg
+        className="h-5 w-5"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d={path} />
+      </svg>
+    </button>
   );
 }
 

@@ -24,10 +24,10 @@ describe('Badge', () => {
     const primary = getByText('Primary');
     const success = getByText('Success');
 
-    expect(primary.className).toContain('bg-blue-600');
-    expect(primary.className).toContain('text-white');
+    expect(primary.className).toContain('bg-accent');
+    expect(primary.className).toContain('text-on-accent');
 
-    expect(success.className).toContain('bg-emerald-600');
+    expect(success.className).toContain('bg-green-700');
     expect(success.className).toContain('text-white');
   });
 });

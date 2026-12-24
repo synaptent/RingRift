@@ -95,7 +95,7 @@ describe('Badge', () => {
         </Badge>
       );
       const badge = screen.getByTestId('badge');
-      expect(badge).toHaveClass('bg-blue-600', 'text-white');
+      expect(badge).toHaveClass('bg-accent', 'text-on-accent');
     });
 
     it('applies success variant styling', () => {
@@ -105,7 +105,7 @@ describe('Badge', () => {
         </Badge>
       );
       const badge = screen.getByTestId('badge');
-      expect(badge).toHaveClass('bg-emerald-600', 'text-white');
+      expect(badge).toHaveClass('bg-green-700', 'text-white');
     });
 
     it('applies warning variant styling', () => {
@@ -115,7 +115,7 @@ describe('Badge', () => {
         </Badge>
       );
       const badge = screen.getByTestId('badge');
-      expect(badge).toHaveClass('bg-amber-500', 'text-slate-900');
+      expect(badge).toHaveClass('bg-amber-500', 'text-on-accent');
     });
 
     it('applies danger variant styling', () => {
@@ -157,7 +157,7 @@ describe('Badge', () => {
         </Badge>
       );
       const badge = screen.getByTestId('badge');
-      expect(badge).toHaveClass('inline-flex', 'bg-blue-600', 'my-custom-class');
+      expect(badge).toHaveClass('inline-flex', 'bg-accent', 'my-custom-class');
     });
 
     it('allows custom className to add extra padding', () => {

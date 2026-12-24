@@ -334,9 +334,15 @@ class MonitoringOrchestrator(BaseOrchestrator):
                 await runner.setup()
 
                 try:
-                    site = web.TCPSite(runner, '0.0.0.0', health_port, reuse_address=True)
+                    primary, *others = p2p.bind_hosts
+                    site = web.TCPSite(runner, primary, health_port, reuse_address=True)
                     await site.start()
-                    logger.info(f"Isolated health server started on 0.0.0.0:{health_port}")
+                    for host in others:
+                        try:
+                            await web.TCPSite(runner, host, health_port, reuse_address=True).start()
+                        except OSError as e:
+                            logger.warning(f"Isolated health server not listening on {host}:{health_port}: {e}")
+                    logger.info(f"Isolated health server started on {p2p.bind_hosts}, port {health_port}")
 
                     while True:
                         await thread_asyncio.sleep(3600)

@@ -32,7 +32,7 @@ describe('Button', () => {
     it('applies primary variant classes by default', () => {
       render(<Button>Primary</Button>);
       const button = screen.getByRole('button');
-      expect(button).toHaveClass('bg-emerald-600');
+      expect(button).toHaveClass('bg-accent');
     });
 
     it('applies secondary variant classes', () => {
@@ -56,7 +56,7 @@ describe('Button', () => {
     it('applies outline variant classes', () => {
       render(<Button variant="outline">Outline</Button>);
       const button = screen.getByRole('button');
-      expect(button).toHaveClass('border');
+      expect(button).toHaveClass('border-2');
     });
   });
 
@@ -84,7 +84,7 @@ describe('Button', () => {
     it('applies large size classes', () => {
       render(<Button size="lg">Large</Button>);
       const button = screen.getByRole('button');
-      expect(button).toHaveClass('px-5', 'py-2.5');
+      expect(button).toHaveClass('px-6', 'py-2.5');
     });
   });
 
@@ -134,7 +134,7 @@ describe('Button', () => {
     it('applies disabled styling classes', () => {
       render(<Button disabled>Disabled</Button>);
       const button = screen.getByRole('button');
-      expect(button).toHaveClass('disabled:opacity-60', 'disabled:cursor-not-allowed');
+      expect(button).toHaveClass('disabled:opacity-55', 'disabled:cursor-not-allowed');
     });
   });
 

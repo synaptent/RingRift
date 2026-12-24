@@ -129,7 +129,7 @@ describe('useInvalidMoveFeedback safety invariants', () => {
     expect(reason).toBe('must_move_forced_stack');
   });
 
-  it('cancels pending shake timeout on unmount so no dangling timers remain', () => {
+  it('cancels the shake and message timeouts on unmount so no dangling timers remain', () => {
     const { result, unmount } = renderHook(() =>
       useInvalidMoveFeedback({ shakeDurationMs: 500, showToast: false })
     );
@@ -137,7 +137,8 @@ describe('useInvalidMoveFeedback safety invariants', () => {
     act(() => {
       result.current.triggerInvalidMove({ x: 1, y: 1 }, 'out_of_range');
     });
-    expect(jest.getTimerCount()).toBe(1);
+    // One for the shake and one for the message.
+    expect(jest.getTimerCount()).toBe(2);
 
     unmount();
     expect(jest.getTimerCount()).toBe(0);

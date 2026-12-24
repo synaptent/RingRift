@@ -1,0 +1,324 @@
+import {
+  positionToString,
+  type BoardState,
+  type GamePhase,
+  type Move,
+  type PlayerChoice,
+  type Position,
+  type RingEliminationChoice,
+} from '../../../shared/types/game';
+import type { TeachingTopic } from '../TeachingOverlay';
+
+/** An optional step a player may turn down, in the order they can come up. */
+export type OptionalStep = 'capture' | 'territory' | 'recovery';
+
+/** What to call the way out of each optional step. */
+export const DECLINE_LABEL: Record<OptionalStep, string> = {
+  capture: "Don't jump",
+  territory: 'Leave it for now',
+  recovery: "Don't slide",
+};
+
+export interface TurnGuideInput {
+  phase: GamePhase;
+  actor: {
+    name: string;
+    /**
+     * you: the one person at this screen. local: one of several people sharing
+     * it. computer and remote: somebody this screen is waiting for.
+     */
+    kind: 'you' | 'local' | 'computer' | 'remote';
+  };
+  /** The decision the person at this screen has to make, if any. */
+  choice?: PlayerChoice | null | undefined;
+  /** At least one legal placement exists. */
+  canPlace: boolean;
+  /** The player may move without placing first. */
+  canMoveNow: boolean;
+  /** The stack that is picked, with what it can do from here. */
+  picked?:
+    | {
+        height: number;
+        canLand: boolean;
+        canJump: boolean;
+        canLandOnMarker: boolean;
+      }
+    | null
+    | undefined;
+  /** Pressing the picked stack again puts another ring on it. */
+  canAddRing?: boolean | undefined;
+  /** The player holds no stack and can only slide a marker. */
+  mustSlide: boolean;
+  /** What the player has to give up rings for, while the choice itself has yet to arrive. */
+  owesRingsFor?: RingEliminationChoice['eliminationContext'];
+  optionalStep?: OptionalStep | null | undefined;
+}
+
+export interface TurnGuide {
+  title: string;
+  text: string;
+  topic: TeachingTopic | null;
+}
+
+const sentences = (...parts: Array<string | false | null | undefined>) =>
+  parts.filter(Boolean).join(' ');
+
+/** Start-of-turn titles say whose turn it is. Later steps in the same turn do not. */
+function opening(actor: TurnGuideInput['actor'], action: string): string {
+  return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
+}
+
+function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGuide {
+  switch (reason) {
+    case 'territory':
+      return {
+        title: 'Pay for your territory',
+        text: 'Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        topic: 'territory',
+      };
+    case 'forced':
+      return {
+        title: 'You are stuck',
+        text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        topic: 'forced_elimination',
+      };
+    case 'recovery':
+      return {
+        title: 'Pay with a buried ring',
+        text: 'Press a marked stack. One of your rings inside it leaves the board and counts towards your rings out.',
+        topic: 'recovery_action',
+      };
+    default:
+      return {
+        title: 'Pay for your line',
+        text: 'Press a marked stack. Its top ring leaves the board and counts towards your rings out.',
+        topic: 'line_bonus',
+      };
+  }
+}
+
+function forChoice(choice: PlayerChoice, optional: boolean): TurnGuide {
+  switch (choice.type) {
+    case 'line_order':
+      return {
+        title: 'You made more than one line',
+        text: 'Choose which line becomes your territory first.',
+        topic: 'line_bonus',
+      };
+    case 'line_reward_option':
+      return {
+        title: 'You made an extra-long line',
+        text: 'Take all of it as territory and give up a ring, or take part of it for free.',
+        topic: 'line_bonus',
+      };
+    case 'ring_elimination':
+      return forPayment(choice.eliminationContext);
+    case 'region_order':
+      return {
+        title: optional ? 'You can claim an area' : 'Claim an area',
+        text: 'Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it.',
+        topic: 'territory',
+      };
+    case 'capture_direction':
+      return {
+        title: 'Choose where to land',
+        text: 'Press a marked space. You take the top ring of the stack you jump.',
+        topic: 'capturing',
+      };
+  }
+}
+
+/** The one thing the player should do next, in plain words. */
+export function getTurnGuide(input: TurnGuideInput): TurnGuide {
+  const { actor, phase, choice, picked, optionalStep, canPlace, canMoveNow, mustSlide } = input;
+
+  if (actor.kind === 'computer') {
+    return { title: `${actor.name} is thinking`, text: '', topic: null };
+  }
+  if (actor.kind === 'remote') {
+    return { title: `Waiting for ${actor.name}`, text: '', topic: null };
+  }
+
+  if (choice) return forChoice(choice, optionalStep === 'territory');
+  if (input.owesRingsFor) return forPayment(input.owesRingsFor);
+
+  if (phase === 'chain_capture') {
+    return {
+      title: 'Keep jumping',
+      text: 'Once you start, you jump until there is nothing left to take. Press a marked space.',
+      topic: 'chain_capture',
+    };
+  }
+  if (phase === 'capture') {
+    return {
+      title: optionalStep ? 'You can jump a stack' : 'Jump a stack',
+      text: 'Press a marked space to jump over a stack and take its top ring.',
+      topic: 'capturing',
+    };
+  }
+  if (phase === 'line_processing') {
+    return {
+      title: 'You made a line',
+      text: 'It becomes your territory.',
+      topic: 'line_bonus',
+    };
+  }
+  if (phase === 'territory_processing') {
+    return {
+      title: 'You sealed off an area',
+      text: 'It can become your territory.',
+      topic: 'territory',
+    };
+  }
+  if (phase === 'forced_elimination') {
+    return {
+      title: 'You are stuck',
+      text: 'None of your stacks can move, so you lose the rings you have on top of one of them.',
+      topic: 'forced_elimination',
+    };
+  }
+
+  if (mustSlide) {
+    return picked
+      ? {
+          title: 'Slide one space',
+          text: 'Press a marked space next to your marker.',
+          topic: 'recovery_action',
+        }
+      : {
+          title: opening(actor, 'slide a marker'),
+          text: 'You have no stacks left, but you can still slide one of your markers.',
+          topic: 'recovery_action',
+        };
+  }
+
+  if (picked) {
+    if (!picked.canLand) {
+      if (input.canAddRing) {
+        return {
+          title: 'Press it again to add a ring',
+          text: 'Your ring goes on top, so the stack is yours to move. Or press any other marked space.',
+          topic: 'ring_placement',
+        };
+      }
+      if (phase === 'ring_placement' && canPlace) {
+        return {
+          title: 'That stack cannot move',
+          text: 'Press a marked space to place a ring instead.',
+          topic: 'ring_placement',
+        };
+      }
+      return {
+        title: 'That stack cannot move',
+        text: 'Pick another one.',
+        topic: 'stack_movement',
+      };
+    }
+    return {
+      title: `Now move ${picked.height} or more spaces`,
+      text: sentences(
+        'Press a marked space.',
+        picked.canJump && 'Jumping over a stack takes its top ring.',
+        picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
+        input.canAddRing && 'To add a ring instead, press the stack again.'
+      ),
+      topic: 'stack_movement',
+    };
+  }
+
+  if (phase === 'ring_placement' && canPlace) {
+    return canMoveNow
+      ? {
+          title: opening(actor, 'place a ring or move a stack'),
+          text: 'Press a marked space to add rings there. To move instead, press a stack with your ring on top.',
+          topic: 'ring_placement',
+        }
+      : {
+          title: opening(actor, 'place a ring'),
+          text: 'Press any marked space. Then you move that stack.',
+          topic: 'ring_placement',
+        };
+  }
+
+  return {
+    title: opening(actor, 'pick a stack'),
+    text: 'You can move any stack with your ring on top.',
+    topic: 'stack_movement',
+  };
+}
+
+/** What the landings on offer involve, so the guide only names costs that apply. */
+export function describeLandings(
+  board: Pick<BoardState, 'stacks' | 'markers'>,
+  from: Position,
+  landings: readonly Position[]
+): { canLand: boolean; canJump: boolean; canLandOnMarker: boolean } {
+  const jumps = (to: Position) => {
+    const delta = [to.x - from.x, to.y - from.y, (to.z ?? 0) - (from.z ?? 0)];
+    const distance = Math.max(...delta.map(Math.abs));
+    for (let step = 1; step < distance; step += 1) {
+      const [x, y, z] = delta.map((d, axis) => {
+        const start = [from.x, from.y, from.z ?? 0][axis];
+        return start + (d / distance) * step;
+      });
+      const between = from.z === undefined ? { x, y } : { x, y, z };
+      if (board.stacks.has(positionToString(between))) return true;
+    }
+    return false;
+  };
+  return {
+    canLand: landings.length > 0,
+    canJump: landings.some(jumps),
+    canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
+  };
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+/**
+ * What the previous player did on their last turn, in one sentence.
+ *
+ * On a crowded board it is easy to miss what the computer just did, and a turn
+ * can hold a placement, a move, several jumps, a line and a claim.
+ */
+export function describeLastTurn(
+  moves: readonly Move[],
+  actingPlayer: number,
+  nameOf: (player: number) => string
+): string | null {
+  let end = moves.length - 1;
+  // The engine notes the steps a player has to pass over, such as placing with no rings left.
+  while (end >= 0 && moves[end].player === actingPlayer && moves[end].type.startsWith('no_')) {
+    end -= 1;
+  }
+  // Once the player has begun their own turn, the last one is old news.
+  if (end < 0 || moves[end].player === actingPlayer) return null;
+  const player = moves[end].player;
+  let start = end;
+  while (start > 0 && moves[start - 1].player === player) start -= 1;
+  const turn = moves.slice(start, end + 1);
+  const has = (...types: Move['type'][]) => turn.some((move) => types.includes(move.type));
+  const count = (...types: Move['type'][]) =>
+    turn.filter((move) => types.includes(move.type)).length;
+
+  if (has('swap_sides')) return `${nameOf(player)} swapped colours.`;
+
+  const placed = turn
+    .filter((move) => move.type === 'place_ring')
+    .reduce((sum, move) => sum + (move.placementCount ?? 1), 0);
+  const jumps = count('overtaking_capture', 'continue_capture_segment');
+  const lines = count('process_line', 'choose_line_option') > 0;
+  const did = [
+    placed > 0 && `placed ${placed} ${plural(placed, 'ring', 'rings')}`,
+    has('move_stack') && 'moved a stack',
+    has('recovery_slide') && 'slid a marker',
+    jumps > 0 && `jumped ${jumps} ${plural(jumps, 'stack', 'stacks')}`,
+    lines && 'made a line',
+    has('choose_territory_option') && 'claimed an area',
+    has('forced_elimination') && 'was stuck and lost rings',
+  ].filter((part): part is string => !!part);
+
+  if (did.length === 0) return `${nameOf(player)} could not move.`;
+  const last = did.pop();
+  return `${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`;
+}

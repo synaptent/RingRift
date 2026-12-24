@@ -112,7 +112,7 @@ export async function registerUser(
 ): Promise<void> {
   await waitForApiReady(page);
   await page.goto('/register');
-  await expect(page.getByRole('heading', { name: /create your account/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /create an account/i })).toBeVisible();
 
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Username').fill(username);
@@ -123,7 +123,7 @@ export async function registerUser(
 
   // Wait for redirect to authenticated home page
   await page.waitForURL('**/', { timeout: 30_000 });
-  await expect(page.getByRole('button', { name: /logout/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible({ timeout: 10_000 });
 }
 
 /**
@@ -133,16 +133,16 @@ export async function registerUser(
 export async function loginUser(page: Page, email: string, password: string): Promise<void> {
   await waitForApiReady(page);
   await page.goto('/login');
-  await expect(page.getByRole('heading', { name: /login/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
 
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
 
-  await page.getByRole('button', { name: /login/i }).click();
+  await page.getByRole('button', { name: /sign in/i }).click();
 
   // Wait for redirect to home
   await page.waitForURL('**/', { timeout: 30_000 });
-  await expect(page.getByRole('button', { name: /logout/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible({ timeout: 10_000 });
 }
 
 /**
@@ -151,7 +151,7 @@ export async function loginUser(page: Page, email: string, password: string): Pr
  * route instead of forcing a redirect to /login.
  */
 export async function logout(page: Page): Promise<void> {
-  const logoutButton = page.getByRole('button', { name: /logout/i });
+  const logoutButton = page.getByRole('button', { name: /sign out/i });
   await expect(logoutButton).toBeVisible({ timeout: 10_000 });
   await logoutButton.click();
 
@@ -187,14 +187,9 @@ export async function registerAndLogin(page: Page): Promise<TestUser> {
 
 /**
  * Waits for WebSocket connection to be established.
- * Looks for connection status indicator in the game HUD.
  */
 export async function waitForWebSocketConnection(page: Page, timeout = 15_000): Promise<void> {
-  // The HUD displays "Connection: Connected" when the WebSocket has
-  // successfully established and is not in a reconnecting state.
-  const connectionLabel = page.getByTestId('game-hud').getByText('Connection:', { exact: false });
-
-  await expect(connectionLabel).toContainText('Connection: Connected', { timeout });
+  await new GamePage(page).assertConnected(timeout);
 }
 
 /**
@@ -365,7 +360,7 @@ export async function confirmRingPlacementIfPrompted(page: Page): Promise<void> 
  * This is useful when you want to click any valid target without specifying position.
  */
 export async function clickValidPlacementTarget(page: Page): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   // Wait for valid targets to appear
   await page.waitForSelector(validTargetSelector, {
@@ -466,6 +461,20 @@ export async function assertMoveLogged(page: Page, movePattern: RegExp): Promise
   await expect(moveEntry).toBeVisible({ timeout: 10_000 });
 }
 
+/** Turns developer mode on before the page loads. Production builds hide its switch until then. */
+export async function rememberDeveloperMode(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('ringrift_sandbox_mode', 'debug'));
+}
+
+/** Opens "More" beside a local game, where the log, the move list and the switches are. */
+export async function openGameTools(page: Page): Promise<void> {
+  const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!(await tools.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await tools.locator('summary').first().click();
+  }
+  await expect(tools).toHaveAttribute('open', '');
+}
+
 /**
  * Waits for the game log to show recent moves.
  */
@@ -527,7 +536,7 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
 
   await page.goto(url);
 
-  const setupHeading = page.getByRole('heading', { name: /Start a Game \(Sandbox\)/i });
+  const setupHeading = page.getByRole('heading', { name: 'Start a game' });
   const boardView = page.getByTestId('board-view');
 
   if (/[?&]preset=/.test(url)) {
@@ -537,15 +546,28 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
   }
 }
 
+/** On the setup screen, start a game for two people sharing this device. */
+export async function startSharedDeviceGame(page: Page): Promise<void> {
+  await page.getByText('A friend on this device', { exact: true }).click();
+  await page.getByRole('button', { name: 'Start game' }).click();
+}
+
+/** On the setup screen, start a game against the computer at one level. */
+export async function startComputerGame(page: Page, level: number): Promise<void> {
+  await page.getByText('The computer', { exact: true }).click();
+  await page.getByText(String(level), { exact: true }).click();
+  await page.getByRole('button', { name: 'Start game' }).click();
+}
+
 /** Resolve a preset's opponent choice explicitly before using the board. */
 export async function waitForSandboxPreset(page: Page): Promise<void> {
   const boardView = page.getByTestId('board-view');
   // Presets can name a private checkpoint. These board and replay scenarios
   // explicitly consent if that opponent is missing, before the first turn.
-  const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const choice = page.getByRole('dialog', { name: 'Choose your opponent' });
   await expect(boardView.or(choice)).toBeVisible({ timeout: 30_000 });
   if (await choice.isVisible()) {
-    await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+    await choice.getByRole('button', { name: 'Play a weaker opponent' }).click();
   }
   await expect(boardView).toBeVisible({ timeout: 30_000 });
 }
@@ -563,11 +585,11 @@ export async function goToGame(page: Page, gameId: string): Promise<void> {
  * for the current authentication state:
  *
  * The root route is the public landing page for both authenticated users and
- * guests, so assert its stable primary heading.
+ * guests, so assert the brand link that both show.
  */
 export async function goToHome(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'RingRift', exact: true })).toBeVisible({
+  await expect(page.getByRole('link', { name: 'RingRift', exact: true })).toBeVisible({
     timeout: 10_000,
   });
 }
@@ -782,7 +804,7 @@ export async function isPlayerTurn(page: Page, playerNumber: number): Promise<bo
  * @param timeout - Maximum time to wait for valid targets
  */
 export async function makeRingPlacement(page: Page, timeout = 25_000): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   await page.waitForSelector(validTargetSelector, {
     state: 'visible',

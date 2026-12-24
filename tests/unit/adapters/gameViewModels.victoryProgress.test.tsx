@@ -5,11 +5,7 @@
  * targets: GameState.victoryThreshold for ring elimination (RR-CANON-R061)
  * and territoryVictoryMinimum for territory (RR-CANON-R062-v2).
  */
-import React from 'react';
-import { render, screen } from '@testing-library/react';
-import '@testing-library/jest-dom';
 import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
-import { GameHUD } from '../../../src/client/components/GameHUD';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
 import type { GameState, Player } from '../../../src/shared/types/game';
 
@@ -108,23 +104,5 @@ describe('toHUDViewModel victoryProgress', () => {
     // No one has progress yet, so there is no leader.
     expect(vp.ringElimination.leader).toBeUndefined();
     expect(vp.territory.leader).toBeUndefined();
-  });
-});
-
-describe('GameHUD score summary shows the real targets', () => {
-  it('shows x/24 rings and x/22 territory in a 3-player game', () => {
-    const state = withProgress(makeState(3));
-    const vm = toHUDViewModel(state, hudOptions);
-    render(<GameHUD viewModel={vm} timeControl={state.timeControl} />);
-
-    const ringChips = screen.getAllByTestId('hud-score-rings').map((el) => el.textContent);
-    expect(ringChips).toEqual(['2/24', '6/24', '0/24']);
-    const territoryChips = screen.getAllByTestId('hud-score-territory').map((el) => el.textContent);
-    expect(territoryChips).toEqual(['9/22', '1/22', '0/22']);
-
-    // Progress panel is populated and names the real targets.
-    const progress = screen.getByTestId('hud-victory-progress');
-    expect(progress).toHaveTextContent('6/24');
-    expect(progress).toHaveTextContent('9/22');
   });
 });

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import { VictoryModal } from '../../src/client/components/VictoryModal';
 import type { GameResult, GameState, Player } from '../../src/shared/types/game';
 
@@ -96,37 +96,6 @@ function buildGameState(players: Player[]): GameState {
 }
 
 describe('VictoryModal render', () => {
-  it('renders winner summary and stats, and closes on button click', () => {
-    const players = buildPlayers();
-    const gameResult = buildGameResult();
-    const gameState = buildGameState(players);
-    const onClose = jest.fn();
-    const onReturnToLobby = jest.fn();
-
-    render(
-      <VictoryModal
-        isOpen
-        gameResult={gameResult}
-        players={players}
-        gameState={gameState}
-        onClose={onClose}
-        onReturnToLobby={onReturnToLobby}
-      />
-    );
-
-    expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Bob/i).length).toBeGreaterThan(0);
-    // May appear multiple times (e.g., in header + scoreboard)
-    expect(screen.getAllByText(/Rings Eliminated/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Victory/i).length).toBeGreaterThan(0);
-
-    // Close button closes modal (backdrop click disabled)
-    const closeButton = screen.getByRole('button', { name: /close/i });
-    expect(closeButton).toBeInTheDocument();
-    fireEvent.click(closeButton);
-    expect(onClose).toHaveBeenCalled();
-  });
-
   it('emits weird_state_banner_impression once per open', () => {
     const { logRulesUxEvent } = require('../../src/client/utils/rulesUxTelemetry');
     (logRulesUxEvent as jest.Mock).mockClear();

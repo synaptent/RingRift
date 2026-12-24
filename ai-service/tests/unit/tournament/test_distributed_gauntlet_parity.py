@@ -679,7 +679,7 @@ class TestDistributedGauntletParity:
             def __init__(self, **_kwargs: object) -> None:
                 pass
 
-            def post(self, _url: str, json: dict) -> _FakePostResp:
+            def post(self, _url: str, json: dict, headers: dict | None = None) -> _FakePostResp:
                 return _FakePostResp()
 
             async def __aenter__(self) -> _FakeSession:

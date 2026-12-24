@@ -26,6 +26,9 @@ import {
   getSandboxAiDiagnostics,
 } from '../sandbox/sandboxAiDiagnostics';
 
+const SERVICE_DOWN =
+  "The computer player isn't answering, so a much simpler one is moving in its place.";
+
 /**
  * AI service connection status.
  */
@@ -61,7 +64,7 @@ export interface AIServiceStatusActions {
   /** Record a successful AI service call */
   recordSuccess: () => void;
   /** Record a failed AI service call */
-  recordFailure: (reason?: string) => void;
+  recordFailure: () => void;
   /** Attempt to reconnect to AI service */
   retryConnection: () => Promise<boolean>;
   /** Dismiss the status message (but keep tracking) */
@@ -179,7 +182,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
           if (entry.source === 'service' || entry.source === 'local') {
             const warning =
               entry.source === 'local'
-                ? 'Playing with weaker local AI.'
+                ? 'You chose a simpler computer player for this game.'
                 : describeSandboxAiFallback(entry);
             const active = weakerSeats.current;
             if (!warning) {
@@ -202,10 +205,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
             if (currentStatus !== 'fallback') {
               currentStatus = 'fallback';
               setStatus('fallback');
-              const errorDetail = entry.error ? ` (${entry.error})` : '';
-              setMessage(
-                `AI service unavailable. Using local heuristics for AI moves.${errorDetail}`
-              );
+              setMessage(SERVICE_DOWN);
             }
           }
         }
@@ -222,22 +222,18 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     refreshSeatWarnings(Date.now());
   }, [refreshSeatWarnings]);
 
-  const recordFailure = useCallback(
-    (reason?: string) => {
-      statusVersion.current += 1;
-      const newCount = failureCount + 1;
-      setFailureCount(newCount);
-      setLastFailureAt(Date.now());
+  const recordFailure = useCallback(() => {
+    statusVersion.current += 1;
+    const newCount = failureCount + 1;
+    setFailureCount(newCount);
+    setLastFailureAt(Date.now());
 
-      // Only show fallback message after first failure if we were previously connected
-      if (status === 'connected' || status === 'unknown') {
-        setStatus('fallback');
-        const baseMessage = 'AI service unavailable. Using local heuristics for AI moves.';
-        setMessage(reason ? `${baseMessage} (${reason})` : baseMessage);
-      }
-    },
-    [failureCount, status]
-  );
+    // Only show fallback message after first failure if we were previously connected
+    if (status === 'connected' || status === 'unknown') {
+      setStatus('fallback');
+      setMessage(SERVICE_DOWN);
+    }
+  }, [failureCount, status]);
 
   const retryConnection = useCallback(async (): Promise<boolean> => {
     if (!isServiceConfigured) {
@@ -260,7 +256,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
 
     if (version !== statusVersion.current) return false;
     if (healthy) recordSuccess();
-    else recordFailure('Health check failed');
+    else recordFailure();
     return healthy;
   }, [isServiceConfigured, recordSuccess, recordFailure]);
 

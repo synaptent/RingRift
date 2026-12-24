@@ -16,8 +16,8 @@ afterEach(() => {
 
 async function recording() {
   const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
-  if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText(/Advanced panels/));
-  return within(panel).findByTitle(/Click to (?:enable|disable) recording/);
+  if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+  return within(panel).findByRole('checkbox', { name: 'Save finished games' });
 }
 
 it.each([true, false])(
@@ -59,10 +59,10 @@ it.each([true, false])(
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     expect(screen.getByTestId('sandbox-advanced-sidebar-panels')).not.toHaveAttribute('open');
     const toggle = await recording();
-    expect(toggle).toHaveTextContent('ON');
+    expect(toggle).toBeChecked();
     if (off) {
       fireEvent.click(toggle);
-      expect(toggle).toHaveTextContent('OFF');
+      expect(toggle).not.toBeChecked();
     }
     fireEvent.click(screen.getByRole('link', { name: 'Leave sandbox' }));
     expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
@@ -70,7 +70,7 @@ it.each([true, false])(
     await screen.findByTestId('board-view');
     expect(sandbox.sandboxEngine).toBe(engine);
     expect(engine.getGameState().moveHistory).toHaveLength(0);
-    expect(await recording()).toHaveTextContent(off ? 'OFF' : 'ON');
+    expect((await recording()) as HTMLInputElement).toHaveProperty('checked', !off);
     await act(async () => {
       expect(engine.forfeitOnTime(1)).toBe(true);
       sandbox.setSandboxStateVersion((v) => v + 1);

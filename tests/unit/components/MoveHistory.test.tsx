@@ -56,7 +56,7 @@ describe('MoveHistory', () => {
 
       render(<MoveHistory moves={moves} boardType={boardType} />);
 
-      expect(screen.getByText('3 total')).toBeInTheDocument();
+      expect(screen.getAllByRole('listitem')).toHaveLength(3);
     });
 
     it('should display move numbers', () => {
@@ -252,7 +252,7 @@ describe('MoveHistory', () => {
 
       const playerIndicator = screen.getByLabelText('Player 1');
       expect(playerIndicator).toBeInTheDocument();
-      expect(playerIndicator).toHaveClass('bg-emerald-500');
+      expect(playerIndicator).toHaveClass('bg-p1');
     });
 
     it('should display player 2 indicator', () => {
@@ -262,7 +262,7 @@ describe('MoveHistory', () => {
 
       const playerIndicator = screen.getByLabelText('Player 2');
       expect(playerIndicator).toBeInTheDocument();
-      expect(playerIndicator).toHaveClass('bg-sky-500');
+      expect(playerIndicator).toHaveClass('bg-p2');
     });
   });
 
@@ -507,7 +507,7 @@ describe('MoveHistoryFromEntries', () => {
 
     render(<MoveHistoryFromEntries entries={entries} boardType={boardType} />);
 
-    expect(screen.getByText('2 total')).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
     expect(screen.getByText('1.')).toBeInTheDocument();
     expect(screen.getByText('2.')).toBeInTheDocument();
   });
