@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { isReplayPage, recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
@@ -40,6 +40,8 @@ export interface ReplayPanelProps {
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
   hostInReplayMode?: boolean;
+  /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
+  hostSession?: object | null;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -232,6 +234,7 @@ function AccountReplayPanel({
   onStateChange,
   onReplayModeChange,
   hostInReplayMode,
+  hostSession,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
@@ -702,12 +705,18 @@ function AccountReplayPanel({
     ]
   );
 
-  function cancelReplayLoad() {
+  const cancelReplayLoad = useCallback(() => {
     retireRead();
     setIsLoadingReplay(false);
     setSelectedGameId(null);
     setSelectedGameSource(undefined);
-  }
+  }, [retireRead]);
+
+  // A pending request has not yet entered replay mode. Replacing the sandbox
+  // must retire it before its response can take over the new board.
+  useLayoutEffect(() => {
+    if (activeRead.current) cancelReplayLoad();
+  }, [hostSession, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(

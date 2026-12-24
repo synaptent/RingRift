@@ -566,9 +566,11 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       jest.useRealTimers();
     });
 
-    async function startFork(accepted: boolean) {
+    type Engine = NonNullable<SandboxGameToolsProps['sandboxEngine']>;
+
+    async function openBrowser(accepted: boolean) {
       // The real tools panel stays expanded when the host makes the board playable.
-      function Host() {
+      function Host({ engine }: { engine: Engine }) {
         const [replaying, setReplaying] = React.useState(false);
         const props: Partial<SandboxGameToolsProps> = {
           config: {
@@ -592,6 +594,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           },
           showAdvancedSidebarPanels: true,
           onAdvancedPanelsToggle: jest.fn(),
+          sandboxEngine: engine,
           isInReplayMode: replaying,
           onReplayModeChange: setReplaying,
           onReplayStateChange: mockOnStateChange,
@@ -603,10 +606,46 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         };
         return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
       }
-      render(<Host />);
+      const original = {} as Engine;
+      const page = render(<Host engine={original} />);
       await act(async () => {
         fireEvent.click(screen.getByText('Game Replay'));
       });
+      return (engine = original) => page.rerender(<Host engine={engine} />);
+    }
+
+    it('keeps a delayed recording from taking over a replacement sandbox', async () => {
+      const update = await openBrowser(false);
+      let finish!: () => void;
+      mockGetGameHistory.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ gameId: 'game-1', moves: [] });
+        })
+      );
+      const select = () => mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+      act(() => {
+        select();
+      });
+      const signal = mockGetGameHistory.mock.calls[0][1] as AbortSignal;
+      update();
+      expect(signal.aborted).toBe(false);
+      expect(screen.getByText(/Preparing replay/)).toBeVisible();
+
+      update({} as Engine);
+      await act(async () => finish());
+      expect(mockAdaptHistoryToGameRecord).not.toHaveBeenCalled();
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByText(/Preparing replay/)).toBeNull();
+      expect(screen.getByTestId('game-list')).toBeVisible();
+
+      await act(async () => {
+        select();
+      });
+      expect(screen.getByText('Exit Replay')).toBeEnabled();
+    });
+
+    async function startFork(accepted: boolean) {
+      await openBrowser(accepted);
       const list = mockGameListProps.mock.calls.at(-1)?.[0];
       await act(async () => {
         list.onSelectGame('game-1');
