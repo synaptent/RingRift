@@ -56,8 +56,8 @@ class ClusterStatusResponse(BaseModel):
     p2p_running: bool = Field(True, description="False when the P2P daemon does not answer; the numbers are then null")
     alive_peers: int | None = Field(..., description="Number of alive peers")
     total_peers: int | None = Field(..., description="Total number of configured peers")
-    uptime_seconds: float | None = Field(..., description="P2P daemon uptime")
-    job_count: int | None = Field(0, description="Active jobs on cluster")
+    uptime_seconds: float | None = Field(..., description="P2P daemon uptime, null when P2P does not send it")
+    job_count: int | None = Field(None, description="Active jobs on cluster, null when P2P does not send it")
     cluster_healthy: bool = Field(..., description="Overall cluster health status")
 
 
@@ -94,7 +94,7 @@ class NodeInventoryResponse(BaseModel):
     disk_free_gb: float | None = Field(None, description="Free disk space in GB")
     is_training: bool = Field(False, description="Whether node is training")
     is_selfplaying: bool = Field(False, description="Whether node is running selfplay")
-    last_seen: float = Field(0, description="Unix timestamp of last contact")
+    last_seen: float | None = Field(None, description="Unix timestamp of last contact, null when unknown")
 
 
 class SyncTriggerRequest(BaseModel):
@@ -124,9 +124,20 @@ def _get_p2p_status() -> dict[str, Any] | None:
 
         url = get_p2p_status_url()
         with urllib.request.urlopen(url, timeout=2) as response:
-            return json.loads(response.read().decode())
+            status = json.loads(response.read().decode())
+            return status if isinstance(status, dict) else None
     except (OSError, ValueError, json.JSONDecodeError, TimeoutError):
         return None
+
+
+def _read_peers(p2p_status: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every peer in a P2P status answer, alive or not.
+
+    P2P sends dicts with the node id as key. "all_peers" has every known peer; "peers"
+    leaves out those that are not alive.
+    """
+    peers = p2p_status.get("all_peers", p2p_status.get("peers"))
+    return [peer for peer in peers.values() if isinstance(peer, dict)] if isinstance(peers, dict) else []
 
 
 def _require_cluster_manifest():
@@ -196,17 +207,18 @@ async def get_cluster_status():
             cluster_healthy=False,
         )
 
-    alive_peers = sum(1 for p in p2p_status.get("peers", []) if p.get("alive"))
-    total_peers = len(p2p_status.get("peers", []))
+    peers = _read_peers(p2p_status)
+    alive_peers = sum(1 for p in peers if p.get("is_alive"))
 
     return ClusterStatusResponse(
         node_id=p2p_status.get("node_id", socket.gethostname()),
         is_leader=p2p_status.get("is_leader", False),
         leader_id=p2p_status.get("leader_id"),
         alive_peers=alive_peers,
-        total_peers=total_peers,
-        uptime_seconds=p2p_status.get("uptime", 0),
-        job_count=p2p_status.get("job_count", 0),
+        total_peers=len(peers),
+        # P2P does not send these two today
+        uptime_seconds=p2p_status.get("uptime"),
+        job_count=p2p_status.get("job_count"),
         cluster_healthy=alive_peers > 0 and p2p_status.get("leader_id") is not None,
     )
 
@@ -270,21 +282,11 @@ async def list_nodes():
     - Activity status
     """
     manifest = _require_cluster_manifest()
-    p2p_status = _get_p2p_status()
+    peers = {peer.get("node_id"): peer for peer in _read_peers(_get_p2p_status() or {})}
 
     nodes = []
-    for node_id in manifest.get_all_node_ids():
+    for node_id in manifest.get_all_nodes():
         inventory = manifest.get_node_inventory(node_id)
-
-        # Check if node is alive via P2P
-        is_alive = False
-        last_seen = 0
-        if p2p_status:
-            for peer in p2p_status.get("peers", []):
-                if peer.get("id") == node_id:
-                    is_alive = peer.get("alive", False)
-                    last_seen = peer.get("last_seen", 0)
-                    break
 
         disk_usage = None
         disk_free = None
@@ -301,7 +303,7 @@ async def list_nodes():
             disk_free_gb=disk_free,
             is_training=False,  # Would need job tracking
             is_selfplaying=False,  # Would need job tracking
-            last_seen=last_seen,
+            last_seen=peers.get(node_id, {}).get("last_heartbeat") or None,
         ))
 
     return nodes
@@ -401,7 +403,7 @@ async def cluster_health_check():
     if p2p_status is None:
         raise HTTPException(status_code=503, detail="P2P daemon not running")
 
-    alive_peers = sum(1 for p in p2p_status.get("peers", []) if p.get("alive"))
+    alive_peers = sum(1 for p in _read_peers(p2p_status) if p.get("is_alive"))
 
     if alive_peers == 0:
         raise HTTPException(status_code=503, detail="No alive peers")
@@ -445,7 +447,7 @@ async def get_cluster_config():
 
     except Exception as e:
         logger.error(f"Failed to load config: {e}")
-        return {"configured": False, "error": str(e)}
+        return {"configured": False, "error": "Failed to load cluster configuration"}
 
 
 # =============================================================================
@@ -495,7 +497,7 @@ class AggregatedHealthResponse(BaseModel):
     events_total_processed: int | None = Field(None, description="Total events processed")
 
     # Sync status
-    sync_running: bool = Field(False, description="Sync daemon running")
+    sync_running: bool | None = Field(None, description="Sync daemon running")
     sync_pending: int | None = Field(None, description="Pending sync operations")
 
     # Errors
@@ -531,8 +533,8 @@ async def get_aggregated_health():
     if p2p_status is not None:
         response.p2p_healthy = True
         response.p2p_leader = p2p_status.get("leader_id")
-        peers = p2p_status.get("peers", [])
-        response.p2p_alive_peers = sum(1 for p in peers if p.get("alive"))
+        peers = _read_peers(p2p_status)
+        response.p2p_alive_peers = sum(1 for p in peers if p.get("is_alive"))
         response.p2p_total_peers = len(peers)
 
         # P2P unhealthy if no leader or no alive peers
@@ -631,11 +633,15 @@ async def get_aggregated_health():
             errors.append("Events: Status unavailable")
 
     # 6. Sync daemon status
-    sync_status = _read_sync_status()
-    response.sync_running = sync_status["running"]
-    response.sync_pending = sync_status.get("pending_games")
-    if not response.sync_running:
-        not_running.append("sync")
+    try:
+        sync_status = _read_sync_status()
+        response.sync_running = sync_status["running"]
+        response.sync_pending = sync_status.get("pending_games")
+        if not response.sync_running:
+            not_running.append("sync")
+    except Exception as e:  # noqa: BLE001 - it can also be a database error
+        logger.warning(f"Sync daemon status unavailable: {e}")
+        errors.append("Sync: Status unavailable")
 
     # Calculate overall status. The sync daemon does not count towards it.
     response.errors = errors

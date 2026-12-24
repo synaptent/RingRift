@@ -104,7 +104,6 @@ def everything_runs(nothing_runs, monkeypatch, tmp_path):
     """Real parts where creating one is harmless, simple stand-ins for the others."""
     manifest = cluster_manifest.ClusterManifest(db_path=tmp_path / "manifest.db")
     manifest.update_local_capacity()
-    monkeypatch.setattr(manifest, "get_all_node_ids", lambda: [manifest.node_id], raising=False)
     monkeypatch.setattr(cluster_manifest, "_cluster_manifest", manifest)
 
     monitor = backpressure.BackpressureMonitor()
@@ -132,8 +131,9 @@ def everything_runs(nothing_runs, monkeypatch, tmp_path):
         get_aggregate_selfplay_recommendation=lambda: {},
     )
     monkeypatch.setattr(feedback_accelerator, "_accelerator", accelerator)
-    peers = [{"id": "node-a", "alive": True, "last_seen": 5.0}]
-    monkeypatch.setattr(cluster, "_get_p2p_status", lambda: {"node_id": "node-a", "leader_id": "node-a", "peers": peers})
+    peers = {"node-a": {"node_id": "node-a", "is_alive": True, "last_heartbeat": 5.0}}
+    p2p_status = {"node_id": "node-a", "leader_id": "node-a", "all_peers": peers}
+    monkeypatch.setattr(cluster, "_get_p2p_status", lambda: p2p_status)
     yield
     manifest.close()
 
@@ -245,7 +245,7 @@ def test_sync_status_knows_the_daemon_of_the_daemon_manager(nothing_runs, ask, m
 
 
 def test_health_of_parts_that_do_not_run_is_neither_healthy_nor_zero(nothing_runs, ask, monkeypatch):
-    p2p_status = {"leader_id": "node-a", "peers": [{"id": "node-a", "alive": True}]}
+    p2p_status = {"leader_id": "node-a", "all_peers": {"node-a": {"node_id": "node-a", "is_alive": True}}}
     monkeypatch.setattr(cluster, "_get_p2p_status", lambda: p2p_status)
     answer, _ = ask("/cluster/health/aggregated")
 
@@ -302,6 +302,16 @@ def test_health_reports_a_part_that_cannot_be_read(everything_runs, ask, monkeyp
     assert answer.events_healthy is None
     assert answer.errors == ["Events: Status unavailable"]
     assert answer.overall_status == "degraded"
+
+
+def test_health_survives_a_sync_daemon_that_cannot_be_read(everything_runs, ask, monkeypatch):
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(auto_sync_daemon, "_auto_sync_daemon", SimpleNamespace(get_status=locked))
+    answer, _ = ask("/cluster/health/aggregated")
+    assert (answer.sync_running, answer.sync_pending) == (None, None)
+    assert answer.errors == ["Sync: Status unavailable"]
 
 
 @pytest.mark.parametrize(

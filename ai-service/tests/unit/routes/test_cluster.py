@@ -13,6 +13,7 @@ This module tests the FastAPI cluster endpoints including:
 
 from __future__ import annotations
 
+import io
 import json
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -35,6 +36,14 @@ from app.routes.cluster import (
 # =============================================================================
 
 
+def _peers(*nodes):
+    """Peers as P2P sends them; test_cluster_p2p_answer.py checks that shape."""
+    return {
+        node_id: {"node_id": node_id, "is_alive": is_alive, "last_heartbeat": 1234567890.0}
+        for node_id, is_alive in nodes
+    }
+
+
 @pytest.fixture
 def mock_p2p_status():
     """Create mock P2P status response."""
@@ -42,13 +51,7 @@ def mock_p2p_status():
         "node_id": "test-node",
         "is_leader": True,
         "leader_id": "test-node",
-        "uptime": 3600.0,
-        "job_count": 5,
-        "peers": [
-            {"id": "peer-1", "alive": True, "last_seen": 1234567890},
-            {"id": "peer-2", "alive": True, "last_seen": 1234567891},
-            {"id": "peer-3", "alive": False, "last_seen": 1234567850},
-        ],
+        "all_peers": _peers(("peer-1", True), ("peer-2", True), ("peer-3", False)),
     }
 
 
@@ -69,7 +72,7 @@ def mock_manifest():
         "under_replicated_count": 5,
         "nodes_with_data": 3,
     }
-    manifest.get_all_node_ids.return_value = ["test-node", "peer-1", "peer-2"]
+    manifest.get_all_nodes.return_value = {"test-node": {}, "peer-1": {}, "peer-2": {}}
 
     # Create mock node inventory
     inventory = MagicMock()
@@ -149,7 +152,7 @@ class TestClusterStatusResponse:
         assert response.leader_id == "other-node"
 
     def test_default_job_count(self):
-        """Should default job_count to 0."""
+        """Should default job_count to unknown."""
         response = ClusterStatusResponse(
             node_id="test-node",
             is_leader=True,
@@ -158,7 +161,7 @@ class TestClusterStatusResponse:
             uptime_seconds=3600.0,
             cluster_healthy=True,
         )
-        assert response.job_count == 0
+        assert response.job_count is None
 
 
 class TestSyncStatusResponse:
@@ -238,7 +241,7 @@ class TestNodeInventoryResponse:
         assert response.disk_free_gb is None
         assert response.is_training is False
         assert response.is_selfplaying is False
-        assert response.last_seen == 0
+        assert response.last_seen is None
 
 
 class TestSyncTriggerRequest:
@@ -281,8 +284,8 @@ class TestGetClusterStatusEndpoint:
             assert data["leader_id"] == "test-node"
             assert data["alive_peers"] == 2
             assert data["total_peers"] == 3
-            assert data["uptime_seconds"] == 3600.0
-            assert data["job_count"] == 5
+            assert data["uptime_seconds"] is None
+            assert data["job_count"] is None
             assert data["cluster_healthy"] is True
 
     def test_get_status_p2p_down(self, test_client):
@@ -302,10 +305,7 @@ class TestGetClusterStatusEndpoint:
 
     def test_get_status_no_alive_peers(self, test_client, mock_p2p_status):
         """Should mark unhealthy when no alive peers."""
-        mock_p2p_status["peers"] = [
-            {"id": "peer-1", "alive": False},
-            {"id": "peer-2", "alive": False},
-        ]
+        mock_p2p_status["all_peers"] = _peers(("peer-1", False), ("peer-2", False))
 
         with patch("app.routes.cluster._get_p2p_status", return_value=mock_p2p_status):
             response = test_client.get("/cluster/status")
@@ -572,9 +572,7 @@ class TestClusterHealthCheckEndpoint:
 
     def test_health_check_no_peers(self, test_client, mock_p2p_status):
         """Should return 503 when no alive peers."""
-        mock_p2p_status["peers"] = [
-            {"id": "peer-1", "alive": False},
-        ]
+        mock_p2p_status["all_peers"] = _peers(("peer-1", False))
 
         with patch("app.routes.cluster._get_p2p_status", return_value=mock_p2p_status):
             response = test_client.get("/cluster/health")
@@ -640,7 +638,7 @@ class TestGetClusterConfigEndpoint:
 
                 data = response.json()
                 assert data["configured"] is False
-                assert "error" in data
+                assert data["error"] == "Failed to load cluster configuration"
 
 
 # =============================================================================
@@ -666,6 +664,14 @@ class TestHelperFunctions:
             status = _get_p2p_status()
             assert status["node_id"] == "test"
             assert status["is_leader"] is True
+
+    @pytest.mark.parametrize("answer", ["[]", "null", '"text"', "42", "not json"])
+    def test_get_p2p_status_unusable_answer(self, answer):
+        """Should treat an answer that is not an object as no answer."""
+        from app.routes.cluster import _get_p2p_status
+
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(answer.encode())):
+            assert _get_p2p_status() is None
 
     def test_get_p2p_status_timeout(self):
         """Should handle timeout gracefully."""
