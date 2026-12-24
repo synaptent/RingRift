@@ -949,6 +949,9 @@ def cleanup_old_logs(max_age_days: int = 7) -> int:
     deleted = 0
 
     for log_file in logs_dir.glob("**/*.log*"):
+        # Recorded games can sit in logs/ too (e.g. soak.log.jsonl, games.log.db)
+        if ".jsonl" in log_file.name or ".db" in log_file.name:
+            continue
         try:
             if log_file.stat().st_mtime < cutoff_time:
                 log_file.unlink()

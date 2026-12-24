@@ -203,7 +203,6 @@ class TestSyncPushDaemonInit:
         """Test statistics start at zero."""
         assert daemon._files_pushed == 0
         assert daemon._bytes_pushed == 0
-        assert daemon._files_cleaned == 0
         assert daemon._push_failures == 0
 
 

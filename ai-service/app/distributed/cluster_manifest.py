@@ -2935,9 +2935,7 @@ class ClusterManifest:
             if candidate.data_type == DataType.GAME or candidate.path.suffix == ".db":
                 logger.info(
                     f"Reporting database {candidate.path} "
-                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB, "
-                    f"{candidate.game_count} games, "
-                    f"priority={candidate.cleanup_priority:.1f}); left in place"
+                    f"({candidate.size_bytes / 1024 / 1024:.1f} MB); left in place"
                 )
                 continue
 

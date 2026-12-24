@@ -105,8 +105,9 @@ class SyncPushConfig:
     Thresholds control when push and cleanup actions occur:
     - push_threshold_percent: Start pushing at this disk usage (default: 50%)
     - urgent_threshold_percent: Push aggressively at this usage (default: 70%)
-    - cleanup_threshold_percent: Safe cleanup at this usage (default: 75%)
-    - min_copies_before_delete: Require N verified copies before local delete
+    - cleanup_threshold_percent: Report local databases at this usage (default: 75%)
+    - min_copies_before_delete: Recorded copies for a database to be reported as
+      replicated (default: 2); no database is deleted, however many copies exist
 
     Interval controls:
     - check_interval_seconds: How often to check disk and push (default: 300s)
@@ -226,8 +227,6 @@ class SyncPushDaemon(HandlerBase):
         # Statistics
         self._files_pushed = 0
         self._bytes_pushed = 0
-        self._files_cleaned = 0
-        self._bytes_cleaned = 0
         self._push_failures = 0
 
         # Coordinator discovery
@@ -272,7 +271,6 @@ class SyncPushDaemon(HandlerBase):
         logger.info(
             f"[{self.name}] Stats: "
             f"pushed={self._files_pushed} files ({self._bytes_pushed / 1024 / 1024:.1f} MB), "
-            f"cleaned={self._files_cleaned} files ({self._bytes_cleaned / 1024 / 1024:.1f} MB), "
             f"failures={self._push_failures}"
         )
 
@@ -341,16 +339,9 @@ class SyncPushDaemon(HandlerBase):
         if time.time() - self._last_coordinator_check > 300:
             await self._discover_coordinator()
 
-        # Priority 1: Safe cleanup if above cleanup threshold
+        # Priority 1: Report local databases if above the cleanup threshold
         if disk_usage >= self.config.cleanup_threshold_percent:
-            cleaned = await self._safe_cleanup()
-            if cleaned > 0:
-                logger.info(
-                    f"[{self.name}] Cleaned {cleaned} files "
-                    f"(disk at {disk_usage:.1f}%)"
-                )
-                # Recheck disk after cleanup
-                disk_usage = self._get_disk_usage()
+            await self._safe_cleanup()
 
         # Priority 2: Push if above push threshold
         if disk_usage >= self.config.push_threshold_percent:
@@ -744,8 +735,6 @@ class SyncPushDaemon(HandlerBase):
         details = {
             "files_pushed": self._files_pushed,
             "bytes_pushed_mb": self._bytes_pushed / 1024 / 1024,
-            "files_cleaned": self._files_cleaned,
-            "bytes_cleaned_mb": self._bytes_cleaned / 1024 / 1024,
             "push_failures": self._push_failures,
             "coordinator_url": self._coordinator_url,
             "cycles_completed": self._stats.cycles_completed,
@@ -779,8 +768,6 @@ class SyncPushDaemon(HandlerBase):
             "stats": {
                 "files_pushed": self._files_pushed,
                 "bytes_pushed": self._bytes_pushed,
-                "files_cleaned": self._files_cleaned,
-                "bytes_cleaned": self._bytes_cleaned,
                 "push_failures": self._push_failures,
             },
             "config": {

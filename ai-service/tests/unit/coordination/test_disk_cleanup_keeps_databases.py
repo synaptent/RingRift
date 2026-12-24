@@ -192,6 +192,8 @@ def test_cluster_manifest_run_disk_cleanup_keeps_databases_and_deletes_replicate
         assert shm_path.exists() and shm_path.read_bytes() == b"shm-data"
         assert _read_game_ids(old_db) == ["g1", "g2", "g3"]
         assert "old_selfplay.db" in caplog.text
+        # The -wal file keeps the database from being read, so no game count may be claimed
+        assert "0 games" not in caplog.text
 
         # Non-database (.npz) cleanup still operates as before
         assert not old_npz.exists()
@@ -270,6 +272,11 @@ def test_resource_guard_cleanup_old_games_keeps_synced_dbs_while_cleaning_tmp_an
     old_log.write_text("old log line\n")
     ten_days_ago = time.time() - (10 * 86400)
     os.utime(old_log, (ten_days_ago, ten_days_ago))
+    # Recorded games next to the logs must stay
+    game_logs = [logs_dir / "soak.log.jsonl", logs_dir / "soak.log.jsonl.gz", logs_dir / "games.log.db"]
+    for game_log in game_logs:
+        game_log.write_text("recorded games")
+        os.utime(game_log, (ten_days_ago, ten_days_ago))
 
     with (
         patch.object(resource_guard, "get_ai_service_root", return_value=tmp_path),
@@ -299,3 +306,4 @@ def test_resource_guard_cleanup_old_games_keeps_synced_dbs_while_cleaning_tmp_an
     # Temp and log cleanup stayed intact
     assert not tmp_file.exists()
     assert not old_log.exists()
+    assert all(game_log.read_text() == "recorded games" for game_log in game_logs)
