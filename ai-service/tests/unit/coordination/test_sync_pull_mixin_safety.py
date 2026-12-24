@@ -1,452 +1,340 @@
-"""Safety tests for SyncPullMixin merge verification, WAL-safe rename, and bounded retries."""
+"""A pulled database is only deleted once canonical, or a newer copy, has all of its games."""
 
 from __future__ import annotations
 
-import logging
+import asyncio
+import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.coordination.sync_pull_mixin import MAX_UNMERGED_MERGE_RETRIES, SyncPullMixin
+from app.coordination import pulled_databases
+from app.coordination.sync_pull_mixin import MAX_KEPT_MERGE_ATTEMPTS, SyncPullMixin
+from app.db import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType
+from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
+
+DB = "selfplay_hex8_2p.db"
 
 
 @pytest.fixture(autouse=True)
-def _restrict_to_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _only_inside(tmp_path, monkeypatch):
     only_inside(tmp_path, monkeypatch)
 
 
-class _DummyStats:
-    def __init__(self) -> None:
-        self.databases_verified = 0
-        self.databases_verification_failed = 0
-        self.syncs_completed = 0
-        self.games_synced = 0
+@pytest.fixture
+def games(tmp_path):
+    folder = tmp_path / "data" / "games"
+    folder.mkdir(parents=True)
+    return folder
 
 
-class _DummyPullDaemon(SyncPullMixin):
-    def __init__(self) -> None:
+@pytest.fixture(scope="module")
+def played():
+    """The start, and the position and moves after each of 12 moves."""
+    initial = state = create_initial_state(BoardType.HEX8, num_players=2)
+    moves, states = [], [initial]
+    for _ in range(12):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        if legal:
+            move = legal[0]
+        else:
+            requirement = GameEngine.get_phase_requirement(state, state.current_player)
+            move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+        moves.append(move)
+        state = GameEngine.apply_move(state, move)
+        states.append(state)
+    return moves, states
+
+
+@pytest.fixture
+def make_db(played):
+    """Make a database as our programs do. A game is given as its number of moves, negative if unfinished."""
+    moves, states = played
+
+    def make(path: Path, contents: dict[str, int]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = GameReplayDB(str(path))
+        for game_id, count in contents.items():
+            db.store_game(
+                game_id=game_id,
+                initial_state=states[0],
+                final_state=states[abs(count)],
+                moves=moves[: abs(count)],
+                metadata={"source": "test"},
+            )
+        db.close()
+        with closing(sqlite3.connect(path)) as conn, conn:
+            for game_id, count in contents.items():
+                status = "completed" if count > 0 else "active"
+                conn.execute("UPDATE games SET game_status = ? WHERE game_id = ?", (status, game_id))
+        return path
+
+    return make
+
+
+def _move_counts(path: Path) -> dict[str, int]:
+    with closing(sqlite3.connect(path)) as conn:
+        return dict(
+            conn.execute(
+                "SELECT game_id, (SELECT COUNT(*) FROM game_moves m WHERE m.game_id = g.game_id) FROM games g"
+            )
+        )
+
+
+def _all_files(folder: Path) -> set[str]:
+    """All files, without the empty ones that reading a WAL database leaves next to it."""
+    return {
+        str(p.relative_to(folder))
+        for p in folder.rglob("*")
+        if p.is_file() and not p.name.endswith("-shm") and not (p.name.endswith("-wal") and not p.stat().st_size)
+    }
+
+
+class _Daemon(SyncPullMixin):
+    def __init__(self):
         self.node_id = "coordinator-test"
-        stats = _DummyStats()
-        self._stats = stats
-        self._sync_stats = stats
+        self._stats = self._sync_stats = MagicMock()
         self._circuit_breaker = None
 
-    async def _emit_sync_failure(self, target_node: str, db_path: str, error: str) -> None:
-        return None
+    async def _emit_sync_failure(self, *args, **kwargs):
+        pass
 
-    async def _emit_sync_stalled(
-        self,
-        target_node: str,
-        timeout_seconds: float,
-        data_type: str = "game",
-        retry_count: int = 0,
-    ) -> None:
-        return None
+    async def _emit_sync_stalled(self, *args, **kwargs):
+        pass
 
-    def _validate_database_completeness(self, db_path: Path) -> tuple[bool, str]:
+    def _validate_database_completeness(self, db_path):
         return True, "OK"
 
 
-def _create_games_db(
-    db_path: Path,
-    games: dict[str, int],
-    *,
-    include_moves_table: bool = True,
-    wal_mode: bool = False,
-) -> None:
-    """Create a game DB mapping game_id -> move count."""
-    conn = sqlite3.connect(str(db_path))
-    try:
-        if wal_mode:
-            conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            "CREATE TABLE games (game_id TEXT PRIMARY KEY, board_type TEXT, num_players INTEGER)"
-        )
-        if include_moves_table:
-            conn.execute(
-                "CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_data TEXT, "
-                "PRIMARY KEY (game_id, move_number))"
-            )
-        for game_id, move_count in games.items():
-            conn.execute(
-                "INSERT INTO games (game_id, board_type, num_players) VALUES (?, 'hex8', 2)",
-                (game_id,),
-            )
-            if include_moves_table:
-                for m in range(move_count):
-                    conn.execute(
-                        "INSERT INTO game_moves (game_id, move_number, move_data) VALUES (?, ?, ?)",
-                        (game_id, m, f"move-{m}"),
-                    )
-        conn.commit()
-    finally:
-        conn.close()
+@pytest.fixture
+def daemon():
+    return _Daemon()
 
 
-def _fake_node() -> MagicMock:
-    node = MagicMock()
-    node.best_ip = "192.0.2.10"
-    node.ssh_user = "tester"
-    node.ssh_key = "/nonexistent/key"
-    return node
+def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
+    """One round of pulling. download(path) puts the remote file there."""
+
+    async def fake_pull(host, user, key, remote_path, name, local_dir, source_node=None):
+        return download(local_dir / name)
+
+    config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={node: config}),
+        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(names))),
+        patch.object(daemon, "_rsync_pull", new=fake_pull),
+    ):
+        return asyncio.run(daemon._pull_from_node(node, base_dir=tmp_path))
 
 
-class TestMergeCompletenessVerification:
-    """_merge_into_canonical must confirm every game and its moves are in canonical."""
+def test_finished_games_are_merged_and_the_copy_is_deleted(daemon, tmp_path, games, make_db):
+    """Needs real tables: they have a trigger that refuses a finished game before its moves."""
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-    @pytest.mark.asyncio
-    async def test_deletes_pulled_db_when_every_game_merged_or_already_exists_with_moves(
-        self, tmp_path: Path
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        _create_games_db(canonical_db, {"dup_ok": 6})
+    assert _pull(daemon, tmp_path, lambda p: make_db(p, {"old": 8, "new": 9})) == 2
 
-        daemon = _DummyPullDaemon()
-
-        async def fake_pull(
-            ssh_host, ssh_user, ssh_key, remote_path, remote_db, local_dir, source_node=None
-        ):
-            assert local_dir == pull_dir
-            dest = local_dir / remote_db
-            _create_games_db(dest, {"dup_ok": 6, "new_ok": 7})
-            return dest
-
-        with (
-            patch(
-                "app.config.cluster_config.get_cluster_nodes",
-                return_value={"peer-1": _fake_node()},
-            ),
-            patch.object(
-                daemon, "_list_remote_databases", new=AsyncMock(return_value=["selfplay_hex8_2p.db"])
-            ),
-            patch.object(daemon, "_rsync_pull", new=AsyncMock(side_effect=fake_pull)),
-        ):
-            pulled_count = await daemon._pull_from_node("peer-1", base_dir=tmp_path)
-
-        assert pulled_count == 2
-        assert not (pull_dir / "selfplay_hex8_2p.db").exists()
-        conn = sqlite3.connect(str(canonical_db))
-        try:
-            ids = {row[0] for row in conn.execute("SELECT game_id FROM games").fetchall()}
-            new_moves = conn.execute(
-                "SELECT COUNT(*) FROM game_moves WHERE game_id = 'new_ok'"
-            ).fetchone()[0]
-        finally:
-            conn.close()
-        assert ids == {"dup_ok", "new_ok"}
-        assert new_moves == 7
-
-    @pytest.mark.asyncio
-    async def test_keeps_pulled_db_when_existing_duplicate_has_no_moves(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        # Existing duplicate in canonical has 0 moves (orphan), and pulled also has 0 moves.
-        _create_games_db(canonical_db, {"orphan_dup": 0})
-
-        daemon = _DummyPullDaemon()
-
-        async def fake_pull(
-            ssh_host, ssh_user, ssh_key, remote_path, remote_db, local_dir, source_node=None
-        ):
-            dest = local_dir / remote_db
-            _create_games_db(dest, {"orphan_dup": 0})
-            return dest
-
-        with (
-            caplog.at_level(logging.WARNING),
-            patch(
-                "app.config.cluster_config.get_cluster_nodes",
-                return_value={"peer-1": _fake_node()},
-            ),
-            patch.object(
-                daemon, "_list_remote_databases", new=AsyncMock(return_value=["selfplay_hex8_2p.db"])
-            ),
-            patch.object(daemon, "_rsync_pull", new=AsyncMock(side_effect=fake_pull)),
-        ):
-            pulled_count = await daemon._pull_from_node("peer-1", base_dir=tmp_path)
-
-        left_path = pull_dir / "selfplay_hex8_2p.db"
-        assert pulled_count == 0
-        assert left_path.exists()
-        assert str(left_path) in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_keeps_pulled_db_when_existing_duplicate_has_fewer_moves(
-        self, tmp_path: Path
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        _create_games_db(canonical_db, {"partial_game": 5})
-
-        pulled_db = pull_dir / "selfplay_hex8_2p.db"
-        _create_games_db(pulled_db, {"partial_game": 12})
-
-        daemon = _DummyPullDaemon()
-        merged = await daemon._merge_into_canonical(pulled_db, "peer-1", games_dir=games_dir)
-
-        assert merged is False
-        assert pulled_db.exists()
-
-    @pytest.mark.asyncio
-    async def test_keeps_pulled_db_when_game_refused_for_few_moves_or_missing_table(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        _create_games_db(canonical_db, {"existing": 8})
-
-        daemon = _DummyPullDaemon()
-
-        # Case 1: a game has fewer than MIN_MOVES_REQUIRED moves so merge refuses it.
-        short_db = pull_dir / "short_hex8_2p.db"
-        _create_games_db(short_db, {"good_game": 6, "short_game": 2})
-        merged_short = await daemon._merge_into_canonical(short_db, "peer-1", games_dir=games_dir)
-        assert merged_short is False
-        assert short_db.exists()
-
-        # Case 2: pulled DB has games but no game_moves table.
-        no_moves_db = pull_dir / "nomoves_hex8_2p.db"
-        _create_games_db(no_moves_db, {"g1": 0}, include_moves_table=False)
-        with caplog.at_level(logging.WARNING):
-            merged_no_moves = await daemon._merge_into_canonical(
-                no_moves_db, "peer-1", games_dir=games_dir
-            )
-        assert merged_no_moves is False
-        assert no_moves_db.exists()
-        assert str(no_moves_db) in caplog.text
+    assert _move_counts(canonical) == {"old": 8, "new": 9}
+    assert _all_files(games / "pulled") == set()
+    with closing(sqlite3.connect(canonical)) as conn:
+        starts = conn.execute("SELECT COUNT(*) FROM game_initial_state").fetchone()[0]
+        triggers = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    assert starts == 2
+    assert "enforce_moves_on_insert" in triggers
 
 
-class TestPromoteToCanonicalWalSafety:
-    """Renaming a pulled DB when canonical does not exist must handle -wal safely."""
+@pytest.mark.parametrize("in_canonical", [6, 0])
+def test_copy_with_more_moves_than_canonical_is_kept(daemon, tmp_path, games, make_db, in_canonical):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"game": 6})
+    with closing(sqlite3.connect(canonical)) as conn, conn:
+        conn.execute("DELETE FROM game_moves WHERE move_number >= ?", (in_canonical,))
 
-    @pytest.mark.asyncio
-    async def test_refuses_rename_when_stale_canonical_wal_exists(self, tmp_path: Path) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        pulled_db = pull_dir / "selfplay_hex8_2p.db"
-        _create_games_db(pulled_db, {"g1": 6})
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"game": 9}))
 
-        stale_wal = games_dir / "canonical_hex8_2p.db-wal"
-        stale_wal.write_bytes(b"stale-canonical-wal-bytes")
-
-        daemon = _DummyPullDaemon()
-        merged = await daemon._merge_into_canonical(pulled_db, "peer-1", games_dir=games_dir)
-
-        assert merged is False
-        assert pulled_db.exists()
-        assert not (games_dir / "canonical_hex8_2p.db").exists()
-        assert stale_wal.read_bytes() == b"stale-canonical-wal-bytes"
-
-    @pytest.mark.asyncio
-    async def test_checkpoints_pulled_wal_before_promoting_to_canonical(
-        self, tmp_path: Path
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        pulled_db = pull_dir / "selfplay_hex8_2p.db"
-        _create_games_db(pulled_db, {"base_game": 6}, wal_mode=True)
-
-        # Write an extra game while disabling autocheckpoint so it stays in -wal.
-        conn = sqlite3.connect(str(pulled_db))
-        try:
-            conn.execute("PRAGMA wal_autocheckpoint = 0")
-            conn.execute(
-                "INSERT INTO games (game_id, board_type, num_players) VALUES ('wal_game', 'hex8', 2)"
-            )
-            for m in range(6):
-                conn.execute(
-                    "INSERT INTO game_moves (game_id, move_number, move_data) VALUES ('wal_game', ?, ?)",
-                    (m, f"m-{m}"),
-                )
-            conn.commit()
-            wal_path = pull_dir / "selfplay_hex8_2p.db-wal"
-            assert wal_path.exists() and wal_path.stat().st_size > 0
-            # Snapshot raw -wal bytes before closing (SQLite may checkpoint on last close).
-            raw_db = pulled_db.read_bytes()
-            raw_wal = wal_path.read_bytes()
-        finally:
-            conn.close()
-
-        # Re-materialize uncheckpointed .db + -wal pair (as if pulled mid-WAL).
-        pulled_db.write_bytes(raw_db)
-        (pull_dir / "selfplay_hex8_2p.db-wal").write_bytes(raw_wal)
-
-        daemon = _DummyPullDaemon()
-        merged = await daemon._merge_into_canonical(pulled_db, "peer-1", games_dir=games_dir)
-
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        assert merged is True
-        assert canonical_db.exists()
-        assert not pulled_db.exists()
-        assert not (pull_dir / "selfplay_hex8_2p.db-wal").exists()
-
-        check_conn = sqlite3.connect(str(canonical_db))
-        try:
-            ids = {row[0] for row in check_conn.execute("SELECT game_id FROM games").fetchall()}
-        finally:
-            check_conn.close()
-        assert ids == {"base_game", "wal_game"}
-
-    @pytest.mark.asyncio
-    async def test_refuses_rename_when_pulled_wal_is_busy(self, tmp_path: Path) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        pulled_db = pull_dir / "selfplay_hex8_2p.db"
-        _create_games_db(pulled_db, {"base_game": 6}, wal_mode=True)
-
-        # Keep a reader transaction open while another connection commits to WAL so
-        # wal_checkpoint(TRUNCATE) reports busy=1 and cannot truncate the WAL.
-        reader = sqlite3.connect(str(pulled_db), isolation_level=None)
-        writer = sqlite3.connect(str(pulled_db))
-        try:
-            reader.execute("BEGIN")
-            reader.execute("SELECT COUNT(*) FROM games").fetchall()
-            writer.execute("PRAGMA wal_autocheckpoint = 0")
-            writer.execute(
-                "INSERT INTO games (game_id, board_type, num_players) VALUES ('busy_wal', 'hex8', 2)"
-            )
-            writer.commit()
-
-            daemon = _DummyPullDaemon()
-            merged = await daemon._merge_into_canonical(pulled_db, "peer-1", games_dir=games_dir)
-        finally:
-            writer.close()
-            reader.execute("ROLLBACK")
-            reader.close()
-
-        assert merged is False
-        assert pulled_db.exists()
-        assert not (games_dir / "canonical_hex8_2p.db").exists()
+    assert _move_counts(canonical) == {"game": in_canonical}
+    assert _move_counts(games / "pulled" / "node-a" / DB) == {"game": 9}
 
 
-class TestLeftFileNotRepeatedlyPulled:
-    """A left-behind pulled DB must not be re-pulled or stored again each round."""
+def test_unfinished_game_is_kept_out_until_it_is_finished(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-    @pytest.mark.asyncio
-    async def test_left_file_is_never_repulled_and_stops_retrying_at_limit(
-        self, tmp_path: Path
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        _create_games_db(canonical_db, {"existing": 6})
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"done": 7, "running": -6}))
+    assert _move_counts(canonical) == {"old": 8, "done": 7}
+    assert _all_files(games / "pulled") == {f"node-a/{DB}"}
 
-        daemon = _DummyPullDaemon()
-        pull_calls = 0
+    # Its games of today must arrive although a copy from yesterday was kept
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"done": 7, "running": 10, "next": 8}))
+    assert _move_counts(canonical) == {"old": 8, "done": 7, "running": 10, "next": 8}
 
-        async def fake_pull(
-            ssh_host, ssh_user, ssh_key, remote_path, remote_db, local_dir, source_node=None
-        ):
-            nonlocal pull_calls
-            pull_calls += 1
-            dest = local_dir / remote_db
-            # Contains a game with < MIN_MOVES_REQUIRED moves so merge keeps failing.
-            _create_games_db(dest, {"too_short": 2})
-            return dest
 
-        merge_calls = 0
-        real_merge = daemon._merge_into_canonical
+def test_kept_copies_of_one_node_do_not_grow(daemon, tmp_path, games, make_db):
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-        async def counted_merge(pulled_db: Path, source_node: str, games_dir: Path | None = None):
-            nonlocal merge_calls
-            merge_calls += 1
-            return await real_merge(pulled_db, source_node, games_dir=games_dir)
+    for moves in (-5, -6, -6, -7):
+        _pull(daemon, tmp_path, lambda p, moves=moves: make_db(p, {"running": moves}))
 
-        with (
-            patch(
-                "app.config.cluster_config.get_cluster_nodes",
-                return_value={"peer-1": _fake_node()},
-            ),
-            patch.object(
-                daemon, "_list_remote_databases", new=AsyncMock(return_value=["selfplay_hex8_2p.db"])
-            ),
-            patch.object(daemon, "_rsync_pull", new=AsyncMock(side_effect=fake_pull)),
-            patch.object(daemon, "_merge_into_canonical", new=AsyncMock(side_effect=counted_merge)),
-        ):
-            for _ in range(MAX_UNMERGED_MERGE_RETRIES + 3):
-                await daemon._pull_from_node("peer-1", base_dir=tmp_path)
+    assert _all_files(games / "pulled") == {f"node-a/{DB}"}
+    assert _move_counts(games / "pulled" / "node-a" / DB) == {"running": 7}
 
-        # Pulled only ONCE on round 1, never re-pulled or duplicated in pull_dir.
-        assert pull_calls == 1
-        assert merge_calls == MAX_UNMERGED_MERGE_RETRIES
-        assert sorted(p.name for p in pull_dir.iterdir()) == ["selfplay_hex8_2p.db"]
 
-    @pytest.mark.asyncio
-    async def test_transient_merge_failure_recovers_locally_without_repulling(
-        self, tmp_path: Path
-    ) -> None:
-        games_dir = tmp_path / "data" / "games"
-        pull_dir = games_dir / "pulled"
-        pull_dir.mkdir(parents=True)
-        canonical_db = games_dir / "canonical_hex8_2p.db"
-        _create_games_db(canonical_db, {"existing": 6})
+def test_nodes_with_the_same_file_name_do_not_replace_each_other(daemon, tmp_path, games, make_db):
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-        daemon = _DummyPullDaemon()
-        pull_calls = 0
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"a": -6}), node="node-a")
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"b": -6}), node="node-b")
 
-        async def fake_pull(
-            ssh_host, ssh_user, ssh_key, remote_path, remote_db, local_dir, source_node=None
-        ):
-            nonlocal pull_calls
-            pull_calls += 1
-            dest = local_dir / remote_db
-            _create_games_db(dest, {"recovered_game": 6})
-            return dest
+    assert _move_counts(games / "pulled" / "node-a" / DB) == {"a": 6}
+    assert _move_counts(games / "pulled" / "node-b" / DB) == {"b": 6}
 
-        real_merge = daemon._merge_into_canonical
-        merge_attempts = 0
 
-        async def fail_first_merge(pulled_db: Path, source_node: str, games_dir: Path | None = None):
-            nonlocal merge_attempts
-            merge_attempts += 1
-            if merge_attempts == 1:
-                return False
-            return await real_merge(pulled_db, source_node, games_dir=games_dir)
+@pytest.mark.parametrize("later", [{"other": -6}, {"game": -5}])
+def test_kept_copy_stays_when_the_node_lost_games(daemon, tmp_path, games, make_db, later):
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
 
-        with (
-            patch(
-                "app.config.cluster_config.get_cluster_nodes",
-                return_value={"peer-1": _fake_node()},
-            ),
-            patch.object(
-                daemon, "_list_remote_databases", new=AsyncMock(return_value=["selfplay_hex8_2p.db"])
-            ),
-            patch.object(daemon, "_rsync_pull", new=AsyncMock(side_effect=fake_pull)),
-            patch.object(
-                daemon, "_merge_into_canonical", new=AsyncMock(side_effect=fail_first_merge)
-            ),
-        ):
-            round1 = await daemon._pull_from_node("peer-1", base_dir=tmp_path)
-            assert round1 == 0
-            assert (pull_dir / "selfplay_hex8_2p.db").exists()
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"game": -8}))
+    for _ in range(3):
+        _pull(daemon, tmp_path, lambda p: make_db(p, later))
 
-            round2 = await daemon._pull_from_node("peer-1", base_dir=tmp_path)
+    copies = pulled_databases.kept_databases(games / "pulled" / "node-a")
+    assert [_move_counts(c) for c in copies] == [{"game": 8}, {k: -v for k, v in later.items()}] or [
+        _move_counts(c) for c in copies
+    ] == [{k: -v for k, v in later.items()}, {"game": 8}]
 
-        assert round2 == 1
-        assert pull_calls == 1
-        assert merge_attempts == 2
-        assert not (pull_dir / "selfplay_hex8_2p.db").exists()
-        conn = sqlite3.connect(str(canonical_db))
-        try:
-            ids = {row[0] for row in conn.execute("SELECT game_id FROM games").fetchall()}
-        finally:
-            conn.close()
-        assert ids == {"existing", "recovered_game"}
+
+def test_kept_copy_is_merged_later_even_if_its_node_is_gone(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    with patch.object(pulled_databases, "_copy_new_games", side_effect=sqlite3.OperationalError("database is locked")):
+        _pull(daemon, tmp_path, lambda p: make_db(p, {"new": 8}))
+    assert _all_files(games / "pulled") == {f"node-a/{DB}"}
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
+
+    assert _move_counts(canonical) == {"old": 8, "new": 8}
+    assert _all_files(games / "pulled") == set()
+
+
+def test_unchanged_kept_copy_is_tried_a_limited_number_of_times(daemon, tmp_path, games, make_db):
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    make_db(games / "pulled" / "node-a" / DB, {"running": -6})
+
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={}),
+        patch.object(daemon, "_merge_into_canonical", wraps=daemon._merge_into_canonical) as merge,
+    ):
+        for _ in range(MAX_KEPT_MERGE_ATTEMPTS + 3):
+            asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+
+    assert merge.call_count == MAX_KEPT_MERGE_ATTEMPTS
+    assert _all_files(games / "pulled") == {f"node-a/{DB}"}
+
+
+def test_file_of_an_interrupted_pull_is_set_aside(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    make_db(games / "pulled" / "node-a" / "incoming" / DB, {"earlier": 8})
+
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"now": 8}))
+    assert _move_counts(canonical) == {"old": 8, "now": 8}
+    assert [_move_counts(c) for c in pulled_databases.kept_databases(games / "pulled" / "node-a")] == [{"earlier": 8}]
+
+    _pull(daemon, tmp_path, lambda p: make_db(p, {"now": 8}))
+    assert _move_counts(canonical) == {"old": 8, "now": 8, "earlier": 8}
+    assert _all_files(games / "pulled") == set()
+
+
+def test_part_of_a_failed_download_does_not_stay(daemon, tmp_path, games, make_db):
+    make_db(games / "pulled" / "node-a" / DB, {"running": -6})
+    make_db(games / "canonical_hex8_2p.db", {"old": 8})
+
+    def fail(path):
+        path.write_bytes(b"half a file")
+
+    for _ in range(3):
+        _pull(daemon, tmp_path, fail)
+
+    assert _all_files(games / "pulled") == {f"node-a/{DB}"}
+
+
+@pytest.mark.parametrize("node", ["../node", "a/b", ""])
+def test_unsafe_node_name_is_refused(daemon, tmp_path, games, node):
+    assert _pull(daemon, tmp_path, lambda p: pytest.fail("pulled"), node=node) == 0
+    assert _all_files(tmp_path) == set()
+
+
+def test_first_pull_becomes_canonical_with_the_games_in_its_wal(tmp_path, games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"first": 8})
+    with closing(sqlite3.connect(pulled)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        with conn:
+            conn.execute("UPDATE games SET source = 'only in the wal'")
+        wal = pulled.with_name(pulled.name + "-wal")
+        saved = pulled.read_bytes(), wal.read_bytes()
+    pulled.write_bytes(saved[0])
+    wal.write_bytes(saved[1])
+
+    canonical = games / "canonical_hex8_2p.db"
+    assert pulled_databases.merge_pulled(pulled, canonical) == (1, None)
+
+    assert _all_files(games) == {canonical.name}
+    with closing(sqlite3.connect(canonical)) as conn:
+        assert conn.execute("SELECT source FROM games").fetchall() == [("only in the wal",)]
+
+
+def test_old_wal_of_a_missing_canonical_is_not_mixed_in(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"first": 8})
+    old_wal = games / "canonical_hex8_2p.db-wal"
+    old_wal.write_bytes(b"games of another database")
+
+    merged, problem = pulled_databases.merge_pulled(pulled, games / "canonical_hex8_2p.db")
+
+    assert merged == 0
+    assert "canonical_hex8_2p.db-wal" in problem
+    assert old_wal.read_bytes() == b"games of another database"
+    assert _move_counts(pulled) == {"first": 8}
+
+
+def test_canonical_made_meanwhile_is_not_replaced(games, make_db):
+    pulled = make_db(games / "pulled" / DB, {"first": 8})
+    canonical = games / "canonical_hex8_2p.db"
+    fold = pulled_databases._fold_wal_in
+
+    def another_program(path):
+        fold(path)
+        make_db(canonical, {"other": 7})
+
+    with patch.object(pulled_databases, "_fold_wal_in", another_program):
+        problem = pulled_databases.merge_pulled(pulled, canonical)[1]
+
+    assert problem is not None
+    assert _move_counts(canonical) == {"other": 7}
+    assert _move_counts(pulled) == {"first": 8}
+
+
+def test_interruption_between_link_and_unlink_leaves_one_name(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"first": 8})
+    kept = games / "pulled" / "node-a" / DB
+    kept.parent.mkdir(parents=True)
+    os.link(canonical, kept)
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+
+    assert _all_files(games) == {canonical.name}
+    assert _move_counts(canonical) == {"first": 8}
+
+
+def test_failed_merge_leaves_canonical_with_its_trigger(games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    pulled = make_db(games / "pulled" / DB, {"new": 8})
+
+    with patch.object(pulled_databases, "copy_game_data", side_effect=RuntimeError("stopped")), pytest.raises(RuntimeError):
+        pulled_databases.merge_pulled(pulled, canonical)
+
+    assert _move_counts(canonical) == {"old": 8}
+    with closing(sqlite3.connect(canonical)) as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'enforce_moves_on_insert'").fetchone()

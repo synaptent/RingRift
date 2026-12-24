@@ -1824,6 +1824,11 @@ def quarantine_corrupted_db(db_path: Path) -> Path | None:
                 f"rolling back {len(moved)} moved file(s)"
             )
             for orig_src, moved_dst in reversed(moved):
+                if orig_src.exists():
+                    logger.critical(
+                        f"[SyncIntegrity] {orig_src} exists again, so its former file stays at {moved_dst}"
+                    )
+                    continue
                 try:
                     shutil.move(str(moved_dst), str(orig_src))
                 except (OSError, PermissionError, shutil.Error) as rollback_err:

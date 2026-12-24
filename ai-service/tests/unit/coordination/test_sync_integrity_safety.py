@@ -271,6 +271,25 @@ class TestQuarantineCorruptedDbSafety:
         assert list(quarantine_dir.iterdir()) == []
 
 
+    def test_rollback_does_not_replace_a_new_database(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "damaged.db"
+        db_path.write_bytes(b"db-content")
+        (tmp_path / "damaged.db-wal").write_bytes(b"wal-content")
+        real_move = shutil.move
+
+        def fail_on_wal(src: str, dst: str) -> str:
+            if src.endswith("-wal"):
+                db_path.write_bytes(b"new database")  # Made by another program meanwhile
+                raise OSError("simulated disk error on -wal")
+            return real_move(src, dst)
+
+        with patch("app.coordination.sync_integrity.shutil.move", side_effect=fail_on_wal):
+            assert quarantine_corrupted_db(db_path) is None
+
+        assert db_path.read_bytes() == b"new database"
+        assert [p.read_bytes() for p in (tmp_path / "quarantine").iterdir()] == [b"db-content"]
+
+
 class TestAutoSyncDaemonVerificationSafety:
     """AutoSyncDaemon must leave not-checked DBs in place and retry next round."""
 
