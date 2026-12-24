@@ -440,6 +440,10 @@ export function describeLastTurn(
     end -= 1;
   }
   const say = (turn?: string) => [...(turn ? [turn] : []), ...gone].join(' ') || null;
+  // R180 leaves colour two to play, but the person who chose the swap now
+  // owns colour one. Once colour two replies, describe that reply as usual.
+  if (moves[end]?.type === 'swap_sides') return say(`${nameOf(1)} swapped colours.`);
+
   // Once the player has begun their own turn, the last one is old news.
   if (end < 0 || moves[end].player === actingPlayer) return say();
   const player = moves[end].player;
@@ -449,8 +453,6 @@ export function describeLastTurn(
   const has = (...types: Move['type'][]) => turn.some((move) => types.includes(move.type));
   const count = (...types: Move['type'][]) =>
     turn.filter((move) => types.includes(move.type)).length;
-
-  if (has('swap_sides')) return say(`${nameOf(player)} swapped colours.`);
 
   const placed = turn
     .filter((move) => move.type === 'place_ring')
