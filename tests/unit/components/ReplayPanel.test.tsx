@@ -1203,6 +1203,32 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       mockReconstructStateAtMove.mockClear();
     }
 
+    it.each([false, true])(
+      'does not restart the final capture on End at the last step (held: %s)',
+      async (held) => {
+        const fixture = mockAdaptHistoryToGameRecord();
+        const [first, second] = fixture.movesForDisplay;
+        mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+          ...fixture,
+          movesForDisplay: [first, { ...second, type: 'overtaking_capture', from: { x: 1, y: 3 } }],
+        });
+        await openRecording();
+        fireEvent.keyDown(window, { key: 'Home' });
+        fireEvent.keyDown(window, { key: 'End' });
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'capture' })
+        );
+        mockOnAnimationChange.mockClear();
+        mockReconstructStateAtMove.mockClear();
+        for (let i = 0; i < (held ? 45 : 1); i++) {
+          act(() => jest.advanceTimersByTime(33));
+          fireEvent.keyDown(window, { key: 'End', repeat: held });
+        }
+        expect(mockOnAnimationChange).not.toHaveBeenCalled();
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+      }
+    );
+
     it.each(['button', 'space'])(
       'can play from the final frame with %s and restart after completion',
       async (method) => {

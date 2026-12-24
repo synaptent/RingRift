@@ -529,9 +529,9 @@ function AccountReplayPanel({
   }, [record, jumpToMove]);
 
   const goToEnd = useCallback(() => {
-    if (!record) return;
+    if (!record || currentMoveIndex >= record.moves.length) return;
     jumpToMove(record.moves.length);
-  }, [record, jumpToMove]);
+  }, [record, currentMoveIndex, jumpToMove]);
 
   const changeSpeed = useCallback((speed: PlaybackSpeed) => {
     setPlaybackSpeed(speed);
