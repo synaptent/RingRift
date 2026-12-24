@@ -1,5 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, assertNoErrors, waitForMoveLog } from './helpers/test-utils';
+import {
+  goToSandbox,
+  assertNoErrors,
+  waitForMoveLog,
+  startSharedDeviceGame,
+  startComputerGame,
+} from './helpers/test-utils';
 
 /**
  * E2E Test Suite: Sandbox Host UX (@host-ux)
@@ -35,7 +41,7 @@ test.describe('sandbox host @host-ux', () => {
 
     await goToSandbox(page);
 
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     // We should remain on /sandbox and see a local sandbox game view.
     await expect(page).toHaveURL(/\/sandbox/);
@@ -110,12 +116,8 @@ test.describe('sandbox host @host-ux', () => {
 
     await goToSandbox(page);
 
-    // Configure seats so that Player 1 is Human and Player 2 is AI.
-    const player2Card = page.getByText('Player 2').locator('..').locator('..');
-    await player2Card.getByRole('button', { name: /Computer/i }).click();
-    await page.getByRole('combobox', { name: /^Difficulty:/ }).selectOption('2');
-
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    // Player 1 is a person and Player 2 is the computer.
+    await startComputerGame(page, 2);
 
     // Local sandbox game should start on /sandbox with board + touch controls.
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
@@ -165,7 +167,7 @@ test.describe('sandbox host @host-ux', () => {
     });
 
     await goToSandbox(page);
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     const board = page.getByTestId('board-view');
 
@@ -218,7 +220,7 @@ test.describe('sandbox host @host-ux', () => {
     });
 
     await goToSandbox(page);
-    await page.getByRole('button', { name: /Launch(?: Local)? Game/i }).click();
+    await startSharedDeviceGame(page);
 
     await expect(page.getByTestId('board-view')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('sandbox-touch-controls')).toBeVisible({ timeout: 15_000 });

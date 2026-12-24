@@ -381,7 +381,7 @@ describe('BoardView', () => {
 
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
         // Collapsed spaces get territory color classes
-        expect(cell?.className).toContain('bg-emerald');
+        expect(cell?.className).toContain('bg-p1');
       });
 
       it('applies correct player color for different player collapsed spaces', () => {
@@ -394,46 +394,46 @@ describe('BoardView', () => {
         const p1Cell = container.querySelector('button[data-x="2"][data-y="2"]');
         const p2Cell = container.querySelector('button[data-x="5"][data-y="5"]');
 
-        expect(p1Cell?.className).toContain('emerald');
-        expect(p2Cell?.className).toContain('sky');
+        expect(p1Cell?.className).toContain('bg-p1');
+        expect(p2Cell?.className).toContain('bg-p2');
       });
     });
 
     describe('Player Colors', () => {
-      it('renders player 1 stacks with emerald color', () => {
+      it('renders player 1 stacks in the matching colour', () => {
         const board = createBoardWithStacks('square8', [{ pos: { x: 0, y: 0 }, rings: [1] }]);
         const props = createDefaultProps({ boardType: 'square8', board });
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="0"][data-y="0"]');
-        expect(cell?.innerHTML).toContain('emerald');
+        expect(cell?.innerHTML).toContain('bg-p1');
       });
 
-      it('renders player 2 stacks with sky color', () => {
+      it('renders player 2 stacks in the matching colour', () => {
         const board = createBoardWithStacks('square8', [{ pos: { x: 1, y: 1 }, rings: [2] }]);
         const props = createDefaultProps({ boardType: 'square8', board });
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="1"][data-y="1"]');
-        expect(cell?.innerHTML).toContain('sky');
+        expect(cell?.innerHTML).toContain('bg-p2');
       });
 
-      it('renders player 3 stacks with amber color', () => {
+      it('renders player 3 stacks in the matching colour', () => {
         const board = createBoardWithStacks('square8', [{ pos: { x: 2, y: 2 }, rings: [3] }]);
         const props = createDefaultProps({ boardType: 'square8', board });
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="2"][data-y="2"]');
-        expect(cell?.innerHTML).toContain('amber');
+        expect(cell?.innerHTML).toContain('bg-p3');
       });
 
-      it('renders player 4 stacks with fuchsia color', () => {
+      it('renders player 4 stacks in the matching colour', () => {
         const board = createBoardWithStacks('square8', [{ pos: { x: 3, y: 3 }, rings: [4] }]);
         const props = createDefaultProps({ boardType: 'square8', board });
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
-        expect(cell?.innerHTML).toContain('fuchsia');
+        expect(cell?.innerHTML).toContain('bg-p4');
       });
     });
 

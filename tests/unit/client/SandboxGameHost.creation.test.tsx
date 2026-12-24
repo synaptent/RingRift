@@ -440,7 +440,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Learn the Basics/i });
+    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
     fireEvent.click(quickStartButtons[0]);
 
     await waitFor(() => {
@@ -491,7 +491,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Learn the Basics/i });
+    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
     fireEvent.click(quickStartButtons[0]);
 
     await waitFor(() => {

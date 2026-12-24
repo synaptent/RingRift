@@ -38,6 +38,7 @@ import {
   isCaptureMove,
   // Recovery action (RR-CANON-R110–R115)
   isEligibleForRecovery,
+  enumerateForcedEliminationOptions,
   validateRecoverySlide as validateRecoverySlideAggregate,
 } from '../../shared/engine';
 import { enumerateRecoveryMoves } from '../../shared/engine/aggregates/RecoveryAggregate';
@@ -647,10 +648,26 @@ export class RuleEngine {
         break;
       }
       case 'forced_elimination': {
-        // In the forced_elimination phase (7th phase per RR-CANON-R070),
-        // the player must eliminate from one of their controlled stacks.
-        // Uses the same elimination decision moves as territory processing.
-        moves.push(...this.getValidEliminationDecisionMoves(gameState));
+        // In the forced_elimination phase (7th phase per RR-CANON-R070), the
+        // player must eliminate from one of their controlled stacks. Same moves
+        // as the shared orchestrator; the territory helper returns none here.
+        for (const option of enumerateForcedEliminationOptions(gameState, currentPlayer)) {
+          moves.push({
+            id: option.moveId,
+            type: 'forced_elimination',
+            player: currentPlayer,
+            to: option.position,
+            eliminatedRings: [{ player: currentPlayer, count: Math.max(1, option.capHeight) }],
+            eliminationFromStack: {
+              position: option.position,
+              capHeight: option.capHeight,
+              totalHeight: option.stackHeight,
+            },
+            timestamp: new Date(),
+            thinkTime: 0,
+            moveNumber: gameState.moveHistory.length + 1,
+          });
+        }
         break;
       }
     }

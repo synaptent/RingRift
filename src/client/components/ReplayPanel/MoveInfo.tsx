@@ -82,7 +82,7 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
           <span
             className={`font-mono ${
               move.engineEval > 0
-                ? 'text-emerald-400'
+                ? 'text-green-400'
                 : move.engineEval < 0
                   ? 'text-red-400'
                   : 'text-slate-300'

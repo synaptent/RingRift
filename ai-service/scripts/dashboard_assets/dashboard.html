@@ -714,7 +714,8 @@
       }
 
       async function apiGet(path) {
-        const resp = await fetch(path, { method: "GET" });
+        const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
+        const resp = await fetch(path, { method: "GET", headers });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const msg = data.error || data.message || `${resp.status} ${resp.statusText}`;

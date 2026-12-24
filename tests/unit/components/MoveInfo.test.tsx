@@ -261,7 +261,7 @@ describe('MoveInfo', () => {
       render(<MoveInfo {...defaultProps} move={{ ...mockMove, engineEval: 1.0 }} />);
 
       const evalElement = screen.getByText('+1.00');
-      expect(evalElement).toHaveClass('text-emerald-400');
+      expect(evalElement).toHaveClass('text-green-400');
     });
 
     it('applies red color to negative eval', () => {

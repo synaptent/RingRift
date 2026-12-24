@@ -86,6 +86,7 @@ ENV_PREFIX = "RINGRIFT_SYNC_PUSH"
 
 # Dec 2025: Use centralized P2P port config instead of hardcoded value
 from app.config.coordination_defaults import get_p2p_port
+from app.config.cluster_auth import cluster_auth_headers
 
 # Maximum file size to push inline (larger files use chunked transfer)
 MAX_INLINE_SIZE_MB = 50
@@ -561,7 +562,7 @@ class SyncPushDaemon(HandlerBase):
 
             # Send to coordinator
             url = f"{self._coordinator_url}/sync/push"
-            async with self._session.post(url, json=payload) as resp:
+            async with self._session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
                 if resp.status != 200:
                     text = await resp.text()
                     logger.warning(

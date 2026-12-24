@@ -174,7 +174,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         {/* Board header with mode toggle and action buttons */}
         <div className="p-2 sm:p-2.5 rounded-xl border border-slate-700 bg-slate-900/70 shadow-lg overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-            <h1 className="text-sm sm:text-base font-bold text-white">
+            <h1 className="text-sm sm:text-base font-bold text-ink">
               <span className="text-slate-400 font-medium">Local Sandbox</span>
               <span className="mx-2 text-slate-600">–</span>
               {boardDisplayLabel}
@@ -339,15 +339,15 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
                 primarySubtitleText =
                   '⚠️ SELF-ELIMINATION REQUIRED – Select stack cap to eliminate';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-lg shadow-amber-500/50 animate-pulse';
               } else if (isRegionOrderChoice) {
                 primarySubtitleText = 'Territory claimed – choose region to process';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
               } else if (isChainCaptureContinuationStep) {
                 primarySubtitleText = 'Continue Chain Capture';
                 primarySubtitleClass =
-                  'px-2 py-1 rounded-full bg-amber-500 text-slate-950 font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
+                  'px-2 py-1 rounded-full bg-amber-500 text-on-accent font-semibold border border-amber-300 shadow-sm shadow-amber-500/40';
               }
 
               return <span className={primarySubtitleClass}>{primarySubtitleText}</span>;
@@ -369,7 +369,7 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
                 <span
                   key={player.playerNumber}
                   className={`px-3 py-1 rounded-full border transition ${
-                    isCurrent ? 'border-white text-white bg-white/15' : meta.chip
+                    isCurrent ? 'border-white text-ink bg-white/15' : meta.chip
                   }`}
                 >
                   P{player.playerNumber} • {nameLabel} ({meta.label})

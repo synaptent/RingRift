@@ -350,6 +350,7 @@ jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
 jest.mock('../../../src/client/hooks/useSandboxClock', () => ({
   __esModule: true,
   useSandboxClock: () => ({
+    timeControl: { initialTimeMs: 900_000, incrementMs: 10_000 },
     clockP1: 300000,
     clockP2: 300000,
     clockP3: 300000,

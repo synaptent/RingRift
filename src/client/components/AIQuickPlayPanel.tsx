@@ -66,7 +66,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
   return (
     <div className="bg-slate-800/70 rounded-xl p-3 sm:p-6 border border-emerald-500/30 shadow-lg">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <h2 className="text-xl font-semibold text-white flex items-center gap-2">
+        <h2 className="text-xl font-semibold text-ink flex items-center gap-2">
           Play vs AI
           <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/30">
             Unrated
@@ -88,7 +88,7 @@ export function AIQuickPlayPanel({ onStartGame, isLoading }: AIQuickPlayPanelPro
               aria-pressed={selectedBoard === opt.value}
               className={`p-3 text-left rounded-xl border transition ${
                 selectedBoard === opt.value
-                  ? 'border-emerald-400 bg-emerald-900/20 text-white'
+                  ? 'border-emerald-400 bg-emerald-900/20 text-ink'
                   : 'border-slate-600 bg-slate-900/60 text-slate-200 hover:border-slate-400'
               }`}
             >
