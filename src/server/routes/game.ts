@@ -20,7 +20,7 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateQuery, validateParams } from '../middleware/validateRequest';
 import { GameState } from '../../shared/types/game';
-import { getDisplayUsername } from './user';
+import { DELETED_USER_DISPLAY_NAME, getDisplayUsername } from './user';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
 import { getAIServiceClient, type LadderHealthQuery } from '../services/AIServiceClient';
@@ -1762,8 +1762,13 @@ router.get(
       throw error;
     }
 
-    // Format response according to the API specification
-    // Player names are transformed to show "Deleted Player" for anonymized users
+    // An import can store the uploader's account on moves by several seats.
+    // Keep the original id, but avoid crediting that account for someone else's turn.
+    const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].slice(
+      0,
+      game.maxPlayers
+    );
+    let swapped = false;
     const formattedMoves = moves.map((move) => {
       // Older saves can contain JSON text. Use the same object shape for
       // replay and the badge, after verifying the original rows.
@@ -1773,6 +1778,24 @@ router.get(
       } catch {
         throw historyConflict();
       }
+
+      const seat = moveData.player;
+      let playerName = getDisplayUsername(move.player?.username);
+      if (
+        playerName !== DELETED_USER_DISPLAY_NAME &&
+        typeof seat === 'number' &&
+        Number.isInteger(seat) &&
+        seat >= 1 &&
+        seat <= seats.length &&
+        move.playerId &&
+        seats.includes(move.playerId) &&
+        seats[swapped ? 2 - seat : seat - 1] !== move.playerId
+      ) {
+        playerName = `Player ${seat}`;
+      }
+      // The swap itself belongs to the original seat. Only subsequent moves change sides.
+      if (game.maxPlayers === 2 && moveData.type === 'swap_sides') swapped = true;
+
       const rawAutoResolved = moveData.decisionAutoResolved as Prisma.JsonObject | undefined;
 
       // Project any persisted decisionAutoResolved metadata into a compact
@@ -1790,7 +1813,7 @@ router.get(
       return {
         moveNumber: move.moveNumber,
         playerId: move.playerId,
-        playerName: getDisplayUsername(move.player?.username),
+        playerName,
         moveType: move.moveType,
         moveData,
         timestamp: move.timestamp.toISOString(),
