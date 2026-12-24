@@ -648,9 +648,12 @@ def _collapse_recovery_lines(
 
     A line-forming recovery bundles its line (RR-CANON-R115): the whole line
     collapses at once, the buried ring extracted for the recovery is its only
-    cost, and no separate line move is recorded. When two crossing lines are
-    completed the longest collapses, and the first direction wins between equal
-    lengths, as in ``app.rules.recovery``.
+    cost, and no separate line move is recorded.
+
+    A slide can complete several lines, and the player may choose which one
+    collapses (RR-CANON-R112). The simulator does not record a choice, so it
+    takes the line the engines take for such a record: the first in direction
+    order (``_choose_recovery_line`` in ``app.rules.recovery``).
     """
     board_size = state.board_size
     required = get_required_line_length(board_size, state.num_players)
@@ -659,7 +662,7 @@ def _collapse_recovery_lines(
     blocked = ((state.stack_owner[game_indices] != 0) | state.is_collapsed[game_indices]).cpu().numpy()
     moves = zip(game_indices.tolist(), players.tolist(), to_y.tolist(), to_x.tolist(), strict=True)
     for i, (g, player, start_y, start_x) in enumerate(moves):
-        best: list[tuple[int, int]] = []
+        completed: list[tuple[int, int]] = []
         for dy, dx in axes:
             line = [(start_y, start_x)]
             for sign in (1, -1):
@@ -672,13 +675,14 @@ def _collapse_recovery_lines(
                 ):
                     line.append((y, x))
                     y, x = y + sign * dy, x + sign * dx
-            if len(line) >= required and len(line) > len(best):
-                best = line
-        for y, x in best:
+            if len(line) >= required:
+                completed = line
+                break
+        for y, x in completed:
             state.marker_owner[g, y, x] = 0
             state.territory_owner[g, y, x] = player
             state.is_collapsed[g, y, x] = True
-        state.territory_count[g, player] += len(best)
+        state.territory_count[g, player] += len(completed)
 
 
 def _pay_with_uncovered_ring(

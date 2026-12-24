@@ -83,6 +83,8 @@ def _engine_result(board: str, num_players: int, stacks: dict, markers: dict, re
     def position(y: int, x: int) -> Position:
         return Position(**dict(zip("xyz", map(int, _key(board, y, x).split(",")), strict=False)))
 
+    # A slide that completes several lines is one engine move per line. The record
+    # names no line, and importing it takes the first engine move that fits.
     game = create_initial_state(board_type=BoardType(board), num_players=num_players)
     game.players[0].rings_in_hand = 0
     game.current_phase = EnginePhase.MOVEMENT
@@ -94,7 +96,7 @@ def _engine_result(board: str, num_players: int, stacks: dict, markers: dict, re
     for (y, x), owner in markers.items():
         game.board.markers[_key(board, y, x)] = MarkerInfo(position=position(y, x), player=owner, type="regular")
 
-    (move,) = [
+    move, *_ = [
         move
         for move in get_expanded_recovery_moves(game, 1)
         if move.type.value == "recovery_slide"
@@ -102,7 +104,11 @@ def _engine_result(board: str, num_players: int, stacks: dict, markers: dict, re
         and move.to.to_key() == ",".join(str(record["to"][c]) for c in "xyz" if c in record["to"])
         and list(move.extraction_stacks or ()) == record["extractionStacks"]
     ]
+    unnamed = game.model_copy(deep=True)
     assert apply_recovery_slide(game, move).success
+    # Replaying the record as it stands must collapse the same line.
+    assert apply_recovery_slide(unnamed, move.model_copy(update={"collapse_positions": None})).success
+    assert unnamed.board.collapsed_spaces == game.board.collapsed_spaces
     cells = {key: "".join(map(str, stack.rings)) for key, stack in game.board.stacks.items()}
     cells.update({key: f"m{marker.player}" for key, marker in game.board.markers.items()})
     cells.update({key: f"#{owner}" for key, owner in game.board.collapsed_spaces.items()})
@@ -125,9 +131,9 @@ CASES = {
         "square8", 3, {(0, 0): [1, 2]}, {(4, 1): 1, (4, 2): 1, (4, 4): 1, (4, 5): 1, (5, 3): 1}, (5, 3), (4, 3), 1, 5),
     "slide completes a hex line": (
         "hex8", 2, {(0, 6): [1, 2]}, {(5, 3): 1, (6, 2): 1, (3, 5): 1, (4, 5): 1}, (4, 5), (4, 4), 1, 4),
-    "longest of two crossing lines collapses": (
+    "first of two crossing lines collapses though the other is longer": (
         "square8", 3, {(0, 0): [1, 2]},
-        {(4, 1): 1, (4, 2): 1, (1, 3): 1, (2, 3): 1, (3, 3): 1, (5, 4): 1}, (5, 4), (4, 3), 1, 4),
+        {(4, 1): 1, (4, 2): 1, (1, 3): 1, (2, 3): 1, (3, 3): 1, (5, 4): 1}, (5, 4), (4, 3), 1, 3),
     "equal crossing lines on a square board": (
         "square8", 3, {(0, 7): [1, 2]},
         {(2, 1): 1, (3, 2): 1, (2, 3): 1, (3, 3): 1, (5, 4): 1}, (5, 4), (4, 3), 1, 3),
