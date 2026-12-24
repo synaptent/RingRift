@@ -146,6 +146,6 @@ export function describeGameResult({
     );
   }
   return say(
-    'Nobody could play on and territory was level. Rings out come next, then markers, then whoever moved last.'
+    'Nobody could play on and territory was level. Rings out come next, then markers, then the tied player who last completed a turn action.'
   );
 }

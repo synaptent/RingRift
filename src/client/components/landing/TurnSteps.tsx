@@ -34,7 +34,7 @@ const STEPS: ReadonlyArray<{ step: Step; title: string; body: string }> = [
   {
     step: 'claim',
     title: 'Claim',
-    body: 'Four markers in a row turn into your ground, usually for the price of a ring. So does any area you seal off.',
+    body: 'Line up enough of your markers, or seal off an area, and it can become your ground. It usually costs you rings.',
   },
 ];
 
