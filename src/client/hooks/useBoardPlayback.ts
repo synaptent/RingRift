@@ -110,17 +110,14 @@ export function useBoardPlayback(
   useEffect(() => {
     if (!head) return;
     const ms = head.ms * scale + (head.kind === 'slide' && motion ? SLIDE_GRACE_MS : 0);
-    const timer = setTimeout(
-      () => setPlayback((p) => advance(p, head.id, { motion, rate, endedByMove })),
-      ms
-    );
+    const timer = setTimeout(() => setPlayback((p) => advance(p, head.id, { rate })), ms);
     return () => clearTimeout(timer);
-  }, [head, scale, rate, motion, endedByMove]);
+  }, [head, scale, rate, motion]);
 
   const onAnimationComplete = useCallback(() => {
     if (head?.kind !== 'slide' || !motion) return;
-    setPlayback((p) => advance(p, head.id, { motion, rate, endedByMove }));
-  }, [head, rate, motion, endedByMove]);
+    setPlayback((p) => advance(p, head.id, { rate }));
+  }, [head, rate, motion]);
 
   // Whoever is waiting for the board to catch up.
   const waiting = useRef(new Map<() => void, number>());

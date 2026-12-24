@@ -43,6 +43,8 @@ export interface PlaybackStep {
   /** Which recorded move this step belongs to. */
   move: number;
   player: number;
+  /** In the turn that ended the game: how much slower than normal to play this. */
+  finalScale?: number;
   slide?: MoveAnimationData;
   claim?: BoardClaim;
   leaving?: BoardDeparture;
@@ -96,6 +98,10 @@ const LEAVE_TOTAL_MS = 1200;
 const FLIGHT_MS = 750;
 /** What a turn claims and costs should not take longer than this to show. */
 const AFTERMATH_MS = 4500;
+/** The turn that ended the game takes no longer than this, slides and all. */
+const FINAL_TURN_MS = 6000;
+/** Of that, the most for a chain of captures. */
+const FINAL_SLIDES_MS = 4000;
 /** More turns than this in one update is a catch-up, not something to watch. */
 const MAX_TURNS_PER_UPDATE = 4;
 const MAX_TURNS_WAITING = 6;
@@ -527,25 +533,39 @@ function finalTurnStart({ moveHistory }: GameState): number {
   return Math.max(0, i);
 }
 
-type Pace = Pick<PlaybackOptions, 'motion' | 'rate' | 'endedByMove'>;
+/**
+ * The winning move plays at half speed. The rest of its turn does too if there is
+ * time, and otherwise goes faster to keep the whole turn within the limit.
+ */
+function slowDown(steps: readonly PlaybackStep[], start: number): PlaybackStep[] {
+  const final = steps.filter((step) => step.move >= start && step.kind !== 'rest');
+  const slides = final.filter((step) => step.slide);
+  const winning = slides[slides.length - 1] as PlaybackStep | undefined;
+  const chain = slides.slice(0, -1);
+  const others = final.filter((step) => !step.slide);
+  const time = (some: readonly PlaybackStep[]) => some.reduce((sum, step) => sum + step.ms, 0);
+  const fit = (some: readonly PlaybackStep[], ms: number) =>
+    some.length > 0 ? Math.min(2, ms / time(some)) : 2;
 
-function withPace(playback: Playback, { motion, rate, endedByMove = true }: Pace): Playback {
+  const winningMs = 2 * (winning?.ms ?? 0);
+  const chainScale = fit(chain, FINAL_SLIDES_MS - winningMs);
+  const otherScale = fit(others, FINAL_TURN_MS - winningMs - chainScale * time(chain));
+  return steps.map((step) => {
+    if (!final.includes(step)) return step;
+    const scale = step === winning ? 2 : step.slide ? chainScale : otherScale;
+    return { ...step, finalScale: scale };
+  });
+}
+
+type Pace = Pick<PlaybackOptions, 'rate'>;
+
+function withPace(playback: Playback, { rate }: Pace): Playback {
   const [head] = playback.steps;
   let scale = 1;
   if (head && head.kind !== 'rest' && head.kind !== 'hold') {
     scale =
-      endedByMove &&
-      playback.over &&
-      playback.latest &&
-      head.move >= finalTurnStart(playback.latest)
-        ? // Half speed is for watching the movement. Without any, the pauses stay short.
-          motion
-          ? 2
-          : 1
-        : Math.min(
-            playback.rush,
-            1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2)))
-          );
+      head.finalScale ??
+      Math.min(playback.rush, 1 / (rate * (1 + 0.6 * Math.max(0, countTurns(playback.steps) - 2))));
   }
   return { ...playback, scale };
 }
@@ -590,6 +610,12 @@ export function receive(
     steps = steps.slice(from + 1);
   }
   if (over && !playback.over) {
+    // Half speed is for watching the movement. Without any, the pauses stay short.
+    if (options.motion && options.endedByMove !== false) {
+      // The step on show keeps the speed it began with.
+      const begun = steps[0] === playback.steps[0] ? steps.slice(0, 1) : [];
+      steps = [...begun, ...slowDown(steps.slice(begun.length), finalTurnStart(state))];
+    }
     steps.push({
       id: `${state.id}:rest`,
       kind: 'rest',

@@ -127,13 +127,16 @@ describe('a whole game on the board', () => {
       expect(single.claims).toBeGreaterThan(0);
       expect(single.departures).toBeGreaterThan(0);
 
-      // The turn that ended the game plays at half speed, then the final position rests.
+      // The turn that ended the game: the winning move at half speed, all of it within
+      // six seconds, then the final position rests.
       const last = watch(byTurn(states)).at(-1)?.steps ?? [];
       expect(last.at(-1)).toMatchObject({ kind: 'rest', scale: 1 });
-      expect(last.reduce((ms, step) => ms + step.ms * step.scale, 0)).toBeLessThan(20_000);
-      expect(last.slice(0, -1).every((step) => step.scale === 2 || step.kind === 'hold')).toBe(
-        true
-      );
+      const final = last.filter((step) => step.finalScale !== undefined && step.kind !== 'hold');
+      expect(final.length).toBeGreaterThan(0);
+      const time = final.reduce((ms, step) => ms + step.ms * step.scale, 0);
+      expect(time).toBeLessThanOrEqual(6001);
+      const winning = final.filter((step) => step.slide).at(-1);
+      if (winning) expect(winning.scale).toBe(2);
     }
   );
 });
