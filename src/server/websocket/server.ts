@@ -191,7 +191,9 @@ export class WebSocketServer {
   }
 
   private async closeHost(): Promise<void> {
-    await Promise.all([
+    // The process exits as soon as this ends. A failure in one part must not
+    // cut off another, above all the saving of running clocks.
+    const results = await Promise.allSettled([
       this.sessionManager.shutdown(),
       this.matchmakingService.shutdown(),
       new Promise<void>((resolve, reject) => {
@@ -201,6 +203,10 @@ export class WebSocketServer {
     this.userSockets.clear();
     this.gameRooms.clear();
     this.playerConnectionStates.clear();
+    const [first, ...others] = results.filter((result) => result.status === 'rejected');
+    // The caller logs the failure thrown here, so log the others now.
+    for (const { reason } of others) logger.error('Part of the shutdown failed', { error: reason });
+    if (first) throw first.reason;
   }
 
   private setupMiddleware() {
