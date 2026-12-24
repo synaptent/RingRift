@@ -1,7 +1,7 @@
 import axios, { type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { act, renderHook } from '@testing-library/react';
 import { AuthProvider, useAuth } from '../../../src/client/contexts/AuthContext';
-import api, { refreshAccessToken } from '../../../src/client/services/api';
+import api, { authApi, refreshAccessToken } from '../../../src/client/services/api';
 
 type Config = InternalAxiosRequestConfig;
 const reply = (config: Config, data: unknown): AxiosResponse => ({
@@ -201,6 +201,122 @@ describe('signing out', () => {
     await act(async () => void (await api.get('/users/profile')));
     expect(served).toEqual(['ann']);
     expect(tab.current.user?.id).toBe('ann');
+  });
+
+  describe('with two tabs that share one cookie', () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    let alarms: number;
+    let spent: Set<string>;
+
+    beforeEach(() => {
+      // One queue for the whole browser, first come first served.
+      let last: Promise<unknown> = Promise.resolve();
+      const request = (_name: string, work: () => Promise<unknown>) => {
+        const turn = last.then(work);
+        last = turn.catch(() => undefined);
+        return turn;
+      };
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+      alarms = 0;
+      spent = new Set();
+    });
+
+    afterEach(() => {
+      if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks);
+      else Reflect.deleteProperty(navigator, 'locks');
+    });
+
+    // A second copy of the page's code, on the same storage and the same server.
+    function openSecondTab() {
+      let tab!: typeof import('../../../src/client/services/api');
+      let transport!: typeof axios;
+      jest.isolateModules(() => {
+        transport = require('axios').default ?? require('axios');
+        tab = require('../../../src/client/services/api');
+      });
+      // As the server does: a cookie used twice counts as stolen.
+      const strict = async (path: string, config: Config) => {
+        const sent = cookie ?? '';
+        if (path === '/auth/refresh' && spent.has(sent)) {
+          calls.push(path);
+          alarms += 1;
+          sessions.clear();
+          throw refuse(config);
+        }
+        if (path !== '/auth/login') spent.add(sent);
+        return auth(path, config);
+      };
+      const adapter = (config: Config) =>
+        strict(String(config.url).replace(/^.*\/api(?=\/auth)/, ''), config);
+      axios.defaults.adapter = adapter;
+      transport.defaults.adapter = adapter;
+      return tab;
+    }
+
+    it('renews once when both tabs need it at the same moment', async () => {
+      const first = openTab();
+      await signIn(first, 'ann');
+      const second = openSecondTab();
+      const release = hold('/auth/refresh');
+      const renewals = Promise.all([refreshAccessToken(), second.refreshAccessToken()]);
+      await settle();
+      release();
+      const [one, two] = await renewals;
+      expect(one).toBe(localStorage.getItem('token'));
+      expect(two).toBe(one);
+      expect(calls).toEqual(['/auth/login', '/auth/refresh']);
+      expect(alarms).toBe(0);
+    });
+
+    it('sends no renewal once another tab has begun to sign out', async () => {
+      const first = openTab();
+      await signIn(first, 'ann');
+      const second = openSecondTab();
+      const release = hold('/auth/logout');
+      const signOut = authApi.logout();
+      const renewal = second.refreshAccessToken();
+      localStorage.removeItem('token');
+      await settle();
+      release();
+      await signOut;
+      await expect(renewal).resolves.toBeNull();
+      expect(calls).toEqual(['/auth/login', '/auth/logout']);
+      expect(alarms).toBe(0);
+      expect(cookie).toBeNull();
+    });
+
+    it('ends the session that another tab is just renewing', async () => {
+      const first = openTab();
+      await signIn(first, 'ann');
+      const second = openSecondTab();
+      const release = hold('/auth/refresh');
+      const renewal = second.refreshAccessToken();
+      await settle();
+      act(() => first.current.logout());
+      await settle();
+      expect(first.current.user).toBeNull();
+      release();
+      await expect(renewal).resolves.toBeNull();
+      await settle();
+      expect(calls).toEqual(['/auth/login', '/auth/refresh', '/auth/logout']);
+      expect(sessions.size).toBe(0);
+      expect(cookie).toBeNull();
+      expect(alarms).toBe(0);
+    });
+
+    it('a late sign-out reply does not end a sign-in made in the other tab', async () => {
+      const first = openTab();
+      await signIn(first, 'ann');
+      const second = openSecondTab();
+      second.default.defaults.adapter = api.defaults.adapter;
+      const release = hold('/auth/logout');
+      act(() => first.current.logout());
+      const next = second.authApi.login('ben', 'password');
+      await settle();
+      release();
+      await next;
+      expect(sessions.get(cookie ?? '')).toBe('ben');
+    });
   });
 
   describe('from another tab', () => {

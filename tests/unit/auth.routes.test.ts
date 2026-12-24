@@ -1012,6 +1012,24 @@ describe('Auth HTTP routes', () => {
         expect(revoked()).toEqual(['LEGACY']);
       });
 
+      it('never renews a session after its sign-out, and still raises the alarm', async () => {
+        store('MINE', 'user-1', 'family-1');
+        mockDb.users.push({ id: 'user-1', email: 'user1@example.com', isActive: true } as any);
+        prismaStub.user.update.mockClear();
+        await signOut('MINE').expect(200);
+        const res = await request(createTestApp())
+          .post('/api/auth/refresh')
+          .set('Cookie', 'refreshToken=MINE')
+          .send({})
+          .expect(401);
+        expect(res.body.data).toBeUndefined();
+        expect(mockDb.refreshTokens.map((token) => token.id)).toEqual(['MINE']);
+        expect(prismaStub.user.update).toHaveBeenCalledWith({
+          where: { id: 'user-1' },
+          data: { tokenVersion: { increment: 1 } },
+        });
+      });
+
       it('clears an unknown cookie and ends nobody else', async () => {
         store('MINE', 'user-1', 'family-1');
         const res = await signOut('UNKNOWN').expect(200);
