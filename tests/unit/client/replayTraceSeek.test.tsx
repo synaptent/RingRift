@@ -75,7 +75,8 @@ function Viewer({ cell }: { cell: string }) {
 }
 
 describe.each(['square8', 'hex8'] as const)('%s recording', (boardType) => {
-  it.each(['complete', 'in flight', 'reduced motion', 'last step', 'forward', 'autoplay'] as const)(
+  const seeks = ['complete', 'in flight', 'reduced motion', 'last step'] as const;
+  it.each([...seeks, 'forward', 'autoplay', '2x', '4x'] as const)(
     'shows only the last spatial move at the displayed step (%s)',
     async (timing) => {
       const at = (x: number, y: number) =>
@@ -162,6 +163,34 @@ describe.each(['square8', 'hex8'] as const)('%s recording', (boardType) => {
         }
         expect(screen.getByTestId('occupant')).toHaveTextContent('2');
         const last = path();
+        if (timing === '2x' || timing === '4x') {
+          const interval = timing === '4x' ? 250 : 500;
+          seek(1);
+          fireEvent.click(screen.getByText(timing));
+          fireEvent.keyDown(window, { key: ' ' });
+          const advance = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+          await advance(interval);
+          expect(position).toHaveValue('2');
+          expect(screen.getByTestId('moving-stack')).toBeInTheDocument();
+          const trace = path();
+          expect(trace).toBeTruthy();
+          // The stack must finish its own slide before the next recorded pass.
+          await advance(120);
+          expect(screen.getByTestId('moving-stack')).toBeInTheDocument();
+          await advance(129);
+          if (timing === '2x') {
+            expect(screen.getByTestId('moving-stack')).toBeInTheDocument();
+            await advance(250);
+          }
+          expect(position).toHaveValue('2');
+          expect(screen.queryByTestId('moving-stack')).toBeNull();
+          expect(path()).toEqual(trace);
+          await advance(1);
+          expect(position).toHaveValue('3');
+          expect(path()).toEqual(trace);
+          expect(screen.queryByTestId('moving-stack')).toBeNull();
+          return;
+        }
         if (timing === 'forward' || timing === 'autoplay') {
           seek(2);
           await settle();

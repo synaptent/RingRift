@@ -460,7 +460,7 @@ function AccountReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (moves: readonly Move[], targetIndex: number) => {
+    (moves: readonly Move[], targetIndex: number, hopMs?: number) => {
       if (!onAnimationChange) return;
 
       // Recorded passes can have placeholder coordinates. Keep the latest
@@ -476,6 +476,7 @@ function AccountReplayPanel({
           playerNumber: move.player,
           id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
           ...(i < targetIndex - 1 ? { settled: true } : {}),
+          ...(hopMs !== undefined && i === targetIndex - 1 && move.from ? { hopMs } : {}),
         });
         return;
       }
@@ -488,13 +489,13 @@ function AccountReplayPanel({
    * Jump to a specific move index (0..totalMoves) and recompute state/animation.
    */
   const showMove = useCallback(
-    (target: number) => {
+    (target: number, hopMs?: number) => {
       if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
       if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
-      triggerAnimationForIndex(movesForDisplay, clamped);
+      triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
@@ -565,7 +566,9 @@ function AccountReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      if (!showMove(nextIndex)) return;
+      // At 4x the next step replaces the carrier after 250 ms. Leave 50 ms
+      // for the first and last animation frames of this recorded slide.
+      if (!showMove(nextIndex, playbackSpeed === 4 ? delay - 50 : undefined)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
