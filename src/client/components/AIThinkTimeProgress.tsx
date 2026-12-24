@@ -34,19 +34,25 @@ const seconds = (ms: number) => {
   return whole === 1 ? '1 second' : `${whole} seconds`;
 };
 
-/** The usual wait in words, and the time in which the bar fills. */
+/** The usual wait in words, the time in which the bar fills, and when to say more. */
 function usualWait(level: number, boardType: BoardType, playerCount: number) {
   const expectedMs = expectedAIThinkMs(level);
   if (level !== 6) {
-    return { text: `Level ${level} usually takes about ${seconds(expectedMs)}.`, ms: expectedMs };
+    const text = `Level ${level} usually takes about ${seconds(expectedMs)}.`;
+    return { text, ms: expectedMs, lateMs: expectedMs };
   }
   const steps = 'for each step, and a turn often has two or more steps.';
   // Too few times were measured with three or four players to give a number.
   if (playerCount > 2) {
-    return { text: `Level 6 needs some time ${steps}`, ms: expectedMs };
+    return { text: `Level 6 needs some time ${steps}`, ms: expectedMs, lateMs: expectedMs };
   }
   const ms = LEVEL_6_SECONDS[boardType] * 1000;
-  return { text: `Level 6 usually takes about ${seconds(ms)} ${steps}`, ms };
+  // Most answers come just after the usual time, so only call a later one late.
+  return {
+    text: `Level 6 usually takes about ${seconds(ms)} ${steps}`,
+    ms,
+    lateMs: ms + 2_000,
+  };
 }
 
 /** How long the computer usually takes, and how much of that has passed. */
@@ -101,7 +107,7 @@ export function AIThinkTimeProgress({
         />
       </div>
       <p className="text-base text-soft">
-        {overTypical
+        {elapsed > usual.lateMs
           ? `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`
           : usual.text}
       </p>

@@ -34,10 +34,11 @@ describe('AIThinkTimeProgress', () => {
     ['square8', 6],
     ['hexagonal', 10],
     ['square19', 8],
-  ] as const)('gives the measured level 6 time on %s until it has passed', (board, seconds) => {
+  ] as const)('gives the measured level 6 time on %s until an answer is late', (board, seconds) => {
     const text = `Level 6 usually takes about ${seconds} seconds for each step, and a turn often has two or more steps.`;
-    expect(thinking(6, (seconds - 0.5) * 1_000, board, 2)).toHaveTextContent(text);
-    expect(thinking(6, (seconds + 0.5) * 1_000, board, 2)).toHaveTextContent(
+    expect(thinking(6, 1_000, board, 2)).toHaveTextContent(text);
+    expect(thinking(6, (seconds + 1.5) * 1_000, board, 2)).toHaveTextContent(text);
+    expect(thinking(6, (seconds + 2.5) * 1_000, board, 2)).toHaveTextContent(
       'Still looking. Level 6 can take up to 30 seconds.'
     );
   });
