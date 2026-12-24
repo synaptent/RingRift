@@ -98,6 +98,23 @@ def _cpu_move_type_to_gpu(cpu_move_type: MoveType | str | Any) -> int:
     return int(gpu_type)
 
 
+# What the last two history columns hold, for the kinds that do not name a captured stack.
+_LAST_COLUMNS = {
+    MoveType.RECOVERY_SLIDE: "extraction_stack",
+    MoveType.LINE_FORMATION: "line_end",
+    MoveType.CHOOSE_LINE_OPTION: "line_end",
+}
+
+
+def _last_columns(move_type: int, first: int, second: int) -> dict[str, Any]:
+    """Name the last two history columns of a record, or return {} when they are unused."""
+    if move_type == MoveType.CHOOSE_TERRITORY_OPTION:
+        return {"region_border": first} if first >= 0 else {}
+    if first < 0 or second < 0:
+        return {}
+    return {_LAST_COLUMNS.get(move_type, "capture_target"): (first, second)}
+
+
 # =============================================================================
 # Batch Game State
 # =============================================================================
@@ -182,7 +199,9 @@ class BatchGameState:
     # Move history: (batch_size, max_moves, 9)
     # Columns: [move_type, player, from_y, from_x, to_y, to_x, phase, capture_target_y, capture_target_x]
     # -1 indicates unused slot or N/A (e.g., capture_target for non-capture moves)
-    # A recovery keeps the stack that paid for it in the last two columns.
+    # A recovery keeps the stack that paid for it in the last two columns, and a line its
+    # other end. A territory region keeps the color of the markers around it in column 7,
+    # 0 if it has none: together with the cell in to_y, to_x that names one region.
     # Phase column enables canonical export with phase tracking (December 2025)
     # Capture target columns enable canonical export of capture moves (December 2025)
     move_history: torch.Tensor
@@ -1151,10 +1170,7 @@ class BatchGameState:
                 "to_pos": (to_y, to_x) if to_y >= 0 else None,
                 "phase": GamePhase(phase).name if phase >= 0 else None,
             }
-            if capture_target_y >= 0 and capture_target_x >= 0:
-                # Recoveries keep the stack that paid for them in these columns
-                key = "extraction_stack" if move_type == MoveType.RECOVERY_SLIDE else "capture_target"
-                move[key] = (capture_target_y, capture_target_x)
+            move.update(_last_columns(move_type, capture_target_y, capture_target_x))
             moves.append(move)
 
         return moves
@@ -1212,11 +1228,7 @@ class BatchGameState:
                     "to_pos": (to_y, to_x) if to_y >= 0 else None,
                     "phase": GamePhase(phase).name if phase >= 0 else None,
                 }
-                # Include capture_target for capture moves (needed for correct replay)
-                if capture_target_y >= 0 and capture_target_x >= 0:
-                    # Recoveries keep the stack that paid for them in these columns
-                    key = "extraction_stack" if move_type == MoveType.RECOVERY_SLIDE else "capture_target"
-                    move[key] = (capture_target_y, capture_target_x)
+                move.update(_last_columns(move_type, capture_target_y, capture_target_x))
                 game_moves.append(move)
             all_moves.append(game_moves)
 

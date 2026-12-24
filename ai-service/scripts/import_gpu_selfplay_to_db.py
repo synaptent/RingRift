@@ -25,9 +25,12 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from pydantic import Field
+
+from app.board_manager import BoardManager
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine, PhaseRequirementType
-from app.models import BoardType, GameState, Move, MoveType, Position
+from app.models import BoardState, BoardType, GameState, Move, MoveType, Position
 from app.training.initial_state import create_initial_state
 
 # Import canonical export module for GPU->canonical translation (December 2025)
@@ -82,6 +85,18 @@ def parse_position(pos_dict: dict[str, Any], board_type: BoardType = None) -> Po
         z = -x - y
 
     return Position(x=x, y=y, z=z)
+
+
+class RecordedMove(Move):
+    """A simulator record, with what tells its line or region from others at the same cell.
+
+    Both fields are None in older files. They only help find the engine's move, and are
+    left out when a move is stored.
+    """
+
+    line_end: Position | None = Field(default=None, exclude=True)
+    # Color of the markers around the region, 0 if collapsed spaces and edges close it off
+    region_border: int | None = Field(default=None, exclude=True)
 
 
 def parse_move(
@@ -195,7 +210,7 @@ def parse_move(
     if not extraction_stacks and paying_stack is not None:
         extraction_stacks = (paying_stack.to_key(),)
 
-    return Move(
+    return RecordedMove(
         id=f"move-{move_number}",
         type=move_type,
         player=move_dict.get("player", 1),
@@ -204,6 +219,8 @@ def parse_move(
         capture_target=capture_target,
         placement_count=placement_count,
         extraction_stacks=tuple(extraction_stacks) if extraction_stacks else None,
+        line_end=parse_pos_flexible(move_dict.get("lineEnd") or move_dict.get("line_end"), effective_board_type),
+        region_border=move_dict.get("regionBorder", move_dict.get("region_border")),
         timestamp=timestamp,
         thinkTime=move_dict.get("think_time_ms", 0),
         moveNumber=move_number,
@@ -239,8 +256,6 @@ def _fix_capture_target_from_board(move: Move, state: GameState) -> Move:
     Returns:
         Move with corrected capture_target, or original move if no fix needed
     """
-    from app.board_manager import BoardManager
-
     if not move.from_pos or not move.to:
         return move
 
@@ -268,6 +283,26 @@ def _fix_capture_target_from_board(move: Move, state: GameState) -> Move:
     # No stack found along path - this shouldn't happen for valid captures
     # Return original move and let apply_move handle the error
     return move
+
+
+def _keep_recorded_choice(candidates: list[Move], recorded: Move, board: BoardState) -> list[Move]:
+    """Drop the lines and regions that the record rules out, when it says which one was meant."""
+    if not isinstance(recorded, RecordedMove) or recorded.to is None:
+        return candidates
+    start = recorded.to.to_key()
+
+    def is_recorded(candidate: Move) -> bool:
+        if candidate.formed_lines and recorded.line_end is not None:
+            cells = candidate.formed_lines[0].positions
+            return {cells[0].to_key(), cells[-1].to_key()} == {start, recorded.line_end.to_key()}
+        if candidate.disconnected_regions and recorded.region_border is not None:
+            cells = candidate.disconnected_regions[0].spaces
+            around = BoardManager.get_border_marker_positions(cells, board)
+            border = board.markers[around[0].to_key()].player if around else 0
+            return border == recorded.region_border and any(cell.to_key() == start for cell in cells)
+        return True
+
+    return [candidate for candidate in candidates if is_recorded(candidate)]
 
 
 def _find_matching_candidate_move(
@@ -532,6 +567,7 @@ def expand_gpu_jsonl_moves_to_canonical(
                 matched = None
         else:
             candidates = GameEngine.get_valid_moves(state, state.current_player)
+            candidates = _keep_recorded_choice(candidates, gpu_move, state.board)
             matched = _find_matching_candidate_move(
                 candidates,
                 desired_type=desired_type,
