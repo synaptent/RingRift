@@ -44,7 +44,8 @@ from app.coordination.database_sync_manager import (
 )
 from app.coordination.sync_base import CircuitBreakerConfig
 from app.training import elo_match_layout
-from app.training.elo_match_layout import insert_new_matches, match_columns
+from app.training.elo_algorithms import pairwise_base_k, pairwise_results
+from app.training.elo_match_layout import epoch_seconds, insert_new_matches, match_columns
 from app.utils.checksum_utils import compute_string_checksum
 from app.utils.file_utils import write_atomic
 
@@ -749,11 +750,24 @@ class EloSyncManager(DatabaseSyncManager):
         cur.execute(f"""
             SELECT {pair_a}, {pair_b}, {select_expr("winner")}, board_type, num_players,
                    timestamp, {select_expr("participant_ids")}, {select_expr("winner_id")},
-                   {select_expr("rankings")}
+                   {select_expr("rankings")}, {select_expr("id")}
             FROM match_history
             ORDER BY timestamp
         """)
         matches = cur.fetchall()
+        # SQLite sorts all TEXT timestamps after all numeric timestamps; sort by
+        # unified epoch seconds so mixed EloService/EloDatabase histories replay in order.
+        def _timestamp_key(item: tuple[int, tuple[Any, ...]]) -> tuple[int, float, int]:
+            idx, row = item
+            ts = row[5]
+            if ts is None:
+                return (1, 0.0, idx)
+            try:
+                return (0, epoch_seconds(ts), idx)
+            except (TypeError, ValueError):
+                return (1, 0.0, idx)
+
+        matches = [row for _, row in sorted(enumerate(matches), key=_timestamp_key)]
 
         # Initialize ratings storage
         ratings = defaultdict(lambda: {
@@ -769,111 +783,166 @@ class EloSyncManager(DatabaseSyncManager):
         # Jan 27, 2026: Handle both old format (participant_a/b + winner columns) and
         # new format (participant_ids JSON + winner_id + rankings)
         skipped_matches = 0
-        for p_a, p_b, winner, board_type, num_players, _ts, participant_ids_json, winner_id, rankings_json in matches:
-            # Only the pairwise JSON service schema defines a NULL winner_id
-            # as a draw. A NULL legacy winner may instead mean an unfinished game.
-            if (p_a is None or p_b is None) and participant_ids_json:
-                try:
-                    pair = json.loads(participant_ids_json)
-                except (ValueError, TypeError):
-                    pair = None
-                if isinstance(pair, list) and len(pair) == 2:
-                    p_a, p_b = pair
-                    if not has_pair and "winner" not in columns and winner_id is None:
-                        winner = "draw"
-
-            if winner is None:
-                winner = winner_id
-
-            # Unified Elo DB records 2-player draws with NULL winner/winner_id and
-            # equal rankings (e.g. "[0, 0]" or "[1, 1]"). Recognize explicit tied
-            # rankings as a draw while still skipping unfinished NULL-winner rows.
-            if winner is None and rankings_json:
-                try:
-                    parsed_rankings = json.loads(rankings_json)
-                except (ValueError, TypeError):
-                    parsed_rankings = None
-                if (
-                    isinstance(parsed_rankings, list)
-                    and len(parsed_rankings) == 2
-                    and not isinstance(parsed_rankings[0], bool)
-                    and not isinstance(parsed_rankings[1], bool)
-                    and isinstance(parsed_rankings[0], (int, float))
-                    and isinstance(parsed_rankings[1], (int, float))
-                    and parsed_rankings[0] == parsed_rankings[1]
-                ):
-                    winner = "draw"
-
-            # Validate before indexing the defaultdict. Otherwise a bad result
-            # manufactures two 1500-rated players with no games.
+        for (
+            p_a,
+            p_b,
+            winner,
+            board_type,
+            num_players,
+            _ts,
+            participant_ids_json,
+            winner_id,
+            rankings_json,
+            row_id,
+        ) in matches:
             if (
-                not all(isinstance(v, str) and v.strip() for v in (p_a, p_b, board_type))
+                not isinstance(board_type, str)
+                or not board_type.strip()
                 or isinstance(num_players, bool)
                 or not isinstance(num_players, int)
                 or num_players < 2
-                or p_a == p_b
-                or winner not in (p_a, p_b, "draw")
             ):
                 skipped_matches += 1
                 continue
 
-            key_a = (board_type, num_players, p_a)
-            key_b = (board_type, num_players, p_b)
+            parsed_participants: list[Any] | None = None
+            if participant_ids_json:
+                try:
+                    raw_participants = json.loads(participant_ids_json)
+                except (ValueError, TypeError):
+                    raw_participants = None
+                if isinstance(raw_participants, list):
+                    parsed_participants = raw_participants
 
-            pinned_a = get_pinned_baseline_rating(p_a)
-            pinned_b = get_pinned_baseline_rating(p_b)
+            parsed_rankings: list[int | float] | None = None
+            if rankings_json:
+                try:
+                    raw_rankings = json.loads(rankings_json)
+                except (ValueError, TypeError):
+                    raw_rankings = None
+                if (
+                    isinstance(raw_rankings, list)
+                    and all(
+                        not isinstance(r, bool) and isinstance(r, (int, float)) and math.isfinite(r)
+                        for r in raw_rankings
+                    )
+                ):
+                    parsed_rankings = raw_rankings
 
-            r_a = ratings[key_a]
-            r_b = ratings[key_b]
+            effective_winner = winner if winner is not None else winner_id
+            pairings: list[tuple[str, str, str]] = []
 
-            # Apply pinned baseline ratings BEFORE computing expected_score so
-            # opponents get the right Elo delta on the very first game and pinned
-            # baselines never have a bogus 1500.0 peak_rating.
-            if pinned_a is not None:
-                r_a["rating"] = pinned_a
-                if r_a["games_played"] == 0:
-                    r_a["peak_rating"] = pinned_a
-            if pinned_b is not None:
-                r_b["rating"] = pinned_b
-                if r_b["games_played"] == 0:
-                    r_b["peak_rating"] = pinned_b
-
-            # Calculate expected scores
-            exp_a = expected_score(r_a["rating"], r_b["rating"])
-            exp_b = 1.0 - exp_a
-
-            # Determine actual scores
-            if winner == p_a:
-                score_a, score_b = 1.0, 0.0
-                r_a["wins"] += 1
-                r_b["losses"] += 1
-            elif winner == p_b:
-                score_a, score_b = 0.0, 1.0
-                r_a["losses"] += 1
-                r_b["wins"] += 1
-            elif winner == "draw":
-                score_a, score_b = 0.5, 0.5
-                r_a["draws"] += 1
-                r_b["draws"] += 1
+            if parsed_participants is not None and len(parsed_participants) >= 3:
+                if (
+                    all(isinstance(v, str) and v.strip() for v in parsed_participants)
+                    and len(set(parsed_participants)) == len(parsed_participants)
+                ):
+                    if parsed_rankings is not None and len(parsed_rankings) == len(parsed_participants):
+                        pairings = [
+                            (pa, pb, "draw" if pw is None else pw)
+                            for pa, pb, pw in pairwise_results(parsed_participants, parsed_rankings)
+                        ]
+                    elif effective_winner in parsed_participants:
+                        pairings = [
+                            (effective_winner, other, effective_winner)
+                            for other in parsed_participants
+                            if other != effective_winner
+                        ]
+                if not pairings:
+                    skipped_matches += 1
+                    continue
             else:
-                continue
+                # Only the pairwise JSON service schema (or a TEXT-id EloService row
+                # in a shared database) defines a NULL winner_id as a draw. A NULL
+                # legacy winner on an integer-id row may instead mean an unfinished game.
+                if (p_a is None or p_b is None) and parsed_participants is not None and len(parsed_participants) == 2:
+                    p_a, p_b = parsed_participants
+                    if effective_winner is None and (
+                        (not has_pair and "winner" not in columns) or isinstance(row_id, str)
+                    ):
+                        effective_winner = "draw"
 
-            # Update ratings (unless pinned)
-            if pinned_a is None:
-                r_a["rating"] += K_FACTOR * (score_a - exp_a)
-            else:
-                r_a["rating"] = pinned_a
+                # Unified Elo DB records 2-player draws with NULL winner/winner_id and
+                # equal rankings (e.g. "[0, 0]" or "[1, 1]"). Recognize explicit tied
+                # rankings as a draw while still skipping unfinished NULL-winner rows.
+                if (
+                    effective_winner is None
+                    and parsed_rankings is not None
+                    and len(parsed_rankings) == 2
+                    and parsed_rankings[0] == parsed_rankings[1]
+                ):
+                    effective_winner = "draw"
 
-            if pinned_b is None:
-                r_b["rating"] += K_FACTOR * (score_b - exp_b)
-            else:
-                r_b["rating"] = pinned_b
+                # Validate before indexing the defaultdict. Otherwise a bad result
+                # manufactures two 1500-rated players with no games.
+                if (
+                    not all(isinstance(v, str) and v.strip() for v in (p_a, p_b))
+                    or p_a == p_b
+                    or effective_winner not in (p_a, p_b, "draw")
+                ):
+                    skipped_matches += 1
+                    continue
+                pairings = [(p_a, p_b, effective_winner)]
 
-            r_a["games_played"] += 1
-            r_b["games_played"] += 1
+            pair_k = pairwise_base_k(K_FACTOR, num_players)
+            for pa, pb, pair_winner in pairings:
+                key_a = (board_type, num_players, pa)
+                key_b = (board_type, num_players, pb)
 
-            for entry in (r_a, r_b):
-                entry["peak_rating"] = max(entry["peak_rating"], entry["rating"])
+                pinned_a = get_pinned_baseline_rating(pa)
+                pinned_b = get_pinned_baseline_rating(pb)
+
+                r_a = ratings[key_a]
+                r_b = ratings[key_b]
+
+                # Apply pinned baseline ratings BEFORE computing expected_score so
+                # opponents get the right Elo delta on the very first game and pinned
+                # baselines never have a bogus 1500.0 peak_rating.
+                if pinned_a is not None:
+                    r_a["rating"] = pinned_a
+                    if r_a["games_played"] == 0:
+                        r_a["peak_rating"] = pinned_a
+                if pinned_b is not None:
+                    r_b["rating"] = pinned_b
+                    if r_b["games_played"] == 0:
+                        r_b["peak_rating"] = pinned_b
+
+                # Calculate expected scores
+                exp_a = expected_score(r_a["rating"], r_b["rating"])
+                exp_b = 1.0 - exp_a
+
+                # Determine actual scores
+                if pair_winner == pa:
+                    score_a, score_b = 1.0, 0.0
+                    r_a["wins"] += 1
+                    r_b["losses"] += 1
+                elif pair_winner == pb:
+                    score_a, score_b = 0.0, 1.0
+                    r_a["losses"] += 1
+                    r_b["wins"] += 1
+                elif pair_winner == "draw":
+                    score_a, score_b = 0.5, 0.5
+                    r_a["draws"] += 1
+                    r_b["draws"] += 1
+                else:
+                    continue
+
+                # Update ratings (unless pinned)
+                if pinned_a is None:
+                    r_a["rating"] += pair_k * (score_a - exp_a)
+                else:
+                    r_a["rating"] = pinned_a
+
+                if pinned_b is None:
+                    r_b["rating"] += pair_k * (score_b - exp_b)
+                else:
+                    r_b["rating"] = pinned_b
+
+                r_a["games_played"] += 1
+                r_b["games_played"] += 1
+
+                for entry in (r_a, r_b):
+                    entry["peak_rating"] = max(entry["peak_rating"], entry["rating"])
 
         if not ratings:
             logger.warning(
