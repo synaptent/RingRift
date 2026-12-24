@@ -369,6 +369,7 @@ describe('SandboxGameHost', () => {
           getGameState: () => board,
           initFromSerializedState: jest.fn(),
           configureOpponents: jest.fn(),
+          takeEmptySteps: jest.fn(),
         });
         const props = () => {
           const latest = panel.mock.calls.at(-1)?.[0];

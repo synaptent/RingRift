@@ -765,6 +765,8 @@ export const SandboxGameHost: React.FC = () => {
       if (!engine) return;
       engine.configureOpponents(mode === 'local_heuristic');
       setSandboxStateVersion(0);
+      await engine.takeEmptySteps();
+      setSandboxStateVersion((v) => v + 1);
     },
     [checkScenario, hookHandleForkFromReplay, setSandboxStateVersion]
   );
@@ -858,7 +860,7 @@ export const SandboxGameHost: React.FC = () => {
     validTargets,
     setValidTargets,
     choiceResolverRef: sandboxChoiceResolverRef,
-    aiPaused: isPaused,
+    aiPaused: isPaused || isInReplayMode,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
     whenShown: playback.whenShown,
   });
