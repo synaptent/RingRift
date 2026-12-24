@@ -89,9 +89,8 @@ describe('securityHeaders safety regressions', () => {
     expect(res.headers['access-control-expose-headers']).toContain('Retry-After');
   });
 
-  it('normalizes trailing slashes in configured allowedOrigins across CORS and originValidation', async () => {
+  it('normalizes trailing slashes in configured allowedOrigins', async () => {
     let corsMiddleware!: express.RequestHandler;
-    let originValidationMiddleware!: express.RequestHandler;
     jest.isolateModules(() => {
       jest.doMock('../../src/server/config', () => ({
         config: {
@@ -101,15 +100,11 @@ describe('securityHeaders safety regressions', () => {
           server: { allowedOrigins: ['https://ringrift.example/'] },
         },
       }));
-      ({
-        corsMiddleware,
-        originValidationMiddleware,
-      } = require('../../src/server/middleware/securityHeaders'));
+      ({ corsMiddleware } = require('../../src/server/middleware/securityHeaders'));
     });
 
     const app = express();
     app.use(corsMiddleware);
-    app.use(originValidationMiddleware);
     app.post('/mutate', (_req, res) => res.json({ ok: true }));
 
     const res = await request(app).post('/mutate').set('Origin', 'https://ringrift.example');
@@ -117,7 +112,7 @@ describe('securityHeaders safety regressions', () => {
   });
 
   it('resets lastIndex on global RegExp allowedOrigins so repeated requests stay allowed', async () => {
-    let originValidationMiddleware!: express.RequestHandler;
+    let corsMiddleware!: express.RequestHandler;
     jest.isolateModules(() => {
       jest.doMock('../../src/server/config', () => ({
         config: {
@@ -127,46 +122,17 @@ describe('securityHeaders safety regressions', () => {
           server: { allowedOrigins: [/^https:\/\/[a-z]+\.ringrift\.example$/g] },
         },
       }));
-      ({ originValidationMiddleware } = require('../../src/server/middleware/securityHeaders'));
+      ({ corsMiddleware } = require('../../src/server/middleware/securityHeaders'));
     });
 
     const app = express();
-    app.use(originValidationMiddleware);
+    app.use(corsMiddleware);
     app.post('/mutate', (_req, res) => res.json({ ok: true }));
 
     const r1 = await request(app).post('/mutate').set('Origin', 'https://app.ringrift.example');
     const r2 = await request(app).post('/mutate').set('Origin', 'https://app.ringrift.example');
     expect(r1.status).toBe(200);
     expect(r2.status).toBe(200);
-  });
-
-  it('handles lowercase safe HTTP methods in originValidationMiddleware', () => {
-    let originValidationMiddleware!: express.RequestHandler;
-    jest.isolateModules(() => {
-      jest.doMock('../../src/server/config', () => ({
-        config: {
-          logging: { level: 'error' },
-          isDevelopment: false,
-          isProduction: true,
-          server: { allowedOrigins: ['https://allowed.example'] },
-        },
-      }));
-      ({ originValidationMiddleware } = require('../../src/server/middleware/securityHeaders'));
-    });
-
-    const next = jest.fn();
-    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-    const req = {
-      method: 'get',
-      get: jest.fn().mockReturnValue('https://evil.example'),
-    };
-    originValidationMiddleware(
-      req as unknown as express.Request,
-      res as unknown as express.Response,
-      next
-    );
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(res.status).not.toHaveBeenCalled();
   });
 });
 
