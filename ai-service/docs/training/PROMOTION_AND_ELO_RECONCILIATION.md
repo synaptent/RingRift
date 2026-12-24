@@ -268,6 +268,7 @@ It notices this by the number of games, and by the rating before a player's firs
 - a rating that was changed by hand while the number of games stayed the same
 - in a database that `EloDatabase` made, an imported rating that a player started with
 - games of a gauntlet, if as many matches that did not count before count now
+- games of a gauntlet under a name that has stood for several models, if the name also has saved matches and other names played enough matches with those models. The rating is then recalculated from the name's own matches
 
 **Stop the programs that record matches first.** A program that has read two ratings just before the recalculation writes them back with its own result added. While the recalculation is writing, other programs wait, and fail with "database is locked" after 30 seconds.
 
