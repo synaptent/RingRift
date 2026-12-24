@@ -56,6 +56,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.utils.game_files import may_hold_games
 from app.utils.optional_imports import (
     PROMETHEUS_AVAILABLE as HAS_PROMETHEUS,
     Counter,
@@ -931,14 +932,6 @@ def get_ai_service_root() -> Path:
     return Path(__file__).parent.parent.parent
 
 
-def _may_hold_games(path: Path) -> bool:
-    """Whether a log or temporary file can hold recorded games, by its name.
-
-    For example soak.log.jsonl, games.log.db, or a half-finished copy such as x.db.tmp.
-    """
-    return any(part in path.name.lower() for part in (".jsonl", ".db", ".sqlite"))
-
-
 def cleanup_old_logs(max_age_days: int = 7) -> int:
     """Clean up old log files.
 
@@ -957,7 +950,7 @@ def cleanup_old_logs(max_age_days: int = 7) -> int:
     deleted = 0
 
     for log_file in logs_dir.glob("**/*.log*"):
-        if _may_hold_games(log_file):
+        if may_hold_games(log_file):
             continue
         try:
             if log_file.stat().st_mtime < cutoff_time:
@@ -1063,7 +1056,7 @@ def cleanup_temp_files() -> int:
 
     for pattern in patterns:
         for temp_file in root.glob(pattern):
-            if _may_hold_games(temp_file):
+            if may_hold_games(temp_file):
                 continue
             try:
                 # Skip if modified in the last hour (might be in use)
