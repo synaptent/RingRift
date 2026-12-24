@@ -1174,6 +1174,86 @@ struct Search {
   }
 };
 
+// For each first step of a turn: can the turn still end without handing the
+// opponent a win in its next turn?
+struct Guard {
+  enum { LOSES = 0, SAFE = 1, OPEN = 2, WINS = 3 };
+  const Config& C;
+  int me;
+  Search reply;  // the opponent's next turn; also holds the deadline
+  std::vector<std::unique_ptr<Search::Frame> > frames;
+  std::vector<std::vector<RtMove> > refuted_by;  // opponent wins found so far, latest first
+  Moves scratch;
+  int64_t nodes, ends_left;
+
+  Guard(const Config& c, int p, double seconds)
+      : C(c), me(p), reply(c, 1 - p, true, INT64_MAX, seconds), nodes(0), ends_left(0) {}
+
+  bool late() const { return Search::Clock::now() > reply.end; }
+
+  Search::Frame& frame(size_t d) {
+    while (frames.size() <= d) frames.push_back(std::unique_ptr<Search::Frame>(new Search::Frame));
+    return *frames[d];
+  }
+
+  // Does a line that beat another ending win here too? 1 yes, 0 no.
+  int replay(const State& from, const std::vector<RtMove>& line) {
+    State now = from, next;
+    for (size_t i = 0; i < line.size(); i++) {
+      if (now.completed || now.cur != 1 - me) return 0;
+      if (!generate(C, now, scratch)) return UNSUPPORTED;
+      bool legal = false;
+      for (size_t k = 0; k < scratch.size() && !legal; k++) legal = !std::memcmp(&scratch[k], &line[i], sizeof(RtMove));
+      if (!legal) return 0;
+      if (!apply(C, now, line[i], next)) return UNSUPPORTED;
+      nodes++;
+      now = next;
+    }
+    return now.completed && now.winner == 2 - me;
+  }
+
+  int judge(const State& s) {  // the turn is over
+    if (s.completed) return s.winner == me + 1 ? WINS : s.winner ? LOSES : SAFE;
+    if (ends_left-- <= 0 || late()) return OPEN;
+    for (size_t i = 0; i < refuted_by.size(); i++) {
+      int r = replay(s, refuted_by[i]);
+      if (r < 0) return r;
+      if (r) {
+        std::rotate(refuted_by.begin(), refuted_by.begin() + i, refuted_by.begin() + i + 1);
+        return LOSES;
+      }
+    }
+    reply.nodes = 0;
+    reply.line.clear();
+    reply.frame(0).state = s;
+    int found = reply.run(0);
+    nodes += reply.nodes;
+    if (found == UNSUPPORTED) return found;
+    if (found == UNKNOWN) return OPEN;
+    if (found == NO_WIN) return SAFE;
+    refuted_by.insert(refuted_by.begin(), std::vector<RtMove>(reply.line.rbegin(), reply.line.rend()));
+    if (refuted_by.size() > 6) refuted_by.pop_back();
+    return LOSES;
+  }
+
+  int run(size_t d) {  // frame(d).state: SAFE or WINS as soon as one way to finish the turn is
+    Search::Frame& here = frame(d);
+    if (here.state.completed || here.state.cur != me) return judge(here.state);
+    if (d >= (size_t)MAX_DEPTH) return OPEN;
+    if (!generate(C, here.state, here.moves)) return UNSUPPORTED;
+    int all = LOSES;
+    for (size_t i = 0; i < here.moves.size(); i++) {
+      if (ends_left <= 0 || late()) return OPEN;
+      nodes++;
+      if (!apply(C, here.state, here.moves[i], frame(d + 1).state)) return UNSUPPORTED;
+      int r = run(d + 1);
+      if (r == SAFE || r == WINS || r < 0) return r;
+      if (r == OPEN) all = OPEN;
+    }
+    return all;
+  }
+};
+
 // -------------------------------------------------------------- interface
 
 bool load(const RtState& in, Config& C, State& s) {
@@ -1333,6 +1413,37 @@ int rt_search(const RtState* in, int player, double seconds, int64_t node_limit,
       *length = (int)search.line.size();
     }
     return found;
+  } catch (...) { return UNSUPPORTED; }
+}
+
+// One verdict per move of rt_generate, in its order: 0 every way to finish the
+// turn after it lets the opponent win next turn, 1 a way exists that does not,
+// 2 not settled in time, 3 a way exists that wins now. Returns the number of
+// moves, or -1 when not modelled.
+int rt_guard(const RtState* in, int player, double seconds, uint8_t* verdicts, int room, int64_t* nodes) {
+  *nodes = 0;
+  try {
+    Config C;
+    State s;
+    if (!load(*in, C, s) || s.completed || s.cur != player - 1) return UNSUPPORTED;
+    Guard guard(C, player - 1, seconds);
+    Moves moves;
+    if (!generate(C, s, moves) || (int)moves.size() > room) return UNSUPPORTED;
+    std::memset(verdicts, Guard::OPEN, moves.size());
+    // A few endings of every move first, so that a hard one cannot use all the time.
+    const int64_t rounds[] = {4, 64, INT64_MAX};
+    for (int64_t ends : rounds) {
+      for (size_t i = 0; i < moves.size() && !guard.late(); i++) {
+        if (verdicts[i] != Guard::OPEN) continue;
+        guard.ends_left = ends;
+        if (!apply(C, s, moves[i], guard.frame(0).state)) return UNSUPPORTED;
+        int r = guard.run(0);
+        if (r < 0) return UNSUPPORTED;
+        verdicts[i] = (uint8_t)r;
+      }
+    }
+    *nodes = guard.nodes;
+    return (int)moves.size();
   } catch (...) { return UNSUPPORTED; }
 }
 

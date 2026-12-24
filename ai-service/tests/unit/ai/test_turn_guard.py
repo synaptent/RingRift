@@ -1,0 +1,138 @@
+"""turn_guard: first steps judged as GameEngine would, and any method held to them."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from app.ai import (
+    fast_turn_search as fts,
+    turn_guard,
+)
+from app.ai.base import BaseAI
+from app.ai.random_ai import RandomAI
+from app.ai.turn_tactics import _moves_for
+from app.game_engine import GameEngine
+from app.models import AIConfig, BoardType, GameStatus
+from tests.unit.ai import turn_search_compare as tsc
+from tests.unit.ai.test_fast_turn_search import _load, core, use_core  # noqa: F401 - fixtures
+
+ACTIVE = GameStatus.ACTIVE
+
+
+class _TooLong(Exception):
+    pass
+
+
+def _endings(state, player, budget):
+    """Every way to finish the turn, by GameEngine alone."""
+    todo = [state]
+    while todo:
+        now = todo.pop()
+        if now.game_status != ACTIVE or now.current_player != player:
+            yield now
+            continue
+        for move in _moves_for(now):
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise _TooLong
+            todo.append(GameEngine.apply_move(now, move))
+
+
+def _by_engine(state, move, player, budget):
+    """Can the turn after ``move`` end without the opponent winning next turn?"""
+    for end in _endings(GameEngine.apply_move(state, move), player, budget):
+        if end.game_status != ACTIVE:
+            if end.winner in (None, player):
+                return True
+        elif not any(e.winner == end.current_player for e in _endings(end, end.current_player, budget)):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.HEX8])
+def test_first_steps_match_the_engine(use_core, board):  # noqa: F811
+    seen = {True: 0, False: 0}
+    for seed in range(400):
+        rng = random.Random(seed)
+        state = tsc.random_board(board, rng)
+        if state.game_status != ACTIVE:
+            continue
+        me = state.current_player
+        judged = fts.judge_first_steps(state, me, 60)
+        if not judged:
+            continue
+        assert all(verdict != fts.OPEN for _, verdict in judged)
+        losing = [x for x in judged if x[1] == fts.LOSES]
+        for move, verdict in rng.sample(judged, min(2, len(judged))) + losing[:1]:
+            try:
+                fine = _by_engine(state, move, me, [1500])
+            except _TooLong:
+                continue
+            assert (verdict != fts.LOSES) == fine, (seed, move.type)
+            seen[fine] += 1
+    assert min(seen.values()) >= 20, seen
+
+
+def _ai(state, guard, cls=RandomAI) -> BaseAI:
+    return cls(state.current_player, AIConfig(difficulty=1, think_time=60000, rng_seed=3, turn_guard=guard))
+
+
+def _play_turn(ai, state):
+    me = state.current_player
+    while state.game_status == ACTIVE and state.current_player == me:
+        state = GameEngine.apply_move(state, turn_guard.select_move(ai, state))
+    return state
+
+
+@pytest.mark.parametrize("guard", ["win", "full"])
+def test_a_win_this_turn_is_taken(use_core, guard):  # noqa: F811
+    state = _load("square8_2p_whole_turn_win.json")
+    end = _play_turn(_ai(state, guard), state)
+    assert end.game_status != ACTIVE and end.winner == state.current_player
+
+
+def _hands_over_a_win(state):
+    return fts.search(state, state.current_player, float("inf"), 2**62)[0]
+
+
+def test_only_the_full_guard_keeps_the_opponent_from_winning(use_core):  # noqa: F811
+    state = _load("square8_2p_turn_safety.json")
+    verdicts = {v for _, v in fts.judge_first_steps(state, state.current_player, 60)}
+    assert {fts.LOSES, fts.SAFE} <= verdicts
+    handed = {"win": 0, "full": 0}
+    for guard in handed:
+        ai = _ai(state, guard)
+        for _ in range(8):
+            handed[guard] += bool(_hands_over_a_win(_play_turn(ai, state)))
+    assert handed["win"] and not handed["full"]
+    assert ai.root_choice is None and ai.config.think_time == 60000
+
+
+def test_a_method_that_ignores_the_limit_is_overruled(use_core):  # noqa: F811
+    state = _load("square8_2p_turn_safety.json")
+    bad = next(m for m, v in fts.judge_first_steps(state, state.current_player, 60) if v == fts.LOSES)
+
+    class Stubborn(RandomAI):
+        def select_move(self, game_state):
+            return bad
+
+    ai = _ai(state, "full", Stubborn)
+    move = turn_guard.select_move(ai, state)
+    assert ai.last_guard == "replaced"
+    assert move != bad
+
+
+def test_off_and_uncovered_positions_are_the_methods_own(use_core, monkeypatch):  # noqa: F811
+    from app.training.initial_state import create_initial_state
+
+    asked = []
+    monkeypatch.setattr(RandomAI, "select_move", lambda self, s: asked.append(s))
+    state = _load("square8_2p_whole_turn_win.json")
+    turn_guard.select_move(_ai(state, None), state)
+    big = create_initial_state(BoardType.SQUARE19, 2)
+    turn_guard.select_move(_ai(big, "full"), big)
+    monkeypatch.setattr(fts, "_core", None)
+    turn_guard.select_move(_ai(state, "full"), state)
+    assert asked == [state, big, state]

@@ -336,6 +336,8 @@ class Core:
         lib.rt_apply.argtypes = [state, move, state]
         lib.rt_search.argtypes = [state, ctypes.c_int, ctypes.c_double, ctypes.c_int64, ctypes.c_int,
                                   move, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int64)]
+        lib.rt_guard.argtypes = [state, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
+                                 ctypes.POINTER(ctypes.c_int64)]
         self._lib = lib
 
     def generate(self, state: RtState) -> list[RtMove]:
@@ -358,6 +360,12 @@ class Core:
                                     line, _MAX_LINE, ctypes.byref(length), ctypes.byref(nodes))
         _need(found in (0, 1, 2))
         return {0: False, 1: True, 2: None}[found], line[:length.value], nodes.value
+
+    def guard(self, state: RtState, player: int, seconds: float) -> tuple[list[int], int]:
+        verdicts, nodes = (ctypes.c_uint8 * self.ROOM)(), ctypes.c_int64()
+        n = self._lib.rt_guard(ctypes.byref(state), player, seconds, verdicts, self.ROOM, ctypes.byref(nodes))
+        _need(n >= 0)
+        return verdicts[:n], nodes.value
 
 
 _core: Core | None = None
@@ -445,3 +453,36 @@ def search(
         _switch_off(f"GameEngine does not confirm a claimed win in game {state.id}")
         return None
     return True, moves, nodes
+
+
+LOSES, SAFE, OPEN, WINS = 0, 1, 2, 3
+
+
+def judge_first_steps(state: GameState, player: int, seconds: float) -> list[tuple[Move, int]] | None:
+    """Every legal move of ``player``, who is to move, with what its turn can still come to.
+
+    LOSES: however the turn is finished, the opponent can win in its next
+    turn. SAFE: a way to finish it exists after which the opponent cannot.
+    OPEN: not settled in ``seconds``. WINS: the turn can still win. None when
+    the core is missing or does not model the state.
+    """
+    from .turn_tactics import _moves_for
+
+    core = get_core()
+    if core is None or state.game_status != GameStatus.ACTIVE or state.current_player != player:
+        return None
+    try:
+        encoded = encode(state)
+        verdicts, _ = core.guard(encoded, player, seconds)
+        listed = {core_key(step): verdict for step, verdict in zip(core.generate(encoded), verdicts, strict=True)}
+        moves = _moves_for(state)
+        keys = [move_key(state.board.type, move) for move in moves]
+    except Unsupported:
+        return None
+    except Exception as error:  # noqa: BLE001 - see search
+        logger.warning("Compiled turn search could not read a state: %r", error)
+        return None
+    if set(keys) != set(listed):
+        _switch_off(f"the legal moves differ in game {state.id}")
+        return None
+    return [(move, listed[key]) for move, key in zip(moves, keys, strict=True)]
