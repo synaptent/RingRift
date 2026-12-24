@@ -1,52 +1,44 @@
 #!/usr/bin/env python3
-"""OWC Drive Lifecycle Manager.
+"""OWC Drive Lifecycle Manager (Report-Only).
 
-Automated disk space management for the OWC external drive on mac-studio.
-Monitors free space, backs up data to S3, and cleans up old/redundant files.
+Monitors free space on the OWC external drive on mac-studio and reports
+large or old files with their sizes for operator review.
 
-Architecture:
-    OWC Drive -> S3 Backup (verify) -> Local Deletion
-
-Cleanup Priority (lowest value deleted first):
-    1. Old model snapshots (timestamped canonical_*_YYYYMMDD_*.pth)
-    2. Terminated/missing node selfplay repos
-    3. Rotated gauntlet DB backups (*.bak)
-    4. Old game copies (games/ dir)
-    5. WAL/SHM journal files
+This script is strictly report-only: it never deletes, moves, renames, or
+replaces game files (databases and their -wal/-shm/-journal sidecars,
+.jsonl/.jsonl.gz, .bak/.partial copies, node selfplay folders, or
+quarantined files) or unverified backups.
 
 Usage:
-    # Check status (no deletions)
+    # Check status (report-only)
     python scripts/owc_lifecycle_manager.py --status
 
-    # Dry run (show what would be cleaned)
-    python scripts/owc_lifecycle_manager.py --dry-run
-
-    # Run cleanup to reach target free space
+    # Report candidates when free space is below target (no deletions)
     python scripts/owc_lifecycle_manager.py --target-free-gb 500
 
-    # Daemon mode (check every 2 hours)
+    # Dry run (identical report-only behavior)
+    python scripts/owc_lifecycle_manager.py --dry-run
+
+    # Daemon mode (report every 2 hours, no deletions)
     python scripts/owc_lifecycle_manager.py --daemon
-
-    # Force cleanup without S3 backup (for already-backed-up data)
-    python scripts/owc_lifecycle_manager.py --skip-s3-verify
-
-March 2026: Created after OWC drive filled to 100% causing 7-day pipeline stall.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import re
-import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
+
+_AI_SERVICE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
+
+from app.utils.game_files import may_hold_games
 
 logging.basicConfig(
     level=logging.INFO,
@@ -75,25 +67,29 @@ ACTIVE_NODES = {
     "mac-studio", "local-mac",
 }
 
+_JOURNAL_SUFFIXES = ("-wal", "-shm", "-journal")
+
 
 @dataclass
 class CleanupCandidate:
-    """A file or directory that can be cleaned up."""
+    """A file or directory reported for manual review (never auto-deleted)."""
+
     path: Path
     size_bytes: int
-    priority: int  # Lower = cleaned first
+    priority: int  # Lower = listed first
     category: str
     description: str
-    s3_prefix: str | None = None  # S3 path for backup verification
-    needs_s3_backup: bool = True
+    holds_game_files: bool = False
 
 
 @dataclass
 class CleanupResult:
-    """Result of a cleanup operation."""
+    """Result of a report-only OWC lifecycle check."""
+
     freed_bytes: int = 0
     items_cleaned: int = 0
     items_skipped: int = 0
+    items_reported: int = 0
     errors: list[str] = field(default_factory=list)
     details: list[str] = field(default_factory=list)
 
@@ -118,164 +114,199 @@ def bytes_to_gb(b: int) -> float:
     return b / (1024 ** 3)
 
 
-def s3_object_exists(s3_path: str) -> bool:
-    """Check if an object exists on S3."""
-    try:
-        result = subprocess.run(
-            ["aws", "s3", "ls", s3_path],
-            capture_output=True, text=True, timeout=30,
-        )
-        return result.returncode == 0 and len(result.stdout.strip()) > 0
-    except Exception:
-        return False
-
-
-def s3_sync_and_verify(local_path: Path, s3_prefix: str) -> bool:
-    """Sync a local path to S3 and verify."""
-    s3_uri = f"s3://{S3_BUCKET}/{s3_prefix}"
-    try:
-        if local_path.is_dir():
-            cmd = [
-                "aws", "s3", "sync", str(local_path), f"{s3_uri}/",
-                "--storage-class", "STANDARD_IA", "--no-progress", "--quiet",
-            ]
-        else:
-            cmd = [
-                "aws", "s3", "cp", str(local_path), s3_uri,
-                "--storage-class", "STANDARD_IA", "--no-progress", "--quiet",
-            ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-        if result.returncode != 0:
-            logger.error(f"S3 sync failed for {local_path}: {result.stderr[:200]}")
-            return False
-        return True
-    except subprocess.TimeoutExpired:
-        logger.error(f"S3 sync timed out for {local_path}")
-        return False
-    except Exception as e:
-        logger.error(f"S3 sync error for {local_path}: {e}")
-        return False
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1024 ** 3:
+        return f"{bytes_to_gb(size_bytes):.2f}GB ({size_bytes} bytes)"
+    if size_bytes >= 1024 ** 2:
+        return f"{size_bytes / (1024 ** 2):.2f}MB ({size_bytes} bytes)"
+    return f"{size_bytes} bytes"
 
 
 def get_dir_size(path: Path) -> int:
-    """Get total size of a directory."""
+    """Get total size of a directory without following symlinks."""
     total = 0
     try:
         for entry in os.scandir(str(path)):
-            if entry.is_file(follow_symlinks=False):
-                total += entry.stat(follow_symlinks=False).st_size
-            elif entry.is_dir(follow_symlinks=False):
-                total += get_dir_size(Path(entry.path))
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    total += entry.stat(follow_symlinks=False).st_size
+                elif entry.is_dir(follow_symlinks=False):
+                    total += get_dir_size(Path(entry.path))
+            except (PermissionError, OSError):
+                continue
     except (PermissionError, OSError):
         pass
     return total
 
 
+def _dir_holds_game_files(path: Path) -> bool:
+    """Return True if any file inside path matches may_hold_games()."""
+    try:
+        for root, _dirs, filenames in os.walk(str(path), followlinks=False):
+            root_path = Path(root)
+            for filename in filenames:
+                if may_hold_games(root_path / filename):
+                    return True
+    except (PermissionError, OSError):
+        return True
+    return False
+
+
+def _safe_file_size(path: Path) -> int | None:
+    """Return file size without following symlinks, or None if unavailable."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return st.st_size
+
+
 def find_cleanup_candidates() -> list[CleanupCandidate]:
-    """Find all files/directories that can be cleaned up."""
+    """Find files/directories on OWC to report with their sizes (report-only)."""
     candidates: list[CleanupCandidate] = []
+    seen_paths: set[Path] = set()
 
-    # Priority 1: Old model snapshots with timestamps
+    # Category 1: Old model snapshots with timestamps (report-only: no verified S3 proof)
     models_dir = OWC_BASE / "canonical_models"
-    if models_dir.exists():
+    if models_dir.is_dir() and not models_dir.is_symlink():
         timestamp_pattern = re.compile(r"_\d{8}_\d{6}\.pth$")
-        for f in models_dir.iterdir():
-            if f.is_file() and timestamp_pattern.search(f.name):
-                candidates.append(CleanupCandidate(
-                    path=f,
-                    size_bytes=f.stat().st_size,
-                    priority=1,
-                    category="old_model_snapshot",
-                    description=f"Old model snapshot: {f.name}",
-                    s3_prefix=f"owc/canonical_models/{f.name}",
-                    needs_s3_backup=True,
-                ))
-
-    # Priority 2: Terminated node selfplay repos
-    repo_dir = OWC_BASE / "selfplay_repository"
-    if repo_dir.exists():
-        for node_dir in repo_dir.iterdir():
-            if node_dir.is_dir() and node_dir.name in TERMINATED_NODES:
-                size = get_dir_size(node_dir)
-                candidates.append(CleanupCandidate(
-                    path=node_dir,
-                    size_bytes=size,
-                    priority=2,
-                    category="terminated_node",
-                    description=f"Terminated node data: {node_dir.name} ({bytes_to_gb(size):.1f}GB)",
-                    s3_prefix=f"owc/selfplay_repository/{node_dir.name}",
-                    needs_s3_backup=True,
-                ))
-        # Also check for nodes not in ACTIVE or TERMINATED (unknown)
-        for node_dir in repo_dir.iterdir():
-            if node_dir.is_dir() and node_dir.name not in ACTIVE_NODES and node_dir.name not in TERMINATED_NODES:
-                size = get_dir_size(node_dir)
-                candidates.append(CleanupCandidate(
-                    path=node_dir,
-                    size_bytes=size,
-                    priority=2,
-                    category="unknown_node",
-                    description=f"Unknown node data: {node_dir.name} ({bytes_to_gb(size):.1f}GB)",
-                    s3_prefix=f"owc/selfplay_repository/{node_dir.name}",
-                    needs_s3_backup=True,
-                ))
-
-    # Priority 3: Rotated backup files (.bak)
-    for search_dir in [OWC_BASE / "ai-service-live" / "data" / "games", OWC_BASE / "games"]:
-        if search_dir.exists():
-            for f in search_dir.rglob("*.bak"):
-                if f.is_file():
-                    candidates.append(CleanupCandidate(
-                        path=f,
-                        size_bytes=f.stat().st_size,
-                        priority=3,
-                        category="rotated_backup",
-                        description=f"Rotated backup: {f.name} ({bytes_to_gb(f.stat().st_size):.1f}GB)",
-                        needs_s3_backup=False,  # These are already backups of backups
-                    ))
-
-    # Priority 4: WAL/SHM journal files (transient, safe to delete)
-    for search_dir in [OWC_BASE]:
-        if search_dir.exists():
-            for pattern in ["**/*-wal", "**/*-shm"]:
-                for f in search_dir.glob(pattern):
-                    if f.is_file():
-                        candidates.append(CleanupCandidate(
-                            path=f,
-                            size_bytes=f.stat().st_size,
-                            priority=4,
-                            category="journal_file",
-                            description=f"Journal file: {f.name}",
-                            needs_s3_backup=False,
-                        ))
-
-    # Priority 5: selfplay_local JSONL files older than 30 days
-    local_dir = OWC_BASE / "selfplay_local"
-    if local_dir.exists():
-        cutoff = time.time() - (30 * 86400)
-        for f in local_dir.iterdir():
-            if not f.is_file() or f.stat().st_mtime >= cutoff:
+        try:
+            entries = list(models_dir.iterdir())
+        except OSError:
+            entries = []
+        for f in entries:
+            if f.is_symlink() or not f.is_file() or not timestamp_pattern.search(f.name):
                 continue
-            if f.suffix == ".partial":
-                # .partial files are incomplete writes — safe to delete without backup
+            size = _safe_file_size(f)
+            if size is None:
+                continue
+            seen_paths.add(f)
+            candidates.append(CleanupCandidate(
+                path=f,
+                size_bytes=size,
+                priority=1,
+                category="old_model_snapshot",
+                description=f"Old model snapshot: {f.name} ({_format_size(size)})",
+                holds_game_files=may_hold_games(f),
+            ))
+
+    # Category 2: Terminated or unknown node selfplay repositories (never deleted)
+    repo_dir = OWC_BASE / "selfplay_repository"
+    if repo_dir.is_dir() and not repo_dir.is_symlink():
+        try:
+            node_dirs = list(repo_dir.iterdir())
+        except OSError:
+            node_dirs = []
+        for node_dir in node_dirs:
+            if node_dir.is_symlink() or not node_dir.is_dir():
+                continue
+            if node_dir.name in TERMINATED_NODES:
+                category = "terminated_node"
+                label = "Terminated node data"
+            elif node_dir.name not in ACTIVE_NODES:
+                category = "unknown_node"
+                label = "Unknown node data"
+            else:
+                continue
+            size = get_dir_size(node_dir)
+            holds_games = _dir_holds_game_files(node_dir)
+            game_note = " [holds game files]" if holds_games else ""
+            seen_paths.add(node_dir)
+            candidates.append(CleanupCandidate(
+                path=node_dir,
+                size_bytes=size,
+                priority=2,
+                category=category,
+                description=f"{label}: {node_dir.name} ({_format_size(size)}){game_note}",
+                holds_game_files=holds_games,
+            ))
+
+    # Category 3: Rotated backup files (.bak) under games directories (never deleted)
+    for search_dir in (OWC_BASE / "ai-service-live" / "data" / "games", OWC_BASE / "games"):
+        if not search_dir.is_dir() or search_dir.is_symlink():
+            continue
+        for root, _dirs, filenames in os.walk(str(search_dir), followlinks=False):
+            root_path = Path(root)
+            for filename in filenames:
+                if not filename.lower().endswith(".bak"):
+                    continue
+                f = root_path / filename
+                if f.is_symlink() or f in seen_paths:
+                    continue
+                size = _safe_file_size(f)
+                if size is None:
+                    continue
+                seen_paths.add(f)
                 candidates.append(CleanupCandidate(
                     path=f,
-                    size_bytes=f.stat().st_size,
-                    priority=4,  # Higher priority (safe to delete)
-                    category="incomplete_selfplay",
-                    description=f"Incomplete selfplay: {f.name} ({bytes_to_gb(f.stat().st_size):.1f}GB)",
-                    needs_s3_backup=False,
+                    size_bytes=size,
+                    priority=3,
+                    category="rotated_backup",
+                    description=f"Rotated backup: {f.name} ({_format_size(size)})",
+                    holds_game_files=True,
                 ))
-            elif f.suffix == ".jsonl":
-                # Complete JSONL files MUST be backed up to S3 before deletion
+
+    # Category 4: WAL/SHM/journal sidecar files across OWC_BASE (never deleted)
+    if OWC_BASE.is_dir() and not OWC_BASE.is_symlink():
+        for root, _dirs, filenames in os.walk(str(OWC_BASE), followlinks=False):
+            root_path = Path(root)
+            for filename in filenames:
+                lower = filename.lower()
+                if not lower.endswith(_JOURNAL_SUFFIXES):
+                    continue
+                f = root_path / filename
+                if f.is_symlink() or f in seen_paths:
+                    continue
+                size = _safe_file_size(f)
+                if size is None:
+                    continue
+                seen_paths.add(f)
                 candidates.append(CleanupCandidate(
                     path=f,
-                    size_bytes=f.stat().st_size,
+                    size_bytes=size,
+                    priority=4,
+                    category="journal_file",
+                    description=f"Journal sidecar: {f.name} ({_format_size(size)})",
+                    holds_game_files=may_hold_games(f) or True,
+                ))
+
+    # Category 5: selfplay_local .partial and .jsonl/.jsonl.gz older than 30 days (never deleted)
+    local_dir = OWC_BASE / "selfplay_local"
+    if local_dir.is_dir() and not local_dir.is_symlink():
+        cutoff = time.time() - (30 * 86400)
+        try:
+            local_entries = list(local_dir.iterdir())
+        except OSError:
+            local_entries = []
+        for f in local_entries:
+            if f.is_symlink() or not f.is_file() or f in seen_paths:
+                continue
+            try:
+                st = f.lstat()
+            except OSError:
+                continue
+            if st.st_mtime >= cutoff:
+                continue
+            name_lower = f.name.lower()
+            if name_lower.endswith(".partial"):
+                seen_paths.add(f)
+                candidates.append(CleanupCandidate(
+                    path=f,
+                    size_bytes=st.st_size,
+                    priority=4,
+                    category="incomplete_selfplay",
+                    description=f"Partial selfplay copy: {f.name} ({_format_size(st.st_size)})",
+                    holds_game_files=True,
+                ))
+            elif name_lower.endswith((".jsonl", ".jsonl.gz")) or may_hold_games(f):
+                seen_paths.add(f)
+                candidates.append(CleanupCandidate(
+                    path=f,
+                    size_bytes=st.st_size,
                     priority=5,
                     category="old_selfplay_local",
-                    description=f"Old selfplay JSONL: {f.name} ({bytes_to_gb(f.stat().st_size):.1f}GB)",
-                    s3_prefix=f"owc/selfplay_local/{f.name}",
-                    needs_s3_backup=True,
+                    description=f"Old selfplay file: {f.name} ({_format_size(st.st_size)})",
+                    holds_game_files=True,
                 ))
 
     # Sort by priority, then size (largest first within same priority)
@@ -283,19 +314,22 @@ def find_cleanup_candidates() -> list[CleanupCandidate]:
     return candidates
 
 
-def show_status():
-    """Show OWC drive status."""
+def show_status() -> None:
+    """Show OWC drive status and reported files with sizes (report-only)."""
     if not OWC_BASE.exists():
         logger.error(f"OWC drive not mounted at {OWC_BASE}")
         return
 
     free = get_owc_free_bytes()
     total = get_owc_total_bytes()
-    used = total - free if total and free else 0
-    pct = (used / total * 100) if total else 0
+    if free is None or total is None:
+        logger.error(f"Could not read disk space for {OWC_BASE}")
+        return
+    used = total - free
+    pct = (used / total * 100) if total else 0.0
 
     print(f"\n{'='*60}")
-    print(f"OWC Drive Status: {OWC_BASE}")
+    print(f"OWC Drive Status (Report-Only): {OWC_BASE}")
     print(f"{'='*60}")
     print(f"Total:     {bytes_to_gb(total):.1f} GB")
     print(f"Used:      {bytes_to_gb(used):.1f} GB ({pct:.1f}%)")
@@ -306,7 +340,7 @@ def show_status():
     print("Directory breakdown:")
     dirs = []
     for entry in sorted(OWC_BASE.iterdir()):
-        if entry.is_dir():
+        if entry.is_dir() and not entry.is_symlink():
             size = get_dir_size(entry)
             if size > 1024 ** 3:  # Only show > 1GB
                 dirs.append((entry.name, size))
@@ -314,17 +348,22 @@ def show_status():
     for name, size in dirs:
         print(f"  {name:40s} {bytes_to_gb(size):>8.1f} GB")
 
-    # Show cleanup candidates
+    # Show reported items (never auto-deleted)
     candidates = find_cleanup_candidates()
     if candidates:
-        total_reclaimable = sum(c.size_bytes for c in candidates)
-        print(f"\nCleanup candidates ({len(candidates)} items, {bytes_to_gb(total_reclaimable):.1f} GB reclaimable):")
-        by_category = {}
+        total_reported = sum(c.size_bytes for c in candidates)
+        print(
+            f"\nReported items ({len(candidates)} items, "
+            f"{bytes_to_gb(total_reported):.1f} GB total; report-only, not auto-deleted):"
+        )
+        by_category: dict[str, list[CleanupCandidate]] = {}
         for c in candidates:
             by_category.setdefault(c.category, []).append(c)
         for cat, items in sorted(by_category.items(), key=lambda x: x[1][0].priority):
             cat_total = sum(i.size_bytes for i in items)
             print(f"  [{items[0].priority}] {cat}: {len(items)} items, {bytes_to_gb(cat_total):.1f} GB")
+            for item in items:
+                print(f"      - {item.path} ({_format_size(item.size_bytes)})")
     print()
 
 
@@ -333,7 +372,8 @@ def run_cleanup(
     dry_run: bool = False,
     skip_s3_verify: bool = False,
 ) -> CleanupResult:
-    """Run cleanup to reach target free space."""
+    """Report OWC disk space and candidate files with their sizes (never deletes)."""
+    del dry_run, skip_s3_verify  # Retained for CLI/caller compatibility; always report-only.
     result = CleanupResult()
 
     if not OWC_BASE.exists():
@@ -341,93 +381,49 @@ def run_cleanup(
         return result
 
     free = get_owc_free_bytes()
+    if free is None:
+        result.errors.append(f"Could not read free space for {OWC_BASE}")
+        return result
+
     target_free = int(target_free_gb * (1024 ** 3))
 
     if free >= target_free:
         logger.info(
             f"OWC has {bytes_to_gb(free):.1f}GB free, "
-            f"target is {target_free_gb:.0f}GB. No cleanup needed."
+            f"target is {target_free_gb:.0f}GB. No space shortage."
         )
         return result
 
     needed = target_free - free
-    logger.info(
-        f"Need to free {bytes_to_gb(needed):.1f}GB "
-        f"(current: {bytes_to_gb(free):.1f}GB, target: {target_free_gb:.0f}GB)"
+    logger.warning(
+        f"OWC is short of space by {bytes_to_gb(needed):.1f}GB "
+        f"(current: {bytes_to_gb(free):.1f}GB, target: {target_free_gb:.0f}GB). "
+        f"Report-only mode: no files will be deleted automatically."
     )
 
     candidates = find_cleanup_candidates()
-    freed = 0
-
     for candidate in candidates:
-        if freed >= needed:
-            break
+        detail = f"REPORT ONLY (kept): {candidate.path} ({_format_size(candidate.size_bytes)}) [{candidate.category}]"
+        logger.info(detail)
+        result.details.append(detail)
+        result.items_reported += 1
+        result.items_skipped += 1
 
-        action = "DRY RUN" if dry_run else "CLEANING"
-        logger.info(f"[{action}] {candidate.description}")
-
-        if candidate.needs_s3_backup:
-            if skip_s3_verify:
-                # Even with --skip-s3-verify, NEVER delete items that need
-                # S3 backup without actually verifying. This flag only skips
-                # the slow sync — it still won't delete unbackable data.
-                # Only items with needs_s3_backup=False are safe to delete
-                # without any verification (journal files, .bak files, etc.)
-                logger.info(
-                    f"  SKIPPING (needs S3 backup, --skip-s3-verify): "
-                    f"{candidate.path.name}"
-                )
-                result.items_skipped += 1
-                continue
-            if candidate.s3_prefix:
-                logger.info(f"  Backing up to S3: {candidate.s3_prefix}")
-                if not dry_run:
-                    if not s3_sync_and_verify(candidate.path, candidate.s3_prefix):
-                        logger.warning(f"  S3 backup failed, SKIPPING deletion")
-                        result.items_skipped += 1
-                        result.errors.append(f"S3 backup failed: {candidate.path}")
-                        continue
-
-        if not dry_run:
-            try:
-                if candidate.path.is_dir():
-                    shutil.rmtree(candidate.path)
-                else:
-                    candidate.path.unlink()
-                freed += candidate.size_bytes
-                result.freed_bytes += candidate.size_bytes
-                result.items_cleaned += 1
-                result.details.append(
-                    f"Deleted {candidate.path} ({bytes_to_gb(candidate.size_bytes):.1f}GB)"
-                )
-                logger.info(
-                    f"  Freed {bytes_to_gb(candidate.size_bytes):.1f}GB "
-                    f"(total: {bytes_to_gb(freed):.1f}/{bytes_to_gb(needed):.1f}GB)"
-                )
-            except Exception as e:
-                result.errors.append(f"Failed to delete {candidate.path}: {e}")
-                logger.error(f"  Delete failed: {e}")
-        else:
-            freed += candidate.size_bytes
-            result.freed_bytes += candidate.size_bytes
-            result.items_cleaned += 1
-
-    if freed < needed:
-        remaining = needed - freed
-        logger.warning(
-            f"Could not free enough space. "
-            f"Freed {bytes_to_gb(freed):.1f}GB, "
-            f"still need {bytes_to_gb(remaining):.1f}GB"
-        )
+    total_reported = sum(c.size_bytes for c in candidates)
+    logger.warning(
+        f"Report-only summary: {result.items_reported} items reported "
+        f"({_format_size(total_reported)}), 0 deleted, 0.0GB freed; "
+        f"still need {bytes_to_gb(needed):.1f}GB via manual review/verified archiving."
+    )
 
     return result
 
 
-def daemon_loop(target_free_gb: float):
-    """Run as a daemon, checking periodically."""
+def daemon_loop(target_free_gb: float) -> None:
+    """Run as a report-only daemon, logging OWC status periodically."""
     logger.info(
-        f"Starting OWC lifecycle daemon "
-        f"(target: {target_free_gb:.0f}GB free, interval: {DAEMON_INTERVAL_SECONDS}s)"
+        f"Starting OWC lifecycle monitor (report-only, "
+        f"target: {target_free_gb:.0f}GB free, interval: {DAEMON_INTERVAL_SECONDS}s)"
     )
     while True:
         try:
@@ -437,14 +433,14 @@ def daemon_loop(target_free_gb: float):
             else:
                 target_free = int(target_free_gb * (1024 ** 3))
                 if free < target_free:
-                    logger.info(
+                    logger.warning(
                         f"OWC free space ({bytes_to_gb(free):.1f}GB) "
-                        f"below target ({target_free_gb:.0f}GB), running cleanup"
+                        f"below target ({target_free_gb:.0f}GB), generating report"
                     )
                     result = run_cleanup(target_free_gb=target_free_gb)
                     logger.info(
-                        f"Cleanup result: freed {bytes_to_gb(result.freed_bytes):.1f}GB, "
-                        f"{result.items_cleaned} items, {len(result.errors)} errors"
+                        f"Report-only cycle complete: {result.items_reported} items reported, "
+                        f"0 deleted, {len(result.errors)} errors"
                     )
                 else:
                     logger.info(
@@ -457,20 +453,25 @@ def daemon_loop(target_free_gb: float):
         time.sleep(DAEMON_INTERVAL_SECONDS)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="OWC Drive Lifecycle Manager")
-    parser.add_argument("--status", action="store_true", help="Show drive status")
-    parser.add_argument("--dry-run", action="store_true", help="Show what would be cleaned")
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="OWC Drive Lifecycle Manager (report-only; never deletes files)",
+    )
+    parser.add_argument("--status", action="store_true", help="Show drive status and reported files")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report-only mode (retained for compatibility; the script never deletes files)",
+    )
     parser.add_argument(
         "--target-free-gb", type=float, default=DEFAULT_TARGET_FREE_GB,
-        help=f"Target free space in GB (default: {DEFAULT_TARGET_FREE_GB})",
+        help=f"Target free space in GB for reporting shortage (default: {DEFAULT_TARGET_FREE_GB})",
     )
-    parser.add_argument("--daemon", action="store_true", help="Run as daemon")
+    parser.add_argument("--daemon", action="store_true", help="Run as a report-only daemon")
     parser.add_argument(
-        "--skip-s3-verify", action="store_true",
-        help="Skip slow S3 sync/verify. Items that need S3 backup will be "
-             "SKIPPED (not deleted). Only safe items (journals, .bak files, "
-             "incomplete writes) will be cleaned. Use for fast emergency cleanup.",
+        "--skip-s3-verify",
+        action="store_true",
+        help="Retained for CLI compatibility (no-op; this script is report-only and never deletes files)",
     )
     args = parser.parse_args()
 
@@ -489,13 +490,14 @@ def main():
     )
 
     print(f"\n{'='*40}")
-    print(f"Cleanup {'(DRY RUN) ' if args.dry_run else ''}Summary")
+    print("OWC Lifecycle Report (Report-Only)")
     print(f"{'='*40}")
-    print(f"Items cleaned: {result.items_cleaned}")
-    print(f"Items skipped: {result.items_skipped}")
-    print(f"Space freed:   {bytes_to_gb(result.freed_bytes):.1f} GB")
+    print(f"Items reported: {result.items_reported}")
+    print(f"Items cleaned:  {result.items_cleaned}")
+    print(f"Items skipped:  {result.items_skipped}")
+    print(f"Space freed:    {bytes_to_gb(result.freed_bytes):.1f} GB")
     if result.errors:
-        print(f"Errors:        {len(result.errors)}")
+        print(f"Errors:         {len(result.errors)}")
         for err in result.errors:
             print(f"  - {err}")
     if result.details:
@@ -504,7 +506,7 @@ def main():
             print(f"  {d}")
 
     free = get_owc_free_bytes()
-    if free:
+    if free is not None:
         print(f"\nOWC free space: {bytes_to_gb(free):.1f} GB")
 
 
