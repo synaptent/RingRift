@@ -391,7 +391,7 @@ def test_gpu_coordinator_gets_in(worker, monkeypatch, quiet, written_as):
     coordinator = gpu_cmaes.DistributedCoordinator([written_as.format(address)], games_per_eval=2)
     population = [np.ones(len(gpu_cmaes.WEIGHT_NAMES))] * 2
     assert coordinator.check_workers()[url]["status"] == "healthy"
-    with pytest.raises(RuntimeError, match="All 2 evaluations failed.*HTTP 401"):
+    with pytest.raises(RuntimeError, match=r"All 2 evaluations failed.*HTTP 401"):
         coordinator.evaluate_population(population)
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert coordinator.evaluate_population(population)[0] == [FITNESS, FITNESS]
@@ -402,7 +402,7 @@ def test_unified_coordinator_gets_in(worker, monkeypatch, quiet):
     coordinator = unified_cmaes.DistributedCoordinator([url], unified_cmaes.CMAESConfig())
     candidates = [{"w": 1.0}, {"w": 2.0}]
     assert coordinator.check_workers()[url]["status"] == "healthy"
-    with pytest.raises(RuntimeError, match="All 2 evaluations failed.*HTTP 401"):
+    with pytest.raises(RuntimeError, match=r"All 2 evaluations failed.*HTTP 401"):
         coordinator.evaluate_candidates(candidates, {"w": 1.0})
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert coordinator.evaluate_candidates(candidates, {"w": 1.0}) == [FITNESS, FITNESS]
