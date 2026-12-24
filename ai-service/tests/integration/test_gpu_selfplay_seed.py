@@ -126,7 +126,7 @@ def test_the_quality_tier_stores_its_seed(tmp_path, quiet):
 def seeds_from_command(monkeypatch, tmp_path):
     """Return the seeds that a command line passes on, without playing games."""
     for check in ("check_disk_space", "check_memory", "check_gpu_memory"):
-        monkeypatch.setattr(resource_guard, check, lambda **_: True)
+        monkeypatch.setattr(resource_guard, check, lambda *_, **__: True)
     monkeypatch.setattr(resource_guard, "get_degradation_level", lambda: 0)
     monkeypatch.setattr(script, "HAS_COORDINATION", False)
 
