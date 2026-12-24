@@ -136,13 +136,15 @@ def detect_board_type(path: Path) -> tuple[str, int]:
 def read_jsonl_chunked(
     filepath: Path,
     chunk_size: int = 1000,
-) -> Iterator[list[dict[str, Any]]]:
+) -> Iterator[list[dict[str, Any] | None]]:
     """Read JSONL file in chunks to avoid memory issues.
 
     Yields lists of parsed records, each list up to chunk_size items.
+    A damaged line or a read error is yielded as None, so that it counts as
+    invalid and the file is read again on the next run.
     Automatically detects and handles gzip-compressed files.
     """
-    chunk: list[dict[str, Any]] = []
+    chunk: list[dict[str, Any] | None] = []
 
     try:
         with open_jsonl_file(filepath) as f:
@@ -153,18 +155,17 @@ def read_jsonl_chunked(
 
                 try:
                     record = json.loads(line)
-                    if not isinstance(record, dict):
-                        continue
+                except json.JSONDecodeError:
+                    record = None
+                if isinstance(record, dict):
                     record["_source_line"] = line_num
                     chunk.append(record)
+                else:
+                    chunk.append(None)
 
-                    if len(chunk) >= chunk_size:
-                        yield chunk
-                        chunk = []
-
-                except json.JSONDecodeError:
-                    # Skip malformed lines silently
-                    continue
+                if len(chunk) >= chunk_size:
+                    yield chunk
+                    chunk = []
 
         # Yield remaining records
         if chunk:
@@ -172,8 +173,8 @@ def read_jsonl_chunked(
 
     except (OSError, IOError, PermissionError) as e:
         logger.warning(f"Error reading {filepath}: {e}")
-        if chunk:
-            yield chunk
+        chunk.append(None)
+        yield chunk
 
 
 def get_db_connection(
@@ -226,7 +227,7 @@ def get_db_connection(
 
 
 def process_chunk(
-    records: list[dict[str, Any]],
+    records: list[dict[str, Any] | None],
     conn: sqlite3.Connection,
     source_file: str,
     file_stem: str,

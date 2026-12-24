@@ -23,6 +23,7 @@ Covers all 6 remaining JSONL callers on main (5a2b7a419):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import subprocess
@@ -757,3 +758,54 @@ def test_chunked_jsonl_converter_cli_does_not_mark_partial_import_complete(
     scan_3 = cjc.scan_jsonl_files(input_dir, markers_after_2)
     assert selected not in scan_3
     assert filtered in scan_3
+
+
+def _square8_game(game_id: str) -> str:
+    move = {"type": "place_ring", "player": 1, "phase": "ring_placement", "to": {"x": 1, "y": 1}}
+    game = {"game_id": game_id, "board_type": "square8", "num_players": 2, "status": "completed"}
+    return json.dumps({**game, "winner": 1, "moves": [move], "padding": "x" * 120})
+
+
+def _run_converter(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], set[str]]:
+    """Run the real converter and return the marked files and the stored game ids."""
+    argv = ["chunked_jsonl_converter.py", "--input-dir", str(root / "selfplay")]
+    monkeypatch.setattr(sys, "argv", [*argv, "--output-dir", str(root / "games"), "--workers", "1"])
+    assert cjc.main() == 0
+    with sqlite3.connect(root / "games" / "jsonl_converted_square8_2p.db") as conn:
+        games = {row[0] for row in conn.execute("SELECT game_id FROM games")}
+    return cjc.load_marker_file(root / ".jsonl_converted"), games
+
+
+@pytest.mark.parametrize("damaged", ['{"game_id": "g2", "mov', "[1, 2]"])
+def test_converter_reads_a_file_with_a_damaged_line_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    """A file caught while it is still being written must be picked up again when complete."""
+    source = tmp_path / "selfplay" / "square8_2p_growing.jsonl"
+    source.parent.mkdir()
+    (tmp_path / "games").mkdir()
+
+    source.write_text(_square8_game("g1") + "\n" + damaged, encoding="utf-8")
+    marked, games = _run_converter(tmp_path, monkeypatch)
+    assert marked == set()
+    assert games == {"square8_2p_growing_g1"}
+
+    source.write_text(_square8_game("g1") + "\n" + _square8_game("g2") + "\n", encoding="utf-8")
+    marked, games = _run_converter(tmp_path, monkeypatch)
+    assert marked == {"selfplay/square8_2p_growing.jsonl"}
+    assert games == {"square8_2p_growing_g1", "square8_2p_growing_g2"}
+
+
+def test_converter_counts_a_read_error_as_invalid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Records read before the error are kept, and the file does not count as clean."""
+
+    def _failing_open(_path: Path):
+        def _lines():
+            yield _square8_game("g1") + "\n"
+            raise OSError("disk error")
+
+        return contextlib.closing(_lines())
+
+    monkeypatch.setattr(cjc, "open_jsonl_file", _failing_open)
+    result = cjc.process_file(tmp_path / "square8_2p_bad.jsonl", tmp_path, 1000)
+    assert result[1:] == (1, 0, 1)
