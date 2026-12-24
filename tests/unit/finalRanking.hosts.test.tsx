@@ -9,6 +9,7 @@ import { seatPlaces } from '../../src/server/services/ratingEligibility';
 import * as connection from '../../src/server/database/connection';
 import type { GameResult, GameState, Move } from '../../src/shared/types/game';
 import { findEliminationTurns, finalRanking } from '../../src/shared/engine/finalRanking';
+import { isLastPlayerWithRings } from '../../src/shared/engine/turnStartLps';
 import { games } from '../utils/differentialRecords';
 import { pendingRating } from '../fixtures/pendingRating';
 import {
@@ -108,6 +109,12 @@ describe('sandbox game', () => {
     }
     const state = engine.getGameState();
     const winner = game.states[game.states.length - 1][3]!;
+    // An older recording ends as soon as one player has rings. That now takes
+    // three more rounds (RR-CANON-R172), so its last position is not an ending.
+    if (isLastPlayerWithRings(state, winner)) {
+      expect(engine.getVictoryResult()).toBeNull();
+      return;
+    }
     const vm = toVictoryViewModel(engine.getVictoryResult(), state.players, state)!;
     const { ranks } = finalRanking(state, winner)!;
     expect(vm.finalStats[0]).toMatchObject({ place: 1, player: { playerNumber: winner } });
@@ -224,25 +231,29 @@ describe('result screen', () => {
       head: within(head)
         .getAllByRole('columnheader')
         .map((c) => c.textContent),
+      notes: vm.finalStats.map((s) => s.placeNote),
       firstCells: body.map((row) => within(row).getAllByRole('cell')[0].textContent),
       players: vm.finalStats.map((s) => s.player.playerNumber),
     };
   };
 
   it('shows places in order, with shared places', () => {
-    const { head, firstCells, players } = show(3, 'ring_elimination');
+    const { head, firstCells, notes, players } = show(3, 'ring_elimination');
     expect(head[0]).toBe('Place');
-    expect(firstCells).toEqual(['1st', '2nd (tied)', '2nd (tied)', '4th']);
+    expect(firstCells).toEqual(['1st', '2nd', '2nd', '4th']);
+    expect(notes).toEqual([undefined, 'tied', 'tied', undefined]);
+    expect(screen.getAllByText('tied')).toHaveLength(2);
     expect(players).toEqual([3, 2, 4, 1]);
   });
 
   it('says when an old game does not show who was eliminated first', () => {
-    const { firstCells } = show(1, 'last_player_standing', [
+    const { firstCells, notes } = show(1, 'last_player_standing', [
       [0, 0],
       [0, 5, 0, 0],
       [0, 5, 0, 0],
     ]);
-    expect(firstCells).toEqual(['1st', '2nd (order not recorded)', '2nd (order not recorded)']);
+    expect(firstCells).toEqual(['1st', '2nd', '2nd']);
+    expect(notes).toEqual([undefined, 'order not recorded', 'order not recorded']);
   });
 
   it('prefers the places the server sent', () => {
@@ -252,8 +263,10 @@ describe('result screen', () => {
 
   it('marks who left and puts them last', () => {
     const finalRanking = { ranks: { 1: 2, 2: 4, 3: 1, 4: 3 }, left: [2] };
-    const { firstCells, players } = show(3, 'resignation', seats, { finalRanking });
-    expect(firstCells).toEqual(['1st', '2nd', '3rd', '4th (left the game)']);
+    const { firstCells, notes, players } = show(3, 'resignation', seats, { finalRanking });
+    expect(firstCells).toEqual(['1st', '2nd', '3rd', '4th']);
+    expect(notes).toEqual([undefined, undefined, undefined, 'left the game']);
+    expect(screen.getByText('left the game')).toBeInTheDocument();
     expect(players).toEqual([3, 1, 4, 2]);
   });
 
