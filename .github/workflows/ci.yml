@@ -538,6 +538,14 @@ jobs:
           python scripts/mine_chain_capture_puzzles.py --validate ../src/shared/puzzles/hex8_2p_chain_capture.json
           python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
+      # turn_search.cpp is a second copy of the rules. A rules change that misses it fails here.
+      - name: Compare the compiled turn search with GameEngine
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_turn_guard.py
+
       - name: Run bounded Python core suite
         working-directory: ai-service
         env:

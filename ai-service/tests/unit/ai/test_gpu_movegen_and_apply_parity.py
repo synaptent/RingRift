@@ -568,8 +568,10 @@ def test_recovery_stack_strike_uses_ring_stack_and_ring_under_cap_and_handles_ta
 
     mv_b = _make_single_move(device, MoveType.RECOVERY_SLIDE, 4, 3, 4, 4)
     apply_recovery_moves_vectorized(st_b, torch.tensor([0]), mv_b, torch.tensor([True]))
-    assert int(st_b.stack_owner[0, 4, 4].item()) == 1
-    assert int(st_b.cap_height[0, 4, 4].item()) == 1
+    # P2 popped -> P1's only ring is on top, and it pays for the recovery (RR-CANON-R112, R113)
+    assert int(st_b.stack_owner[0, 4, 4].item()) == 0
+    assert int(st_b.stack_height[0, 4, 4].item()) == 0
+    assert int(st_b.rings_caused_eliminated[0, 1].item()) == 2
 
     # Case C: tall stack (height > MAX_RING_STACK_DEPTH) must not crash with IndexError
     st_c = BatchGameState.create_batch(1, 8, 2, device=device)

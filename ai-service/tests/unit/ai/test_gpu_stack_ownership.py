@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from app.ai.gpu_batch_state import BatchGameState
+from app.ai.gpu_game_types import GamePhase
 from app.ai.gpu_line_detection import _eliminate_one_ring_from_any_stack
 from app.ai.gpu_move_generation import apply_single_chain_capture
 from app.ai.gpu_parallel_games import ParallelGameRunner
@@ -142,9 +143,12 @@ def test_territory_payment_hands_the_stack_to_its_new_top_ring() -> None:
     assert _problems(state, 0) == []
 
 
-@pytest.mark.parametrize("rings_caused, winner", [(18, 1), (0, 2)])
-def test_ring_victory_comes_before_running_out_of_rings(rings_caused: int, winner: int) -> None:
-    """A player who pays with a last ring and so reaches the threshold has won (RR-CANON-R170)."""
+@pytest.mark.parametrize("rings_caused, winner", [(18, 1), (0, 0)])
+def test_running_out_of_rings_ends_the_game_only_at_the_threshold(rings_caused: int, winner: int) -> None:
+    """A player who pays with a last ring and so reaches the threshold has won (RR-CANON-R170).
+
+    Otherwise the game goes on: the rules have no win for having the only rings left.
+    """
     runner = ParallelGameRunner(batch_size=1, board_size=8, num_players=2, device=CPU, swap_enabled=False)
     state = runner.state
     state.rings_in_hand[0, :] = 0
@@ -154,6 +158,8 @@ def test_ring_victory_comes_before_running_out_of_rings(rings_caused: int, winne
     state.ring_stack[0, 2, 2, 0] = 2
     state.rings_caused_eliminated[0, 1] = rings_caused
 
-    runner._check_player_elimination(torch.tensor([True]))
+    state.current_phase[0] = GamePhase.TERRITORY_PROCESSING
+
+    runner._step_territory_phase(torch.tensor([True]))
 
     assert int(state.winner[0]) == winner

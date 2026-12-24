@@ -3,7 +3,7 @@ import type { ColorVisionMode } from '../../utils/playerTheme';
 import { hexPoints, pieceColors } from './pieceShapes';
 
 /**
- * The pieces seen from straight above, for the Poster and Chart looks. A stack
+ * The pieces seen from straight above, for every look but Tabletop. A stack
  * is a set of nested bands with its top ring outermost, and the top ring's
  * colour fills the middle. Units are those of pieces.tsx.
  */
@@ -32,6 +32,34 @@ function shore(x: number, y: number, r: number): string {
   }).join('L')}z`;
 }
 
+/**
+ * Stripes across a claimed space, slanting a different way for each player, so
+ * that the owner shows without the colour.
+ */
+function stripes(x: number, y: number, hex: boolean, player: number): string {
+  const corners = hex
+    ? hexPoints(x, y, 54.5)
+        .split(' ')
+        .map((p) => p.split(',').map(Number) as [number, number])
+    : [-47.5, 47.5].flatMap((dx) => [dx, -dx].map((dy): [number, number] => [x + dx, y + dy]));
+  const angle = [-45, 45, 0, 90][(player - 1) % 4] * (Math.PI / 180);
+  const [nx, ny] = [-Math.sin(angle), Math.cos(angle)];
+  const across = corners.map(([px, py]) => px * nx + py * ny);
+  let path = '';
+  for (let at = Math.min(...across) + 7; at < Math.max(...across); at += 14) {
+    const ends: string[] = [];
+    corners.forEach(([px, py], i) => {
+      const j = (i + 1) % corners.length;
+      if (across[i] < at === across[j] < at) return;
+      const t = (at - across[i]) / (across[j] - across[i]);
+      const [qx, qy] = corners[j];
+      ends.push(`${(px + t * (qx - px)).toFixed(1)} ${(py + t * (qy - py)).toFixed(1)}`);
+    });
+    path += `M${ends.join('L')}`;
+  }
+  return path;
+}
+
 export function FlatStack({
   x,
   y,
@@ -45,15 +73,23 @@ export function FlatStack({
   const top = pieceColors(rings[0], mode);
   const middle = Math.max(MIDDLE, OUTER - bands.length * pitch - 3);
   const chart = look === 'chart';
+  const notebook = look === 'notebook';
   return (
     <g>
       {chart ? (
         <path d={shore(x, y, 45)} fill="var(--color-land)" />
       ) : (
-        <circle cx={x} cy={y} r={44} fill="#fff" stroke="var(--color-on-wood)" strokeWidth={2.5} />
+        <circle
+          cx={x}
+          cy={y}
+          r={44}
+          fill={notebook ? 'var(--color-paper)' : '#fff'}
+          stroke={notebook ? 'none' : 'var(--color-on-wood)'}
+          strokeWidth={2.5}
+        />
       )}
       {bands.map((player, i) => {
-        const width = pitch * (chart ? 0.62 : 0.8);
+        const width = pitch * (chart ? 0.62 : notebook ? 0.76 : 0.8);
         const band = {
           fill: 'none',
           stroke: pieceColors(player, mode).face,
@@ -86,7 +122,7 @@ export function FlatStack({
   );
 }
 
-/** A dot on the poster, a beacon on the chart. */
+/** A dot, or a beacon on the chart. */
 export function FlatMarker({ x, y, look, mode, player }: PieceProps & { player: number }) {
   const { face } = pieceColors(player, mode);
   return look === 'chart' ? (
@@ -95,7 +131,14 @@ export function FlatMarker({ x, y, look, mode, player }: PieceProps & { player: 
       <circle cx={x} cy={y + 2} r={4.5} fill="#fff" />
     </g>
   ) : (
-    <circle cx={x} cy={y} r={14} fill={face} stroke="var(--color-on-wood)" strokeWidth={2.5} />
+    <circle
+      cx={x}
+      cy={y}
+      r={14}
+      fill={face}
+      stroke={look === 'notebook' ? 'var(--color-paper)' : 'var(--color-on-wood)'}
+      strokeWidth={2.5}
+    />
   );
 }
 
@@ -123,6 +166,7 @@ export function FlatSpace({
         y={y - (chart ? 50 : 47.5)}
         width={chart ? 100 : 95}
         height={chart ? 100 : 95}
+        rx={look === 'notebook' ? 4 : 0}
         fill={fill}
         stroke={stroke}
         strokeWidth={2}
@@ -130,6 +174,19 @@ export function FlatSpace({
     );
   if (owner) {
     const { face } = pieceColors(owner, mode);
+    if (look === 'notebook') {
+      return (
+        <g>
+          {ground(`color-mix(in oklab, ${face} 38%, var(--color-paper))`)}
+          <path
+            d={stripes(x, y, hex, owner)}
+            stroke="var(--color-paper)"
+            strokeWidth={3}
+            opacity={0.55}
+          />
+        </g>
+      );
+    }
     return chart ? (
       <g>
         {ground('var(--color-land)', 'var(--color-cell-edge)')}
@@ -167,16 +224,19 @@ export function FlatTarget({
       r={r}
       fill={kind === 'stack' ? 'none' : '#fff'}
       stroke={INK}
-      strokeWidth={look === 'chart' ? 4 : 6}
+      strokeWidth={look === 'poster' ? 6 : 4}
       strokeDasharray={look === 'chart' ? '9 6' : undefined}
     />
   );
 }
 
+/** A look can give the picked piece a colour of its own. */
+const PICKED = `var(--color-pick, ${INK})`;
+
 export function FlatSelected({ onStack }: { onStack: boolean }) {
   return onStack ? (
-    <circle r={51} fill={INK} />
+    <circle r={51} fill={PICKED} stroke="var(--color-pick, none)" strokeWidth={7} />
   ) : (
-    <circle r={38} fill="none" stroke={INK} strokeWidth={7} />
+    <circle r={38} fill="none" stroke={PICKED} strokeWidth={7} />
   );
 }
