@@ -1,6 +1,6 @@
 import { recordedDeparture } from './recordedDeparture';
 import { createLpsTrackingState } from './lpsTracking';
-import { startsNextTurn, trackTurnStartLps } from './turnStartLps';
+import { isLastPlayerWithRings, startsNextTurn, trackTurnStartLps } from './turnStartLps';
 import type { GameState, Move, BoardType, Player, TimeControl } from '../types/game';
 import type { GameRecord, MoveRecord } from '../types/gameRecord';
 import { BOARD_CONFIGS } from '../types/game';
@@ -275,8 +275,13 @@ function applyRecordedMoves(
         ? result.nextState
         : { ...result.nextState, moveHistory: [...state.moveHistory, move] };
     if (!options.replayCompatibility && startsNextTurn(state, move) && !terminalReason) {
-      const winner = trackTurnStartLps(state, lps);
-      if (winner !== undefined) {
+      const lastAction = i + 1 === moves.length;
+      const winner =
+        trackTurnStartLps(state, lps) ??
+        (record.outcome === 'last_player_standing' && isLastPlayerWithRings(state, record.winner)
+          ? record.winner
+          : undefined);
+      if (winner !== undefined && lastAction) {
         terminalReason = 'last_player_standing';
         state = { ...state, winner, gameStatus: 'completed', currentPhase: 'game_over' };
       }

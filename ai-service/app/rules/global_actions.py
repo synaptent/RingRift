@@ -12,6 +12,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, Position
 from app.rules.core import is_eligible_for_recovery
 from app.rules.elimination import EliminationContext, has_eligible_elimination_target
+from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 
 def _canonical_pos_key(pos: Position, board_type: BoardType) -> str:
@@ -34,20 +35,6 @@ def _canonical_str_key(key: str, board_type: BoardType) -> str:
     return key
 
 
-def _did_current_turn_include_recovery_slide(state: GameState, player: int) -> bool:
-    """Check if current turn includes a RECOVERY_SLIDE move.
-
-    Used to derive territory elimination context (RR-CANON-R114).
-    Mirrors TS didCurrentTurnIncludeRecoverySlide in TerritoryAggregate.ts.
-    """
-    for move in reversed(state.move_history):
-        if move.player != player:
-            break
-        if move.type == MoveType.RECOVERY_SLIDE:
-            return True
-    return False
-
-
 def _derive_territory_elimination_context(state: GameState, player: int) -> EliminationContext:
     """Derive elimination context for territory processing.
 
@@ -60,7 +47,7 @@ def _derive_territory_elimination_context(state: GameState, player: int) -> Elim
     Returns:
         RECOVERY if turn included recovery slide, TERRITORY otherwise
     """
-    if _did_current_turn_include_recovery_slide(state, player):
+    if did_current_turn_include_recovery_slide(state, player):
         return EliminationContext.RECOVERY
     return EliminationContext.TERRITORY
 
