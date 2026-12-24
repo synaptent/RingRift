@@ -214,7 +214,9 @@ describe('envFlags helpers', () => {
     'dev-refresh-secret-for-local-demo-32chars',
     'dev-jwt-secret-for-local-testing-only-32chars',
     'dev-refresh-secret-for-local-testing-32chars',
-  ])('rejects the former demo value %s in production', async (value) => {
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...',
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo',
+  ])('rejects the former example value %s in production', async (value) => {
     await expect(
       loadConfigAs({ ...PROD_BASE, JWT_SECRET: value, JWT_REFRESH_SECRET: STRONG_REFRESH })
     ).rejects.toThrow(/JWT secrets must not use placeholder values/);

@@ -33,6 +33,9 @@ export const PLACEHOLDER_SECRETS = new Set<string>([
   'dev-refresh-secret-for-local-demo-32chars',
   'dev-jwt-secret-for-local-testing-only-32chars',
   'dev-refresh-secret-for-local-testing-32chars',
+  // Example that our deployment guide once gave, as printed and without the dots
+  'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...',
+  'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo',
   // Common dev defaults
   'dev-access-token-secret',
   'dev-refresh-token-secret',
