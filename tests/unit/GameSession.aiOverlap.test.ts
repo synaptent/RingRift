@@ -10,6 +10,8 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from '../../src/server/game/GameSession';
 import { globalAIEngine } from '../../src/server/game/ai/AIEngine';
+import { AIServiceClient } from '../../src/server/services/AIServiceClient';
+import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEngine';
 
 // Mock database
 const mockGameFindUnique = jest.fn();
@@ -72,6 +74,9 @@ jest.mock('../../src/server/services/MetricsService', () => ({
     recordMoveApplied: jest.fn(),
     recordOrchestratorSession: jest.fn(),
     recordAIFallback: jest.fn(),
+    recordAIRequest: jest.fn(),
+    recordAIRequestDuration: jest.fn(),
+    recordAIRequestLatencyMs: jest.fn(),
     setOrchestratorCircuitBreakerState: jest.fn(),
     setOrchestratorErrorRate: jest.fn(),
     setOrchestratorRolloutPercentage: jest.fn(),
@@ -267,6 +272,78 @@ describe('GameSession overlapping AI turns', () => {
     expect(offered).toHaveBeenCalledWith(expect.anything(), 'timeout');
     await expect(offered.mock.results[0].value).resolves.toBe(true);
     expect(applyMove).not.toHaveBeenCalled();
+  });
+
+  describe('with a busy AI service', () => {
+    const position = new CanonicalReplayEngine({
+      gameId: 'busy-service',
+      boardType: 'square8',
+      numPlayers: 2,
+      strictReplay: true,
+    }).getState();
+    /** The session asks the real client, whose service is busy at first. */
+    async function busyTurn() {
+      const table = await aiSeatSession();
+      const client = new AIServiceClient('http://ai.test');
+      const busy = Object.assign(new Error('busy'), {
+        response: { status: 503, data: { detail: 'ai_turn_in_progress' }, headers: {} },
+      });
+      const post = jest
+        .spyOn((client as any).client, 'post')
+        .mockRejectedValueOnce(busy)
+        .mockRejectedValueOnce(busy)
+        .mockResolvedValue({ data: { move: reply(4).move } });
+      table.s.getAIMoveResultWithTimeout = async (
+        player: number,
+        _state: unknown,
+        _timeout: number,
+        options: object
+      ) => {
+        const { move } = await client.getAIMove(position, player, 5, undefined, 1, options);
+        return { move, telemetry: { fallbackUsed: false } };
+      };
+      table.s.offerLocalOpponent = jest.fn();
+      return { ...table, post };
+    }
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    it('plays the move once, without calling the opponent unreachable', async () => {
+      const { s, post, applyMove } = await busyTurn();
+      const turn = s.maybePerformAITurn();
+      await jest.advanceTimersByTimeAsync(10_000);
+      await turn;
+      expect(post).toHaveBeenCalledTimes(3);
+      expect(applyMove).toHaveBeenCalledTimes(1);
+      expect(s.offerLocalOpponent).not.toHaveBeenCalled();
+    });
+
+    it('plays one move when a second turn starts during the wait', async () => {
+      const { s, post, applyMove } = await busyTurn();
+      const first = s.maybePerformAITurn();
+      await jest.advanceTimersByTimeAsync(500);
+      const second = s.maybePerformAITurn();
+      await jest.advanceTimersByTimeAsync(10_000);
+      await Promise.all([first, second]);
+      // One request by the first turn, two by the second.
+      expect(post).toHaveBeenCalledTimes(3);
+      expect(applyMove).toHaveBeenCalledTimes(1);
+      expect(s.offerLocalOpponent).not.toHaveBeenCalled();
+    });
+
+    it('drops the move if the position has changed during the wait', async () => {
+      const { s, fake, applyMove } = await busyTurn();
+      const turn = s.maybePerformAITurn();
+      await jest.advanceTimersByTimeAsync(500);
+      fake.moveHistory.push({});
+      await jest.advanceTimersByTimeAsync(10_000);
+      await turn;
+      expect(applyMove).not.toHaveBeenCalled();
+      expect(s.offerLocalOpponent).not.toHaveBeenCalled();
+    });
   });
 
   it('drops the AI move when the game ends while the AI is thinking', async () => {
