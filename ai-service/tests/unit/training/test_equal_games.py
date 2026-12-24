@@ -1,0 +1,289 @@
+"""An export uses each game only once, even if its copies have different ids."""
+
+from __future__ import annotations
+
+import json
+import random
+import sqlite3
+from contextlib import closing
+from datetime import timedelta
+from itertools import permutations
+from pathlib import Path
+
+import pytest
+
+from app.db.game_replay import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType, GameStatus, MoveType
+from app.training.equal_games import game_key
+from app.training.initial_state import create_initial_state
+from app.training.search_policy import policy_moves, search_key
+from app.utils.numpy_utils import safe_load_npz
+
+BOTH = pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
+ROWS = ("features", "globals", "values", "policy_indices", "game_ids")
+
+
+def _play(seed: int, board: BoardType = BoardType.HEX8):
+    rng = random.Random(seed)
+    start = state = create_initial_state(board, num_players=2)
+    moves = []
+    while state.game_status == GameStatus.ACTIVE:
+        moves.append(rng.choice(policy_moves(state)))
+        state = GameEngine.apply_move(state, moves[-1])
+    return start, moves, state
+
+
+@pytest.fixture(scope="module")
+def game():
+    return _play(1)
+
+
+@pytest.fixture(scope="module")
+def other_game():
+    return _play(2)
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_manifest(monkeypatch):
+    def no_manifest():
+        raise RuntimeError("tests must not touch the real cluster manifest")
+
+    monkeypatch.setattr("app.distributed.cluster_manifest.get_cluster_manifest", no_manifest)
+
+
+def _store(path: Path, game, game_id: str, source: str = "selfplay") -> Path:
+    start, moves, final = game
+    GameReplayDB(str(path)).store_game(
+        game_id=game_id, initial_state=start, final_state=final, moves=moves,
+        metadata={"source": source, "termination_reason": "territory"}, store_history_entries=False,
+    )
+    return path
+
+
+def _change(path: Path, statement: str, *values) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(statement, values)
+        conn.commit()
+
+
+def _exclude(path: Path) -> None:
+    """Mark all games as not for training. Only databases with moderated games have the column."""
+    _change(path, "ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 1")
+
+
+def _add_probabilities(path: Path, game, game_id: str, count: int) -> None:
+    """Store a search result for the first moves with a choice."""
+    state, moves, _ = game
+    for number, move in enumerate(moves):
+        keys = [search_key(choice) for choice in policy_moves(state)[:2]]
+        if count and len(keys) == 2:
+            _change(
+                path, "UPDATE game_moves SET move_probs = ? WHERE game_id = ? AND move_number = ?",
+                json.dumps(dict(zip(keys, (0.75, 0.25), strict=True))), game_id, number,
+            )
+            count -= 1
+        state = GameEngine.apply_move(state, move)
+
+
+def _export(databases, out: Path, *extra: str) -> int:
+    from scripts.export_replay_dataset import main
+
+    return main([
+        *(part for path in databases for part in ("--db", str(path))), "--board-type", "hex8", "--num-players", "2",
+        "--output", str(out), "--encoder-version", "v2", "--board-aware-encoding", "--allow-noncanonical",
+        "--no-strict", "--min-moves", "2", *extra,
+    ])
+
+
+def _read(out: Path) -> tuple[dict, dict, dict]:
+    with safe_load_npz(out) as data:
+        rows = {name: data[name].tolist() for name in ROWS}
+        return rows, json.loads(data["games_left_out"].item()), json.loads(data["copies_left_out"].item())
+
+
+def test_the_key_ignores_what_does_not_belong_to_the_game(game) -> None:
+    start, moves, _ = game
+    key = game_key(start, moves)
+    later = start.created_at + timedelta(days=1)
+    players = [player.model_copy(update={"username": "Bo", "ai_difficulty": 1}) for player in start.players]
+    other_start = start.model_copy(update={
+        "id": "x", "created_at": later, "rng_seed": 5, "players": players, "rules_options": None,
+    })
+    other_moves = [
+        move.model_copy(update={
+            "id": f"m{number}", "timestamp": later, "think_time": 9,
+            # The simulator writes a from on a placement
+            **({"from_pos": move.to} if move.type == MoveType.PLACE_RING else {}),
+        })
+        for number, move in enumerate(moves)
+    ]
+    assert other_moves != moves
+    assert game_key(other_start, other_moves) == key
+
+
+def test_the_key_knows_old_names_of_a_decision() -> None:
+    start, moves, _ = _play(0, BoardType.SQUARE8)
+    old = {
+        MoveType.CHOOSE_TERRITORY_OPTION: MoveType.PROCESS_TERRITORY_REGION,
+        MoveType.NO_PLACEMENT_ACTION: MoveType.SKIP_PLACEMENT,
+        MoveType.NO_MOVEMENT_ACTION: MoveType.SKIP_RECOVERY,
+    }
+    record = [move.model_copy(update={"type": old.get(move.type, move.type)}) for move in moves]
+    assert record != moves
+    assert game_key(start, record) == game_key(start, moves)
+
+
+def test_other_games_have_other_keys(game, other_game) -> None:
+    start, moves, _ = game
+    at = next(number for number, move in enumerate(moves) if move.type == MoveType.PLACE_RING)
+    rings = [player.model_copy(update={"rings_in_hand": 9}) for player in start.players]
+
+    def with_move(**update):
+        return [*moves[:at], moves[at].model_copy(update=update), *moves[at + 1:]]
+
+    different = [
+        (start, moves),
+        other_game[:2],
+        (start, moves[:-1]),
+        (start, with_move(placement_count=7)),
+        (start, with_move(to=moves[at].to.model_copy(update={"x": 50}))),
+        (start, with_move(player=3 - moves[at].player)),
+        (start, with_move(type=MoveType.MOVE_STACK)),
+        (start.model_copy(update={"players": rings}), moves),
+        (start.model_copy(update={"rules_options": {"swapRuleEnabled": True}}), moves),
+        (start.model_copy(update={"current_player": 2}), moves),
+    ]
+    assert len({game_key(*record) for record in different}) == len(different)
+
+
+def test_line_options_that_collapse_different_markers_are_different(game) -> None:
+    start, moves, _ = game
+    record = moves[-1].model_copy(update={"type": MoveType.PROCESS_LINE})
+    option = record.model_copy(update={"type": MoveType.CHOOSE_LINE_OPTION})
+    assert game_key(start, [record]) != game_key(start, [option])
+
+
+@BOTH
+def test_copies_with_other_ids_are_used_once(tmp_path, game, other_game, path_option) -> None:
+    """Every order of the databases gives the same rows, ids and counts."""
+    a = _store(tmp_path / "a.db", game, "m")
+    b = _store(tmp_path / "b.db", game, "c")
+    _store(b, other_game, "other")
+    c = _store(tmp_path / "c.db", game, "z")
+    _store(c, game, "c")
+    # Damaged in two ways. In c.db another record of "c" is whole.
+    d = _store(tmp_path / "d.db", game, "a")
+    _change(d, "UPDATE games SET winner = 3 - winner")
+    e = _store(tmp_path / "e.db", game, "c")
+    _change(e, "DELETE FROM game_moves WHERE move_number > 30")
+
+    results = []
+    for number, order in enumerate(list(permutations((a, b, c, d, e)))[::25]):
+        out = tmp_path / f"experimental_{number}.npz"
+        assert _export(order, out, *path_option) == 0
+        rows, games, copies = _read(out)
+        assert games == {}
+        assert copies == {"other_id": 3, "same_id": 1, "damaged": 1}
+        blocks = {}
+        for index, game_id in enumerate(rows["game_ids"]):
+            blocks.setdefault(game_id, []).append([rows[name][index] for name in ROWS])
+        assert set(blocks) == {"c", "other"}
+        results.append(blocks)
+    assert len(results) == 5
+    assert all(result == results[0] for result in results)
+
+
+def test_one_and_two_processes_agree(tmp_path, game, other_game) -> None:
+    first = _store(tmp_path / "a.db", game, "m")
+    second = _store(tmp_path / "b.db", game, "c")
+    _store(second, other_game, "other")
+    results = []
+    for option in (("--single-threaded",), ("--workers", "2")):
+        out = tmp_path / f"experimental_{len(results)}.npz"
+        assert _export([first, second], out, *option) == 0
+        results.append(_read(out))
+    assert results[0] == results[1]
+
+
+@BOTH
+def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_game, path_option) -> None:
+    first = _store(tmp_path / "a.db", game, "g")
+    second = _store(tmp_path / "b.db", other_game, "g")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([first, second], out, *path_option) == 0
+    rows, games, copies = _read(out)
+    assert len(rows["game_ids"]) == len(game[1]) + len(other_game[1])
+    assert (games, copies) == ({}, {})
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_the_copy_with_the_most_search_data_is_used(tmp_path, game, damaged) -> None:
+    """If it doesn't pass the replay filter, the next one is used. The data isn't mixed."""
+    copies = []
+    for game_id, count in (("a", 0), ("b", 3), ("c", 7)):
+        copies.append(_store(tmp_path / f"{game_id}.db", game, game_id))
+        _add_probabilities(copies[-1], game, game_id, count)
+    if damaged:
+        _change(copies[2], "UPDATE games SET winner = 3 - winner")
+
+    for number, order in enumerate(permutations(copies)):
+        out = tmp_path / f"experimental_{number}.npz"
+        assert _export(order, out, "--workers", "2") == 0  # Changes to one process, for the search data
+        with safe_load_npz(out) as data:
+            assert set(map(str, data["game_ids"])) == {"b" if damaged else "c"}
+            assert sum(len(policy) > 1 for policy in data["policy_values"]) == (3 if damaged else 7)
+            assert json.loads(data["copies_left_out"].item()) == {"other_id": 2}
+
+
+@BOTH
+@pytest.mark.parametrize("excluded", [False, True])
+def test_a_game_equal_to_an_evaluation_game_is_left_out(tmp_path, game, other_game, path_option, excluded) -> None:
+    training = _store(tmp_path / "training.db", game, "copy")
+    _store(training, game, "copy2")
+    _store(training, other_game, "other")
+    evaluation = _store(tmp_path / "evaluation.db", game, "match", source="selfplay" if excluded else "tournament")
+    if excluded:
+        _exclude(evaluation)
+
+    for number, order in enumerate(([training, evaluation], [evaluation, training])):
+        out = tmp_path / f"experimental_{number}.npz"
+        assert _export(order, out, "--sources", "selfplay", *path_option) == 0
+        rows, games, copies = _read(out)
+        assert set(rows["game_ids"]) == {"other"}
+        assert games == {}
+        assert copies == {"equals_evaluation": 2}
+
+
+def test_an_unreadable_evaluation_game_does_not_stop_the_export(tmp_path, game, caplog) -> None:
+    training = _store(tmp_path / "training.db", game, "copy")
+    evaluation = _store(tmp_path / "evaluation.db", game, "match")
+    _exclude(evaluation)
+    _change(evaluation, "UPDATE game_moves SET move_json = '{' WHERE move_number = 3")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([training, evaluation], out, "--sources", "selfplay", "--single-threaded") == 0
+    assert set(_read(out)[0]["game_ids"]) == {"copy"}
+    assert "1 evaluation games can't be read" in caplog.text
+
+
+def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:
+    out = tmp_path / "experimental_out.npz"
+    first = _store(tmp_path / "first.db", game, "g")
+    assert _export([first], out, "--single-threaded") == 0
+    before = out.read_bytes()
+
+    second = _store(tmp_path / "second.db", game, "again")
+    assert _export([second], out, "--single-threaded", "--append") == 1  # Nothing to add
+    assert out.read_bytes() == before
+
+    _store(second, other_game, "other")
+    assert _export([second], out, "--single-threaded", "--append") == 0
+    rows, games, copies = _read(out)
+    assert set(rows["game_ids"]) == {"g", "other"}
+    assert len(rows["game_ids"]) == len(game[1]) + len(other_game[1])
+    assert (games, copies) == ({}, {"in_file": 1})
+
+    # A game of the file that is now kept for evaluation stops the append
+    evaluation = _store(tmp_path / "evaluation.db", other_game, "match", source="tournament")
+    with pytest.raises(ValueError, match="now excluded from training"):
+        _export([evaluation], out, "--sources", "selfplay", "--single-threaded", "--append")

@@ -69,13 +69,24 @@ The check looks at the moves, not at who played them: in games that
 heuristic or a random network sometimes played under another player's name, and such games
 pass (a normal training export leaves them out anyway, by their source, `soak_test` or `selfplay_soak`).
 
-If a game is in several databases, the first copy that passes is used.
+Each game is used only once, even if its copies have different ids (`equal_games.py`). Two
+records are the same game if the starting position, the rule options and all moves are equal.
+Of the copies that pass, the one with stored search probabilities for the most moves is used.
+The order of the databases makes no difference. A game equal to one that is kept for
+evaluation, or marked as excluded, in one of the databases given is left out of a normal
+training export. Evaluation games that are in none of these databases can't be compared.
 
 `--max-games` counts games that pass with one process, but games before the check with
 several workers. Such an export can hold fewer games than asked for.
 
-The export prints how many games it left out and why. The training file holds the same
-counts in `games_left_out` (JSON) and the version of the check in `replay_filter_version`.
+`--append` adds only games that the file doesn't have yet. It can't add to a file from
+before this check. Make such a file again.
+
+The export prints how many games and copies it left out and why. The training file holds the
+same counts in `games_left_out` and `copies_left_out` (JSON) and the version of the check in
+`replay_filter_version`. The reasons for copies are `same_id`, `other_id` (the game is used
+under another id), `damaged` (fails the check, but another record of the game is used),
+`equals_evaluation` and `in_file`.
 
 ## Module Roles
 

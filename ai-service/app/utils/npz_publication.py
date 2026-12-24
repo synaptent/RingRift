@@ -207,7 +207,12 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
                         "game_count": first["game_count"] + second["game_count"],
                         "newest_game_time": max((t for t in times if t), default=None),
                     })
-                elif name == "games_left_out":
+                elif name == "game_keys":
+                    keys, more = json.loads(prior.item()), json.loads(new.item())
+                    if not set(keys).isdisjoint(more):
+                        raise ValueError("The existing file already has some of these games")
+                    result[name] = np.asarray(json.dumps(sorted(keys + more)))
+                elif name in ("games_left_out", "copies_left_out"):
                     result[name] = np.asarray(add_left_out(prior.item(), new.item()))
                 elif name == "max_policy_index":
                     result[name] = np.maximum(prior, new)

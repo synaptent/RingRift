@@ -266,18 +266,20 @@ def parallel(publication, monkeypatch):
     import __future__
 
     import time
-    from collections import Counter
     from unittest.mock import MagicMock, Mock
 
     import numpy as np
 
+    from app.training.equal_games import Tally
     from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 
+    # The games here are plain objects, each another one
+    monkeypatch.setattr("app.training.equal_games.game_key", lambda *_: object())
+    monkeypatch.setattr("app.training.replay_filter.with_right_board_size", lambda state: state)
     source = (ROOT / "scripts/export_replay_dataset_parallel.py").read_text()
     (function,) = [node for node in ast.parse(source).body if getattr(node, "name", "") == "export_parallel"]
     arrays = {"features": np.ones((2, 3, 4, 4), dtype=np.float32), "values": np.array([1, -1])}
     encoder = MagicMock()
-    encoder.return_value.__enter__.return_value.games_left_out = Counter()
     encode = encoder.return_value.__enter__.return_value.encode_games_batch
     encode.return_value = ([object(), object()], [])
     stub = SimpleNamespace(ParallelEncoder=encoder, samples_to_arrays=lambda _: arrays.copy())
@@ -295,6 +297,7 @@ def parallel(publication, monkeypatch):
         "load_games_from_db": load,
         "get_export_cache": lambda: cache,
         "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
+        "Tally": Tally,
         "filter_marks": filter_marks,
         "left_out_report": left_out_report,
     }

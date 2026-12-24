@@ -70,12 +70,14 @@ Usage examples (from ai-service/):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import shutil
 import sys
 import time
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -236,6 +238,15 @@ from app.db import GameReplayDB
 from app.models import AIConfig, BoardState, BoardType, GameState, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.data_quality import embed_checksums_in_save_kwargs
+from app.training.equal_games import (
+    EQUALS_EVALUATION,
+    IN_FILE,
+    Copy,
+    Tally,
+    evaluation_keys,
+    game_key,
+    make_copy,
+)
 from app.training.export_source_policy import (
     _categorize_game_source,
     _human_or_sandbox_game_is_training_ready,
@@ -247,8 +258,8 @@ from app.training.replay_filter import (
     REPLAY_FILTER_VERSION,
     UNREADABLE_MOVES,
     filter_marks,
+    first_good_copy,
     left_out_report,
-    stored_game_problem,
     with_right_board_size,
 )
 from app.training.search_policy import policy_moves, policy_slots
@@ -852,7 +863,7 @@ def export_replay_dataset_multi(
 ) -> bool:
     """
     Export training samples from multiple GameReplayDB files into an NPZ dataset
-    with automatic deduplication by game_id.
+    using each game once, however many copies and ids it has.
 
     Return True only after publishing a new output. The optional on_published
     callback receives the committed file stat under the publication lock when available.
@@ -941,14 +952,25 @@ def export_replay_dataset_multi(
     # Determine the heuristic feature count for this export
     effective_num_heuristics = NUM_HEURISTIC_FEATURES_FULL if full_heuristics else NUM_HEURISTIC_FEATURES
 
-    # Track seen game_ids for deduplication across databases
-    seen_game_ids: set = set()
+    # Each game is used once, however many copies and ids it has
+    tally = Tally()
+    databases: dict[str, GameReplayDB] = {}
+    keys: dict[tuple[str, str], str] = {}  # Database and id to the key of the game
+    copies_by_key: dict[str, list[Copy]] = {}
+    refused: set[str] = set()
+    kept_out = evaluation_keys(db_paths, reserved, board_type, num_players)
+    keys_in_file: set[str] = set()
+    if append and os.path.isfile(output_path):
+        # A file that can't be read, or has no keys, is refused below when the rows are joined
+        with contextlib.suppress(ValueError, OSError, KeyError, zipfile.BadZipFile), np.load(output_path) as previous:
+            keys_in_file = set(json.loads(previous["game_keys"].item()))
+        if not kept_out.isdisjoint(keys_in_file):
+            raise ValueError("Append would retain games now excluded from training")
+    keys_used: list[str] = []
     games_processed = 0
     games_skipped = 0
-    games_deduplicated = 0
     games_skipped_recovery = 0
     games_passed = 0
-    left_out: dict[str, str] = {}  # Games without a copy that passes the replay filter: why the first one failed
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
@@ -1009,9 +1031,100 @@ def export_replay_dataset_multi(
     if filter_desc:
         print(f"Quality filters: {', '.join(filter_desc)}")
     print(f"Value targets: {'rank-aware' if use_rank_aware_values else 'binary winner/loser'}")
-    print(f"Processing {len(db_paths)} database(s) with deduplication")
+    print(f"Processing {len(db_paths)} database(s), each game once")
 
-    # Process each database
+    def selection(meta: dict, metadata_dict: dict, move_count: int) -> tuple[float, float] | None:
+        """The quality score and generator Elo of a game, or None if the options leave it out."""
+        # Quality tier filtering (January 2026 - Training Quality Fix)
+        # Filter games by engine mode to exclude low-quality heuristic-only data
+        if quality_tier is not None and quality_tier != "bootstrap":
+            source_raw_qt = str(meta.get("source", "") or "").lower()
+            # Determine engine mode from source
+            if "gumbel" in source_raw_qt:
+                qt_engine_mode = "gumbel_mcts"
+            elif "mcts" in source_raw_qt:
+                qt_engine_mode = "mcts"
+            elif "mixed" in source_raw_qt:
+                qt_engine_mode = "mixed"
+            elif "policy" in source_raw_qt:
+                qt_engine_mode = "policy_only"
+            elif "descent" in source_raw_qt:
+                qt_engine_mode = "descent"
+            elif "gpu" in source_raw_qt or "heuristic" in source_raw_qt:
+                qt_engine_mode = "heuristic"
+            else:
+                qt_engine_mode = "unknown"
+
+            # Apply quality tier filter
+            # standard: Exclude heuristic-only data (no tree search)
+            # quality: Only tree search engines (mcts, gumbel-mcts, mixed)
+            # ultimate: Only gumbel-mcts (highest quality)
+            if quality_tier == "standard":
+                # Exclude pure heuristic games (no tree search)
+                if qt_engine_mode == "heuristic":
+                    return None
+            elif quality_tier == "quality":
+                # Only include tree search engines
+                if qt_engine_mode not in ("gumbel_mcts", "mcts", "mixed"):
+                    return None
+            elif quality_tier == "ultimate":
+                # Only include gumbel-mcts (highest quality)
+                if qt_engine_mode != "gumbel_mcts":
+                    return None
+
+        if require_completed:
+            status = str(meta.get("game_status", ""))
+            term = str(meta.get("termination_reason", ""))
+            if status != "completed" or (
+                term and not (term.startswith("status:completed") or term == "env_done_flag")
+            ):
+                return None
+
+        # Quality scoring (December 2025) - always compute for weighted training
+        game_quality_score = 1.0  # Default to max quality if scorer unavailable
+        if HAS_QUALITY_SCORER:
+            quality = compute_game_quality_from_params(
+                game_id=meta.get("game_id") or "unknown",
+                game_status=str(meta.get("game_status", "")),
+                winner=meta.get("winner"),
+                termination_reason=str(meta.get("termination_reason", "")),
+                total_moves=move_count,
+                board_type=board_type.value if hasattr(board_type, "value") else str(board_type),
+                source=str(meta.get("source", "")),
+            )
+            game_quality_score = quality.quality_score
+            # Quality filtering: skip games below threshold
+            if min_quality is not None and game_quality_score < min_quality:
+                return None
+
+        # Extract generator model Elo (January 2026 - quality-weighted sampling)
+        # This is used both for Elo gating (filtering) and sample weighting.
+        # Games from stronger models provide higher quality training data.
+        # Try metadata_json first (new games), then legacy model_elo field
+        game_generator_elo: float = 1500.0  # Default to baseline Elo
+        if metadata_dict:
+            try:
+                if metadata_dict.get("model_elo") is not None:
+                    game_generator_elo = float(metadata_dict.get("model_elo"))
+            except (TypeError, AttributeError, ValueError):
+                pass
+        if game_generator_elo == 1500.0 and meta.get("model_elo") is not None:
+            try:
+                game_generator_elo = float(meta.get("model_elo"))
+            except (TypeError, ValueError):
+                pass
+
+        # Elo gating (January 2026 - iterative strength improvement)
+        # Filter games by the generating model's Elo rating. Games from weaker
+        # models produce lower quality training data. Only train on data from
+        # sufficiently strong models to ensure iterative improvement.
+        if min_elo is not None:
+            # Skip games from weak models (below min_elo threshold)
+            if game_generator_elo < min_elo:
+                return None
+        return game_quality_score, game_generator_elo
+
+    # Read every database once, to find all copies of each game
     for db_idx, db_path in enumerate(db_paths):
         if not os.path.exists(db_path):
             raise FileNotFoundError(f"Missing replay source: {db_path}")
@@ -1061,9 +1174,43 @@ def export_replay_dataset_multi(
             # Database has inline moves only - will use fallback parsing
             print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
 
+        databases[str(db_path)] = db
+        for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
+            game_id = str(meta["game_id"])
+            # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
+            # Filter games by source type (selfplay, gauntlet, tournament, etc.)
+            metadata_dict = _metadata_dict_from_game_meta(meta)
+            if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
+                games_skipped += 1
+                refused.add(game_id)
+                continue
+            if selection(meta, metadata_dict, len(moves or ())) is None:
+                games_skipped += 1
+                continue
+            key = game_key(with_right_board_size(initial_state), moves)
+            keys[str(db_path), game_id] = key
+            copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
+
+        if db.unreadable_games:
+            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
+            if fail_on_orphans:
+                raise MoveDataValidationError(list(db.unreadable_games), message)
+            print(f"    WARNING: {message}")
+            tally.failed(db.unreadable_games, UNREADABLE_MOVES)
+            games_skipped += len(db.unreadable_games)
+
+    for key, copies in list(copies_by_key.items()):
+        # An id refused in one database is refused everywhere, whatever their order
+        copies = sorted((copy for copy in copies if copy.game_id not in refused), key=lambda copy: copy.rank)
+        if copies and (key in kept_out or key in keys_in_file):
+            tally.left_out(copies, EQUALS_EVALUATION if key in kept_out else IN_FILE)
+            copies = []
+        copies_by_key[key] = copies
+
+    # Encode each game once, from its best copy that passes the replay filter
+    for db_path, db in databases.items():
         db_games = 0
         db_samples = 0
-        db_dedup = 0
 
         # Get total game count for progress tracking (January 2026)
         try:
@@ -1079,117 +1226,33 @@ def export_replay_dataset_multi(
         _last_progress_time = _progress_start
 
         for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
-            game_id = meta.get("game_id")
+            game_id = str(meta["game_id"])
+            key = keys.get((db_path, game_id))
+            copies = copies_by_key.pop(key, None)
+            if not copies:
+                continue  # Left out above, or done with an earlier copy
 
-            # Deduplication: skip if we've seen this game_id before
-            if game_id in seen_game_ids:
-                db_dedup += 1
-                games_deduplicated += 1
-                continue
-            seen_game_ids.add(game_id)
-
-            # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
-            # Filter games by source type (selfplay, gauntlet, tournament, etc.)
-            metadata_dict = _metadata_dict_from_game_meta(meta)
-            if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
+            loaded = next((copy for copy in copies if (copy.db_path, copy.game_id) == (db_path, game_id)), None)
+            problem, chosen, initial_state, moves = first_good_copy(
+                copies, loaded, with_right_board_size(initial_state), moves
+            )
+            if problem is not None:
+                logger.debug("Game %s left out: %s", game_id, problem)
+                tally.failed((copy.game_id for copy in copies), problem)
                 games_skipped += 1
                 continue
-
-            # Quality tier filtering (January 2026 - Training Quality Fix)
-            # Filter games by engine mode to exclude low-quality heuristic-only data
-            if quality_tier is not None and quality_tier != "bootstrap":
-                source_raw_qt = str(meta.get("source", "") or "").lower()
-                # Determine engine mode from source
-                if "gumbel" in source_raw_qt:
-                    qt_engine_mode = "gumbel_mcts"
-                elif "mcts" in source_raw_qt:
-                    qt_engine_mode = "mcts"
-                elif "mixed" in source_raw_qt:
-                    qt_engine_mode = "mixed"
-                elif "policy" in source_raw_qt:
-                    qt_engine_mode = "policy_only"
-                elif "descent" in source_raw_qt:
-                    qt_engine_mode = "descent"
-                elif "gpu" in source_raw_qt or "heuristic" in source_raw_qt:
-                    qt_engine_mode = "heuristic"
-                else:
-                    qt_engine_mode = "unknown"
-
-                # Apply quality tier filter
-                # standard: Exclude heuristic-only data (no tree search)
-                # quality: Only tree search engines (mcts, gumbel-mcts, mixed)
-                # ultimate: Only gumbel-mcts (highest quality)
-                if quality_tier == "standard":
-                    # Exclude pure heuristic games (no tree search)
-                    if qt_engine_mode == "heuristic":
-                        games_skipped += 1
-                        continue
-                elif quality_tier == "quality":
-                    # Only include tree search engines
-                    if qt_engine_mode not in ("gumbel_mcts", "mcts", "mixed"):
-                        games_skipped += 1
-                        continue
-                elif quality_tier == "ultimate":
-                    # Only include gumbel-mcts (highest quality)
-                    if qt_engine_mode != "gumbel_mcts":
-                        games_skipped += 1
-                        continue
-
-            if require_completed:
-                status = str(meta.get("game_status", ""))
-                term = str(meta.get("termination_reason", ""))
-                if status != "completed" or (
-                    term and not (term.startswith("status:completed") or term == "env_done_flag")
-                ):
-                    games_skipped += 1
-                    seen_game_ids.discard(game_id)  # Another copy may be complete
-                    continue
-
-            # Quality scoring (December 2025) - always compute for weighted training
-            game_quality_score = 1.0  # Default to max quality if scorer unavailable
-            if HAS_QUALITY_SCORER:
-                quality = compute_game_quality_from_params(
-                    game_id=game_id or "unknown",
-                    game_status=str(meta.get("game_status", "")),
-                    winner=meta.get("winner"),
-                    termination_reason=str(meta.get("termination_reason", "")),
-                    total_moves=len(moves) if moves else 0,
-                    board_type=board_type.value if hasattr(board_type, "value") else str(board_type),
-                    source=str(meta.get("source", "")),
-                )
-                game_quality_score = quality.quality_score
-                # Quality filtering: skip games below threshold
-                if min_quality is not None and game_quality_score < min_quality:
-                    games_skipped += 1
-                    seen_game_ids.discard(game_id)
-                    continue
-
-            # Extract generator model Elo (January 2026 - quality-weighted sampling)
-            # This is used both for Elo gating (filtering) and sample weighting.
-            # Games from stronger models provide higher quality training data.
-            # Try metadata_json first (new games), then legacy model_elo field
-            game_generator_elo: float = 1500.0  # Default to baseline Elo
-            if metadata_dict:
-                try:
-                    if metadata_dict.get("model_elo") is not None:
-                        game_generator_elo = float(metadata_dict.get("model_elo"))
-                except (TypeError, AttributeError, ValueError):
-                    pass
-            if game_generator_elo == 1500.0 and meta.get("model_elo") is not None:
-                try:
-                    game_generator_elo = float(meta.get("model_elo"))
-                except (TypeError, ValueError):
-                    pass
-
-            # Elo gating (January 2026 - iterative strength improvement)
-            # Filter games by the generating model's Elo rating. Games from weaker
-            # models produce lower quality training data. Only train on data from
-            # sufficiently strong models to ensure iterative improvement.
-            if min_elo is not None:
-                # Skip games from weak models (below min_elo threshold)
-                if game_generator_elo < min_elo:
-                    games_skipped += 1
-                    continue
+            tally.used(copies, chosen)
+            games_passed += 1
+            if chosen != loaded:
+                game_id, source_db = chosen.game_id, databases[chosen.db_path]
+                meta = source_db.get_game_metadata(game_id)
+                game_move_probs = source_db.get_move_probs_batch([game_id]).get(game_id, {})
+            else:
+                source_db = db
+            selected = selection(meta, _metadata_dict_from_game_meta(meta), len(moves))
+            if selected is None:
+                raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
+            game_quality_score, game_generator_elo = selected
 
             # Extract victory type for balanced sampling (normalize to standard categories)
             victory_type_raw = str(meta.get("victory_type", meta.get("termination_reason", "unknown")))
@@ -1275,17 +1338,6 @@ def export_replay_dataset_multi(
                 total_moves = len(moves) if moves else 0
             total_moves = int(total_moves)
 
-            initial_state = with_right_board_size(initial_state)
-            problem = stored_game_problem(db_path, game_id, initial_state, moves)
-            if problem is not None:
-                logger.debug("Game %s left out: %s", game_id, problem)
-                left_out.setdefault(game_id, problem)
-                games_skipped += 1
-                seen_game_ids.discard(game_id)  # Another copy may be whole
-                continue
-            left_out.pop(game_id, None)
-            games_passed += 1
-
             if exclude_recovery:
                 has_recovery = any(
                     "recovery" in str(getattr(m, "type", "")).lower()
@@ -1297,7 +1349,8 @@ def export_replay_dataset_multi(
 
             max_safe_move_index: int | None = None
             if parity_cutoffs:
-                cutoff = parity_cutoffs.get(game_id)
+                # Found in one copy, a divergence is in all of them
+                cutoff = min((parity_cutoffs[c.game_id] for c in copies if c.game_id in parity_cutoffs), default=None)
                 if cutoff is not None:
                     max_safe_move_index = cutoff
                     if max_safe_move_index <= 0:
@@ -1323,7 +1376,7 @@ def export_replay_dataset_multi(
             cached_heuristics: dict[int, np.ndarray] = {}
             if include_heuristics:
                 try:
-                    cached_heuristics = db.get_game_heuristics_batch(game_id)
+                    cached_heuristics = source_db.get_game_heuristics_batch(game_id)
                 except Exception:
                     pass  # Fallback to computing on-the-fly
 
@@ -1558,6 +1611,7 @@ def export_replay_dataset_multi(
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
+                keys_used.append(key)
                 db_games += 1
                 db_samples += samples_added
 
@@ -1591,16 +1645,7 @@ def export_replay_dataset_multi(
                 break
 
         _db_elapsed = _time_module.time() - _progress_start
-        if db.unreadable_games:
-            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
-            if fail_on_orphans:
-                raise MoveDataValidationError(list(db.unreadable_games), message)
-            print(f"    WARNING: {message}")
-            for game_id in db.unreadable_games.keys() - seen_game_ids:
-                left_out.setdefault(game_id, UNREADABLE_MOVES)
-            games_skipped += len(db.unreadable_games)
-
-        print(f"    -> {db_games} games, {db_samples} samples, {db_dedup} deduplicated ({_db_elapsed:.1f}s)")
+        print(f"  {os.path.basename(db_path)}: {db_games} games, {db_samples} samples ({_db_elapsed:.1f}s)")
 
         if max_games is not None and games_processed >= max_games:
             print(f"  Reached max_games limit ({max_games})")
@@ -1609,8 +1654,8 @@ def export_replay_dataset_multi(
             print(f"  Reached max_samples limit ({max_samples})")
             break
 
-    games_left_out = Counter(left_out.values())
-    print(f"  {left_out_report(games_left_out, games_passed + len(left_out))}")
+    games_left_out, copies_left_out = tally.games, tally.copies
+    print(f"  {left_out_report(games_left_out, games_passed + games_left_out.total(), copies_left_out)}")
     if unusable_games:
         print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
 
@@ -1785,7 +1830,8 @@ def export_replay_dataset_multi(
         "game_count": games_processed,
         "sample_count": len(features_arr),
     })
-    save_kwargs.update(filter_marks(games_left_out))
+    save_kwargs.update(filter_marks(games_left_out, copies_left_out))
+    save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
 
     if analysis_output(output_path):
         save_kwargs["analysis_only"] = np.asarray(True)
@@ -1883,7 +1929,7 @@ def export_replay_dataset_multi(
     gumbel_pct = 100 * gumbel_count / total_samples if total_samples > 0 else 0
 
     print(f"Exported {features_arr.shape[0]} samples from {games_processed} games "
-          f"({games_deduplicated} deduplicated) into {output_path}")
+          f"({copies_left_out.total()} copies left out) into {output_path}")
     print(f"Engine modes: {dict(mode_counts)} | Gumbel/MCTS: {gumbel_pct:.1f}% (3x weight in training)")
     if soft_target_hits:
         print(f"  MCTS soft targets: {soft_target_hits} matched")
@@ -2095,7 +2141,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="db_paths",
         help=(
             "Path to a GameReplayDB SQLite file. Can be specified multiple times "
-            "for multi-source export with automatic deduplication by game_id. "
+            "for multi-source export. Each game is used once, even if copies have other ids. "
             "Example: --db db1.db --db db2.db. "
             "Required unless --use-discovery is specified."
         ),
