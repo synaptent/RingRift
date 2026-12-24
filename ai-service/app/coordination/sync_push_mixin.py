@@ -631,30 +631,24 @@ class SyncPushMixin(SyncMixinBase):
                 verify_checksum = target.get("verify_checksum", True)
                 if verify_checksum and node_config:
                     try:
-                        from app.coordination.sync_integrity import verify_and_retry_sync
+                        from app.coordination.sync_integrity import verify_pushed_copy
 
-                        # Do not pass push() as sync_func: install_command() unconditionally
-                        # replaces remote_dest without verifying that the remote file lacks
-                        # games absent from source. Report any difference and return False.
-                        checksum_result = await verify_and_retry_sync(
+                        checksum_result = await verify_pushed_copy(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
                             ssh_user=ssh_user,
                             ssh_key="~/.ssh/id_cluster",
-                            sync_func=None,
-                            max_retries=0,
                         )
                         checksum_ok, error = checksum_result
 
                         if not checksum_ok:
-                            if getattr(checksum_result, "is_not_checked", False):
+                            if checksum_result.is_not_checked:
                                 logger.warning(
                                     f"[AutoSyncDaemon] Checksum could not be verified for broadcast "
                                     f"{source.name} -> {target['node_id']}: {error}"
                                 )
-                                if hasattr(self._stats, "databases_verification_not_checked"):
-                                    self._stats.databases_verification_not_checked += 1
+                                self._stats.databases_verification_not_checked += 1
                                 error_label = f"Checksum could not be verified: {error}"
                             else:
                                 logger.error(

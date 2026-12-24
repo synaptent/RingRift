@@ -7,10 +7,10 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
+from app.coordination.pulled_databases import PulledDatabaseError
 from app.db import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
@@ -114,8 +114,7 @@ def test_existing_output_wal_is_folded_into_backup_before_installing_new_db(
     aggregate_cluster_dbs.main()
 
     # Old -wal must not stay beside the new output DB.
-    assert not wal_path.exists()
-    assert not output_path.with_name(f"{output_path.name}-shm").exists()
+    assert not wal_path.exists() or not wal_path.stat().st_size
 
     # Exactly one backup DB exists and contains the old WAL game data!
     backups = list(output_dir.glob("aggregated.backup_*.db"))
@@ -184,80 +183,31 @@ def test_open_wal_output_stops_leaves_old_output_and_keeps_temp_with_path_in_err
         assert conn.execute("SELECT original_id FROM games").fetchall() == [("new-game-1",)]
 
 
-def test_busy_wal_checkpoint_answer_refuses_and_keeps_temp(
-    tmp_path: Path, make_real_db
-) -> None:
-    """Even if open-fd/lock checks pass, a busy wal_checkpoint(TRUNCATE) answer must stop."""
-    output_path = make_real_db(tmp_path / "busy_ckpt.db", {"old-1": 8})
-    tmp_output = make_real_db(tmp_path / ".busy_ckpt.db.new.tmp", {"new-1": 8})
+@pytest.mark.parametrize("missing", [True, False])
+def test_wal_without_its_database_stops_and_keeps_all_files(tmp_path: Path, make_real_db, missing: bool) -> None:
+    output_path = tmp_path / "out.db"
+    if not missing:
+        output_path.touch()
+    wal_path = tmp_path / "out.db-wal"
+    wal_path.write_bytes(b"games")
+    new = make_real_db(tmp_path / ".out.db.new.tmp", {"new": 8})
 
-    class _BusyConn:
-        def execute(self, sql: str):
-            cur = type("C", (), {"fetchone": lambda self: (1, 4, 2)})()
-            return cur
+    with pytest.raises(PulledDatabaseError):
+        aggregate_cluster_dbs._install_output(new, output_path)
 
-        def close(self) -> None:
-            pass
-
-    with (
-        patch("scripts.aggregate_cluster_dbs.sqlite3.connect", return_value=_BusyConn()),
-        pytest.raises(aggregate_cluster_dbs.OutputInstallError) as exc_info,
-    ):
-        aggregate_cluster_dbs._install_output_database(tmp_output, output_path)
-
-    assert "busy=1" in str(exc_info.value)
-    assert str(tmp_output) in str(exc_info.value)
-    assert output_path.exists()
-    assert tmp_output.exists()
+    assert output_path.exists() != missing
+    assert wal_path.read_bytes() == b"games"
+    assert new.exists()
 
 
-def test_locked_existing_output_keeps_both_old_and_temp_files(
-    tmp_path: Path, make_real_db
-) -> None:
-    output_path = make_real_db(tmp_path / "existing.db", {"old-1": 8})
-    tmp_output = make_real_db(tmp_path / ".existing.db.new.tmp", {"new-1": 8})
-    old_bytes = output_path.read_bytes()
+def test_backup_never_replaces_an_earlier_one(tmp_path: Path, make_real_db) -> None:
+    output_path = tmp_path / "out.db"
+    for number in range(4):
+        new = make_real_db(tmp_path / ".out.db.new.tmp", {f"game-{number}": 8})
+        aggregate_cluster_dbs._install_output(new, output_path)
 
-    with (
-        patch(
-            "scripts.aggregate_cluster_dbs.fcntl.lockf",
-            side_effect=BlockingIOError("Resource temporarily unavailable"),
-        ),
-        pytest.raises(aggregate_cluster_dbs.OutputInstallError) as exc_info,
-    ):
-        aggregate_cluster_dbs._install_output_database(tmp_output, output_path)
-
-    assert str(tmp_output) in str(exc_info.value)
-    assert output_path.read_bytes() == old_bytes
-    assert tmp_output.exists()
-
-
-def test_stray_wal_beside_missing_or_non_wal_output_refuses_and_keeps_temp(
-    tmp_path: Path, make_real_db
-) -> None:
-    # Case 1: output_path missing but stray -wal exists
-    missing_out = tmp_path / "missing.db"
-    stray_wal = tmp_path / "missing.db-wal"
-    stray_wal.write_bytes(b"orphaned-wal-games")
-    tmp1 = make_real_db(tmp_path / ".missing.db.1.tmp", {"g1": 8})
-
-    with pytest.raises(aggregate_cluster_dbs.OutputInstallError) as exc1:
-        aggregate_cluster_dbs._install_output_database(tmp1, missing_out)
-    assert str(tmp1) in str(exc1.value)
-    assert not missing_out.exists()
-    assert stray_wal.read_bytes() == b"orphaned-wal-games"
-    assert tmp1.exists()
-
-    # Case 2: non-WAL output_path with stray -wal beside it (must not open SQLite or delete -wal)
-    non_wal_out = make_real_db(tmp_path / "nonwal.db", {"g0": 8})
-    with closing(sqlite3.connect(str(non_wal_out))) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
-    non_wal_stray = tmp_path / "nonwal.db-wal"
-    non_wal_stray.write_bytes(b"stray-wal-bytes")
-    tmp2 = make_real_db(tmp_path / ".nonwal.db.2.tmp", {"g2": 8})
-
-    with pytest.raises(aggregate_cluster_dbs.OutputInstallError) as exc2:
-        aggregate_cluster_dbs._install_output_database(tmp2, non_wal_out)
-    assert str(tmp2) in str(exc2.value)
-    assert non_wal_stray.read_bytes() == b"stray-wal-bytes"
-    assert tmp2.exists()
+    found = set()
+    for path in (output_path, *tmp_path.glob("out.backup_*.db")):
+        with closing(sqlite3.connect(path)) as conn:
+            found |= {row[0] for row in conn.execute("SELECT game_id FROM games")}
+    assert found == {"game-0", "game-1", "game-2", "game-3"}

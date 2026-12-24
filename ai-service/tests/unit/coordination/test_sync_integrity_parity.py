@@ -20,7 +20,6 @@ from app.coordination.sync_integrity import (
     compute_file_checksum,
     compute_remote_checksum,
     prepare_database_for_transfer,
-    verify_and_retry_sync,
     verify_checksum,
     verify_sync_checksum,
 )
@@ -283,46 +282,6 @@ async def test_verify_sync_checksum_uses_full_hash_for_large_remote_files(tmp_pa
 
     assert ok is True, f"Remote verification falsely mismatched due to fast-vs-full hash: {err}"
     mock_fast.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_verify_and_retry_sync_honors_max_retries_without_remote_rm() -> None:
-    """verify_and_retry_sync must:
-    1) Loop up to max_retries times when checksums differ and a sync_func is given
-    2) Never run remote 'rm -f' via SSH.
-    """
-    verify_results = iter([
-        (False, "Checksum mismatch: source=aaa..., dest=bbb..."),
-        (False, "Checksum mismatch: source=aaa..., dest=ccc..."),
-        (True, ""),
-    ])
-    sync_calls = 0
-
-    async def flaky_sync() -> bool:
-        nonlocal sync_calls
-        sync_calls += 1
-        return True
-
-    dest = "/data/bad'; rm -rf /; #.db"
-    with (
-        patch(
-            "app.coordination.sync_integrity.verify_sync_checksum",
-            new=AsyncMock(side_effect=lambda **kw: next(verify_results)),
-        ),
-        patch("asyncio.create_subprocess_exec", new=AsyncMock()) as mock_exec,
-        patch("app.coordination.sync_integrity._emit_sync_checksum_failed", new=AsyncMock()),
-    ):
-        ok, err = await verify_and_retry_sync(
-            "/local/src.db",
-            dest,
-            ssh_host="192.0.2.5",
-            sync_func=flaky_sync,
-            max_retries=3,
-        )
-
-    assert ok is True, f"Expected retry #2 to succeed, got: {err}"
-    assert sync_calls == 2
-    mock_exec.assert_not_awaited()
 
 
 def test_atomic_file_write_uses_unique_temp_path_and_decodes_bytes_stderr(tmp_path) -> None:

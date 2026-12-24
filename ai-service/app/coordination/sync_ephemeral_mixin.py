@@ -726,31 +726,25 @@ class SyncEphemeralMixin(SyncMixinBase):
         # December 2025: Checksum verification after sync
         if success and verify_checksum and ssh_info and remote_path:
             try:
-                from app.coordination.sync_integrity import verify_and_retry_sync
+                from app.coordination.sync_integrity import verify_pushed_copy
 
-                # Do not pass _direct_rsync as sync_func: it directly overwrites
-                # remote_games_path/{db_name} without checking whether the remote
-                # database has games absent from db_path. Report and return False.
-                checksum_result = await verify_and_retry_sync(
+                checksum_result = await verify_pushed_copy(
                     source_path=db_path,
                     dest_path=remote_path,
                     ssh_host=ssh_info["host"],
                     ssh_user=ssh_info["user"],
                     ssh_key=ssh_info["key"],
-                    sync_func=None,
-                    max_retries=0,
                 )
                 checksum_ok, error = checksum_result
 
                 if not checksum_ok:
                     success = False
-                    if getattr(checksum_result, "is_not_checked", False):
+                    if checksum_result.is_not_checked:
                         logger.warning(
                             f"[AutoSyncDaemon] Checksum could not be verified for {db_path} -> "
                             f"{target_node}: {error}"
                         )
-                        if hasattr(self._stats, "databases_verification_not_checked"):
-                            self._stats.databases_verification_not_checked += 1
+                        self._stats.databases_verification_not_checked += 1
                     else:
                         logger.error(
                             f"[AutoSyncDaemon] Checksum verification failed for {db_path} -> "

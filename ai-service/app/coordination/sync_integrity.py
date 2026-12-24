@@ -65,7 +65,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -998,25 +998,8 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
     if not db_path.exists():
         return False, f"Database not found: {db_path}"
 
-    wal_path = Path(f"{db_path}-wal")
-    if wal_path.exists():
-        try:
-            with open(db_path, "rb") as f:
-                header = f.read(20)
-        except OSError as e:
-            return False, f"Cannot read database header: {e}"
-        if len(header) == 0:
-            return False, f"Database is 0 bytes while WAL file exists: {wal_path}"
-        if (
-            len(header) >= 20
-            and header[:16] == _SQLITE_HEADER_MAGIC
-            and (header[18] != 2 or header[19] != 2)
-            and wal_path.stat().st_size > 0
-        ):
-            return (
-                False,
-                f"Non-empty WAL file exists next to non-WAL database: {wal_path}",
-            )
+    # Imported here, as it loads the game engine
+    from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
 
     # Check VACUUM cache - skip if recently VACUUMed and unchanged
     cached_entry = _load_vacuum_cache_entry(db_path)
@@ -1028,75 +1011,33 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         )
         return True, "Database already prepared (cached)"
 
-    conn = None
     try:
-        conn = sqlite3.connect(str(db_path))
-        with conn:
-            # Check current journal mode
-            mode_row = conn.execute("PRAGMA journal_mode").fetchone()
-            mode = str(mode_row[0]) if mode_row else ""
-            logger.info(f"[TransferSafety] {db_path.name}: current journal mode = {mode}")
+        if Path(f"{db_path}-journal").exists() and not Path(f"{db_path}-wal").exists():
+            # Reading brings a database back to order that a crash left in the middle of a write
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        fold_wal_in(db_path)
+    except (PulledDatabaseError, sqlite3.Error, OSError) as e:
+        return False, f"Not ready for transfer: {e}"
 
-            # Checkpoint any WAL data and verify completion (busy != 0 is failure)
-            if mode.upper() == "WAL":
-                logger.info(f"[TransferSafety] {db_path.name}: checkpointing WAL...")
-                ckpt_row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-                if not ckpt_row or len(ckpt_row) < 3:
-                    return False, f"WAL checkpoint returned unexpected result: {ckpt_row!r}"
-                busy, log_frames, checkpointed = (
-                    int(ckpt_row[0]),
-                    int(ckpt_row[1]),
-                    int(ckpt_row[2]),
-                )
-                if busy != 0 or log_frames < 0 or checkpointed != log_frames:
-                    return (
-                        False,
-                        f"WAL checkpoint incomplete (busy={busy}, log={log_frames}, "
-                        f"checkpointed={checkpointed})",
-                    )
-            elif wal_path.exists() and wal_path.stat().st_size > 0:
-                return (
-                    False,
-                    f"Non-empty WAL file exists while journal_mode={mode}: {wal_path}",
-                )
-
-            # Switch to DELETE mode (simpler, no sidecar files) and verify SQLite switched
-            new_mode_row = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
-            new_mode = str(new_mode_row[0]).upper() if new_mode_row else ""
-            if new_mode != "DELETE":
-                return False, f"Failed to switch journal mode to DELETE (got {new_mode or 'empty'})"
-            conn.commit()
-
-            # VACUUM to consolidate database
-            logger.info(f"[TransferSafety] {db_path.name}: running VACUUM...")
+    try:
+        with closing(sqlite3.connect(str(db_path), isolation_level=None)) as conn:
             conn.execute("VACUUM")
-            conn.commit()
+        compacted = True
     except sqlite3.Error as e:
-        return False, f"SQLite error: {e}"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
-        return False, f"Unexpected error: {e}"
-    finally:
-        if conn is not None and hasattr(conn, "close"):
-            with suppress(sqlite3.Error, OSError):
-                conn.close()
+        # It needs as much free space again. Without it, the file is only larger
+        logger.warning(f"[TransferSafety] {db_path.name} is sent without VACUUM: {e}")
+        compacted = False
 
     try:
-        # Never unlink -wal or -shm by hand: SQLite removes them when switching to DELETE
-        # mode and closing the last connection. If a -wal file is still present, another
-        # program may have opened the database and written games into it.
-        if wal_path.exists():
-            logger.warning(
-                f"[TransferSafety] WAL file still present after preparation: {wal_path}"
-            )
-            return False, f"WAL file still present after preparation: {wal_path}"
-
-        # Update VACUUM cache after the DB reaches its final post-VACUUM state.
-        _store_vacuum_cache_entry(db_path, time.time())
-
-        logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
-        return True, "Database prepared for transfer"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
+        if has_unsaved_games(db_path):  # Another program has opened it since
+            return False, f"{db_path} is in use"
+        if compacted:
+            _store_vacuum_cache_entry(db_path, time.time())
+    except OSError as e:
         return False, f"Unexpected error: {e}"
+    logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
+    return True, "Database prepared for transfer"
 
 
 def atomic_file_write(
@@ -1459,63 +1400,15 @@ async def compute_remote_checksum(
         return None
 
 
-class ChecksumStatus(str, Enum):
-    """Three-way outcome for sync checksum verification.
-
-    - MATCH: Source and destination checksums were both computed and matched.
-    - DIFFERENT: Source and destination checksums were both computed and differed.
-    - NOT_CHECKED: One or both checksums could not be computed (timeout, SSH error,
-      missing file, or I/O error).
-    """
-
-    MATCH = "match"
-    DIFFERENT = "different"
-    NOT_CHECKED = "not_checked"
-
-
 class ChecksumVerificationResult(tuple):
-    """Two-element ``(is_valid, error)`` tuple carrying a 3-way ``status``."""
+    """``(success, error)``, which also tells whether both checksums could be computed."""
 
-    status: ChecksumStatus
+    is_not_checked: bool
 
-    def __new__(
-        cls,
-        is_valid: bool,
-        error: str,
-        status: ChecksumStatus,
-    ) -> ChecksumVerificationResult:
-        obj = super().__new__(cls, (is_valid, error))
-        obj.status = status
-        return obj
-
-    @property
-    def is_valid(self) -> bool:
-        return bool(self[0])
-
-    @property
-    def error(self) -> str:
-        return str(self[1])
-
-    @property
-    def is_different(self) -> bool:
-        return self.status == ChecksumStatus.DIFFERENT
-
-    @property
-    def is_not_checked(self) -> bool:
-        return self.status == ChecksumStatus.NOT_CHECKED
-
-
-def _classify_checksum_result(result: tuple[bool, str]) -> ChecksumVerificationResult:
-    """Normalize a ``verify_sync_checksum`` return value into a ChecksumVerificationResult."""
-    if isinstance(result, ChecksumVerificationResult):
+    def __new__(cls, success: bool, error: str, is_not_checked: bool = False) -> ChecksumVerificationResult:
+        result = super().__new__(cls, (success, error))
+        result.is_not_checked = is_not_checked
         return result
-    ok, error = result
-    if ok:
-        return ChecksumVerificationResult(True, error, ChecksumStatus.MATCH)
-    lower = error.lower()
-    if "mismatch" in lower or "differ" in lower:
-        return ChecksumVerificationResult(False, error, ChecksumStatus.DIFFERENT)
-    return ChecksumVerificationResult(False, error, ChecksumStatus.NOT_CHECKED)
 
 
 async def verify_sync_checksum(
@@ -1543,8 +1436,7 @@ async def verify_sync_checksum(
             remote verification always uses full file hash to match remote md5sum/sha256sum)
 
     Returns:
-        ChecksumVerificationResult (2-tuple of ``(success, error_message)`` with
-        ``.status`` in ``MATCH`` / ``DIFFERENT`` / ``NOT_CHECKED``).
+        Tuple of (success, error_message), with is_not_checked if a checksum is missing
         - success: True if checksums match
         - error_message: Empty string on success, error details on failure
 
@@ -1578,7 +1470,7 @@ async def verify_sync_checksum(
         return ChecksumVerificationResult(
             False,
             f"Failed to compute source checksum: {e}",
-            ChecksumStatus.NOT_CHECKED,
+            is_not_checked=True,
         )
 
     # Compute destination checksum
@@ -1595,7 +1487,7 @@ async def verify_sync_checksum(
             return ChecksumVerificationResult(
                 False,
                 f"Failed to compute remote checksum on {ssh_host}:{dest_path}",
-                ChecksumStatus.NOT_CHECKED,
+                is_not_checked=True,
             )
     else:
         # Local file
@@ -1604,7 +1496,7 @@ async def verify_sync_checksum(
             return ChecksumVerificationResult(
                 False,
                 f"Destination file not found: {dest_path}",
-                ChecksumStatus.NOT_CHECKED,
+                is_not_checked=True,
             )
         try:
             if use_sampled and dest.stat().st_size > 100 * 1024 * 1024:
@@ -1615,7 +1507,7 @@ async def verify_sync_checksum(
             return ChecksumVerificationResult(
                 False,
                 f"Failed to compute destination checksum: {e}",
-                ChecksumStatus.NOT_CHECKED,
+                is_not_checked=True,
             )
 
     # Compare checksums
@@ -1625,128 +1517,35 @@ async def verify_sync_checksum(
             f"dest={dest_checksum[:16] if dest_checksum else 'None'}..."
         )
         logger.error(f"[SyncIntegrity] {error_msg}")
-        return ChecksumVerificationResult(False, error_msg, ChecksumStatus.DIFFERENT)
+        return ChecksumVerificationResult(False, error_msg)
 
     logger.debug(f"[SyncIntegrity] Checksum verified: {source_path} -> {dest_path}")
-    return ChecksumVerificationResult(True, "", ChecksumStatus.MATCH)
+    return ChecksumVerificationResult(True, "")
 
 
-async def verify_and_retry_sync(
+async def verify_pushed_copy(
     source_path: str,
     dest_path: str,
     ssh_host: str,
     ssh_user: str = "ubuntu",
     ssh_key: str = "~/.ssh/id_cluster",
-    sync_func=None,
-    max_retries: int = 1,
 ) -> ChecksumVerificationResult:
-    """Verify sync checksum and optionally retry via ``sync_func`` without deleting remote files.
+    """Compare a database with the copy just pushed to a node, and announce a difference.
 
-    Never deletes the remote file: a checksum difference can mean another process
-    on the remote host saved a newer game, the source changed locally, or the
-    remote checksum could not be computed (timeout / SSH error).
-
-    Callers whose ``sync_func`` could overwrite a remote database containing games
-    not present in ``source_path`` must pass ``sync_func=None`` (or ``max_retries=0``)
-    so the difference is reported without pushing again.
-
-    Args:
-        source_path: Path to source file
-        dest_path: Path to destination file on remote host
-        ssh_host: Remote SSH host
-        ssh_user: SSH username
-        ssh_key: Path to SSH private key
-        sync_func: Optional async callable to retry the sync (takes no args, returns bool).
-            Must only be provided when retrying cannot replace uncopied remote games.
-        max_retries: Number of retry attempts (default: 1)
-
-    Returns:
-        ChecksumVerificationResult (2-tuple of ``(success, error_message)`` with
-        ``.status`` in ``MATCH`` / ``DIFFERENT`` / ``NOT_CHECKED``).
+    The copy is neither deleted nor pushed again. It can differ because a program there has
+    saved a game in the meantime, and a push replaces it without looking for such games.
     """
-    # First verification
-    result = _classify_checksum_result(
-        await verify_sync_checksum(
-            source_path=source_path,
-            dest_path=dest_path,
-            ssh_host=ssh_host,
-            ssh_user=ssh_user,
-            ssh_key=ssh_key,
-        )
+    result = await verify_sync_checksum(
+        source_path=source_path,
+        dest_path=dest_path,
+        ssh_host=ssh_host,
+        ssh_user=ssh_user,
+        ssh_key=ssh_key,
     )
-
-    if result.is_valid:
-        return result
-
-    if result.is_not_checked:
-        logger.warning(
-            f"[SyncIntegrity] Could not verify checksum for {source_path} -> "
-            f"{ssh_host}:{dest_path} (leaving remote file untouched, not retrying): {result.error}"
-        )
-        return result
-
-    # Checksums differ: never delete the remote file. Only retry if the caller
-    # supplied a safe sync_func and retries are allowed.
-    if sync_func is None or max_retries < 1:
-        logger.warning(
-            f"[SyncIntegrity] Checksum differs for {source_path} -> "
-            f"{ssh_host}:{dest_path} (leaving remote file untouched, not re-pushing): {result.error}"
-        )
-        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, result.error)
-        return result
-
-    last_result = result
-    for attempt in range(1, max_retries + 1):
-        logger.warning(
-            f"[SyncIntegrity] Checksum differs (attempt {attempt}/{max_retries}), "
-            f"retrying sync without deleting remote file: {last_result.error}"
-        )
-
-        # Retry sync through caller's sync_func (never rm -f on remote host)
-        try:
-            retry_success = await sync_func()
-            if not retry_success:
-                last_result = ChecksumVerificationResult(
-                    False,
-                    "Retry sync failed",
-                    ChecksumStatus.DIFFERENT,
-                )
-                continue
-        except Exception as e:  # noqa: BLE001
-            last_result = ChecksumVerificationResult(
-                False,
-                f"Retry sync error: {e}",
-                ChecksumStatus.DIFFERENT,
-            )
-            continue
-
-        # Verify again after retry
-        result = _classify_checksum_result(
-            await verify_sync_checksum(
-                source_path=source_path,
-                dest_path=dest_path,
-                ssh_host=ssh_host,
-                ssh_user=ssh_user,
-                ssh_key=ssh_key,
-            )
-        )
-        if result.is_valid:
-            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
-            return result
-        if result.is_not_checked:
-            logger.warning(
-                f"[SyncIntegrity] Could not verify checksum after retry for "
-                f"{source_path} -> {ssh_host}:{dest_path} (stopping retries): {result.error}"
-            )
-            return result
-        last_result = ChecksumVerificationResult(
-            False,
-            f"Checksum verification failed after retry: {result.error}",
-            ChecksumStatus.DIFFERENT,
-        )
-
-    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_result.error)
-    return last_result
+    success, error = result
+    if not success and not result.is_not_checked:
+        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, error)
+    return result
 
 
 async def _emit_sync_checksum_failed(
@@ -1783,7 +1582,6 @@ __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "LARGE_CHUNK_SIZE",
     "LARGE_DB_THRESHOLD",
-    "ChecksumStatus",
     "ChecksumVerificationResult",
     "IntegrityCheckResult",
     "IntegrityReport",
@@ -1797,8 +1595,8 @@ __all__ = [
     "compute_remote_checksum",
     "prepare_database_for_transfer",
     "verified_database_copy",
-    "verify_and_retry_sync",
     "verify_checksum",
+    "verify_pushed_copy",
     "verify_sync_checksum",
     "verify_sync_integrity",
 ]
