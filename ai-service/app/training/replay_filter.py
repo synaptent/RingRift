@@ -87,9 +87,9 @@ def _is_legal(state: GameState, move: Move, after: GameState) -> bool:
         name = candidate.type.value
         return _SAME_DECISION.get(name, name)
 
-    return any(
-        kind(candidate) == kind(move) and _same_position(_play(state, candidate), after) for candidate in legal
-    )
+    alike = [candidate for candidate in legal if kind(candidate) == kind(move)]
+    alike.sort(key=lambda candidate: candidate.to != move.to)  # The likely ones first, as playing takes time
+    return any(_same_position(_play(state, candidate), after) for candidate in alike)
 
 
 def replay_problem(
@@ -177,7 +177,7 @@ def stored_game_problem(
 def first_good_copy(
     db_paths: list[str], game_id: str, initial_state: GameState, moves: list[Move]
 ) -> tuple[str | None, GameState, list[Move]]:
-    """Find a copy of a game that passes. The copy from db_paths[0] is already read.
+    """Find a copy of a game that passes. The copy from db_paths[0] is already read, with the right board size.
 
     Returns the problem of the first copy, or None with the position and moves of the copy that passes.
     """
@@ -192,7 +192,12 @@ def first_good_copy(
             start, other_moves = db.get_initial_state(game_id), db.get_moves(game_id)
         finally:
             db.close()
-        if start is not None and stored_game_problem(db_path, game_id, start, other_moves) is None:
+        if start is None:
+            continue
+        # Older data often has a wrong size, and it is the same game
+        board = start.board.model_copy(update={"size": initial_state.board.size})
+        start = start.model_copy(update={"board": board})
+        if stored_game_problem(db_path, game_id, start, other_moves) is None:
             return None, start, other_moves
     return first_problem, initial_state, moves
 

@@ -285,7 +285,6 @@ def _encode_single_game(
             problem, initial_state, moves = first_good_copy(game_data["db_paths"], game_id, initial_state, moves)
             if problem is not None:
                 return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)
-            initial_state = _with_right_board_size(initial_state, board_type_str)
             game_data = {**game_data, "winner": None}  # The replay gives the winner of the copy used
 
         # Get appropriate encoder

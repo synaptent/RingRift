@@ -14,10 +14,17 @@ from pathlib import Path
 import pytest
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_serialization import _serialize_state
 from app.game_engine import GameEngine
 from app.models import BoardType, GameStatus, MoveType
+from app.training import replay_filter
 from app.training.initial_state import create_initial_state
-from app.training.replay_filter import REPLAY_FILTER_VERSION, replay_problem, stored_game_problem
+from app.training.replay_filter import (
+    REPLAY_FILTER_VERSION,
+    first_good_copy,
+    replay_problem,
+    stored_game_problem,
+)
 from app.training.search_policy import policy_moves
 from app.utils.numpy_utils import safe_load_npz
 
@@ -91,8 +98,8 @@ def test_games_played_today_pass(tmp_path, board, players) -> None:
 
 
 @pytest.mark.parametrize(("board", "size", "players"), [(BoardType.SQUARE8, 8, 4), (BoardType.HEX8, 9, 2)])
-def test_imported_simulator_games_pass(board, size, players) -> None:
-    """Their records differ in small ways, such as a from on a placement."""
+def test_imported_simulator_games_pass(board, size, players, monkeypatch) -> None:
+    """Their records differ in small ways, such as a from on a placement. That must not make the check slow."""
     import torch
 
     from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
@@ -105,11 +112,16 @@ def test_imported_simulator_games_pass(board, size, players) -> None:
     )
     winners = runner.run_games(max_moves=10_000)["winners"]
     start = create_initial_state(board, num_players=players)
+    played = []
+    play = replay_filter._play
+    monkeypatch.setattr(replay_filter, "_play", lambda *args: played.append(1) or play(*args))
     for index, winner in enumerate(winners):
         records = convert_gpu_history_to_canonical(runner.state, index, board.value)
         parsed = [parse_move(record, number, start.created_at, board) for number, record in enumerate(records, 1)]
         moves, _ = expand_gpu_jsonl_moves_to_canonical(parsed, start)
+        played.clear()
         assert replay_problem(start, moves, winner) is None
+        assert len(played) < 3 * len(moves)
 
 
 def test_the_check_changes_nothing(tmp_path, game) -> None:
@@ -298,6 +310,20 @@ def test_a_damaged_copy_does_not_hide_a_whole_one(tmp_path, game, path_option) -
         expected = expected or content
         for name, array in content.items():
             assert array.tolist() == expected[name].tolist(), name
+
+
+def test_another_copy_gets_the_right_board_size(tmp_path, game) -> None:
+    start, moves, _ = game
+    cut, whole = tmp_path / "cut.db", tmp_path / "whole.db"
+    for path in (cut, whole):
+        _store(path, game)
+    _change(cut, "DELETE FROM game_moves WHERE move_number > 30")
+    small = start.model_copy(update={"board": start.board.model_copy(update={"size": 5})})
+    with closing(sqlite3.connect(whole)) as conn:
+        conn.execute("UPDATE game_initial_state SET compressed = 0, initial_state_json = ?", (_serialize_state(small),))
+        conn.commit()
+    problem, state, used = first_good_copy([str(cut), str(whole)], "g", start, moves[:31])
+    assert (problem, state.board.size, len(used)) == (None, start.board.size, len(moves))
 
 
 @pytest.mark.parametrize("path_option", [("--single-threaded",), ("--workers", "2")])
