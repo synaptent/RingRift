@@ -92,6 +92,19 @@ def test_python_unit_parts_cover_every_file() -> None:
     assert job["name"].endswith(f"of {len(parts)})")
 
 
+def test_python_unit_part_without_files_fails(tmp_path: Path) -> None:
+    """For example after the tests folder has moved."""
+    script = tmp_path / "scripts/run-python-unit-tests.sh"
+    script.parent.mkdir()
+    script.write_bytes((ROOT / "scripts/run-python-unit-tests.sh").read_bytes())
+    (tmp_path / "ai-service/tests/unit").mkdir(parents=True)
+
+    result = subprocess.run(["bash", str(script), "1", "5"], capture_output=True, text=True, timeout=60, check=False)
+
+    assert result.returncode == 1
+    assert "Part 1 of 5 has no test files" in result.stdout
+
+
 def test_known_python_failures_exist_and_say_why() -> None:
     reason = False
     seen = set()

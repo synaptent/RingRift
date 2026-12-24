@@ -88,6 +88,10 @@ find tests -mindepth 2 -name 'test_*.py' \
   -exec wc -c {} + | awk '$2 != "total"' | sort -k1,1nr -k2 |
   awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts { print $2 }' > "$LOGS/files"
 echo "Part $part of $parts: $(wc -l < "$LOGS/files") files"
+if [ ! -s "$LOGS/files" ]; then
+  echo "::error::Part $part of $parts has no test files, so it would pass without testing anything."
+  exit 1
+fi
 xargs -P 4 -I{} bash -c 'run_file {}' < "$LOGS/files"
 
 failed=0
