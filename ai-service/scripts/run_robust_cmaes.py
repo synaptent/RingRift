@@ -94,6 +94,8 @@ from app.ai.multi_opponent_fitness import (
     DEFAULT_SELF_PLAY_GAMES,
     DEFAULT_MIN_WEIGHT,
 )
+from app.config.cluster_auth import require_cluster_auth_token
+from app.distributed.aria2_transport import data_server_headers
 from app.ai.cmaes_diversity import (
     EliteArchive,
     compute_diversity_bonus,
@@ -283,6 +285,7 @@ class MultiOpponentProblem(Problem):
             with httpx.Client(timeout=300.0) as client:
                 response = client.post(
                     f"{worker_url}/evaluate_multi",
+                    headers=data_server_headers(worker_url),
                     json={
                         "task_id": f"cmaes_{self.eval_count}",
                         "candidate_weights": weights,
@@ -369,6 +372,7 @@ class MultiOpponentProblem(Problem):
                 with httpx.Client(timeout=300.0) as client:
                     response = client.post(
                         f"{worker_url}/evaluate_multi",
+                        headers=data_server_headers(worker_url),
                         json={
                             "task_id": f"batch_{idx}",
                             "candidate_weights": weights,
@@ -500,6 +504,7 @@ class MultiOpponentProblem(Problem):
                 with httpx.Client(timeout=300.0) as client:
                     response = client.post(
                         f"{worker_url}/evaluate_multi",
+                        headers=data_server_headers(worker_url),
                         json={
                             "task_id": f"cmaes_{self.eval_count + idx}",
                             "candidate_weights": weights,
@@ -582,6 +587,9 @@ def run_robust_cmaes(config: RobustCMAESConfig) -> dict[str, Any]:
     Returns:
         Dictionary with training results
     """
+    if config.distributed and config.worker_urls:
+        require_cluster_auth_token()  # Without it every game would run on this machine
+
     # Create output directory
     output_dir = Path(config.output_dir) / f"{config.board_type}_{config.num_players}p"
     output_dir.mkdir(parents=True, exist_ok=True)

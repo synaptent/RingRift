@@ -127,6 +127,7 @@ except ImportError:
 
 # Distributed evaluation imports (optional - only needed for --distributed mode)
 try:
+    from app.config.cluster_auth import require_cluster_auth_token
     from app.distributed.client import (
         DistributedEvaluator,
         QueueDistributedEvaluator,
@@ -2047,6 +2048,7 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
                 "Distributed mode requires the distributed module. "
                 "Run 'pip install zeroconf' if using auto-discovery."
             )
+        require_cluster_auth_token()  # Workers refuse every candidate without it
 
         # Get worker list
         worker_urls: list[str] = []
@@ -2716,7 +2718,7 @@ def main():
         default=None,
         help=(
             "Comma-separated list of worker URLs (host:port) for distributed "
-            "evaluation. Example: '192.168.1.10:8765,192.168.1.11:8765'. "
+            "evaluation, by Tailscale address. Example: '100.64.0.10:8765,100.64.0.11:8765'. "
             "If not provided and --distributed is set, will attempt to "
             "auto-discover workers via Bonjour if --discover-workers is set."
         ),
@@ -2726,7 +2728,8 @@ def main():
         action="store_true",
         help=(
             "Auto-discover workers on the local network using Bonjour/mDNS. "
-            "Workers must be running cluster_worker.py with --register-bonjour. "
+            "Workers must be running cluster_worker.py with --register-bonjour, "
+            "and both sides need Tailscale. "
             "Use with --distributed."
         ),
     )

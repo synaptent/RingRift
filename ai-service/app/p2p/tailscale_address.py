@@ -24,6 +24,13 @@ def _in_network(address: str, network: _Network) -> str:
     return str(ip) if ip.version == network.version and ip in network else ""
 
 
+def is_tailscale_address(address: str) -> bool:
+    """True if the address is in one of Tailscale's ranges."""
+    return bool(
+        _in_network(address, TAILSCALE_CGNAT_NETWORK) or _in_network(address, TAILSCALE_IPV6_NETWORK)
+    )
+
+
 def _from_interfaces(network: _Network) -> str:
     """Look on the network interfaces.
 
