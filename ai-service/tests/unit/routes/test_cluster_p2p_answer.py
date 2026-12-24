@@ -85,19 +85,43 @@ def test_aggregated_health_counts_the_peers(client):
     assert (data["p2p_alive_peers"], data["p2p_total_peers"]) == (1, 2)
 
 
-def test_nodes_know_when_a_peer_was_last_seen(client, monkeypatch, tmp_path):
+@pytest.fixture
+def manifest(monkeypatch, tmp_path):
     manifest = ClusterManifest(db_path=tmp_path / "manifest.db")
-    monkeypatch.setattr(manifest._capacity_manager, "_hosts_config", {"leader": {}, "gone": {}, "unknown": {}})
+    monkeypatch.setattr(manifest._capacity_manager, "_hosts_config", {"leader": {}, "unknown": {}})
     monkeypatch.setattr(cluster, "running_cluster_manifest", lambda: manifest)
-    try:
-        nodes = client.get("/cluster/nodes").json()
-    finally:
-        manifest.close()
+    yield manifest
+    manifest.close()
+
+
+def test_nodes_know_when_a_peer_was_last_seen(client, manifest):
+    nodes = client.get("/cluster/nodes").json()
     assert {node["node_id"]: node["last_seen"] for node in nodes} == {
         "leader": pytest.approx(NOW),
-        "gone": pytest.approx(NOW - 86400),
         "unknown": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("node_id", "last_seen"),
+    [("leader", NOW), ("gone", NOW - 86400), ("unknown", None), ("node-a", None)],
+)
+def test_one_node_knows_when_it_was_last_seen(node_id, last_seen, client, manifest):
+    response = client.get(f"/cluster/nodes/{node_id}")
+    assert response.status_code == 200
+    assert response.json()["last_seen"] == (None if last_seen is None else pytest.approx(last_seen))
+
+
+def test_a_node_that_only_has_data_is_known(client, manifest):
+    manifest.register_game("game-1", "only-data", "games.db")
+    data = client.get("/cluster/nodes/only-data").json()
+    assert (data["game_count"], data["last_seen"]) == (1, None)
+
+
+def test_a_made_up_node_is_not_found(client, manifest):
+    response = client.get("/cluster/nodes/no-such-machine")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Node not found: no-such-machine"
 
 
 @pytest.mark.parametrize("peers", [None, [], "text", {"leader": "text"}])

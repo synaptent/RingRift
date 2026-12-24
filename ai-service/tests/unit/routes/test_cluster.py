@@ -92,14 +92,7 @@ def mock_sync_daemon():
     daemon.get_status.return_value = {
         "node_id": "test-node",
         "running": True,
-        "pending_games": 10,
-        "stats": {
-            "last_sync_time": 1234567890.0,
-            "games_synced": 1000,
-            "models_synced": 5,
-            "bytes_transferred": 5 * 1024**3,
-            "recent_errors": ["Error 1", "Error 2"],
-        },
+        "stats": {"last_sync_time": 1234567890.0, "games_synced": 1000, "last_error": "disk full"},
     }
     daemon._running = True
     return daemon
@@ -340,11 +333,8 @@ class TestGetSyncStatusEndpoint:
             assert data["node_id"] == "test-node"
             assert data["running"] is True
             assert data["last_sync_time"] == 1234567890.0
-            assert data["pending_syncs"] == 10
             assert data["games_synced"] == 1000
-            assert data["models_synced"] == 5
-            assert data["bytes_transferred"] == 5 * 1024**3
-            assert len(data["errors"]) == 2
+            assert data["errors"] == ["A sync has failed. The details are in the log"]
 
     def test_get_sync_status_not_running(self, test_client):
         """Should return not running when daemon unavailable."""
@@ -354,19 +344,6 @@ class TestGetSyncStatusEndpoint:
 
             data = response.json()
             assert data["running"] is False
-
-    def test_get_sync_status_limits_errors(self, test_client, mock_sync_daemon):
-        """Should limit recent errors to 5."""
-        mock_sync_daemon.get_status.return_value["stats"]["recent_errors"] = [
-            f"Error {i}" for i in range(10)
-        ]
-
-        with patch("app.routes.cluster.running_sync_daemon", return_value=mock_sync_daemon):
-            response = test_client.get("/cluster/sync/status")
-            assert response.status_code == 200
-
-            data = response.json()
-            assert len(data["errors"]) == 5
 
 
 class TestGetManifestSummaryEndpoint:
@@ -451,23 +428,28 @@ class TestGetNodeDetailsEndpoint:
     def test_get_node_details(self, test_client, mock_manifest):
         """Should return specific node details."""
         with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
-            response = test_client.get("/cluster/nodes/test-node")
-            assert response.status_code == 200
+            with patch("app.routes.cluster._get_p2p_status", return_value=None):
+                response = test_client.get("/cluster/nodes/test-node")
+                assert response.status_code == 200
 
-            data = response.json()
-            assert data["node_id"] == "test-node"
-            assert data["game_count"] == 5000
-            assert data["model_count"] == 12
-            assert data["npz_count"] == 25
-            assert data["disk_usage_percent"] == 45.0
+                data = response.json()
+                assert data["node_id"] == "test-node"
+                assert data["game_count"] == 5000
+                assert data["model_count"] == 12
+                assert data["npz_count"] == 25
+                assert data["disk_usage_percent"] == 45.0
+                assert data["last_seen"] is None
 
     def test_get_node_details_not_found(self, test_client, mock_manifest):
-        """Should return 404 when node not found."""
-        mock_manifest.get_node_inventory.side_effect = Exception("Node not found")
+        """Should return 404 for a node that neither the manifest nor P2P knows."""
+        mock_manifest.get_node_inventory.return_value = MagicMock(
+            game_count=0, model_count=0, npz_count=0, capacity=None
+        )
 
         with patch("app.routes.cluster.running_cluster_manifest", return_value=mock_manifest):
-            response = test_client.get("/cluster/nodes/nonexistent")
-            assert response.status_code == 404
+            with patch("app.routes.cluster._get_p2p_status", return_value=None):
+                response = test_client.get("/cluster/nodes/nonexistent")
+                assert response.status_code == 404
 
     def test_get_node_details_manifest_not_available(self, test_client):
         """Should return 503 when manifest not available."""

@@ -65,12 +65,12 @@ class SyncStatusResponse(BaseModel):
     """Sync daemon status response."""
     node_id: str = Field(..., description="Local node identifier")
     running: bool = Field(..., description="Whether sync daemon is running")
-    last_sync_time: float | None = Field(None, description="Unix timestamp of last sync, null when unknown")
+    last_sync_time: float | None = Field(None, description="Unix timestamp of last sync, null when unknown or never")
     pending_syncs: int | None = Field(None, description="Number of pending sync operations, null when unknown")
     games_synced: int | None = Field(None, description="Total games synced, null when unknown")
     models_synced: int | None = Field(None, description="Total models synced, null when unknown")
     bytes_transferred: int | None = Field(None, description="Total bytes transferred, null when unknown")
-    errors: list[str] = Field(default_factory=list, description="Recent sync errors")
+    errors: list[str] = Field(default_factory=list, description="Says when a sync has failed since the daemon started")
 
 
 class ManifestSummaryResponse(BaseModel):
@@ -242,12 +242,13 @@ async def get_sync_status():
     return SyncStatusResponse(
         node_id=status.get("node_id", socket.gethostname()),
         running=status.get("running", False),
-        last_sync_time=stats.get("last_sync_time", 0),
-        pending_syncs=status.get("pending_games", 0),
-        games_synced=stats.get("games_synced", 0),
-        models_synced=stats.get("models_synced", 0),
-        bytes_transferred=stats.get("bytes_transferred", 0),
-        errors=stats.get("recent_errors", [])[:5],
+        last_sync_time=stats.get("last_sync_time") or None,
+        games_synced=stats.get("games_synced"),
+        # The daemon does not send these three today
+        pending_syncs=status.get("pending_games"),
+        models_synced=stats.get("models_synced"),
+        bytes_transferred=stats.get("bytes_transferred"),
+        errors=["A sync has failed. The details are in the log"] if stats.get("last_error") else [],
     )
 
 
@@ -274,6 +275,23 @@ async def get_manifest_summary():
     )
 
 
+def _describe_node(manifest: Any, node_id: str, peers: dict[str, dict[str, Any]]) -> NodeInventoryResponse:
+    """Describe what the manifest and P2P know about a node."""
+    inventory = manifest.get_node_inventory(node_id)
+    capacity = inventory.capacity
+    return NodeInventoryResponse(
+        node_id=node_id,
+        game_count=inventory.game_count,
+        model_count=inventory.model_count,
+        npz_count=inventory.npz_count,
+        disk_usage_percent=capacity.usage_percent if capacity else None,
+        disk_free_gb=capacity.free_bytes / (1024**3) if capacity else None,
+        is_training=False,  # Would need job tracking
+        is_selfplaying=False,  # Would need job tracking
+        last_seen=peers.get(node_id, {}).get("last_heartbeat") or None,
+    )
+
+
 @router.get("/nodes", response_model=list[NodeInventoryResponse])
 async def list_nodes():
     """List all nodes with their inventory.
@@ -286,29 +304,7 @@ async def list_nodes():
     manifest = _require_cluster_manifest()
     peers = {peer.get("node_id"): peer for peer in _read_peers(_get_p2p_status() or {})}
 
-    nodes = []
-    for node_id in manifest.get_all_nodes():
-        inventory = manifest.get_node_inventory(node_id)
-
-        disk_usage = None
-        disk_free = None
-        if inventory.capacity:
-            disk_usage = inventory.capacity.usage_percent
-            disk_free = inventory.capacity.free_bytes / (1024 ** 3)
-
-        nodes.append(NodeInventoryResponse(
-            node_id=node_id,
-            game_count=inventory.game_count,
-            model_count=inventory.model_count,
-            npz_count=inventory.npz_count,
-            disk_usage_percent=disk_usage,
-            disk_free_gb=disk_free,
-            is_training=False,  # Would need job tracking
-            is_selfplaying=False,  # Would need job tracking
-            last_seen=peers.get(node_id, {}).get("last_heartbeat") or None,
-        ))
-
-    return nodes
+    return [_describe_node(manifest, node_id, peers) for node_id in manifest.get_all_nodes()]
 
 
 @router.get("/nodes/{node_id}", response_model=NodeInventoryResponse)
@@ -323,28 +319,15 @@ async def get_node_details(node_id: str):
     """
     manifest = _require_cluster_manifest()
 
-    try:
-        inventory = manifest.get_node_inventory(node_id)
-    except Exception as e:
+    p2p_status = _get_p2p_status() or {}
+    peers = {peer.get("node_id"): peer for peer in _read_peers(p2p_status)}
+    node = _describe_node(manifest, node_id, peers)
+
+    known = node_id in peers or node_id in (manifest.node_id, p2p_status.get("node_id"))
+    has_data = node.game_count or node.model_count or node.npz_count
+    if not known and not has_data and node_id not in manifest.get_all_nodes():
         raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
-
-    disk_usage = None
-    disk_free = None
-    if inventory.capacity:
-        disk_usage = inventory.capacity.usage_percent
-        disk_free = inventory.capacity.free_bytes / (1024 ** 3)
-
-    return NodeInventoryResponse(
-        node_id=node_id,
-        game_count=inventory.game_count,
-        model_count=inventory.model_count,
-        npz_count=inventory.npz_count,
-        disk_usage_percent=disk_usage,
-        disk_free_gb=disk_free,
-        is_training=False,
-        is_selfplaying=False,
-        last_seen=time.time(),
-    )
+    return node
 
 
 @router.post("/sync/trigger", response_model=SyncTriggerResponse)

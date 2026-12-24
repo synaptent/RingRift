@@ -31,6 +31,7 @@ import app.distributed.cluster_manifest as cluster_manifest
 import app.training.feedback_accelerator as feedback_accelerator
 from app.coordination.daemon_types import DaemonInfo, DaemonState, DaemonType
 from app.coordination.singleton_mixin import SingletonMixin
+from app.coordination.sync_strategies import SyncStats
 from app.routes import cluster, running_parts, training
 
 READ_ROUTES = {
@@ -244,6 +245,34 @@ def test_sync_status_knows_the_daemon_of_the_daemon_manager(nothing_runs, ask, m
     answer, _ = ask("/cluster/sync/status")
     assert answer.running is True
     assert answer.games_synced is None
+
+
+def _sync_daemon_answer(**stats):
+    """The answer that the real sync daemon builds, without creating one."""
+    parts = MagicMock(
+        node_id="node-a",
+        _running=True,
+        _gossip_daemon=None,
+        _cluster_manifest=None,
+        _sync_stats=SyncStats(**stats),
+    )
+    return auto_sync_daemon.AutoSyncDaemon.get_status(parts)
+
+
+def test_sync_status_leaves_out_what_the_daemon_does_not_send(nothing_runs, ask, monkeypatch):
+    status = _sync_daemon_answer(games_synced=9, last_check_time=5.0, bytes_synced=12345, last_error="/secret: full")
+    monkeypatch.setattr(auto_sync_daemon, "_auto_sync_daemon", SimpleNamespace(get_status=lambda: status))
+    answer, _ = ask("/cluster/sync/status")
+    assert (answer.running, answer.games_synced, answer.last_sync_time) == (True, 9, 5.0)
+    assert (answer.pending_syncs, answer.models_synced, answer.bytes_transferred) == (None, None, None)
+    assert answer.errors == ["A sync has failed. The details are in the log"]
+
+
+def test_sync_status_before_the_first_sync(nothing_runs, ask, monkeypatch):
+    status = _sync_daemon_answer()
+    monkeypatch.setattr(auto_sync_daemon, "_auto_sync_daemon", SimpleNamespace(get_status=lambda: status))
+    answer, _ = ask("/cluster/sync/status")
+    assert (answer.games_synced, answer.last_sync_time, answer.errors) == (0, None, [])
 
 
 def test_health_of_parts_that_do_not_run_is_neither_healthy_nor_zero(nothing_runs, ask, monkeypatch):
