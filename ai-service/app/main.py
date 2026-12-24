@@ -71,6 +71,7 @@ except ImportError:  # pragma: no cover
 
 from .ai import turn_guard
 from .ai.descent_ai import DescentAI
+from .ai.factory import neural_demo_enabled
 from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
@@ -1679,7 +1680,7 @@ async def _get_ai_move(
         else profile["ai_type"]
     )
     ai_type = request.ai_type or base_ai_type
-    if ai_type in _UNAVAILABLE_AI_TYPES:
+    if not _plays_as_named(ai_type):
         # 422, not 503: the service is healthy and asking again cannot help.
         raise HTTPException(status_code=422, detail="ai_type_unavailable")
     labels_ai_type, labels_difficulty = observe_ai_move_start(
@@ -3489,17 +3490,24 @@ def _get_randomness_for_difficulty(difficulty: int) -> float:
     return _get_difficulty_profile(difficulty)["randomness"]
 
 
-# Named players this service cannot build: it has no trained network for IG_GMO
-# and does not build the others. No level uses them. The request is refused, because
-# another player's move under this name would mislead the caller.
-_UNAVAILABLE_AI_TYPES = frozenset({
-    AIType.IG_GMO,
-    AIType.POLICY_ONLY,
-    AIType.HYBRID_NN,
-    AIType.IMPROVED_MCTS,
-    AIType.GNN,
-    AIType.HYBRID,
+# The players this service can build. A request for any other name is refused, also
+# for one added to AIType later, because another player's move under that name would
+# mislead the caller. The website's test for creating games reads this list.
+_PLAYABLE_AI_TYPES = frozenset({
+    AIType.RANDOM,
+    AIType.HEURISTIC,
+    AIType.MINIMAX,
+    AIType.GPU_MINIMAX,
+    AIType.MAXN,
+    AIType.BRS,
+    AIType.MCTS,
+    AIType.GUMBEL_MCTS,
+    AIType.DESCENT,
 })
+
+
+def _plays_as_named(ai_type: AIType) -> bool:
+    return ai_type in _PLAYABLE_AI_TYPES or (ai_type == AIType.NEURAL_DEMO and neural_demo_enabled())
 
 
 def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig, board_type: BoardType):
@@ -3589,26 +3597,16 @@ def _create_ai_instance(
                 effective_config = config.model_copy(update={"board_type": board_type_value})
 
         return DescentAI(player_number, effective_config)
-    elif ai_type in _UNAVAILABLE_AI_TYPES:
-        raise NetworkRequiredError(f"{ai_type.value} cannot play here: this service has no trained player of that name")
-    elif ai_type == AIType.NEURAL_DEMO:
-        # Experimental / demo-only neural engine. This is never selected by
-        # the canonical difficulty ladder and must be explicitly enabled via
-        # AI_ENGINE_NEURAL_DEMO_ENABLED for safety.
-        flag = os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower()
-        if flag in {"1", "true", "yes", "on"}:
-            from .ai.neural_net import NeuralNetAI
+    elif ai_type == AIType.NEURAL_DEMO and neural_demo_enabled():
+        # Experimental / demo-only neural engine, never selected by the
+        # canonical difficulty ladder.
+        from .ai.neural_net import NeuralNetAI
 
-            return NeuralNetAI(player_number, config)
-
-        logger.warning(
-            "AIType.NEURAL_DEMO requested but AI_ENGINE_NEURAL_DEMO_ENABLED "
-            "is not set; falling back to HeuristicAI."
-        )
-        return HeuristicAI(player_number, config)
+        return NeuralNetAI(player_number, config)
     else:
-        # Default to heuristic
-        return HeuristicAI(player_number, config)
+        raise NetworkRequiredError(
+            f"{ai_type.value} cannot play here: this service has no player of that name, or it is switched off"
+        )
 
 
 if __name__ == "__main__":
