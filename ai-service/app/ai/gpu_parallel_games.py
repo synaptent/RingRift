@@ -216,7 +216,7 @@ from .gpu_batch import get_device
 from .gpu_batch_state import BatchGameState
 from .gpu_board_encoding import GPUBoardEncodingMixin
 from .gpu_game_end_mixin import GPUGameEndMixin
-from .gpu_game_types import GamePhase, GameStatus, MAX_STACK_HEIGHT
+from .gpu_game_types import GamePhase, GameStatus, MAX_STACK_HEIGHT, get_board_cell_count
 from .gpu_line_detection import (
     apply_line_elimination_batch,
     detect_lines_vectorized,
@@ -2558,7 +2558,7 @@ class ParallelGameRunner(
             return result
 
         # Territory victory minimum: floor(totalSpaces / numPlayers) + 1
-        total_spaces = self.board_size * self.board_size
+        total_spaces = get_board_cell_count(self.board_size)
         min_threshold = total_spaces // self.num_players + 1
 
         # Vectorized: Get current player's territory for all games

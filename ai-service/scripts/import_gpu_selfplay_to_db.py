@@ -410,6 +410,11 @@ def expand_gpu_jsonl_moves_to_canonical(
         }:
             continue
 
+        # The simulator records an empty territory phase before every forced elimination.
+        # The engine goes straight there from the line phase, so there is nothing to apply.
+        if gpu_move.type == MoveType.NO_TERRITORY_ACTION and state.current_phase == GamePhase.FORCED_ELIMINATION:
+            continue
+
         # Advance through any implied phases until the GPU move becomes applicable.
         safety = 0
         while state.game_status.value == "active" and safety < 500:

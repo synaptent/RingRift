@@ -211,8 +211,9 @@ class BatchGameState:
             device: GPU device (auto-detected if None)
             max_history_moves: Maximum moves to track in history
             rings_per_player: Starting rings per player (None = board default)
-            board_type: Board type string ("square8", "square19", "hexagonal")
-                        If "hexagonal", marks out-of-bounds cells as collapsed.
+            board_type: Board type string ("square8", "square19", "hex8", "hexagonal").
+                        None means hex8 for size 9 and hexagonal for size 25. On hex
+                        boards, canvas cells outside the hex are marked as collapsed.
 
         Returns:
             Initialized BatchGameState with all games ready to start
@@ -223,6 +224,10 @@ class BatchGameState:
         # Handle board_size if passed as tuple (e.g., (8, 8) instead of 8)
         if isinstance(board_size, tuple):
             board_size = board_size[0]  # Use first dimension
+
+        # Only the hex boards use these canvas sizes
+        if board_type is None:
+            board_type = {9: "hex8", 25: "hexagonal"}.get(board_size)
 
         # Determine starting rings based on board type or size
         if rings_per_player is None:
@@ -317,10 +322,9 @@ class BatchGameState:
         # Mark hex out-of-bounds cells as collapsed if using hexagonal board
         if board_type in ("hexagonal", "hex8"):
             # Hexagonal boards use a grid with corners cut off
-            # hexagonal: radius 8, 25x25 grid
-            # hex8: radius 4, 9x9 grid
-            radius = 8 if board_type == "hexagonal" else 4
-            center = board_size // 2
+            # hexagonal: radius 12, 25x25 grid, 469 cells
+            # hex8: radius 4, 9x9 grid, 61 cells
+            radius = center = board_size // 2
             for r in range(board_size):
                 for c in range(board_size):
                     # Axial distance from center for hex grid

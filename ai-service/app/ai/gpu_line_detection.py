@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from .gpu_game_types import DetectedLine, get_required_line_length
+from .gpu_game_types import DetectedLine, get_line_directions, get_required_line_length, is_hex_board
 from .gpu_move_generation import compute_cap_from_ring_stack, refresh_stack_metadata
 
 if TYPE_CHECKING:
@@ -68,7 +68,7 @@ def detect_lines_vectorized(
     # Output mask: positions that are part of any line
     in_line_mask = torch.zeros_like(player_markers)
 
-    # Check all 4 directions
+    # Check every line axis (4 on square boards, 3 on hex)
     # For each direction, we check if there's a sequence of required_length markers
 
     # Note: Using explicit OR + assignment instead of |= due to MPS device quirk
@@ -103,25 +103,26 @@ def detect_lines_vectorized(
             end = board_size - required_length + offset + 1
             in_line_mask[:, start:end, :] = in_line_mask[:, start:end, :] | complete_windows_v
 
-        # Diagonal (dy=1, dx=1)
-        diag_mask = torch.ones(batch_size, board_size, board_size, dtype=torch.bool, device=device)
-        for i in range(required_length):
-            if i == 0:
-                shifted = player_markers
-            else:
-                shifted = torch.zeros_like(player_markers)
-                shifted[:, :-i, :-i] = player_markers[:, i:, i:]
-            diag_mask = diag_mask & shifted
+        # Diagonal (dy=1, dx=1): not a line on hex boards
+        if not is_hex_board(board_size):
+            diag_mask = torch.ones(batch_size, board_size, board_size, dtype=torch.bool, device=device)
+            for i in range(required_length):
+                if i == 0:
+                    shifted = player_markers
+                else:
+                    shifted = torch.zeros_like(player_markers)
+                    shifted[:, :-i, :-i] = player_markers[:, i:, i:]
+                diag_mask = diag_mask & shifted
 
-        diag_mask[:, board_size - required_length + 1:, :] = False
-        diag_mask[:, :, board_size - required_length + 1:] = False
+            diag_mask[:, board_size - required_length + 1:, :] = False
+            diag_mask[:, :, board_size - required_length + 1:] = False
 
-        valid_region = board_size - required_length + 1
-        for i in range(required_length):
-            y_start, y_end = i, valid_region + i
-            x_start, x_end = i, valid_region + i
-            in_line_mask[:, y_start:y_end, x_start:x_end] = \
-                in_line_mask[:, y_start:y_end, x_start:x_end] | diag_mask[:, :valid_region, :valid_region]
+            valid_region = board_size - required_length + 1
+            for i in range(required_length):
+                y_start, y_end = i, valid_region + i
+                x_start, x_end = i, valid_region + i
+                in_line_mask[:, y_start:y_end, x_start:x_end] = \
+                    in_line_mask[:, y_start:y_end, x_start:x_end] | diag_mask[:, :valid_region, :valid_region]
 
         # Anti-diagonal (dy=1, dx=-1)
         anti_diag_mask = torch.ones(batch_size, board_size, board_size, dtype=torch.bool, device=device)
@@ -214,8 +215,7 @@ def detect_lines_with_metadata(
     # Get marker mask for all games at once (batch, H, W)
     player_markers_batch = (state.marker_owner == player) & (state.stack_owner == 0)
 
-    # 4 directions to check for lines
-    directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+    directions = get_line_directions(board_size)
 
     # Only process games that have lines, transferring all matching boards in one batch
     games_to_check_t = games_with_lines.nonzero(as_tuple=True)[0]
@@ -426,6 +426,7 @@ def process_lines_batch(
         game_mask = state.get_active_mask()
 
     required_length = get_required_line_length(board_size, state.num_players)
+    is_hex = is_hex_board(board_size)
 
     # Track first line position per game for move recording
     line_positions: dict[int, tuple[int, int]] = {}
@@ -484,11 +485,10 @@ def process_lines_batch(
 
                 # Record first line position for line move recording
                 # Only record first line for each game (CPU exports first line position)
-                # BUG FIX 2025-12-22: Use canonical ordering to match CPU.
-                # CPU orders line positions by (x, y), so we find min by (x, y) coords.
-                # Since tensor positions are (y, x), we sort by (p[1], p[0]).
+                # The rules engine names a line by its smallest x, then smallest y, except
+                # that it walks hex lines along x from the largest y.
                 if g not in line_positions and positions_to_collapse:
-                    canonical_first = min(positions_to_collapse, key=lambda p: (p[1], p[0]))
+                    canonical_first = min(positions_to_collapse, key=lambda p: (p[1], -p[0] if is_hex else p[0]))
                     line_positions[g] = canonical_first
                     if exact_length_games is not None and not line.is_overlength:
                         exact_length_games.add(g)
