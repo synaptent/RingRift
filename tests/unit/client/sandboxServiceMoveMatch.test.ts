@@ -73,4 +73,35 @@ describe('sandbox service move matching', () => {
       expect(matches.map((m) => m.placementCount)).toEqual([1, 2, 3].includes(n) ? [n] : []);
     }
   });
+
+  it('matches legacy process_territory_region service moves to canonical choose_territory_option candidates', () => {
+    const spaces = [
+      { x: 0, y: 0 },
+      { x: 0, y: 1 },
+    ];
+    const local = {
+      id: 'terr-local',
+      type: 'choose_territory_option',
+      player: 1,
+      to: { x: 0, y: 0 },
+      disconnectedRegions: [{ spaces, controllingPlayer: 2, isDisconnected: true }],
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 12,
+    } as unknown as Move;
+    const service = {
+      id: 'terr-service',
+      type: 'process_territory_region',
+      player: 1,
+      to: { x: 0, y: 1, z: null },
+      disconnectedRegions: [
+        { spaces: [...spaces].reverse(), controllingPlayer: 1, isDisconnected: true },
+      ],
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 12,
+    } as unknown as Move;
+
+    expect(moveMatchKey(service)).toBe(moveMatchKey(local));
+  });
 });

@@ -56,6 +56,9 @@ export const DatabaseIdSchema = z.union([
  */
 export const SafeStringSchema = z.string().transform((val) => sanitizeString(val));
 
+/** Maximum SQL OFFSET accepted by 32-bit signed integer Prisma `skip` columns */
+const MAX_QUERY_OFFSET = 2147483647;
+
 /**
  * Pagination query parameters schema.
  * Used across list endpoints for consistent pagination handling.
@@ -63,7 +66,7 @@ export const SafeStringSchema = z.string().transform((val) => sanitizeString(val
 export const PaginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
+  offset: z.coerce.number().int().min(0).max(MAX_QUERY_OFFSET).default(0),
   sortBy: z.string().max(50).optional(),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
 });
@@ -104,7 +107,7 @@ export const GameListingQuerySchema = z.object({
   boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']).optional(),
   maxPlayers: z.coerce.number().int().min(2).max(4).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
+  offset: z.coerce.number().int().min(0).max(MAX_QUERY_OFFSET).default(0),
 });
 
 export type GameListingQueryInput = z.infer<typeof GameListingQuerySchema>;
@@ -145,7 +148,7 @@ export const BoardTypeFilterSchema = z
  */
 export const LeaderboardQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).default(0),
+  offset: z.coerce.number().int().min(0).max(MAX_QUERY_OFFSET).default(0),
   boardType: BoardTypeFilterSchema.optional(),
   timePeriod: TimePeriodSchema.optional(),
 });
@@ -222,9 +225,8 @@ export function createSanitizedStringSchema(
 ) {
   return z
     .string()
-    .min(minLength)
-    .max(maxLength)
-    .transform((val) => sanitizeString(val.trim()));
+    .transform((val) => sanitizeString(val.trim()))
+    .pipe(z.string().min(minLength).max(maxLength));
 }
 
 // ====================================================================
@@ -416,11 +418,11 @@ export const LoginSchema = z.object({
 
 // Auth token / email verification payloads
 export const RefreshTokenSchema = z.object({
-  refreshToken: z.string().min(1, 'Refresh token required'),
+  refreshToken: z.string().trim().min(1, 'Refresh token required'),
 });
 
 export const VerifyEmailSchema = z.object({
-  token: z.string().min(1, 'Verification token required'),
+  token: z.string().trim().min(1, 'Verification token required'),
 });
 
 export const ForgotPasswordSchema = z.object({
@@ -428,7 +430,7 @@ export const ForgotPasswordSchema = z.object({
 });
 
 export const ResetPasswordSchema = z.object({
-  token: z.string().min(1, 'Token is required'),
+  token: z.string().trim().min(1, 'Token is required'),
   newPassword: z
     .string()
     .min(8, 'Password must be at least 8 characters long')
@@ -511,7 +513,7 @@ export const CreateTournamentSchema = z
       .max(100, 'Tournament name must be at most 100 characters'),
     format: z.enum(['single_elimination', 'double_elimination', 'round_robin', 'swiss']),
     boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
-    maxParticipants: z.number().min(4).max(256),
+    maxParticipants: z.number().int().min(4).max(256),
     timeControl: z.object({
       initialTime: z.number().min(60).max(7200),
       increment: z.number().min(0).max(60),
@@ -519,7 +521,9 @@ export const CreateTournamentSchema = z
     isRated: z.boolean().default(true),
     entryFee: z.number().min(0).optional(),
     prizePool: z.number().min(0).optional(),
-    startsAt: z.date().min(new Date(), 'Tournament start time must be in the future'),
+    startsAt: z
+      .date()
+      .refine((date) => date.getTime() > Date.now(), 'Tournament start time must be in the future'),
     registrationDeadline: z.date().optional(),
   })
   .refine(
@@ -573,7 +577,7 @@ export const GameStateSchema = z.object({
   gameStatus: z.enum(['waiting', 'active', 'finished', 'paused', 'abandoned', 'completed']),
   winner: z.number().int().min(1).max(4).optional(),
   isRated: z.boolean(),
-  maxPlayers: z.number().min(2).max(4),
+  maxPlayers: z.number().int().min(2).max(4),
 });
 
 export type GameStatePayload = z.infer<typeof GameStateSchema>;
@@ -595,9 +599,20 @@ export const SearchSchema = z.object({
 
 // File upload validation
 export const FileUploadSchema = z.object({
-  filename: z.string().min(1).max(255),
+  filename: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine(
+      (name) =>
+        !name.includes('/') && !name.includes('\\') && !name.includes('..') && !name.includes('\0'),
+      'Invalid filename'
+    ),
   mimetype: z.string().regex(/^image\/(jpeg|png|gif|webp)$/, 'Only image files are allowed'),
-  size: z.number().max(5 * 1024 * 1024, 'File size must be less than 5MB'),
+  size: z
+    .number()
+    .min(0, 'File size cannot be negative')
+    .max(5 * 1024 * 1024, 'File size must be less than 5MB'),
 });
 
 // API response validation helpers

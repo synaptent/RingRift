@@ -1,0 +1,295 @@
+/* ==========================================================================
+   The board
+
+   The wood, spaces and claimed ground are one picture (BoardSurface). Each space
+   is also a real button lying over it, which carries the pieces and the marks
+   that say what a player can do there.
+
+   Marks use two colours only: the pale "mark" colour for what is on offer, and
+   the dark wood ink for what it acts on. Areas to choose between are the one
+   exception, because several have to be told apart at once.
+   ========================================================================== */
+
+.board-container {
+  position: relative;
+  width: 100%;
+  margin-inline: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.board-container:focus-visible {
+  outline-offset: 6px;
+  border-radius: 1rem;
+}
+
+.board-container .board-space {
+  position: absolute;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: manipulation;
+}
+
+.board-space-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.board-space:focus-visible {
+  z-index: 2;
+  outline: 3px solid var(--color-mark);
+  outline-offset: -2px;
+  box-shadow: 0 0 0 4px var(--color-on-wood);
+}
+
+@media (hover: hover) {
+  .board-space:not(:disabled):hover {
+    background: color-mix(in srgb, var(--color-mark) 22%, transparent);
+  }
+}
+
+/* A stack in the player's hand. It must never lie between the pointer and a space. */
+.dragged-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.dragging-stack .board-space {
+  cursor: grabbing;
+}
+
+/* A mark drawn just inside the edge of a space, under its pieces. */
+.decision-highlight-primary::before,
+.decision-highlight-secondary::before,
+.decision-pulse-elimination::before,
+.landing-space::before {
+  content: '';
+  position: absolute;
+  inset: 5%;
+  border-radius: inherit;
+  border: 3px solid var(--tone, var(--color-mark));
+  background: color-mix(in srgb, var(--tone, var(--color-mark)) var(--fill, 30%), transparent);
+  pointer-events: none;
+  animation: mark-breathe 1.6s ease-in-out infinite;
+}
+
+.decision-highlight-secondary::before {
+  --fill: 12%;
+  border-style: dashed;
+}
+
+@keyframes mark-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Where the picked stack can land. The board is calm here: nothing has to be answered. */
+.landing-space::before {
+  --fill: 50%;
+  animation: none;
+}
+
+/* Where a jump lands, and the stack it takes from. */
+.decision-pulse-capture::before {
+  --fill: 60%;
+}
+
+.capture-target-pulse::before {
+  --tone: var(--color-on-wood);
+  --fill: 0%;
+}
+
+/* Stacks a player may pay a cap from. */
+.decision-pulse-elimination::before {
+  --fill: 70%;
+}
+
+.decision-elimination-stack-pulse {
+  animation: stack-lift 1.6s ease-in-out infinite;
+}
+
+@keyframes stack-lift {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* Areas to choose between. */
+.territory-region-a::before {
+  --tone: #9be7f5;
+  --fill: 45%;
+}
+
+.territory-region-b::before {
+  --tone: #ffb3da;
+  --fill: 45%;
+}
+
+.territory-region-c::before {
+  --tone: #ffe08a;
+  --fill: 45%;
+}
+
+.territory-region-d::before {
+  --tone: #cdbcff;
+  --fill: 45%;
+}
+
+.territory-region-overlap::before {
+  --tone: #ffffff;
+  --fill: 60%;
+  border-style: double;
+  border-width: 6px;
+}
+
+/* Which markers of a long line would turn into ground. */
+.line-segment-collapse-all::before {
+  --tone: #ffe08a;
+  --fill: 45%;
+}
+
+.line-segment-min-1::before {
+  --tone: #9be7f5;
+  --fill: 45%;
+}
+
+.line-segment-min-2::before {
+  --tone: #ffb3da;
+  --fill: 45%;
+}
+
+.line-segment-min-3::before {
+  --tone: #cdbcff;
+  --fill: 45%;
+}
+
+.line-segment-context::before {
+  --fill: 0%;
+  border-style: dotted;
+}
+
+/* A line has just been completed. */
+.line-formation-burst {
+  animation: line-formed 600ms ease-out;
+}
+
+@keyframes line-formed {
+  40% {
+    transform: scale(1.12);
+  }
+}
+
+/* A stack settles where it landed. */
+.move-destination-pulse .board-space-art {
+  animation: stack-settle 260ms ease-out;
+}
+
+@keyframes stack-settle {
+  40% {
+    transform: scale(1.08);
+  }
+}
+
+/* A stack placed, or changed by a capture, since the last turn. */
+.board-space-art .animate-piece-appear,
+.board-space-art .animate-capture-bounce {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.animate-piece-appear {
+  animation: piece-appear 200ms ease-out;
+}
+
+@keyframes piece-appear {
+  0% {
+    opacity: 0;
+    transform: translateY(-20%) scale(0.85);
+  }
+}
+
+.animate-capture-bounce {
+  animation: capture-bounce 400ms ease-out;
+}
+
+@keyframes capture-bounce {
+  50% {
+    transform: scale(1.15);
+  }
+}
+
+/* That space is not open to this move. */
+.invalid-move-shake {
+  animation: invalid-move-shake 0.35s ease-in-out;
+}
+
+.invalid-move-shake::after {
+  content: '';
+  position: absolute;
+  inset: 5%;
+  border-radius: inherit;
+  border: 4px solid #a31e45;
+  pointer-events: none;
+}
+
+@keyframes invalid-move-shake {
+  20%,
+  60% {
+    transform: translateX(-4px);
+  }
+  40%,
+  80% {
+    transform: translateX(4px);
+  }
+}
+
+/* Developer overlays: detected lines and separated regions. */
+[data-line-overlay='true']::after,
+[data-region-overlay='true']::before {
+  content: '';
+  position: absolute;
+  inset: 8%;
+  border-radius: inherit;
+  border: 2px solid var(--color-on-wood);
+  pointer-events: none;
+}
+
+[data-region-overlay='true']::before {
+  inset: 14%;
+  border-style: dotted;
+}
+
+[data-region-overlay-disconnected='true']::before {
+  border-style: dashed;
+}
+
+.high-contrast .board-container .board-space {
+  border: 0 !important;
+}
+
+.high-contrast .board-container .valid-move-cell,
+.high-contrast .board-container .selected-cell {
+  outline: 3px solid #fff;
+  outline-offset: -4px;
+  background: rgb(0 0 0 / 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-container *,
+  .board-container *::before {
+    animation: none !important;
+  }
+}

@@ -404,6 +404,26 @@ describe('GameHistoryPage', () => {
       });
     });
 
+    it('calls an abandoned game abandoned, unless someone was given the win', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          makeGame('left', { winnerId: null, outcome: 'abandonment' }),
+          makeGame('awarded', { outcome: 'abandonment' }),
+          makeGame('drawn', { winnerId: null, outcome: 'draw' }),
+        ])
+      );
+      renderPage();
+      expect(await screen.findByText('Abandoned', { selector: 'span' })).toBeVisible();
+      expect(screen.getAllByText('Abandonment')).toHaveLength(1);
+      expect(screen.getByText('Victory')).toBeVisible();
+      expect(screen.getByText('Draw')).toBeVisible();
+      fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'abandoned' } });
+      const [json] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([
+        expect.objectContaining({ gameId: 'left', result: 'Abandoned', outcome: 'abandonment' }),
+      ]);
+    });
+
     it('keeps a loss to an AI separate from a draw in rows, filters and downloads', async () => {
       getUserGames.mockResolvedValueOnce(
         reply([

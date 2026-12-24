@@ -26,33 +26,15 @@ import { checkOpponents } from '../utils/aiOpponent';
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import type { BoardType, CreateGameRequest, Position, PlayerChoice } from '../../shared/types/game';
+import type { BoardType, CreateGameRequest, Position } from '../../shared/types/game';
 import type { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import type {
   ClientSandboxEngine,
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
+import type { QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi } from '../services/api';
-
-/**
- * Quick-start preset configuration for sandbox games.
- */
-export interface QuickStartPreset {
-  id: string;
-  label: string;
-  description: string;
-  learnMoreText?: string;
-  icon: string;
-  badge?: string;
-  config: {
-    boardType: BoardType;
-    numPlayers: number;
-    playerTypes: LocalPlayerType[];
-    /** Computer level for every seat. Without it, the player's current levels are kept. */
-    aiDifficulty?: number;
-  };
-}
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.
@@ -62,6 +44,7 @@ export interface GameLifecycleDeps {
   clockEnabled: boolean;
   timeControl: SandboxTimeControl;
 
+  hasBoard: boolean;
   /** Current sandbox configuration */
   config: LocalConfig;
   /** Update sandbox configuration */
@@ -94,12 +77,8 @@ export interface GameLifecycleDeps {
   setSelected: (pos: Position | undefined) => void;
   /** Set valid target cells */
   setValidTargets: (targets: Position[]) => void;
-  /** Set pending player choice */
-  setSandboxPendingChoice: (choice: PlayerChoice | null) => void;
-  /** Set capture choice */
-  setSandboxCaptureChoice: (choice: PlayerChoice | null) => void;
-  /** Set capture targets */
-  setSandboxCaptureTargets: (targets: Position[]) => void;
+  /** Retire the old board's outstanding human decisions and promise. */
+  clearSandboxChoices: () => void;
   /** Set stall warning */
   setSandboxStallWarning: (warning: string | null) => void;
   /** Set last progress timestamp */
@@ -191,6 +170,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
   const {
     launch,
+    hasBoard,
     clockEnabled,
     timeControl,
     config,
@@ -206,9 +186,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setBackendSandboxError,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setSandboxStateVersion: _setSandboxStateVersion,
@@ -222,6 +200,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    */
   const startLocalGame = useCallback(
     (snapshot: LocalConfig, localOnly = false) => {
+      clearSandboxChoices();
       const interactionHandler = createSandboxInteractionHandler(
         snapshot.playerTypes.slice(0, snapshot.numPlayers)
       );
@@ -235,7 +214,6 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
 
       setSelected(undefined);
       setValidTargets([]);
-      setSandboxPendingChoice(null);
 
       // If the first player is an AI, immediately start the sandbox AI turn loop.
       if (engine) {
@@ -253,7 +231,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       maybeRunSandboxAiIfNeeded,
       setSelected,
       setValidTargets,
-      setSandboxPendingChoice,
+      clearSandboxChoices,
     ]
   );
 
@@ -262,7 +240,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    * First attempts to create a backend game, falls back to local-only sandbox on failure.
    */
   const startGame = useCallback(
-    async (snapshot: LocalConfig) => {
+    async (snapshot: LocalConfig, prepareLocal?: () => void) => {
       await launch.run(async (signal) => {
         const seats = snapshot.playerTypes.slice(0, snapshot.numPlayers);
         const levels = seats.flatMap((type, i) =>
@@ -276,7 +254,13 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           signal
         );
         if (!mode || signal.aborted) return;
-        setLastLoadedScenario(null);
+        // Preset links can open over an existing board. Keep it playable
+        // until this launch actually replaces it with another local game.
+        const startLocal = () => {
+          prepareLocal?.();
+          setLastLoadedScenario(null);
+          startLocalGame(snapshot, mode === 'local_heuristic');
+        };
         // Hosted games place a single human first. Keep other sandbox layouts intact.
         if (
           !clockEnabled ||
@@ -284,7 +268,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
           seats[0] !== 'human' ||
           seats.slice(1).some((type) => type !== 'ai')
         ) {
-          startLocalGame(snapshot, mode === 'local_heuristic');
+          startLocal();
           return;
         }
 
@@ -304,6 +288,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             aiOpponents: { count: levels.length, difficulty: levels, mode },
             // Pie rule (swap sides) is opt-in for 2-player games.
             // Data shows P2 wins >55% with pie rule enabled by default.
+            // The server adds what three and four player games need.
             rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
           };
 
@@ -317,12 +302,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             'Failed to create backend sandbox game, falling back to local-only board',
             err
           );
+          startLocal();
           setBackendSandboxError(
             'Backend sandbox game could not be created; falling back to local-only board only.'
           );
         }
-
-        startLocalGame(snapshot, mode === 'local_heuristic');
       });
     },
     [
@@ -342,13 +326,6 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
    */
   const applyQuickStartPreset = useCallback(
     (preset: QuickStartPreset) => {
-      if (preset.id === 'learn-basics' || preset.id === 'learn-basics-hex8') {
-        markWelcomeSeen();
-        setSandboxMode('beginner'); // Enable beginner mode for tutorial hints
-      }
-      clearScenarioContext();
-      resetGameUIState();
-
       // Build an explicit snapshot so we can both update config and launch a
       // game immediately without relying on async state updates.
       const baseTypes = [...config.playerTypes];
@@ -363,10 +340,21 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         aiDifficulties: config.aiDifficulties.map((level) => preset.config.aiDifficulty ?? level),
       };
 
-      setConfig(snapshot);
-      void startGame(snapshot);
+      const applyPreset = () => {
+        if (preset.id === 'learn-basics' || preset.id === 'learn-basics-hex8') {
+          markWelcomeSeen();
+          setSandboxMode('beginner'); // Enable beginner mode for tutorial hints
+        }
+        clearScenarioContext();
+        resetGameUIState();
+        setConfig(snapshot);
+      };
+      // On the setup screen keep the preset editable even if play is declined.
+      if (!hasBoard) applyPreset();
+      void startGame(snapshot, hasBoard ? applyPreset : undefined);
     },
     [
+      hasBoard,
       config.playerTypes,
       config.aiDifficulties,
       setConfig,
@@ -387,7 +375,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setSelected(undefined);
     setValidTargets([]);
     setBackendSandboxError(null);
-    setSandboxPendingChoice(null);
+    clearSandboxChoices();
     setIsSandboxVictoryModalDismissed(false);
     setLastLoadedScenario(null);
   }, [
@@ -396,7 +384,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setSelected,
     setValidTargets,
     setBackendSandboxError,
-    setSandboxPendingChoice,
+    clearSandboxChoices,
     setIsSandboxVictoryModalDismissed,
     setLastLoadedScenario,
   ]);
@@ -418,9 +406,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       setIsSandboxVictoryModalDismissed(false);
       setSelected(undefined);
       setValidTargets([]);
-      setSandboxPendingChoice(null);
-      setSandboxCaptureChoice(null);
-      setSandboxCaptureTargets([]);
+      clearSandboxChoices();
       setSandboxStallWarning(null);
       setSandboxLastProgressAt(null);
       setLastLoadedScenario(null);
@@ -458,9 +444,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     setIsSandboxVictoryModalDismissed,
     setSelected,
     setValidTargets,
-    setSandboxPendingChoice,
-    setSandboxCaptureChoice,
-    setSandboxCaptureTargets,
+    clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
     setLastLoadedScenario,

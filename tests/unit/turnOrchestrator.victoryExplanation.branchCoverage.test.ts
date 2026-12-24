@@ -26,6 +26,11 @@ import type {
 } from '../../src/shared/types/game';
 import { positionToString } from '../../src/shared/types/game';
 
+/** Only these optional recording rules end the game at once for the last player with rings. */
+function explicitTurns(state: GameState): GameState {
+  return { ...state, rulesOptions: { ...state.rulesOptions, turnProtocol: 'explicit-v2' } };
+}
+
 describe('TurnOrchestrator victory explanation branch coverage', () => {
   const createPlayer = (playerNumber: number, options: Partial<Player> = {}): Player => ({
     id: `player-${playerNumber}`,
@@ -477,7 +482,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
   // =========================================================================
   describe('last_player_standing victory', () => {
     it('detects LPS when only one player has turn material', () => {
-      const state = createBaseState('movement');
+      const state = explicitTurns(createBaseState('movement'));
       // Player 1 has stacks and can move
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
@@ -498,7 +503,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
     });
 
     it('includes LPS weird state context when applicable', () => {
-      const state = createBaseState('movement');
+      const state = explicitTurns(createBaseState('movement'));
       // Set up LPS victory condition
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
@@ -682,7 +687,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
     });
 
     it('handles LPS in 3-player game (2 eliminated)', () => {
-      const state = createBaseState('movement', 3);
+      const state = explicitTurns(createBaseState('movement', 3));
       // Only player 1 has stacks
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
@@ -900,7 +905,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
 
     it('handles LPS with forced elimination in history', () => {
       // This tests lines 542-552: hadForcedEliminationSequence in LPS
-      const state = createBaseState('movement');
+      const state = explicitTurns(createBaseState('movement'));
       // Only player 1 has stacks
       state.board.stacks.set('3,3', {
         position: { x: 3, y: 3 },
@@ -932,7 +937,7 @@ describe('TurnOrchestrator victory explanation branch coverage', () => {
     });
 
     it('handles 3-player LPS with multiple eliminations via forced elimination', () => {
-      const state = createBaseState('movement', 3);
+      const state = explicitTurns(createBaseState('movement', 3));
       // Only player 1 has stacks
       state.board.stacks.set('2,2', {
         position: { x: 2, y: 2 },

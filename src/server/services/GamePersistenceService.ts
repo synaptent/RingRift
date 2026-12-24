@@ -68,7 +68,8 @@ function assertCurrentPrefix(
 // Human games are evaluation holdouts, including wins. Completion must
 // never feed the same moves back to the online training endpoint.
 function completedRecord(state: GameState, result: GameResult) {
-  const human = state.players.find((p) => p.type === 'human');
+  const humans = state.players.filter((p) => p.type === 'human');
+  const human = humans[0];
   const ai = state.players.find((p) => p.type === 'ai');
   const hasLocal = state.players.some(
     (p) => p.type === 'ai' && p.aiProfile?.mode === 'local_heuristic'
@@ -84,8 +85,10 @@ function completedRecord(state: GameState, result: GameResult) {
       ...((human || hasLocal) && { eligibleForTraining: false }),
       ...(human &&
         ai && {
-          humanPlayer: human.playerNumber,
-          humanWon: result.winner === human.playerNumber,
+          ...(humans.length === 1 && {
+            humanPlayer: human.playerNumber,
+            humanWon: result.winner === human.playerNumber,
+          }),
           ...(!hasLocal && aiDifficulty != null && { aiDifficulty }),
           ...(!hasLocal && ai.aiProfile?.aiType && { aiType: ai.aiProfile.aiType }),
         }),
@@ -256,7 +259,14 @@ export class GamePersistenceService {
     await serializableWrite(prisma, async (tx) => {
       const game = await tx.game.findUniqueOrThrow({
         where: { id: gameId },
-        select: { status: true, player1Id: true, gameState: true },
+        select: {
+          status: true,
+          player1Id: true,
+          player2Id: true,
+          player3Id: true,
+          player4Id: true,
+          gameState: true,
+        },
       });
       const metadata =
         typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
@@ -268,8 +278,9 @@ export class GamePersistenceService {
       const calibration = metadata.calibration?.isCalibrationGame === true;
       if (
         game.status !== 'active' ||
-        !game.player1Id ||
-        game.player1Id !== offer.hostId ||
+        !offer.hostId ||
+        // Usually seat 1. Another player answers once that player has left.
+        ![game.player1Id, game.player2Id, game.player3Id, game.player4Id].includes(offer.hostId) ||
         (last?.moveNumber ?? 0) !== checkpoint ||
         (metadata._checkpoint !== undefined && metadata._checkpoint !== checkpoint) ||
         metadata._localOpponents?.includes(playerId) ||
@@ -300,6 +311,33 @@ export class GamePersistenceService {
       await tx.game.update({
         where: { id: gameId, status: 'active' },
         data: { gameState: JSON.stringify(updated) },
+      });
+    });
+  }
+
+  /**
+   * Save what the engine keeps outside the moves, between two turns' commits.
+   * Used when a player leaves during someone else's turn (RR-CANON-R185).
+   */
+  static async saveInternalState(
+    gameId: string,
+    checkpoint: number,
+    internalState: unknown
+  ): Promise<void> {
+    const prisma = getDatabaseClient();
+    if (!prisma) throw new Error('Database not available');
+    await serializableWrite(prisma, async (tx) => {
+      const game = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        select: { status: true, gameState: true },
+      });
+      const metadata =
+        typeof game.gameState === 'string' ? JSON.parse(game.gameState) : (game.gameState ?? {});
+      if (game.status !== 'active' || metadata._checkpoint !== checkpoint)
+        throw new Error('Stale internal state');
+      await tx.game.update({
+        where: { id: gameId, status: 'active' },
+        data: { gameState: JSON.stringify({ ...metadata, _internalState: internalState }) },
       });
     });
   }
@@ -396,6 +434,7 @@ export class GamePersistenceService {
     if (!prisma) throw new Error('Database not available');
     if (!moves.length) throw new Error('Empty turn');
     const start = state.moveHistory.length - moves.length;
+    if (start < 0) throw new Error('Non-contiguous move sequence');
     const rows = this.moveRows(gameId, moves, start);
     const snapshot = JSON.parse(this.serializeGameState(state));
     const winnerId =
@@ -1102,13 +1141,32 @@ export class GamePersistenceService {
    * Deserialize a database move record to domain Move
    */
   static deserializeMove(dbMove: PrismaMove): Move {
+    const rawData =
+      typeof dbMove.moveData === 'string'
+        ? dbMove.moveData.trim()
+          ? JSON.parse(dbMove.moveData)
+          : {}
+        : dbMove.moveData;
     const data =
-      typeof dbMove.moveData === 'string' ? JSON.parse(dbMove.moveData) : dbMove.moveData;
+      rawData && typeof rawData === 'object' && !Array.isArray(rawData)
+        ? (rawData as Record<string, unknown>)
+        : {};
+    const rawPosition =
+      typeof dbMove.position === 'string'
+        ? dbMove.position.trim()
+          ? JSON.parse(dbMove.position)
+          : {}
+        : dbMove.position;
     const position =
-      typeof dbMove.position === 'string' ? JSON.parse(dbMove.position) : dbMove.position;
-    const to = data?.to ?? position?.to ?? (position?.x !== undefined ? position : undefined);
-    const from = data?.from ?? position?.from;
-    const type = data?.type ?? dbMove.moveType;
+      rawPosition && typeof rawPosition === 'object' && !Array.isArray(rawPosition)
+        ? (rawPosition as Record<string, unknown>)
+        : {};
+    const to = (data.to ?? position.to ?? (position.x !== undefined ? position : undefined)) as
+      | Move['to']
+      | undefined;
+    const from = (data.from ?? position.from) as Move['from'] | undefined;
+    // Validate the same fallback type we return for legacy rows with an empty type.
+    const type = (data.type || dbMove.moveType) as Move['type'];
     if (
       [
         'place_ring',
@@ -1127,15 +1185,15 @@ export class GamePersistenceService {
       ...data,
       // Historical hosts issued empty IDs. Substituting the database key
       // on reload would change a committed prefix at the next save.
-      id: data?.id ?? dbMove.id,
-      type: data?.type || dbMove.moveType,
-      player: data?.player ?? 0,
+      id: (data.id as string | undefined) ?? dbMove.id,
+      type,
+      player: (data.player as number | undefined) ?? 0,
       ...(from && { from }),
       to: to ?? { x: 0, y: 0 },
       moveNumber: dbMove.moveNumber,
       timestamp: dbMove.timestamp,
-      thinkTime: data?.thinkTime ?? 0,
-    };
+      thinkTime: (data.thinkTime as number | undefined) ?? 0,
+    } as Move;
   }
 
   /**
@@ -1216,16 +1274,16 @@ export class GamePersistenceService {
       ...validated.board,
       stacks: Array.isArray(validated.board.stacks)
         ? new Map(validated.board.stacks)
-        : validated.board.stacks,
+        : (validated.board.stacks ?? new Map()),
       markers: Array.isArray(validated.board.markers)
         ? new Map(validated.board.markers)
-        : validated.board.markers,
+        : (validated.board.markers ?? new Map()),
       collapsedSpaces: Array.isArray(validated.board.collapsedSpaces)
         ? new Map(validated.board.collapsedSpaces)
-        : validated.board.collapsedSpaces,
+        : (validated.board.collapsedSpaces ?? new Map()),
       territories: Array.isArray(validated.board.territories)
         ? new Map(validated.board.territories)
-        : validated.board.territories,
+        : (validated.board.territories ?? new Map()),
     };
 
     // Cast through unknown since passthrough() preserves additional GameState fields

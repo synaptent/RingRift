@@ -23,8 +23,15 @@
  */
 
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { rankingForResult } from '../../shared/engine/finalRanking';
+import {
+  departureRulesForNewGame,
+  isDeparture,
+  playsOnAfterDeparture,
+} from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import type {
   BoardState,
@@ -206,6 +213,9 @@ export interface SandboxInteractionHandler {
 export interface ClientSandboxEngineOptions {
   config: SandboxConfig;
   interactionHandler: SandboxInteractionHandler;
+  /** Called after the engine advances a human turn by itself, outside any
+   *  click or AI step, so the host can redraw. */
+  onAutoAdvance?: () => void;
   /** Optional test-only flag: when true, the engine may enable additional
    *  trace/replay behaviours for parity harnesses without affecting normal
    *  sandbox UX.
@@ -221,9 +231,21 @@ interface ClientSandboxEngineTestAugmented {
   assertBoardInvariants(context: string): void;
 }
 
+/** The steps a person can take back to. Everything else follows from one of these. */
+const UNDO_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
+  'swap_sides',
+  'place_ring',
+  'move_stack',
+  'overtaking_capture',
+  'continue_capture_segment',
+  'skip_capture',
+  'recovery_slide',
+]);
+
 export class ClientSandboxEngine {
   private gameState: GameState;
   private interactionHandler: SandboxInteractionHandler;
+  private readonly onAutoAdvance: (() => void) | undefined;
   // When true, the engine is running under a trace/replay harness. This
   // is currently reserved for future parity-specific behaviour and does
   // not alter normal sandbox rules or AI policy.
@@ -436,8 +458,9 @@ export class ClientSandboxEngine {
   }
 
   constructor(opts: ClientSandboxEngineOptions) {
-    const { config, interactionHandler, traceMode } = opts;
+    const { config, interactionHandler, onAutoAdvance, traceMode } = opts;
     this.interactionHandler = interactionHandler;
+    this.onAutoAdvance = onAutoAdvance;
     this.traceMode = traceMode ?? isSandboxAiTraceModeEnabled();
 
     // Initialize with temporary seed; will be set from gameState if provided
@@ -499,7 +522,10 @@ export class ClientSandboxEngine {
       // Pie rule (swap sides) is opt-in for 2-player games.
       // Data shows P2 wins >55% with pie rule enabled by default.
       // For 3p/4p games the flag is omitted and swap_sides is never surfaced.
-      ...(config.numPlayers === 2 ? { rulesOptions: { swapRuleEnabled: false } } : {}),
+      rulesOptions:
+        config.numPlayers === 2
+          ? { swapRuleEnabled: false }
+          : departureRulesForNewGame(config.numPlayers),
       timeControl: {
         type: 'rapid',
         initialTime: 600,
@@ -781,11 +807,7 @@ export class ClientSandboxEngine {
     const currentState = this.getGameState();
     if (currentState.currentPhase === 'ring_placement' && startsNextTurn(currentState, move)) {
       // Turn has advanced to the next player's ring_placement phase
-      this._hasPlacedThisTurn = false;
-      this._mustMoveFromStackKey = undefined;
-      this._selectedStackKey = undefined;
-      this.editablePlacement = undefined;
-      this._ringsPlacedThisTurn = 0;
+      this.clearTurnInProgress();
       this.handleStartOfInteractiveTurn();
     }
 
@@ -801,6 +823,14 @@ export class ClientSandboxEngine {
     }
 
     return stateChanged;
+  }
+
+  private clearTurnInProgress(): void {
+    this._hasPlacedThisTurn = false;
+    this._mustMoveFromStackKey = undefined;
+    this._selectedStackKey = undefined;
+    this.editablePlacement = undefined;
+    this._ringsPlacedThisTurn = 0;
   }
 
   /**
@@ -877,7 +907,10 @@ export class ClientSandboxEngine {
     };
   }
 
-  /** Clock expiry is an external result. It does not insert a board move. */
+  /**
+   * The clock of the player to move ran out. With two players the opponent wins,
+   * and no board move is inserted. With more, the others play on (RR-CANON-R185).
+   */
   public forfeitOnTime(playerNumber: number): boolean {
     const state = this.gameState;
     if (
@@ -886,10 +919,42 @@ export class ClientSandboxEngine {
       !state.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
     )
       return false;
+    if (playsOnAfterDeparture(state)) return this.playOnAfterTimeout(playerNumber);
     const winner = winnerAfterDeparture(state, playerNumber);
     if (winner === undefined) return false;
     this.gameState = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
-    this.victoryResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
+    const result: GameResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
+    const finalRanking = rankingForResult(this.gameState, result, playerNumber);
+    this.victoryResult = { ...result, ...(finalRanking && { finalRanking }) };
+    return true;
+  }
+
+  /** Records the timeout as a move: the player's rings come off and the next player starts. */
+  private playOnAfterTimeout(playerNumber: number): boolean {
+    const before = this.getGameState();
+    const hex = before.boardType === 'hex8' || before.boardType === 'hexagonal';
+    const moveNumber = before.moveHistory.length + 1;
+    const move: Move = {
+      id: `timeout-${moveNumber}`,
+      type: 'timeout',
+      player: playerNumber,
+      to: hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 },
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber,
+    };
+    const result = this.getOrchestratorAdapter().processMoveSync(move);
+    if (!result.success) return false;
+    this.appendHistoryEntry(before, move);
+    this._pendingLineRewardElimination = false;
+    this._pendingTerritorySelfElimination = false;
+    this.clearTurnInProgress();
+    if (result.victoryResult) {
+      const finalRanking = rankingForResult(this.gameState, result.victoryResult);
+      this.victoryResult = { ...result.victoryResult, ...(finalRanking && { finalRanking }) };
+      this.gameEndExplanation = result.gameEndExplanation ?? null;
+    }
+    this.handleStartOfInteractiveTurn();
     return true;
   }
 
@@ -993,6 +1058,69 @@ export class ClientSandboxEngine {
       }
     }
     return getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex);
+  }
+
+  /**
+   * How many moves remain when a person takes back their last step: what the
+   * computers did since goes too. Null when no person has done anything yet.
+   *
+   * It never stops halfway through a line or territory choice. Those questions
+   * are asked while the move that raised them is being played, so the player
+   * makes that move again.
+   */
+  public getUndoIndex(): number | null {
+    const { moveHistory, players } = this.gameState;
+    let people = players.filter((p) => p.type === 'human').map((p) => p.playerNumber);
+    for (let i = moveHistory.length - 1; i >= 0; i--) {
+      const { type, player } = moveHistory[i];
+      // Seats before a swap are the other way round.
+      if (type === 'swap_sides') people = people.map((seat) => 3 - seat);
+      if (!people.includes(player) || !UNDO_STEPS.has(type)) continue;
+      const before = moveHistory[i - 1];
+      return before?.type === 'skip_placement' && before.player === player ? i - 1 : i;
+    }
+    return null;
+  }
+
+  /** This game up to a move, ready for resumeFrom on a fresh engine. */
+  public getPlaybackUntil(moveIndex: number, gameId = this.gameState.id): RecordedPlayback | null {
+    const { moveHistory, history } = this.gameState;
+    const states: GameState[] = [];
+    for (let n = 0; n <= moveIndex; n++) {
+      const state = this.getStateAtMoveIndex(n);
+      if (!state) return null;
+      states.push({
+        ...state,
+        id: gameId,
+        // A state saved with its move can predate the move's own record.
+        moveHistory: moveHistory.slice(0, n),
+        history:
+          history.length === moveHistory.length
+            ? history.slice(0, n)
+            : state.history.slice(0, Math.min(n, state.history.length)),
+      });
+    }
+    return { initial: states[0], snapshots: states.slice(1), final: states[moveIndex] };
+  }
+
+  /** Go on from an earlier point of another engine's game, against the same opponents. */
+  public resumeFrom(
+    source: ClientSandboxEngine,
+    playback: RecordedPlayback,
+    interactionHandler: SandboxInteractionHandler
+  ): void {
+    const { players } = playback.final;
+    this.initFromSerializedState(
+      getSerializedState(playback.final),
+      players.map((p) => (p.type === 'ai' ? 'ai' : 'human')),
+      interactionHandler,
+      players.map((p) => p.aiDifficulty ?? source.getAIDifficulty(p.playerNumber) ?? 4),
+      playback
+    );
+    this.opponents = source.opponents?.continueOn(
+      () => this.gameState.moveHistory.length,
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+    );
   }
 
   /**
@@ -1222,47 +1350,19 @@ export class ClientSandboxEngine {
     const state = this.getGameState();
 
     // DEBUG: Log chain capture context request
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Called:', {
-      gameStatus: state.gameStatus,
-      currentPhase: state.currentPhase,
-      currentPlayer: state.currentPlayer,
-      chainCapturePosition: state.chainCapturePosition,
-    });
 
     if (state.gameStatus !== 'active' || state.currentPhase !== 'chain_capture') {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] Early exit: not in chain_capture phase'
-      );
       return null;
     }
 
     const allMoves = this.getValidMoves(state.currentPlayer);
     // DEBUG: Log all moves
-    // eslint-disable-next-line no-console
-    console.log(
-      '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] getValidMoves returned:',
-      {
-        totalMoves: allMoves.length,
-        moveTypes: allMoves.map((m) => m.type),
-      }
-    );
 
     const moves = allMoves.filter((m) => m.type === 'continue_capture_segment');
 
     // DEBUG: Log filtered moves
-    // eslint-disable-next-line no-console
-    console.log('[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] After filtering:', {
-      continueMoves: moves.length,
-      moves: moves.map((m) => ({ type: m.type, from: m.from, to: m.to })),
-    });
 
     if (moves.length === 0) {
-      // eslint-disable-next-line no-console
-      console.log(
-        '[ClientSandboxEngine.getChainCaptureContextForCurrentPlayer] No continuation moves found'
-      );
       return null;
     }
 
@@ -1403,7 +1503,11 @@ export class ClientSandboxEngine {
 
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
-    this.opponents = new SandboxOpponents(localOnly, () => this.gameState.moveHistory.length);
+    this.opponents = new SandboxOpponents(
+      localOnly,
+      () => this.gameState.moveHistory.length,
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+    );
   }
 
   public async maybeRunAITurn(rng?: LocalAIRng): Promise<void> {
@@ -1411,6 +1515,7 @@ export class ClientSandboxEngine {
     const effectiveRng = rng ?? (() => this.rng.next());
 
     const hooks: SandboxAIHooks = {
+      stallOwner: this,
       opponents: () => this.opponents,
       getPlayerStacks: (playerNumber: number, board: BoardState) =>
         this.getPlayerStacks(playerNumber, board),
@@ -1685,7 +1790,7 @@ export class ClientSandboxEngine {
       lastMoveAt: move.timestamp,
     };
 
-    this.appendHistoryEntry(before, move);
+    this.appendHistoryEntry(before, move, { skipMoveHistory: true });
     return true;
   }
 
@@ -1711,6 +1816,10 @@ export class ClientSandboxEngine {
       .map((p) => p.playerNumber);
 
     const hasRealAction = this.hasAnyRealActionForPlayer(currentPlayer);
+
+    // Rounds are counted afresh after someone leaves (RR-CANON-R185).
+    const last = state.moveHistory[state.moveHistory.length - 1];
+    if (last && isDeparture(last.type)) this._lpsState = createLpsTrackingState();
 
     // Delegate to shared helper which mutates _lpsState in place
     updateLpsTracking(this._lpsState, {
@@ -1892,9 +2001,13 @@ export class ClientSandboxEngine {
         return;
       }
 
-      this.recordEmptyHandPlacement(playerNumber).catch((err) => {
-        console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
-      });
+      this.recordEmptyHandPlacement(playerNumber)
+        // The host drew this turn before the timer ran. Without a redraw it
+        // keeps asking a player with no rings to place one.
+        .then(() => this.onAutoAdvance?.())
+        .catch((err) => {
+          console.error('[ClientSandboxEngine] Failed to auto-advance human with 0 rings:', err);
+        });
     }, 50);
   }
 
@@ -3102,20 +3215,9 @@ export class ClientSandboxEngine {
       if (outcome.pendingSelfElimination && actualTerritoryGain > 0) {
         pendingSelfElimination = true;
 
-        const territoryEliminationContext = ((): 'territory' | 'recovery' => {
-          // Recovery-context territory self-elimination (RR-CANON-R114) applies
-          // when the current turn included a recovery_slide.
-          for (let i = state.moveHistory.length - 1; i >= 0; i--) {
-            const prior = state.moveHistory[i];
-            if (prior.player !== movingPlayer) {
-              break;
-            }
-            if (prior.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+        const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, movingPlayer)
+          ? 'recovery'
+          : 'territory';
 
         const shouldPromptElimination =
           !!this.interactionHandler && isHumanPlayer && !this.traceMode;
@@ -3188,21 +3290,6 @@ export class ClientSandboxEngine {
                   };
                 }),
               };
-
-              // RR-DEBUG-2026-01-10: Log territory elimination choice for debugging
-              // eslint-disable-next-line no-console
-              console.log('[ClientSandboxEngine] Building territory ring_elimination choice:', {
-                choiceId: choice.id,
-                playerNumber: choice.playerNumber,
-                eliminationContext: territoryEliminationContext,
-                optionsCount: choice.options.length,
-                options: choice.options.map((opt) => ({
-                  stackPosition: opt.stackPosition,
-                  capHeight: opt.capHeight,
-                  totalHeight: opt.totalHeight,
-                  ringsToEliminate: opt.ringsToEliminate,
-                })),
-              });
 
               const response = await this.interactionHandler.requestChoice(choice);
               const selectedPos = response.selectedOption?.stackPosition as Position | undefined;
@@ -3366,18 +3453,9 @@ export class ClientSandboxEngine {
     // - Territory: any controlled stack (including height-1), eliminate entire cap
     const eliminationContext = pendingLineReward
       ? 'line'
-      : (() => {
-          for (let i = this.gameState.moveHistory.length - 1; i >= 0; i--) {
-            const move = this.gameState.moveHistory[i];
-            if (move.player !== movingPlayer) {
-              break;
-            }
-            if (move.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+      : didCurrentTurnIncludeRecoverySlide(this.gameState, movingPlayer)
+        ? 'recovery'
+        : 'territory';
     return enumerateTerritoryEliminationMoves(this.gameState, movingPlayer, { eliminationContext });
   }
 
@@ -3756,6 +3834,23 @@ export class ClientSandboxEngine {
       state.moveHistory.length === edit.before.moveHistory.length + 1 &&
       state.moveHistory[state.moveHistory.length - 1]?.type === 'place_ring'
     );
+  }
+
+  /** How many rings the player may still choose for the stack they just placed. */
+  public getPlacementChoice(): { counts: number[]; current: number } | null {
+    const edit = this.editablePlacement;
+    if (!edit || !this.canAdjustPlacement(stringToPosition(edit.key))) return null;
+    return { counts: edit.counts, current: this._ringsPlacedThisTurn };
+  }
+
+  /** Replaces this turn's placement with another number of rings on the same space. */
+  public async changePlacementCount(count: number): Promise<boolean> {
+    const edit = this.editablePlacement;
+    const choice = this.getPlacementChoice();
+    if (!edit || !choice || count === choice.current || !choice.counts.includes(count)) {
+      return false;
+    }
+    return this.placeForHuman(edit.before, stringToPosition(edit.key), count, true);
   }
 
   private async placeForHuman(
@@ -4223,8 +4318,7 @@ export class ClientSandboxEngine {
       // returned it to match Python's GameEngine.apply_move semantics. In
       // normal sandbox UX we still auto-process to a terminal shape.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS (one player
-        // has all material) without needing to advance phases further.
+        // First, check victory immediately, before advancing phases further.
         this.checkAndApplyVictory();
 
         // PARITY FIX: In traceMode, do NOT advance phases after the last move.
@@ -4322,7 +4416,7 @@ export class ClientSandboxEngine {
       // End-game phase completion for no-change moves (same logic as changed branch).
       // PARITY FIX: In traceMode, skip phase advancement after last move.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS.
+        // First, check victory immediately.
         this.checkAndApplyVictory();
 
         // In traceMode, do NOT advance phases after the last move for parity with Python.

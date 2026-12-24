@@ -64,9 +64,11 @@ TEMPLATE_CONFIG_PATH = "config/distributed_hosts.template.yaml"
 # - 96GB machine: runs everything comfortably
 BOARD_MEMORY_REQUIREMENTS: dict[str, int] = {
     "square8": 8,      # 8GB minimum for 8x8 games
+    "hex8": 8,         # 8GB minimum for small hex8 games
     "square19": 48,    # 48GB minimum for 19x19 games
     "hexagonal": 48,   # 48GB minimum for hex games
 }
+
 
 # Default SSH key for cluster operations
 
@@ -183,6 +185,8 @@ class HostConfig:
         host = (self.tailscale_ip or self.ssh_host) if self.ssh_host else (self.tailscale_ip or "")
         if "@" in host:
             host = host.split("@", 1)[1]
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         return f"http://{host}:{self.worker_port}"
 
     @property
@@ -195,6 +199,8 @@ class HostConfig:
         """Get the SSH target for Cloudflare tunnel (user@tunnel_hostname)."""
         if not self.cloudflare_tunnel:
             return self.ssh_target
+        if "@" in self.cloudflare_tunnel:
+            return self.cloudflare_tunnel
         if self.ssh_user:
             return f"{self.ssh_user}@{self.cloudflare_tunnel}"
         return self.cloudflare_tunnel
@@ -263,6 +269,8 @@ def load_remote_hosts(config_path: str | None = None) -> dict[str, HostConfig]:
 
     ai_service_dir = get_ai_service_dir()
 
+    explicit_config = bool(config_path)
+
     # Try explicit path first, then default
     if config_path:
         if not os.path.isabs(config_path):
@@ -276,11 +284,21 @@ def load_remote_hosts(config_path: str | None = None) -> dict[str, HostConfig]:
             with open(path) as f:
                 config = yaml.safe_load(f)
 
-            hosts_dict = config.get("hosts", {})
+            if not isinstance(config, dict):
+                return {}
+
+            hosts_dict = config.get("hosts")
+            if not isinstance(hosts_dict, dict):
+                return {}
+
             hosts = {}
 
-            for name, host_data in hosts_dict.items():
-                ssh_host_raw = host_data.get("ssh_host", name)
+            for name, raw_host_data in hosts_dict.items():
+                if not isinstance(raw_host_data, dict):
+                    logger.warning(f"Skipping host {name!r}: entry has no settings")
+                    continue
+                host_data = raw_host_data
+                ssh_host_raw = host_data.get("ssh_host") or name
                 tailscale_ip = host_data.get("tailscale_ip")
                 ssh_user = host_data.get("ssh_user")
                 ssh_host = ssh_host_raw
@@ -316,7 +334,8 @@ def load_remote_hosts(config_path: str | None = None) -> dict[str, HostConfig]:
 
             if hosts:
                 logger.info(f"Loaded {len(hosts)} remote host(s) from {path}")
-                _HOST_CONFIG_CACHE.update(hosts)
+                if not explicit_config:
+                    _HOST_CONFIG_CACHE.update(hosts)
 
             return hosts
 
@@ -445,11 +464,11 @@ fi
         ssh_cmd = [*ssh_cmd_base, host.ssh_target, vm_stat_script]
         result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=15)
         if result.returncode == 0 and result.stdout.strip():
-            available_gb = int(result.stdout.strip())
+            available_gb = max(0, min(total_gb, int(result.stdout.strip())))
 
         return total_gb, available_gb
 
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.warning(f"Could not detect memory for {host.name}: {e}")
 
     # Fallback
@@ -513,7 +532,7 @@ def get_eligible_hosts_for_board(
     Returns:
         List of host names that have sufficient memory
     """
-    required_memory = BOARD_MEMORY_REQUIREMENTS.get(board_type, 8)
+    required_memory = BOARD_MEMORY_REQUIREMENTS.get(board_type.lower().strip(), 8)
     eligible = []
 
     for name in host_names:
@@ -555,7 +574,12 @@ def get_host_status(host: HostConfig) -> str:
         Status string (e.g., "ready", "disabled", "setup", "unstable", "stopped")
         Returns "ready" if no status is configured.
     """
-    return str(host.properties.get("status", "ready")).lower().strip()
+    if "status" not in host.properties:
+        return "ready"
+    raw_status = host.properties["status"]
+    cleaned = "" if raw_status is None else str(raw_status).lower().strip()
+    # A status key left blank is not permission to send jobs to the host.
+    return cleaned or "unknown"
 
 
 def is_host_ready(host: HostConfig) -> bool:
@@ -708,7 +732,7 @@ class SSHExecutor:
                 "--service-token-secret", self.host.cloudflare_service_token_secret,
             ])
 
-        return " ".join(proxy_parts)
+        return shlex.join(proxy_parts)
 
     def _build_ssh_cmd(self, ssh_target: str, use_cloudflare: bool = False) -> list[str]:
         """Build the base SSH command.
@@ -729,7 +753,13 @@ class SSHExecutor:
         # - ServerAliveInterval=30: Detect dead connections
         # - ServerAliveCountMax=4: Allow more dropped keepalives before disconnect
         # - TCPKeepAlive=yes: Enable TCP-level keepalives
-        connect_timeout = int(os.environ.get("RINGRIFT_SSH_CONNECT_TIMEOUT", "30"))
+        raw_timeout = os.environ.get("RINGRIFT_SSH_CONNECT_TIMEOUT", "30")
+        try:
+            connect_timeout = int(raw_timeout)
+            if connect_timeout <= 0:
+                connect_timeout = 30
+        except ValueError:
+            connect_timeout = 30
         cmd = [
             "ssh",
             "-o", f"ConnectTimeout={connect_timeout}",

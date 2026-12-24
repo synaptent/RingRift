@@ -209,7 +209,7 @@ class MoveCache:
         except (AttributeError, TypeError):
             swap_enabled = False
 
-        if swap_enabled and player == 2 and max_players == 2:
+        if swap_enabled and player == 2 and len(players) == 2:
             has_p1_move = False
             has_p2_non_swap_move = False
             has_swap_move = False
@@ -236,20 +236,28 @@ class MoveCache:
 
 
 _global_cache: MoveCache | None = None
+_global_lock = threading.Lock()
 
 
 def get_move_cache() -> MoveCache:
     """Get the global move cache."""
     global _global_cache
-    if _global_cache is None:
-        _global_cache = MoveCache()
-    return _global_cache
+    cache = _global_cache
+    if cache is None:
+        with _global_lock:
+            cache = _global_cache
+            if cache is None:
+                cache = MoveCache()
+                _global_cache = cache
+    return cache
 
 
 def clear_move_cache():
     """Clear the global move cache."""
-    if _global_cache is not None:
-        _global_cache.clear()
+    with _global_lock:
+        cache = _global_cache
+    if cache is not None:
+        cache.clear()
 
 
 def get_cached_moves(state: GameState, player: int) -> list[Move] | None:

@@ -26,5 +26,19 @@ export function enumerateCaptureMoves(
   adapters: CaptureBoardAdapters,
   moveNumber: number
 ): Move[] {
-  return enumerateCaptureMovesAggregate(boardType, from, playerNumber, adapters, moveNumber);
+  let effectiveFrom = from;
+  if (
+    (boardType === 'hexagonal' || boardType === 'hex8') &&
+    from.z === undefined &&
+    !adapters.getStackAt(from)
+  ) {
+    effectiveFrom = { x: from.x, y: from.y, z: -from.x - from.y || 0 };
+  }
+  return enumerateCaptureMovesAggregate(
+    boardType,
+    effectiveFrom,
+    playerNumber,
+    adapters,
+    moveNumber
+  );
 }

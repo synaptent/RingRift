@@ -43,8 +43,11 @@ Usage:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import re
 import sqlite3
 import threading
 import time
@@ -62,6 +65,14 @@ warnings.warn(
     "This module will be removed in 2025-Q2.",
     DeprecationWarning,
     stacklevel=2,
+)
+
+from app.training.elo_match_layout import (
+    epoch_seconds,
+    has_text_id,
+    insert_match,
+    match_columns,
+    table_columns,
 )
 
 from .elo import EloCalculator
@@ -93,6 +104,58 @@ _elo_db_instance: EloDatabase | None = None
 _elo_db_lock = threading.RLock()
 
 
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    """Return True if value is a non-negative integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _escape_sql_like(value: str) -> str:
+    """Escape SQL LIKE wildcards (%, _, \\) using backslash escape."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _determine_unique_winner(
+    participant_ids: list[str],
+    rankings: list[int],
+) -> str | None:
+    """Return the sole top-ranked participant, or None if 1st place is tied (draw)."""
+    if not participant_ids or not rankings:
+        return None
+    pairs = list(zip(participant_ids, rankings, strict=True))
+    min_rank = min(rank for _, rank in pairs)
+    top_participants = [pid for pid, rank in pairs if rank == min_rank]
+    return top_participants[0] if len(top_participants) == 1 else None
+
+
+def _validate_match_inputs(
+    participant_ids: list[str],
+    rankings: list[int],
+    k_factor: float | None = None,
+) -> None:
+    """Validate match participant_ids, rankings, and optional k_factor."""
+    if len(participant_ids) < 2:
+        raise ValueError(f"At least 2 participants required, got {len(participant_ids)}")
+    if len(rankings) != len(participant_ids):
+        raise ValueError(
+            f"participant_ids length ({len(participant_ids)}) must match "
+            f"rankings length ({len(rankings)})"
+        )
+    if any(not isinstance(pid, str) or not pid.strip() for pid in participant_ids):
+        raise ValueError("All participant_ids must be non-empty strings")
+    if len(set(participant_ids)) != len(participant_ids):
+        raise ValueError("Duplicate participant_ids are not allowed")
+    for rank in rankings:
+        if not _is_finite_number(rank):
+            raise ValueError(f"Invalid rank in rankings: {rank!r}")
+    if k_factor is not None and (not _is_finite_number(k_factor) or k_factor < 0.0):
+        raise ValueError(f"k_factor must be a finite number >= 0, got {k_factor!r}")
+
+
 @dataclass
 class UnifiedEloRating:
     """Elo rating for a participant in a specific game configuration."""
@@ -116,16 +179,14 @@ class UnifiedEloRating:
     @property
     def calculated_rd(self) -> float:
         """Calculate rating deviation based on games played."""
-        import math
-
-        if self.games_played == 0:
+        if self.games_played <= 0 or self.RD_DECAY_GAMES <= 0:
             return self.INITIAL_RD
         decay_factor = math.exp(-self.games_played / self.RD_DECAY_GAMES)
         return self.MIN_RD + (self.INITIAL_RD - self.MIN_RD) * decay_factor
 
     @property
     def win_rate(self) -> float:
-        if self.games_played == 0:
+        if self.games_played <= 0:
             return 0.0
         return self.wins / self.games_played
 
@@ -168,8 +229,8 @@ class EloDatabase:
     to track separate ratings for each game configuration.
     """
 
-    def __init__(self, db_path: Path | None = None):
-        self.db_path = db_path or DEFAULT_DB_PATH
+    def __init__(self, db_path: Path | str | None = None):
+        self.db_path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._init_db()
@@ -188,10 +249,8 @@ class EloDatabase:
             try:
                 self._local.conn.execute("SELECT 1")
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
-                try:
+                with contextlib.suppress(sqlite3.Error, OSError):
                     self._local.conn.close()
-                except Exception:
-                    pass
                 self._local.conn = None
 
         if not hasattr(self._local, "conn") or self._local.conn is None:
@@ -301,6 +360,7 @@ class EloDatabase:
                 losses INTEGER DEFAULT 0,
                 draws INTEGER DEFAULT 0,
                 rating_deviation REAL DEFAULT 350.0,
+                peak_rating REAL DEFAULT 1500.0,
                 last_update REAL,
                 -- Jan 2026: Harness tracking for composite Elo
                 harness_type TEXT,          -- e.g., "gumbel_mcts", "minimax", "policy_only"
@@ -318,6 +378,7 @@ class EloDatabase:
                 participant_ids TEXT,   -- JSON array (new format)
                 rankings TEXT,          -- JSON array of final positions (new format)
                 winner TEXT,
+                winner_id TEXT,
                 board_type TEXT NOT NULL,
                 num_players INTEGER NOT NULL,
                 game_length INTEGER,
@@ -416,6 +477,8 @@ class EloDatabase:
             conn.execute("ALTER TABLE match_history ADD COLUMN participant_ids TEXT")
         if "rankings" not in match_cols:
             conn.execute("ALTER TABLE match_history ADD COLUMN rankings TEXT")
+        if "winner_id" not in match_cols:
+            conn.execute("ALTER TABLE match_history ADD COLUMN winner_id TEXT")
         if "worker" not in match_cols:
             conn.execute("ALTER TABLE match_history ADD COLUMN worker TEXT")
         if "game_id" not in match_cols:
@@ -435,8 +498,12 @@ class EloDatabase:
         if "match_id" not in rating_cols:
             conn.execute("ALTER TABLE rating_history ADD COLUMN match_id TEXT")
 
-        # Upgrade elo_ratings table - add archive tracking columns
+        # Upgrade elo_ratings table - add archive tracking and peak_rating columns
         elo_cols = get_columns("elo_ratings")
+        if "peak_rating" not in elo_cols:
+            conn.execute("ALTER TABLE elo_ratings ADD COLUMN peak_rating REAL DEFAULT 1500.0")
+        if "rating_deviation" not in elo_cols:
+            conn.execute("ALTER TABLE elo_ratings ADD COLUMN rating_deviation REAL DEFAULT 350.0")
         if "archived_at" not in elo_cols:
             conn.execute("ALTER TABLE elo_ratings ADD COLUMN archived_at REAL")
         if "archive_reason" not in elo_cols:
@@ -720,12 +787,12 @@ class EloDatabase:
                     participant_id=row["participant_id"],
                     board_type=board_type,
                     num_players=num_players,
-                    rating=row["rating"],
-                    games_played=row["games_played"],
-                    wins=row["wins"],
-                    losses=row["losses"],
-                    draws=row["draws"],
-                    rating_deviation=row["rating_deviation"],
+                    rating=row["rating"] if row["rating"] is not None else 1500.0,
+                    games_played=row["games_played"] or 0,
+                    wins=row["wins"] or 0,
+                    losses=row["losses"] or 0,
+                    draws=row["draws"] or 0,
+                    rating_deviation=row["rating_deviation"] or 350.0,
                     last_update=row["last_update"],
                 )
 
@@ -747,6 +814,10 @@ class EloDatabase:
 
     def update_rating(self, rating: UnifiedEloRating) -> None:
         """Update a single rating."""
+        if not _is_finite_number(rating.rating):
+            raise ValueError(
+                f"rating must be a finite number for {rating.participant_id!r}, got {rating.rating!r}"
+            )
         # Check if this is a pinned baseline - if so, force the pinned rating
         pinned_elo = self._is_pinned_baseline(rating.participant_id)
         if pinned_elo is not None:
@@ -771,45 +842,58 @@ class EloDatabase:
             rating.participant_id,
             rating.board_type,
             rating.num_players,
-            rating.rating,
+            float(rating.rating),
             rating.games_played,
             rating.wins,
             rating.losses,
             rating.draws,
             rating.calculated_rd,
-            rating.rating,
+            float(rating.rating),
             time.time(),
         ))
         conn.commit()
 
     def update_ratings_batch(self, ratings: list[UnifiedEloRating]) -> None:
-        """Update multiple ratings in a single transaction."""
+        """Update multiple ratings in a single atomic transaction."""
+        if not ratings:
+            return
+        for r in ratings:
+            if not _is_finite_number(r.rating):
+                raise ValueError(
+                    f"rating must be a finite number for {r.participant_id!r}, got {r.rating!r}"
+                )
+
         conn = self._get_connection()
         now = time.time()
-        for r in ratings:
-            # Check if this is a pinned baseline - if so, force the pinned rating
-            pinned_elo = self._is_pinned_baseline(r.participant_id)
-            if pinned_elo is not None:
-                r.rating = pinned_elo
-            conn.execute("""
-                INSERT INTO elo_ratings
-                (participant_id, board_type, num_players, rating, games_played,
-                 wins, losses, draws, rating_deviation, peak_rating, last_update)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
-                    rating = excluded.rating,
-                    games_played = excluded.games_played,
-                    wins = excluded.wins,
-                    losses = excluded.losses,
-                    draws = excluded.draws,
-                    rating_deviation = excluded.rating_deviation,
-                    peak_rating = MAX(COALESCE(elo_ratings.peak_rating, 0), excluded.peak_rating),
-                    last_update = excluded.last_update
-            """, (
-                r.participant_id, r.board_type, r.num_players, r.rating,
-                r.games_played, r.wins, r.losses, r.draws, r.calculated_rd, r.rating, now,
-            ))
-        conn.commit()
+        try:
+            for r in ratings:
+                # Check if this is a pinned baseline - if so, force the pinned rating
+                pinned_elo = self._is_pinned_baseline(r.participant_id)
+                if pinned_elo is not None:
+                    r.rating = pinned_elo
+                conn.execute("""
+                    INSERT INTO elo_ratings
+                    (participant_id, board_type, num_players, rating, games_played,
+                     wins, losses, draws, rating_deviation, peak_rating, last_update)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
+                        rating = excluded.rating,
+                        games_played = excluded.games_played,
+                        wins = excluded.wins,
+                        losses = excluded.losses,
+                        draws = excluded.draws,
+                        rating_deviation = excluded.rating_deviation,
+                        peak_rating = MAX(COALESCE(elo_ratings.peak_rating, 0), excluded.peak_rating),
+                        last_update = excluded.last_update
+                """, (
+                    r.participant_id, r.board_type, r.num_players, float(r.rating),
+                    r.games_played, r.wins, r.losses, r.draws, r.calculated_rd, float(r.rating), now,
+                ))
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
     def reset_pinned_baselines(self) -> int:
         """Reset all pinned baselines to their anchor ELO values.
@@ -823,30 +907,30 @@ class EloDatabase:
         conn = self._get_connection()
         reset_count = 0
 
-        from app.config.thresholds import PINNED_BASELINE_PREFIXES, get_pinned_baseline_rating
+        from app.config.thresholds import get_pinned_baseline_rating
 
-        for prefix, pinned_elo in PINNED_BASELINE_PREFIXES.items():
-            # Find all participants matching this prefix
-            cursor = conn.execute("""
-                SELECT participant_id, board_type, num_players, rating
-                FROM elo_ratings
-                WHERE LOWER(participant_id) LIKE ?
-            """, (f"{prefix.lower()}%",))
+        cursor = conn.execute("""
+            SELECT participant_id, board_type, num_players, rating
+            FROM elo_ratings
+        """)
 
-            for row in cursor.fetchall():
-                pid, board_type, num_players, current_rating = row
-                # Use canonical pinning function (handles edge cases)
-                actual_pin = get_pinned_baseline_rating(pid)
-                if actual_pin is not None and current_rating != actual_pin:
-                    conn.execute("""
-                        UPDATE elo_ratings
-                        SET rating = ?, last_update = ?
-                        WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                    """, (actual_pin, time.time(), pid, board_type, num_players))
-                    reset_count += 1
-                    logger.info(
-                        f"Reset {pid} from {current_rating:.0f} to {actual_pin:.0f}"
-                    )
+        for row in cursor.fetchall():
+            pid, board_type, num_players, current_rating = row
+            # Use canonical pinning function (handles prefix and exact-or-colon baselines)
+            actual_pin = get_pinned_baseline_rating(pid)
+            if actual_pin is not None and (
+                not _is_finite_number(current_rating) or current_rating != actual_pin
+            ):
+                conn.execute("""
+                    UPDATE elo_ratings
+                    SET rating = ?, last_update = ?
+                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                """, (actual_pin, time.time(), pid, board_type, num_players))
+                reset_count += 1
+                current_str = f"{current_rating:.0f}" if _is_finite_number(current_rating) else str(current_rating)
+                logger.info(
+                    f"Reset {pid} from {current_str} to {actual_pin:.0f}"
+                )
 
         conn.commit()
         return reset_count
@@ -885,18 +969,15 @@ class EloDatabase:
         Returns:
             Generated match ID (integer)
         """
+        _validate_match_inputs(participant_ids, rankings)
         timestamp = time.time()
 
         # Always generate game_id if not provided (2025-12-16 fix for deduplication)
         if game_id is None:
             game_id = str(uuid.uuid4())
 
-        # Determine winner (participant with ranking 0)
-        winner_id = None
-        for pid, rank in zip(participant_ids, rankings, strict=False):
-            if rank == 0:
-                winner_id = pid
-                break
+        # Determine unique winner (None on draw or tied 1st place)
+        winner_id = _determine_unique_winner(participant_ids, rankings)
 
         # For backwards compatibility, also populate model_a/model_b or participant_a/participant_b
         col_a, col_b = self.match_columns
@@ -925,29 +1006,23 @@ class EloDatabase:
                 tournament_id,
             ))
         else:
-            cursor = conn.execute(f"""
-                INSERT INTO match_history
-                ({col_a}, {col_b}, participant_ids, rankings, winner, winner_id,
-                 board_type, num_players, game_length, duration_sec, timestamp,
-                 tournament_id, game_id, worker, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                model_a,
-                model_b,
-                json.dumps(participant_ids),
-                json.dumps(rankings),
-                winner_id,
-                winner_id,
-                board_type,
-                num_players,
-                game_length,
-                duration_sec,
-                timestamp,
-                tournament_id,
-                game_id,
-                worker,
-                json.dumps(metadata) if metadata else None,
-            ))
+            cursor = insert_match(conn, match_columns(conn), {
+                "game_id": game_id,
+                "participant_ids": json.dumps(participant_ids),
+                "participant_a": participant_ids[0],
+                "participant_b": participant_ids[1],
+                "rankings": json.dumps(rankings),
+                "winner": winner_id,
+                "winner_id": winner_id,
+                "board_type": board_type,
+                "num_players": num_players,
+                "game_length": game_length,
+                "duration_sec": duration_sec,
+                "timestamp": timestamp,
+                "tournament_id": tournament_id,
+                "worker": worker,
+                "metadata": json.dumps(metadata) if metadata else None,
+            })
         match_id = cursor.lastrowid
         conn.commit()
         return match_id
@@ -987,6 +1062,8 @@ class EloDatabase:
         Returns:
             Tuple of (match_id, dict of participant_id -> new_rating)
         """
+        _validate_match_inputs(participant_ids, rankings, k_factor=k_factor)
+
         # Generate game_id for deduplication if not provided
         if game_id is None:
             game_id = str(uuid.uuid4())
@@ -994,7 +1071,6 @@ class EloDatabase:
         # Feb 2026: Guard against cross-config matches that corrupt ratings.
         # Reject matches where participant IDs indicate different player counts
         # (e.g., ringrift_best_square8_2p vs ringrift_best_square8_4p).
-        import re
         player_counts_in_ids = set()
         for pid in participant_ids:
             # Extract player count suffix from bare ID (before any : harness suffix)
@@ -1007,7 +1083,7 @@ class EloDatabase:
                 f"Rejected cross-config match: participants span player counts "
                 f"{player_counts_in_ids}: {participant_ids}"
             )
-            return -1, {pid: 1500.0 for pid in participant_ids}
+            return -1, dict.fromkeys(participant_ids, 1500.0)
 
         # Ensure all participants are registered (outside main transaction)
         for pid in participant_ids:
@@ -1015,11 +1091,13 @@ class EloDatabase:
 
         conn = self._get_connection()
         now = time.time()
+        in_transaction = False
 
         try:
             # Use IMMEDIATE transaction to acquire write lock early
             # This prevents TOCTOU race conditions
             conn.execute("BEGIN IMMEDIATE")
+            in_transaction = True
 
             # Get current ratings INSIDE the transaction
             ratings = {}
@@ -1035,11 +1113,11 @@ class EloDatabase:
                         participant_id=row[0],
                         board_type=board_type,
                         num_players=num_players,
-                        rating=row[1],
-                        games_played=row[2],
-                        wins=row[3],
-                        losses=row[4],
-                        draws=row[5],
+                        rating=row[1] if _is_finite_number(row[1]) else 1500.0,
+                        games_played=row[2] or 0,
+                        wins=row[3] or 0,
+                        losses=row[4] or 0,
+                        draws=row[5] or 0,
                         rating_deviation=row[6] if row[6] else 350.0,
                     )
                 else:
@@ -1062,57 +1140,38 @@ class EloDatabase:
                 elo_rating.losses = rating.losses
                 elo_rating.draws = rating.draws
 
-            # Sort participants by ranking for the multiplayer update
-            sorted_participants = sorted(
-                zip(participant_ids, rankings, strict=False),
-                key=lambda x: x[1]
-            )
-            ordered_ids = [pid for pid, _ in sorted_participants]
-
             # Update ratings in calculator
             if len(participant_ids) == 2:
                 # Two-player match
                 result = 1.0 if rankings[0] < rankings[1] else (0.5 if rankings[0] == rankings[1] else 0.0)
                 calculator.update_ratings(participant_ids[0], participant_ids[1], result)
             else:
-                # Multiplayer match
-                calculator.update_multiplayer_ratings(ordered_ids)
+                # Multiplayer match (handles ties accurately as well as strict orderings)
+                ranked_pairs = list(zip(participant_ids, rankings, strict=True))
+                calculator.update_multiplayer_with_ties(ranked_pairs)
 
-            # Determine winner (participant with ranking 0)
-            winner_id = None
-            for pid, rank in zip(participant_ids, rankings, strict=False):
-                if rank == 0:
-                    winner_id = pid
-                    break
+            # Determine unique winner (None on draw or tied 1st place)
+            winner_id = _determine_unique_winner(participant_ids, rankings)
 
             # Insert match record
-            col_a, col_b = self.match_columns
-            model_a = participant_ids[0] if len(participant_ids) > 0 else None
-            model_b = participant_ids[1] if len(participant_ids) > 1 else None
-
-            cursor = conn.execute(f"""
-                INSERT INTO match_history
-                ({col_a}, {col_b}, participant_ids, rankings, winner, winner_id,
-                 board_type, num_players, game_length, duration_sec, timestamp,
-                 tournament_id, game_id, worker, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                model_a,
-                model_b,
-                json.dumps(participant_ids),
-                json.dumps(rankings),
-                winner_id,
-                winner_id,
-                board_type,
-                num_players,
-                game_length,
-                duration_sec,
-                now,
-                tournament_id,
-                game_id,
-                worker,
-                json.dumps(metadata) if metadata else None,
-            ))
+            columns = match_columns(conn)
+            cursor = insert_match(conn, columns, {
+                "game_id": game_id,
+                "participant_ids": json.dumps(participant_ids),
+                "participant_a": participant_ids[0],
+                "participant_b": participant_ids[1],
+                "rankings": json.dumps(rankings),
+                "winner": winner_id,
+                "winner_id": winner_id,
+                "board_type": board_type,
+                "num_players": num_players,
+                "game_length": game_length,
+                "duration_sec": duration_sec,
+                "timestamp": now,
+                "tournament_id": tournament_id,
+                "worker": worker,
+                "metadata": json.dumps(metadata) if metadata else None,
+            })
             match_id = cursor.lastrowid
 
             # Update ratings and record history
@@ -1128,13 +1187,14 @@ class EloDatabase:
                     new_rating = pinned_elo
 
                 new_ratings[pid] = new_rating
+                updated_rd = elo_rating.rating_deviation
 
                 # Update or insert elo_ratings
                 conn.execute("""
                     INSERT INTO elo_ratings
                     (participant_id, board_type, num_players, rating, games_played,
-                     wins, losses, draws, rating_deviation, last_update)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     wins, losses, draws, rating_deviation, peak_rating, last_update)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(participant_id, board_type, num_players)
                     DO UPDATE SET
                         rating = excluded.rating,
@@ -1142,11 +1202,13 @@ class EloDatabase:
                         wins = excluded.wins,
                         losses = excluded.losses,
                         draws = excluded.draws,
+                        rating_deviation = excluded.rating_deviation,
+                        peak_rating = MAX(COALESCE(elo_ratings.peak_rating, 0), excluded.peak_rating),
                         last_update = excluded.last_update
                 """, (
                     pid, board_type, num_players, new_rating,
                     elo_rating.games_played, elo_rating.wins, elo_rating.losses,
-                    elo_rating.draws, ratings[pid].calculated_rd, now,
+                    elo_rating.draws, updated_rd, new_rating, now,
                 ))
 
                 # Record rating history
@@ -1157,55 +1219,61 @@ class EloDatabase:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     pid, board_type, num_players, new_rating, new_rating - old_rating,
-                    elo_rating.games_played, now, match_id, tournament_id,
+                    elo_rating.games_played, now,
+                    # In an EloService file the row number is not a lasting id
+                    game_id if has_text_id(columns) else match_id,
+                    tournament_id,
                 ))
 
             conn.execute("COMMIT")
-
-            # Emit ELO_UPDATED events for training pipeline integration
-            # NOTE: We do NOT call EloService.record_match() here as that would cause
-            # dual-write and double rating updates. Instead, we emit events directly.
-            # The EloDatabase is the SSoT for tournament ratings; EloService is for
-            # training pipeline integration and event emission only.
-            # Feb 2026: Use sync version as fallback for gauntlet/tournament evaluation
-            try:
-                from app.distributed.data_events import emit_elo_updated, emit_elo_updated_sync
-                import asyncio
-
-                config_key = f"{board_type}_{num_players}p"
-                for pid in participant_ids:
-                    old_rating = ratings[pid].rating
-                    try:
-                        asyncio.get_running_loop()
-                        asyncio.ensure_future(emit_elo_updated(
-                            config=config_key,
-                            model_id=pid,
-                            new_elo=new_ratings[pid],
-                            old_elo=old_rating,
-                            games_played=1,
-                            source="unified_elo_db",
-                        ))
-                    except RuntimeError:
-                        # No event loop - use sync version
-                        emit_elo_updated_sync(
-                            config=config_key,
-                            model_id=pid,
-                            new_elo=new_ratings[pid],
-                            old_elo=old_rating,
-                            games_played=1,
-                            source="unified_elo_db",
-                        )
-            except ImportError:
-                pass  # Event system not available
-            except (AttributeError, TypeError, ValueError) as e:
-                logger.debug(f"Event emission failed (non-fatal): {e}")
-
-            return match_id, new_ratings
-
+            in_transaction = False
         except Exception as e:
-            conn.execute("ROLLBACK")
+            if in_transaction and conn.in_transaction:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
             logger.error(f"Failed to record match: {e}")
             raise
+
+        # Emit ELO_UPDATED events for training pipeline integration
+        # NOTE: We do NOT call EloService.record_match() here as that would cause
+        # dual-write and double rating updates. Instead, we emit events directly.
+        # The EloDatabase is the SSoT for tournament ratings; EloService is for
+        # training pipeline integration and event emission only.
+        # Feb 2026: Use sync version as fallback for gauntlet/tournament evaluation
+        try:
+            import asyncio
+
+            from app.distributed.data_events import emit_elo_updated, emit_elo_updated_sync
+
+            config_key = f"{board_type}_{num_players}p"
+            for pid in participant_ids:
+                old_rating = ratings[pid].rating
+                try:
+                    asyncio.get_running_loop()
+                    asyncio.ensure_future(emit_elo_updated(
+                        config=config_key,
+                        model_id=pid,
+                        new_elo=new_ratings[pid],
+                        old_elo=old_rating,
+                        games_played=1,
+                        source="unified_elo_db",
+                    ))
+                except RuntimeError:
+                    # No event loop - use sync version
+                    emit_elo_updated_sync(
+                        config=config_key,
+                        model_id=pid,
+                        new_elo=new_ratings[pid],
+                        old_elo=old_rating,
+                        games_played=1,
+                        source="unified_elo_db",
+                    )
+        except ImportError:
+            pass  # Event system not available
+        except (AttributeError, TypeError, ValueError) as e:
+            logger.debug(f"Event emission failed (non-fatal): {e}")
+
+        return match_id, new_ratings
 
     def record_two_player_result(
         self,
@@ -1263,6 +1331,11 @@ class EloDatabase:
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """Get leaderboard, optionally filtered by configuration."""
+        if not _is_non_negative_int(min_games):
+            raise ValueError(f"min_games must be an integer >= 0, got {min_games!r}")
+        if not _is_non_negative_int(limit):
+            raise ValueError(f"limit must be an integer >= 0, got {limit!r}")
+
         conn = self._get_connection()
 
         # Check if participants table exists and get the id column name
@@ -1302,6 +1375,29 @@ class EloDatabase:
         rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _parse_row_participant_ids(row: dict[str, Any]) -> list[str]:
+        """Parse participant_ids JSON safely, falling back to legacy participant_a/b columns."""
+        raw_pids = row.get("participant_ids")
+        if isinstance(raw_pids, str) and raw_pids.strip():
+            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                parsed = json.loads(raw_pids)
+                if isinstance(parsed, list):
+                    return [str(p) for p in parsed]
+        legacy = [p for p in (row.get("participant_a"), row.get("participant_b")) if p]
+        return [str(p) for p in legacy]
+
+    @staticmethod
+    def _parse_row_rankings(row: dict[str, Any]) -> list[int]:
+        """Parse rankings JSON safely."""
+        raw_rankings = row.get("rankings")
+        if isinstance(raw_rankings, str) and raw_rankings.strip():
+            with contextlib.suppress(json.JSONDecodeError, TypeError):
+                parsed = json.loads(raw_rankings)
+                if isinstance(parsed, list):
+                    return parsed
+        return []
+
     def get_match_history(
         self,
         participant_id: str | None = None,
@@ -1311,14 +1407,22 @@ class EloDatabase:
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """Get match history with optional filters."""
+        if not _is_non_negative_int(limit):
+            raise ValueError(f"limit must be an integer >= 0, got {limit!r}")
+
         conn = self._get_connection()
 
         query = "SELECT * FROM match_history WHERE 1=1"
         params: list[Any] = []
 
         if participant_id:
-            query += " AND participant_ids LIKE ?"
-            params.append(f'%"{participant_id}"%')
+            escaped = _escape_sql_like(json.dumps(participant_id))
+            if "participant_a" in table_columns(conn, "match_history"):
+                query += " AND (participant_ids LIKE ? ESCAPE '\\' OR participant_a = ? OR participant_b = ?)"
+                params.extend([f"%{escaped}%", participant_id, participant_id])
+            else:
+                query += " AND participant_ids LIKE ? ESCAPE '\\'"
+                params.append(f"%{escaped}%")
         if tournament_id:
             query += " AND tournament_id = ?"
             params.append(tournament_id)
@@ -1329,18 +1433,31 @@ class EloDatabase:
             query += " AND num_players = ?"
             params.append(num_players)
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+        query += " ORDER BY timestamp DESC"
+        if not participant_id:
+            query += " LIMIT ?"
+            params.append(limit)
 
         rows = conn.execute(query, params).fetchall()
         results = []
         for row in rows:
             r = dict(row)
-            r["participant_ids"] = json.loads(r["participant_ids"])
-            r["rankings"] = json.loads(r["rankings"]) if r["rankings"] else []
-            if r.get("metadata"):
-                r["metadata"] = json.loads(r["metadata"])
+            r["participant_ids"] = self._parse_row_participant_ids(r)
+            if participant_id and participant_id not in r["participant_ids"]:
+                continue
+            r["rankings"] = self._parse_row_rankings(r)
+            # An EloService file has no such columns, and its times are ISO text
+            for name, value in zip(("participant_a", "participant_b"), r["participant_ids"], strict=False):
+                r.setdefault(name, value)
+            r["winner"] = r.get("winner") or r.get("winner_id")
+            with contextlib.suppress(TypeError, ValueError):
+                r["timestamp"] = epoch_seconds(r["timestamp"])
+            if isinstance(r.get("metadata"), str) and r["metadata"].strip():
+                with contextlib.suppress(json.JSONDecodeError, TypeError):
+                    r["metadata"] = json.loads(r["metadata"])
             results.append(r)
+            if len(results) >= limit:
+                break
         return results
 
     def get_rating_history(
@@ -1351,6 +1468,9 @@ class EloDatabase:
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         """Get rating history for a participant in a specific config."""
+        if not _is_non_negative_int(limit):
+            raise ValueError(f"limit must be an integer >= 0, got {limit!r}")
+
         conn = self._get_connection()
         rows = conn.execute("""
             SELECT * FROM rating_history
@@ -1370,12 +1490,18 @@ class EloDatabase:
         """Get head-to-head stats between two participants."""
         conn = self._get_connection()
 
-        # Build query to find matches with both participants
-        query = """
-            SELECT * FROM match_history
-            WHERE participant_ids LIKE ? AND participant_ids LIKE ?
-        """
-        params: list[Any] = [f'%"{participant_a}"%', f'%"{participant_b}"%']
+        # Build query to find candidate matches with both participants (escaped LIKE)
+        esc_a = _escape_sql_like(json.dumps(participant_a))
+        esc_b = _escape_sql_like(json.dumps(participant_b))
+        named = "(participant_ids LIKE ? ESCAPE '\\' AND participant_ids LIKE ? ESCAPE '\\')"
+        params: list[Any] = [f"%{esc_a}%", f"%{esc_b}%"]
+        if "participant_a" in table_columns(conn, "match_history"):
+            named += """
+                OR (participant_a = ? AND participant_b = ?)
+                OR (participant_a = ? AND participant_b = ?)
+            """
+            params.extend([participant_a, participant_b, participant_b, participant_a])
+        query = f"SELECT * FROM match_history WHERE ({named})"
 
         if board_type:
             query += " AND board_type = ?"
@@ -1391,13 +1517,29 @@ class EloDatabase:
         draws = 0
 
         for row in rows:
-            winner = row["winner"]
-            if winner == participant_a:
-                a_wins += 1
-            elif winner == participant_b:
-                b_wins += 1
+            row_dict = dict(row)
+            pids = self._parse_row_participant_ids(row_dict)
+            if participant_a not in pids or participant_b not in pids:
+                continue
+
+            rankings = self._parse_row_rankings(row_dict)
+            if len(rankings) == len(pids):
+                rank_a = rankings[pids.index(participant_a)]
+                rank_b = rankings[pids.index(participant_b)]
+                if rank_a < rank_b:
+                    a_wins += 1
+                elif rank_b < rank_a:
+                    b_wins += 1
+                else:
+                    draws += 1
             else:
-                draws += 1
+                winner = row_dict.get("winner") or row_dict.get("winner_id")
+                if winner == participant_a:
+                    a_wins += 1
+                elif winner == participant_b:
+                    b_wins += 1
+                else:
+                    draws += 1
 
         total = a_wins + b_wins + draws
         return {
@@ -1506,7 +1648,7 @@ class EloDatabase:
         return result
 
     def check_winner_consistency(self) -> list[dict[str, Any]]:
-        """Find match_history rows where winner_id doesn't match any participant.
+        """Find match_history rows where winner doesn't match the match's participants.
 
         Feb 2026: Detects the class of bug where reconcile_elo_ids renames
         participant_ids but not winner_id, causing 0% win rates.
@@ -1516,23 +1658,34 @@ class EloDatabase:
             Empty list means all winner_ids are consistent.
         """
         conn = self._get_connection()
-        rows = conn.execute("""
-            SELECT id, winner AS winner_id, participant_ids
+        known_participants = {
+            row[0] for row in conn.execute("SELECT participant_id FROM participants").fetchall()
+        }
+        winner = "winner" if "winner" in table_columns(conn, "match_history") else "winner_id"
+        rows = conn.execute(f"""
+            SELECT id, {winner} AS winner_id, participant_ids
             FROM match_history
-            WHERE winner IS NOT NULL
-              AND winner != ''
-              AND winner != 'draw'
+            WHERE {winner} IS NOT NULL
+              AND {winner} != ''
+              AND {winner} != 'draw'
               AND participant_ids IS NOT NULL
               AND participant_ids != ''
-              AND winner NOT IN (
-                  SELECT participant_id FROM participants
-              )
         """).fetchall()
-        issues = [dict(r) for r in rows]
+        issues: list[dict[str, Any]] = []
+        for row in rows:
+            row_dict = dict(row)
+            winner_id = row_dict["winner_id"]
+            pids = self._parse_row_participant_ids(row_dict)
+            if winner_id not in known_participants or (pids and winner_id not in pids):
+                issues.append({
+                    "id": row_dict["id"],
+                    "winner_id": winner_id,
+                    "participant_ids": row_dict["participant_ids"],
+                })
         if issues:
             logger.warning(
                 f"Elo integrity: {len(issues)} match_history rows have "
-                f"winner_id not in participants table"
+                f"inconsistent winner_id"
             )
         return issues
 
@@ -1593,7 +1746,7 @@ class EloDatabase:
         unpinned_baselines = [
             {"id": row["participant_id"], "rating": row["rating"]}
             for row in baseline_rows
-            if abs(row["rating"] - 400.0) > 0.01
+            if not _is_finite_number(row["rating"]) or abs(row["rating"] - 400.0) > 0.01
         ]
         results["pinned_baselines"] = {
             "total": len(baseline_rows),

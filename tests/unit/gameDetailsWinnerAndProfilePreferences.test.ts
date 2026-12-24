@@ -34,7 +34,11 @@ const mockUserUpdate = jest.fn();
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: jest.fn(() => ({
     game: { findUnique: mockGameFindUnique },
-    user: { findFirst: mockUserFindFirst, update: mockUserUpdate },
+    user: {
+      findFirst: mockUserFindFirst,
+      findUnique: jest.fn(async () => ({ email: 'new@example.com' })),
+      update: mockUserUpdate,
+    },
   })),
   withQueryTimeoutStrict: jest.fn(async (promise: Promise<unknown>) => ({
     success: true,

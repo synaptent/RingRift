@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { bindSocketSession } from './socketSession';
+import { bindSocketSession, ServerUnreachableError } from './socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import type {
   GameStateUpdateMessage,
@@ -91,8 +91,10 @@ export class SocketGameConnection implements GameConnection {
     this.stopSession = bindSocketSession(
       socket,
       (err) => {
-        this.handlers.onError(err);
-        this.setStatus('disconnected');
+        // An active socket failed in transport and will try again by itself.
+        // Otherwise the server refused it, and its message says why.
+        this.handlers.onError(socket.active ? new ServerUnreachableError(err) : err);
+        this.setStatus(socket.active && this._gameId ? 'reconnecting' : 'disconnected');
       },
       () => this.setStatus('reconnecting')
     );
@@ -184,7 +186,7 @@ export class SocketGameConnection implements GameConnection {
 
     socket.on('disconnect', (reason) => {
       this.handlers.onDisconnect(reason);
-      this.setStatus('disconnected');
+      this.setStatus(socket.active ? 'reconnecting' : 'disconnected');
       // Keep socket instance to allow Socket.IO auto-reconnect unless
       // we explicitly called disconnect().
       if (reason === 'io client disconnect') {
@@ -211,8 +213,10 @@ export class SocketGameConnection implements GameConnection {
     this.setStatus('disconnected');
   }
 
+  // Socket.IO retains the socket and can queue emits during reconnection.
+  // Moves and decisions belong to the current board and must not be queued.
   submitMove(move: Move): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMove called without active socket/game');
       return;
     }
@@ -250,7 +254,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   submitMoveById(moveId: string): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('submitMoveById called without active socket/game');
       return;
     }
@@ -264,7 +268,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
       return;
     }
@@ -290,10 +294,10 @@ export class SocketGameConnection implements GameConnection {
     }
   }
 
-  sendChatMessage(text: string): void {
-    if (!this.socket || !this._gameId) {
+  sendChatMessage(text: string): boolean {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('sendChatMessage called without active socket/game');
-      return;
+      return false;
     }
 
     const payload = {
@@ -302,10 +306,11 @@ export class SocketGameConnection implements GameConnection {
     } as ChatMessagePayload;
 
     this.socket.emit('chat_message', payload);
+    return true;
   }
 
   requestRematch(): void {
-    if (!this.socket || !this._gameId) {
+    if (!this.socket?.connected || !this._gameId) {
       console.warn('requestRematch called without active socket/game');
       return;
     }
@@ -318,7 +323,7 @@ export class SocketGameConnection implements GameConnection {
   }
 
   respondToRematch(requestId: string, accept: boolean): void {
-    if (!this.socket) {
+    if (!this.socket?.connected) {
       console.warn('respondToRematch called without active socket');
       return;
     }

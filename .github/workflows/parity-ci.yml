@@ -1,8 +1,8 @@
 # Parity CI Gate - TS↔Python Replay Parity
 #
-# This workflow runs TS↔Python replay parity checks on PRs that affect engine
-# code. It ensures that changes to the rules engine don't introduce semantic
-# divergences between the TypeScript and Python implementations.
+# This workflow runs TS↔Python replay parity checks on every PR. It ensures that
+# changes to the rules engine don't introduce semantic divergences between the
+# TypeScript and Python implementations.
 #
 # The check generates fresh canonical databases on-the-fly (3 games each):
 #   - canonical_square8.db (2-player)
@@ -31,37 +31,18 @@
 name: Parity CI Gate
 
 on:
+  # No paths filter: a required check that never runs blocks its pull request.
   pull_request:
     branches: [main, develop]
-    paths:
-      # TypeScript engine paths
-      - 'src/shared/engine/**'
-      - 'src/client/sandbox/**'
-      - 'scripts/selfplay-db-ts-replay.ts'
-      # Python engine paths
-      - 'ai-service/app/game_engine/**'
-      - 'ai-service/app/_game_engine_legacy.py'
-      - 'ai-service/app/board_manager.py'
-      - 'ai-service/app/db/replay_*.py'
-      - 'ai-service/app/db/validation.py'
-      - 'ai-service/tests/parity/**'
-      - 'ai-service/tests/test_ring_order_fingerprint.py'
-      - 'tests/fixtures/rules-parity/**'
-      - 'tests/scripts/generate_current_turn_reference.ts'
-      - 'src/shared/types/game.ts'
-      - 'src/shared/replay/**'
-      - 'ai-service/app/rules/**'
-      - 'ai-service/app/db/game_replay.py'
-      - 'ai-service/app/models/core.py'
-      # Parity scripts themselves
-      - 'ai-service/scripts/check_ts_python_replay_parity.py'
-      - 'ai-service/scripts/run_parity_healthcheck.py'
-      # Canonical databases
-      - 'ai-service/data/games/canonical_*.db'
-      # This workflow
-      - '.github/workflows/parity-ci.yml'
+  # Lets a GitHub merge queue run this check on the combined result.
+  merge_group:
   # Allow manual triggering for debugging
   workflow_dispatch: {}
+
+concurrency:
+  # A newer push cancels only the same pull request's older run.
+  group: parity-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   replay-parity-check:

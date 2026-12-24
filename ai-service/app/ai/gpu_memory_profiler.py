@@ -31,6 +31,18 @@ from typing import Any
 import torch
 
 
+def _device_matches(tensor_device: torch.device, target_device: torch.device) -> bool:
+    """Return True if tensor_device belongs to target_device.
+
+    Handles unindexed target devices such as ``torch.device('mps')`` or
+    ``torch.device('cuda')`` which do not compare equal to ``mps:0``/``cuda:0``
+    under ``==``, while still respecting explicit indices like ``cuda:1``.
+    """
+    if tensor_device.type != target_device.type:
+        return False
+    return target_device.index is None or tensor_device.index == target_device.index
+
+
 @dataclass
 class MemorySnapshot:
     """Snapshot of memory state at a point in time."""
@@ -117,7 +129,7 @@ class MemoryProfiler:
 
         for obj in gc.get_objects():
             try:
-                if torch.is_tensor(obj) and obj.device == self.device:
+                if torch.is_tensor(obj) and _device_matches(obj.device, self.device):
                     count += 1
                     dtype_name = str(obj.dtype)
                     size = obj.numel() * obj.element_size()
@@ -284,7 +296,7 @@ def get_tensor_memory_usage(device: torch.device | None = None) -> dict[str, Any
 
     for obj in gc.get_objects():
         try:
-            if torch.is_tensor(obj) and obj.device.type == device.type:
+            if torch.is_tensor(obj) and _device_matches(obj.device, device):
                 dtype = str(obj.dtype)
                 size_bytes = obj.numel() * obj.element_size()
                 shape = tuple(obj.shape)

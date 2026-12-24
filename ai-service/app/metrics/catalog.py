@@ -155,7 +155,6 @@ class MetricCatalog(SingletonMixin):
             with cls._lock:
                 if not instance._initialized:
                     instance._register_all_metrics()
-                    instance._initialized = True
         return instance
 
     def register(self, info: MetricInfo) -> None:
@@ -164,8 +163,14 @@ class MetricCatalog(SingletonMixin):
         Args:
             info: MetricInfo describing the metric
         """
-        self._metrics[info.name] = info
-        self._by_category[info.category].add(info.name)
+        if not isinstance(info.name, str) or not info.name.strip():
+            raise ValueError("MetricInfo.name must be a non-empty string")
+        with self._lock:
+            existing = self._metrics.get(info.name)
+            if existing is not None and existing.category != info.category:
+                self._by_category[existing.category].discard(info.name)
+            self._metrics[info.name] = info
+            self._by_category[info.category].add(info.name)
 
     def get(self, name: str) -> MetricInfo | None:
         """Get metric info by name.
@@ -176,35 +181,39 @@ class MetricCatalog(SingletonMixin):
         Returns:
             MetricInfo or None if not found
         """
-        return self._metrics.get(name)
+        with self._lock:
+            return self._metrics.get(name)
 
     def get_by_category(self, category: MetricCategory) -> list[MetricInfo]:
-        """Get all metrics in a category.
+        """Get all metrics in a category in deterministic sorted order.
 
         Args:
             category: MetricCategory to filter by
 
         Returns:
-            List of MetricInfo in the category
+            Sorted list of MetricInfo in the category
         """
-        names = self._by_category.get(category, set())
-        return [self._metrics[n] for n in names if n in self._metrics]
+        with self._lock:
+            names = sorted(self._by_category.get(category, set()))
+            return [self._metrics[n] for n in names if n in self._metrics]
 
     def search(self, query: str) -> list[MetricInfo]:
-        """Search metrics by name or description.
+        """Search metrics by name or description in deterministic sorted order.
 
         Args:
             query: Search string (case-insensitive)
 
         Returns:
-            List of matching MetricInfo
+            Sorted list of matching MetricInfo
         """
         query_lower = query.lower()
-        return [
-            info for info in self._metrics.values()
-            if query_lower in info.name.lower()
-            or query_lower in info.description.lower()
-        ]
+        with self._lock:
+            matches = [
+                info for info in self._metrics.values()
+                if query_lower in info.name.lower()
+                or query_lower in info.description.lower()
+            ]
+        return sorted(matches, key=lambda m: m.name)
 
     def list_all(self) -> list[MetricInfo]:
         """Get all registered metrics.
@@ -212,7 +221,8 @@ class MetricCatalog(SingletonMixin):
         Returns:
             List of all MetricInfo
         """
-        return list(self._metrics.values())
+        with self._lock:
+            return list(self._metrics.values())
 
     def list_names(self) -> list[str]:
         """Get all metric names.
@@ -220,7 +230,8 @@ class MetricCatalog(SingletonMixin):
         Returns:
             Sorted list of metric names
         """
-        return sorted(self._metrics.keys())
+        with self._lock:
+            return sorted(self._metrics.keys())
 
     def get_documentation(self) -> str:
         """Generate documentation for all metrics.
@@ -252,7 +263,6 @@ class MetricCatalog(SingletonMixin):
         """Register all known metrics from the codebase."""
         if self._initialized:
             return
-        self._initialized = True
 
         # =================================================================
         # Selfplay Metrics
@@ -656,6 +666,7 @@ class MetricCatalog(SingletonMixin):
             labels=["suite"],
             module="scripts.run_parity_healthcheck",
         ))
+        self._initialized = True
 
 
 def get_metric_catalog() -> MetricCatalog:
@@ -670,6 +681,8 @@ def register_metric(
     category: MetricCategory,
     labels: list[str] | None = None,
     unit: str | None = None,
+    buckets: list[float] | None = None,
+    module: str | None = None,
 ) -> MetricInfo:
     """Register a new metric in the catalog.
 
@@ -682,6 +695,8 @@ def register_metric(
         category: Category for grouping
         labels: Label names
         unit: Unit of measurement
+        buckets: Optional histogram buckets
+        module: Optional source module name
 
     Returns:
         MetricInfo for the registered metric
@@ -693,6 +708,8 @@ def register_metric(
         category=category,
         labels=labels or [],
         unit=unit,
+        buckets=buckets,
+        module=module,
     )
     get_metric_catalog().register(info)
     return info

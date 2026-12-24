@@ -8,26 +8,31 @@ December 2025: Extracted from train.py to improve modularity.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import logging
+import math
 import os
+import pickle
+import re
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, WeightedRandomSampler, random_split
+from torch.utils.data import DataLoader, Subset, WeightedRandomSampler, random_split
 
 from app.models import BoardType
-from app.utils.numpy_utils import safe_load_npz
 from app.training.data_loader import (
     StreamingDataLoader,
     WeightedStreamingDataLoader,
     get_sample_count,
 )
 from app.training.datasets import RingRiftDataset, WeightedRingRiftDataset
+from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +75,30 @@ class DataLoaderConfig:
     # Platform-aware worker configuration (December 2025)
     num_workers: int | None = None  # If None, auto-compute based on platform
 
+    def __post_init__(self) -> None:
+        if isinstance(self.batch_size, bool) or not isinstance(self.batch_size, int) or self.batch_size <= 0:
+            raise ValueError(f"batch_size must be a positive int, got {self.batch_size!r}")
+        if isinstance(self.policy_size, bool) or not isinstance(self.policy_size, int) or self.policy_size <= 0:
+            raise ValueError(f"policy_size must be a positive int, got {self.policy_size!r}")
+        if isinstance(self.world_size, bool) or not isinstance(self.world_size, int) or self.world_size <= 0:
+            raise ValueError(f"world_size must be a positive int, got {self.world_size!r}")
+        if (
+            isinstance(self.rank, bool)
+            or not isinstance(self.rank, int)
+            or not (0 <= self.rank < self.world_size)
+        ):
+            raise ValueError(
+                f"rank must be an int in [0, world_size={self.world_size}), got {self.rank!r}"
+            )
+        if self.num_workers is not None and (
+            isinstance(self.num_workers, bool)
+            or not isinstance(self.num_workers, int)
+            or self.num_workers < 0
+        ):
+            raise ValueError(
+                f"num_workers must be a non-negative int, got {self.num_workers!r}"
+            )
+
 
 @dataclass
 class DataLoaderResult:
@@ -99,10 +128,28 @@ def compute_num_workers(config_num_workers: int | None) -> int:
     # Check environment variable override first
     env_workers = os.environ.get("RINGRIFT_DATALOADER_WORKERS")
     if env_workers is not None:
-        return int(env_workers)
+        try:
+            parsed = int(env_workers)
+            if parsed >= 0:
+                return parsed
+            logger.warning(
+                "Ignoring negative RINGRIFT_DATALOADER_WORKERS=%r", env_workers
+            )
+        except ValueError:
+            logger.warning(
+                "Ignoring invalid RINGRIFT_DATALOADER_WORKERS=%r", env_workers
+            )
 
-    # If explicitly configured, use that
+    # If explicitly configured, validate and use that
     if config_num_workers is not None:
+        if (
+            isinstance(config_num_workers, bool)
+            or not isinstance(config_num_workers, int)
+            or config_num_workers < 0
+        ):
+            raise ValueError(
+                f"num_workers must be a non-negative int, got {config_num_workers!r}"
+            )
         return config_num_workers
 
     # Platform-aware default
@@ -168,15 +215,12 @@ def infer_config_key_from_path(file_path: str) -> str | None:
     Returns:
         config_key like "hex8_2p" or None if not detectable
     """
-    import re
-
     filename = Path(file_path).stem.lower()
 
-    # Pattern: board_type_Np
-    board_types = ["hex8", "hexagonal", "square8", "square19"]
+    # Pattern: board_type_Np for valid player counts (2p/3p/4p) on token boundary
+    board_types = ("hex8", "hexagonal", "square8", "square19")
     for board in board_types:
-        # Match board type followed by _Np
-        pattern = rf"{board}_(\d)p"
+        pattern = rf"{board}_([234])p(?![a-z0-9])"
         match = re.search(pattern, filename)
         if match:
             num_players = match.group(1)
@@ -203,16 +247,42 @@ def compute_curriculum_file_weights(
     Returns:
         Dict mapping file path to weight
     """
+    if (
+        isinstance(default_weight, bool)
+        or not isinstance(default_weight, (int, float))
+        or not math.isfinite(default_weight)
+        or default_weight <= 0.0
+    ):
+        raise ValueError(
+            f"default_weight must be finite and > 0, got {default_weight!r}"
+        )
+    safe_default = float(default_weight)
+
     file_weights = {}
 
     for path in data_paths:
         config_key = infer_config_key_from_path(path)
 
         if config_key and config_key in curriculum_weights:
-            weight = curriculum_weights[config_key]
+            raw_weight = curriculum_weights[config_key]
+            if (
+                not isinstance(raw_weight, bool)
+                and isinstance(raw_weight, (int, float))
+                and math.isfinite(raw_weight)
+                and raw_weight > 0.0
+            ):
+                weight = float(raw_weight)
+            else:
+                logger.warning(
+                    "[CurriculumWeights] Invalid weight %r for %s; using default %.2f",
+                    raw_weight,
+                    config_key,
+                    safe_default,
+                )
+                weight = safe_default
             logger.debug(f"[CurriculumWeights] {Path(path).name} -> {config_key} = {weight:.2f}")
         else:
-            weight = default_weight
+            weight = safe_default
             if config_key:
                 logger.debug(f"[CurriculumWeights] {Path(path).name} -> {config_key} (no weight, using {weight})")
             else:
@@ -443,10 +513,20 @@ def create_standard_loaders(
         h, w = shape
         logger.info(f"Dataset spatial feature shape: {h}x{w}")
 
-    # Split into train/val (80/20)
-    train_size = int(0.8 * len(full_dataset))
-    val_size = len(full_dataset) - train_size
-    train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
+    # Split into train/val (80/20) deterministically using config.seed
+    total_len = len(full_dataset)
+    if total_len == 1:
+        train_size = 1
+        val_size = 0
+        train_dataset = Subset(full_dataset, [0])
+        val_dataset = None
+    else:
+        train_size = max(1, int(0.8 * total_len))
+        val_size = total_len - train_size
+        split_gen = torch.Generator().manual_seed(int(config.seed))
+        train_dataset, val_dataset = random_split(
+            full_dataset, [train_size, val_size], generator=split_gen
+        )
 
     # Create data loaders
     train_sampler = None
@@ -456,8 +536,6 @@ def create_standard_loaders(
         from app.training.distributed import get_distributed_sampler
 
         train_sampler = get_distributed_sampler(train_dataset, shuffle=True)
-        val_sampler = get_distributed_sampler(val_dataset, shuffle=False)
-
         train_loader = DataLoader(
             train_dataset,
             batch_size=config.batch_size,
@@ -466,14 +544,18 @@ def create_standard_loaders(
             num_workers=num_workers,
             pin_memory=True,
         )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.batch_size,
-            shuffle=False,
-            sampler=val_sampler,
-            num_workers=num_workers,
-            pin_memory=True,
-        )
+        if val_size > 0:
+            val_sampler = get_distributed_sampler(val_dataset, shuffle=False)
+            val_loader: DataLoader | None = DataLoader(
+                val_dataset,
+                batch_size=config.batch_size,
+                shuffle=False,
+                sampler=val_sampler,
+                num_workers=num_workers,
+                pin_memory=True,
+            )
+        else:
+            val_loader = None
     else:
         # Non-distributed: optionally use weighted sampling
         if use_weighted_sampling and hasattr(train_dataset, 'dataset'):
@@ -483,6 +565,11 @@ def create_standard_loaders(
                 train_weights = torch.from_numpy(
                     base_dataset.sample_weights[subset_indices].astype(np.float32)
                 )
+                train_weights = torch.nan_to_num(
+                    train_weights, nan=0.0, posinf=1.0, neginf=0.0
+                ).clamp(min=0.0)
+                if float(train_weights.sum().item()) <= 0.0:
+                    train_weights = torch.ones_like(train_weights)
                 train_sampler = WeightedRandomSampler(
                     weights=train_weights,
                     num_samples=len(train_dataset),
@@ -495,18 +582,25 @@ def create_standard_loaders(
                 batch_size=config.batch_size,
                 shuffle=False,
                 sampler=train_sampler,
+                num_workers=num_workers,
             )
         else:
             train_loader = DataLoader(
                 train_dataset,
                 batch_size=config.batch_size,
                 shuffle=True,
+                num_workers=num_workers,
             )
 
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.batch_size,
-            shuffle=False,
+        val_loader = (
+            DataLoader(
+                val_dataset,
+                batch_size=config.batch_size,
+                shuffle=False,
+                num_workers=num_workers,
+            )
+            if val_size > 0
+            else None
         )
 
     return DataLoaderResult(
@@ -601,22 +695,16 @@ def validate_dataset_metadata(
                     metadata['globals_dim'] = int(glob_shape[1])
 
             if "policy_encoding" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     metadata['policy_encoding'] = str(np.asarray(d["policy_encoding"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    pass
 
             if "history_length" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     metadata['history_length'] = int(np.asarray(d["history_length"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    pass
 
             if "feature_version" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     metadata['feature_version'] = int(np.asarray(d["feature_version"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    pass
 
             if "policy_indices" in d:
                 pi = d["policy_indices"]
@@ -631,30 +719,37 @@ def validate_dataset_metadata(
                 if max_idx >= 0:
                     metadata['inferred_policy_size'] = max_idx + 1
 
-    except Exception as e:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        EOFError,
+        zipfile.BadZipFile,
+        pickle.PickleError,
+        RuntimeError,
+    ) as e:
         if is_main_process:
             logger.warning(f"Failed to read dataset metadata from {data_path}: {e}")
         return metadata
 
     # Validate history_length
-    if 'history_length' in metadata:
-        if metadata['history_length'] != config_history_length:
-            raise ValueError(
-                f"Training history_length ({config_history_length}) does not match "
-                f"dataset metadata ({metadata['history_length']}).\n"
-                f"  dataset={data_path}\n"
-                "Regenerate the dataset with matching --history-length."
-            )
+    if 'history_length' in metadata and metadata['history_length'] != config_history_length:
+        raise ValueError(
+            f"Training history_length ({config_history_length}) does not match "
+            f"dataset metadata ({metadata['history_length']}).\n"
+            f"  dataset={data_path}\n"
+            "Regenerate the dataset with matching --history-length."
+        )
 
     # Validate feature_version
-    if 'feature_version' in metadata:
-        if metadata['feature_version'] != config_feature_version:
-            raise ValueError(
-                f"Training feature_version ({config_feature_version}) does not match "
-                f"dataset metadata ({metadata['feature_version']}).\n"
-                f"  dataset={data_path}\n"
-                "Regenerate the dataset with matching --feature-version."
-            )
+    if 'feature_version' in metadata and metadata['feature_version'] != config_feature_version:
+        raise ValueError(
+            f"Training feature_version ({config_feature_version}) does not match "
+            f"dataset metadata ({metadata['feature_version']}).\n"
+            f"  dataset={data_path}\n"
+            "Regenerate the dataset with matching --feature-version."
+        )
 
     # Validate globals
     if 'globals_dim' in metadata and metadata['globals_dim'] != 20:
@@ -666,14 +761,13 @@ def validate_dataset_metadata(
         )
 
     # Validate policy encoding for v3/v4
-    if model_version in ('v3', 'v4'):
-        if metadata.get('policy_encoding') == "legacy_max_n":
-            raise ValueError(
-                f"Dataset uses legacy MAX_N policy encoding but --model-version={model_version} "
-                "requires board-aware policy encoding.\n"
-                f"  dataset={data_path}\n"
-                "Regenerate the dataset with --board-aware-encoding."
-            )
+    if model_version in ('v3', 'v4') and metadata.get('policy_encoding') == "legacy_max_n":
+        raise ValueError(
+            f"Dataset uses legacy MAX_N policy encoding but --model-version={model_version} "
+            "requires board-aware policy encoding.\n"
+            f"  dataset={data_path}\n"
+            "Regenerate the dataset with --board-aware-encoding."
+        )
 
     return metadata
 
@@ -683,10 +777,12 @@ __all__ = [
     'DataLoaderConfig',
     'DataLoaderResult',
     'collect_data_paths',
+    'compute_curriculum_file_weights',
     'compute_num_workers',
     'create_data_loaders',
     'create_standard_loaders',
     'create_streaming_loaders',
+    'infer_config_key_from_path',
     'should_use_streaming',
     'validate_dataset_metadata',
 ]

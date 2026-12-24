@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Layout from '../components/Layout';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
+import { useLook, type Look } from '../contexts/ThemeContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
@@ -25,8 +27,15 @@ import {
 import type { GameState, Move, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 
-const ringNames: Record<ColorVisionMode, readonly [string, string]> = {
-  normal: ['green', 'blue'],
+const lookRingNames: Record<Look, readonly [string, string]> = {
+  tabletop: ['orange', 'teal'],
+  poster: ['blue', 'yellow'],
+  chart: ['plum', 'blue'],
+  notebook: ['blue', 'rust'],
+};
+
+/** Colour-vision palettes replace the look's own piece colours. */
+const ringNames: Partial<Record<ColorVisionMode, readonly [string, string]>> = {
   deuteranopia: ['blue', 'orange'],
   protanopia: ['blue', 'orange'],
   tritanopia: ['pink', 'cyan'],
@@ -174,31 +183,26 @@ export default function ChainPuzzlePage() {
   }, [puzzle]);
 
   return (
-    <main className="mx-auto max-w-5xl px-3 py-4 text-slate-100">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
-        <Link className="inline-flex min-h-11 items-center hover:underline" to="/">
-          ← Home
-        </Link>
-        {puzzle && (
-          <div className="flex flex-wrap items-center gap-3">
-            <span>
-              Hex8 · Puzzle {index + 1} of {bank.length}
-            </span>
-            <span
-              className="rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-0.5 text-xs font-medium text-emerald-300"
-              aria-label={`${solvedInBankCount} of ${bank.length} puzzles solved`}
-            >
-              {solvedInBankCount}/{bank.length} solved
-            </span>
-          </div>
-        )}
-      </div>
+    <Layout>
+      {puzzle && (
+        <div className="flex flex-wrap items-center gap-3 text-soft">
+          <p>
+            Puzzle {index + 1} of {bank.length}
+          </p>
+          <span
+            className="rounded-full border border-line px-2.5 py-0.5 text-sm"
+            aria-label={`${solvedInBankCount} of ${bank.length} puzzles solved`}
+          >
+            {solvedInBankCount}/{bank.length} solved
+          </span>
+        </div>
+      )}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h1
             tabIndex={-1}
             ref={heading}
-            className="text-2xl font-bold"
+            className="text-4xl leading-none font-extrabold"
             aria-label={
               puzzle ? 'Chain capture, puzzle ' + (index + 1) + ' of ' + bank.length : undefined
             }
@@ -206,12 +210,12 @@ export default function ChainPuzzlePage() {
             Chain capture
           </h1>
           {puzzle && solvedIds.has(puzzle.id) && (
-            <span className="rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
+            <span className="rounded-full border border-emerald-500/40 px-2.5 py-0.5 text-sm font-semibold text-emerald-300">
               Solved
             </span>
           )}
           {puzzle && index === dailyIndex && (
-            <span className="rounded-full bg-amber-400/20 px-2.5 py-0.5 text-xs font-semibold text-amber-300">
+            <span className="rounded-full border border-line px-2.5 py-0.5 text-sm font-semibold">
               Daily
             </span>
           )}
@@ -233,7 +237,7 @@ export default function ChainPuzzlePage() {
         )}
       </div>
       {copyStatus && copyStatus !== 'Link copied' && (
-        <p role="status" className="mb-3 break-all text-xs text-slate-300">
+        <p role="status" className="mb-3 break-all text-sm text-soft">
           Share link: {copyStatus}
         </p>
       )}
@@ -251,7 +255,7 @@ export default function ChainPuzzlePage() {
             Retry
           </button>
           <Link to="/sandbox" className="ml-4 underline">
-            Go to practice
+            Play a game
           </Link>
         </div>
       ) : !bank.length ? (
@@ -272,7 +276,7 @@ export default function ChainPuzzlePage() {
             </button>
           )}
           <Link to="/sandbox" className="ml-4 underline">
-            Go to practice
+            Play a game
           </Link>
         </div>
       ) : (
@@ -287,7 +291,7 @@ export default function ChainPuzzlePage() {
           />
           <details className="mt-6 rounded-xl border border-slate-700 bg-slate-900/80">
             <summary className="min-h-11 cursor-pointer rounded-xl px-4 py-3 text-sm font-medium text-slate-200 focus-visible:ring-2 focus-visible:ring-emerald-300">
-              Browse puzzles ({bank.length} Hex8 two-player positions)
+              Browse all {bank.length} puzzles
             </summary>
             <div className="space-y-3 border-t border-slate-800 px-4 py-3">
               <div className="flex flex-wrap gap-2" role="group" aria-label="Filter puzzles">
@@ -353,7 +357,7 @@ export default function ChainPuzzlePage() {
           </details>
         </>
       )}
-    </main>
+    </Layout>
   );
 }
 
@@ -371,9 +375,10 @@ function Challenge({
   onSolved: () => void;
 }) {
   const { colorVisionMode } = useAccessibility();
+  const look = useLook();
   const player = initial.currentPlayer;
   const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
-  const name = (ringNames[colorVisionMode] ?? ringNames.normal)[player - 1];
+  const name = (ringNames[colorVisionMode] ?? lookRingNames[look])[player - 1];
   const [history, setHistory] = useState<GameState[]>([initial]);
   const state = history[history.length - 1];
   const [help, setHelp] = useState(false);
@@ -535,10 +540,18 @@ function Challenge({
     <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="flex min-w-0 justify-center overflow-clip rounded-2xl border border-slate-700 bg-slate-900/70 p-2">
         <BoardView
-          fitParent
           board={state.board}
           boardType={state.boardType}
           onCellClick={attempt}
+          stackDrag={
+            finished
+              ? undefined
+              : {
+                  player,
+                  targets,
+                  onMiss: (to) => say('That stack cannot land on ' + pos(to) + '.'),
+                }
+          }
           onClearSelection={clear}
           onShowKeyboardHelp={() => setHelp(true)}
           selectedPosition={selected}

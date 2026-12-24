@@ -22,7 +22,7 @@
  * @jest-environment jsdom
  */
 
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import type { ConnectionStatus } from '../../src/client/contexts/GameContext';
 import { useBackendConnectionShell } from '../../src/client/hooks/useBackendConnectionShell';
 
@@ -101,7 +101,7 @@ describe('useBackendConnectionShell', () => {
       });
     });
 
-    it('passes nulls and a different status through', () => {
+    it('first board status distinguishes a connected transport from an established room', () => {
       mockConnection = {
         ...mockConnection,
         gameId: null,
@@ -113,9 +113,61 @@ describe('useBackendConnectionShell', () => {
       const { result } = mount('game-A');
       expect(result.current.gameId).toBeNull();
       expect(result.current.connectionStatus).toBe('connected');
-      expect(result.current.isConnecting).toBe(false);
+      expect(result.current.isConnecting).toBe(true);
       expect(result.current.error).toBeNull();
       expect(result.current.lastHeartbeatAt).toBeNull();
+    });
+  });
+
+  describe('first board status', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockConnection = {
+        ...mockConnection,
+        status: 'connected',
+        gameId: null,
+        error: null,
+        isConnecting: false,
+      };
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const tick = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    it('cancels the wait on the first board and never auto-retries', () => {
+      const { result, rerender } = mount('a');
+      expect(result.current.isConnecting).toBe(true);
+      tick(9000);
+      mockConnection.gameId = 'a';
+      rerender({ id: 'a' });
+      expect(result.current.isConnecting).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
+      tick(10_000);
+      expect(log).toEqual(['connect:a']);
+    });
+
+    it('gives the replacement room its own wait and clears on exit', () => {
+      const { result, rerender, unmount } = mount('a');
+      tick(9000);
+      rerender({ id: 'b' });
+      tick(1001);
+      expect(result.current.isConnecting).toBe(true);
+      expect(jest.getTimerCount()).toBe(1);
+      unmount();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('shows server failure immediately even on a connected socket', () => {
+      const { result, rerender } = mount('a');
+      mockConnection.error = 'Join rejected';
+      rerender({ id: 'a' });
+      expect(result.current.error).toBe('Join rejected');
+      expect(result.current.isConnecting).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 
@@ -203,6 +255,21 @@ describe('useBackendConnectionShell', () => {
       expect(log).toEqual(['connect:game-A', 'disconnect', 'connect:game-A']);
       unmount();
       expect(log).toEqual(['connect:game-A', 'disconnect', 'connect:game-A', 'disconnect2']);
+    });
+  });
+
+  describe('join recovery', () => {
+    it('releases the connected transport before retrying a room with no board', () => {
+      mockConnection = {
+        ...mockConnection,
+        gameId: null,
+        status: 'connected',
+        isConnecting: false,
+      };
+      const { result } = mount('game-A');
+      log.length = 0;
+      result.current.reconnect();
+      expect(log).toEqual(['disconnect', 'connect:game-A']);
     });
   });
 

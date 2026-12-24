@@ -29,6 +29,7 @@ import { AIPersonaPicker, personasFeatureEnabled } from '../components/AIPersona
 import { useGameLaunch } from '../hooks/useGameLaunch';
 import { prepareAIRequest } from '../utils/aiOpponent';
 import { type PersonaId } from '../config/aiQuickPlay';
+import { BrandMark } from '../components/ui/BrandMark';
 
 interface FormState {
   boardType: BoardType;
@@ -103,14 +104,15 @@ function GameCard({
   onCancel: (gameId: string) => void;
   currentUserId: string;
 }) {
-  const isCreator = (game.player1?.id ?? game.player1Id) === currentUserId;
+  const isCreator =
+    Boolean(currentUserId) && (game.player1?.id ?? game.player1Id) === currentUserId;
   const humanIds = [
     game.player1Id ?? game.player1?.id,
     game.player2Id ?? game.player2?.id,
     game.player3Id ?? game.player3?.id,
     game.player4Id ?? game.player4?.id,
   ].filter(Boolean);
-  const seated = isCreator || humanIds.includes(currentUserId);
+  const seated = Boolean(currentUserId) && (isCreator || humanIds.includes(currentUserId));
   const playerCount = humanIds.length + reservedSeats(game);
   const isFull = playerCount >= game.maxPlayers;
   const canJoin = !seated && !isFull && game.status === 'waiting';
@@ -122,8 +124,8 @@ function GameCard({
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="font-semibold text-white break-all">
-            {`${game.player1?.username || 'Unknown'}'s Game`}
+          <h4 className="font-semibold text-ink break-all">
+            {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
           {game.isRated && (
             <span className="px-2 py-0.5 bg-purple-500/20 text-purple-300 text-xs rounded border border-purple-500/30">
@@ -220,7 +222,7 @@ function LobbyFilters({
 }) {
   return (
     <div className="bg-slate-800/70 rounded-xl shadow-md p-4 space-y-4 border border-slate-700 sticky top-4">
-      <h3 className="font-semibold text-lg text-white">Filters</h3>
+      <h3 className="font-semibold text-lg text-ink">Filters</h3>
 
       {/* Board Type Filter */}
       <div>
@@ -329,7 +331,7 @@ function LobbyFilters({
           onChange={(e) =>
             onFilterChange({
               ...filters,
-              showInProgress: e.target.checked,
+              showInProgress: e.target.checked ? true : undefined,
             })
           }
           className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -430,8 +432,9 @@ function filterGames(games: Game[], filters: LobbyFilters): Game[] {
     }
 
     // Search term
-    if (filters.searchTerm) {
-      const term = filters.searchTerm.toLowerCase();
+    const trimmedSearch = filters.searchTerm?.trim();
+    if (trimmedSearch) {
+      const term = trimmedSearch.toLowerCase();
       const matchesCreator = game.player1?.username?.toLowerCase().includes(term);
       const matchesId = game.id.toLowerCase().includes(term);
       if (!matchesCreator && !matchesId) {
@@ -448,17 +451,32 @@ function filterGames(games: Game[], filters: LobbyFilters): Game[] {
   });
 }
 
+function safeTimestamp(value: Date | string | undefined): number {
+  if (!value) return 0;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatCreatedAt(value: Date | string | undefined): string {
+  if (!value) return 'Unknown date';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Unknown date' : date.toLocaleString();
+}
+
 function sortGames(games: Game[], sortBy: SortOption): Game[] {
   const sorted = [...games];
 
   switch (sortBy) {
     case 'created':
-      return sorted.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
+      return sorted.sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
     case 'players': {
       const getPlayerCount = (g: Game) =>
-        [g.player1Id, g.player2Id, g.player3Id, g.player4Id].filter(Boolean).length;
+        [
+          g.player1Id ?? g.player1?.id,
+          g.player2Id ?? g.player2?.id,
+          g.player3Id ?? g.player3?.id,
+          g.player4Id ?? g.player4?.id,
+        ].filter(Boolean).length + reservedSeats(g);
       return sorted.sort((a, b) => getPlayerCount(b) - getPlayerCount(a));
     }
     case 'board_type':
@@ -486,6 +504,8 @@ export default function LobbyPage() {
   const [sortBy, setSortBy] = useState<SortOption>('created');
   const [showDifficultyInfo, setShowDifficultyInfo] = useState(false);
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingJoinGamesRef = useRef<Set<string>>(new Set());
+  const pendingCancelGamesRef = useRef<Set<string>>(new Set());
   const { user } = useAuth();
   const currentUserId = user?.id ?? '';
   const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
@@ -643,6 +663,8 @@ export default function LobbyPage() {
   };
 
   const handleJoinGame = async (gameId: string) => {
+    if (pendingJoinGamesRef.current.has(gameId)) return;
+    pendingJoinGamesRef.current.add(gameId);
     try {
       setJoinError(null);
       await gameApi.joinGame(gameId);
@@ -650,6 +672,8 @@ export default function LobbyPage() {
     } catch (error: unknown) {
       setJoinError(extractErrorMessage(error, 'Failed to join game'));
       fetchAvailableGames();
+    } finally {
+      pendingJoinGamesRef.current.delete(gameId);
     }
   };
 
@@ -660,6 +684,8 @@ export default function LobbyPage() {
   };
 
   const handleCancelGame = async (gameId: string) => {
+    if (pendingCancelGamesRef.current.has(gameId)) return;
+    pendingCancelGamesRef.current.add(gameId);
     try {
       setJoinError(null);
       await gameApi.leaveGame(gameId, 'waiting');
@@ -667,6 +693,8 @@ export default function LobbyPage() {
     } catch (error: unknown) {
       setJoinError(extractErrorMessage(error, 'Failed to cancel game'));
       await fetchAvailableGames();
+    } finally {
+      pendingCancelGamesRef.current.delete(gameId);
     }
   };
 
@@ -716,7 +744,9 @@ export default function LobbyPage() {
   };
 
   const handleFindMatch = () => {
-    const userRating = user?.rating ?? 1200;
+    const rawRating = user?.rating;
+    const userRating =
+      typeof rawRating === 'number' && Number.isFinite(rawRating) ? rawRating : 1200;
     const ratingRange = 200; // +/- 200 rating points
 
     joinQueue({
@@ -735,16 +765,19 @@ export default function LobbyPage() {
 
   const filteredGames = filterGames(availableGames, filters);
   const sortedGames = sortGames(filteredGames, sortBy);
-  const hasFilters = Object.keys(filters).some(
-    (k) => filters[k as keyof LobbyFilters] !== undefined
-  );
+  const hasFilters =
+    filters.boardType !== undefined ||
+    filters.isRated !== undefined ||
+    filters.playerCount !== undefined ||
+    Boolean(filters.searchTerm?.trim()) ||
+    Boolean(filters.showInProgress);
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-6">
       <header className="flex flex-col gap-4 lg:flex-row lg:justify-between lg:items-center">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50 flex items-center gap-2">
-            <img src="/ringrift-icon.png" alt="RingRift" className="w-8 h-8" />
+            <BrandMark className="w-8 h-8" title="RingRift" />
             Game Lobby
           </h1>
           <p className="text-sm text-slate-400 mt-1">Find and join games in real-time</p>
@@ -828,7 +861,7 @@ export default function LobbyPage() {
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Find a Match</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Find a Match</h2>
           <p className="text-sm text-slate-300 mb-6">
             Find an opponent of similar skill for a rated game. Each player starts with 5 to 30
             minutes and no increment.
@@ -868,7 +901,7 @@ export default function LobbyPage() {
 
       {showCreateForm ? (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Create Backend Game</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Create Backend Game</h2>
           <p className="text-sm text-slate-300 mb-6">
             Choose board size, time control, and optional AI opponents. This creates a server-side
             game.
@@ -1126,7 +1159,7 @@ export default function LobbyPage() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 id="difficulty-info-title" className="text-lg font-semibold text-white">
+                <h3 id="difficulty-info-title" className="text-lg font-semibold text-ink">
                   About AI difficulty levels
                 </h3>
                 <p id="difficulty-info-description" className="text-xs text-slate-300">
@@ -1176,7 +1209,7 @@ export default function LobbyPage() {
               aria-labelledby="active-heading"
               className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"
             >
-              <h2 id="active-heading" className="text-lg font-semibold text-white">
+              <h2 id="active-heading" className="text-lg font-semibold text-ink">
                 Games in progress
               </h2>
               <ul className="mt-1 max-h-64 divide-y divide-slate-700 overflow-y-auto">
@@ -1189,8 +1222,7 @@ export default function LobbyPage() {
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
                       <div className="text-xs text-slate-400">
-                        {game.isRated ? 'Rated' : 'Unrated'} ·{' '}
-                        {new Date(game.createdAt).toLocaleString()}
+                        {game.isRated ? 'Rated' : 'Unrated'} · {formatCreatedAt(game.createdAt)}
                       </div>
                     </div>
                     <Button
@@ -1232,7 +1264,7 @@ export default function LobbyPage() {
 
             {/* Games List */}
             <div className="lg:col-span-3">
-              <h2 className="text-lg font-semibold text-white mb-4">Open Games (Multiplayer)</h2>
+              <h2 className="text-lg font-semibold text-ink mb-4">Open Games (Multiplayer)</h2>
               <div className="flex justify-between items-center mb-4">
                 <div className="text-slate-400 text-sm">
                   {filteredGames.length} game

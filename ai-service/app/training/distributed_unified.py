@@ -34,10 +34,14 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import os
+import pickle
 import socket
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -65,6 +69,17 @@ def _get_torch_distributed():
         _dist = dist
         _DDP = DDP
     return torch, _dist, _DDP
+
+
+def _checkpoint_step(path: Path) -> int:
+    """Parse numeric step from checkpoint_<step>.pt filenames for numerical sorting."""
+    stem = path.stem
+    if stem.startswith("checkpoint_"):
+        try:
+            return int(stem.removeprefix("checkpoint_"))
+        except ValueError:
+            return -1
+    return -1
 
 
 def _auto_detect_backend() -> str:
@@ -138,13 +153,29 @@ class UnifiedDistributedConfig:
     log_interval: int = 100
 
     def __post_init__(self):
-        """Normalize/auto-detect backend.
+        """Normalize/auto-detect backend and validate distributed parameters.
 
         Default is the canonical "nccl".
         If backend is explicitly empty, auto-detect based on CUDA availability.
         """
         if self.backend == "":
             self.backend = _auto_detect_backend()
+        if self.world_size < 1:
+            raise ValueError(f"world_size must be >= 1, got {self.world_size}")
+        if not (0 <= self.rank < self.world_size):
+            raise ValueError(
+                f"rank must be in [0, {self.world_size - 1}], got {self.rank}"
+            )
+        if self.local_rank < 0:
+            raise ValueError(f"local_rank must be >= 0, got {self.local_rank}")
+        if self.gradient_sync_every < 1:
+            raise ValueError(
+                f"gradient_sync_every must be >= 1, got {self.gradient_sync_every}"
+            )
+        if self.checkpoint_interval < 1:
+            raise ValueError(
+                f"checkpoint_interval must be >= 1, got {self.checkpoint_interval}"
+            )
 
 
 @dataclass
@@ -182,7 +213,20 @@ class GradientCompressor:
             compression_ratio: Fraction of gradients to keep (0.01 = top 1%)
             warmup_steps: Steps before enabling compression
         """
-        self.compression_ratio = compression_ratio
+        if (
+            not isinstance(compression_ratio, (int, float))
+            or isinstance(compression_ratio, bool)
+            or not math.isfinite(compression_ratio)
+            or compression_ratio <= 0.0
+            or compression_ratio > 1.0
+        ):
+            raise ValueError(
+                f"compression_ratio must be in (0, 1], got {compression_ratio!r}"
+            )
+        if warmup_steps < 0:
+            raise ValueError(f"warmup_steps must be >= 0, got {warmup_steps}")
+
+        self.compression_ratio = float(compression_ratio)
         self.warmup_steps = warmup_steps
         self._step = 0
         self._error_buffers: dict[str, Any] = {}  # torch.Tensor
@@ -202,8 +246,8 @@ class GradientCompressor:
         torch, _, _ = _get_torch_distributed()
         self._step += 1
 
-        # Skip compression during warmup
-        if self._step < self.warmup_steps:
+        # Skip compression during warmup (exact warmup_steps iterations)
+        if self._step <= self.warmup_steps:
             return {
                 name: (grad.flatten(), torch.arange(grad.numel(), device=grad.device))
                 for name, grad in gradients.items()
@@ -217,14 +261,22 @@ class GradientCompressor:
                 grad = grad + self._error_buffers[name]
 
             flat_grad = grad.flatten()
-            k = max(1, int(len(flat_grad) * self.compression_ratio))
+            numel = flat_grad.numel()
+            if numel == 0:
+                compressed[name] = (
+                    flat_grad,
+                    torch.empty(0, dtype=torch.long, device=grad.device),
+                )
+                continue
+
+            k = min(numel, max(1, int(numel * self.compression_ratio)))
 
             # Get top-K by magnitude
             _, indices = torch.topk(flat_grad.abs(), k)
             values = flat_grad[indices]
 
-            # Store error for next iteration (maintains convergence)
-            error = flat_grad.clone()
+            # Store detached error for next iteration (maintains convergence)
+            error = flat_grad.detach().clone()
             error[indices] = 0
             self._error_buffers[name] = error.view_as(grad)
 
@@ -288,8 +340,20 @@ class AsyncSGD:
             max_staleness: Maximum allowed gradient staleness
             learning_rate_decay: LR decay factor per staleness level
         """
+        if max_staleness < 0:
+            raise ValueError(f"max_staleness must be >= 0, got {max_staleness}")
+        if (
+            not isinstance(learning_rate_decay, (int, float))
+            or isinstance(learning_rate_decay, bool)
+            or not math.isfinite(learning_rate_decay)
+            or learning_rate_decay < 0.0
+        ):
+            raise ValueError(
+                f"learning_rate_decay must be finite and >= 0, got {learning_rate_decay!r}"
+            )
+
         self.max_staleness = max_staleness
-        self.lr_decay = learning_rate_decay
+        self.lr_decay = float(learning_rate_decay)
         self._gradient_queue: deque = deque(maxlen=max_staleness + 1)
         self._current_step = 0
         self._discarded_count = 0
@@ -327,12 +391,15 @@ class AsyncSGD:
 
         while self._gradient_queue:
             update = self._gradient_queue.popleft()
-            staleness = current_step - update['step']
+            staleness = max(0, current_step - update['step'])
 
             if staleness <= self.max_staleness:
                 # Apply staleness-based weight decay
                 weight = self.lr_decay ** staleness
-                valid_updates.append((update['gradients'], weight))
+                if weight > 0.0 and math.isfinite(weight):
+                    valid_updates.append((update['gradients'], weight))
+                else:
+                    self._discarded_count += 1
             else:
                 self._discarded_count += 1
                 logger.debug(f"[AsyncSGD] Discarded stale gradient (staleness={staleness})")
@@ -340,15 +407,25 @@ class AsyncSGD:
         if not valid_updates:
             return None
 
-        # Weighted average of gradients
-        aggregated = {}
-        total_weight = sum(w for _, w in valid_updates)
+        # Per-parameter weighted average so partial parameter sets are normalized accurately
+        weighted_sums: dict[str, Any] = {}
+        param_weights: dict[str, float] = {}
 
         for grads, weight in valid_updates:
             for name, grad in grads.items():
-                if name not in aggregated:
-                    aggregated[name] = torch.zeros_like(grad)
-                aggregated[name] += (weight / total_weight) * grad
+                if name not in weighted_sums:
+                    weighted_sums[name] = torch.zeros_like(grad)
+                    param_weights[name] = 0.0
+                weighted_sums[name] += weight * grad
+                param_weights[name] += weight
+
+        aggregated = {
+            name: weighted_sum / param_weights[name]
+            for name, weighted_sum in weighted_sums.items()
+            if param_weights[name] > 0.0
+        }
+        if not aggregated:
+            return None
 
         self._current_step += 1
         return aggregated
@@ -435,8 +512,8 @@ class UnifiedDistributedTrainer:
         os.environ["MASTER_PORT"] = str(config.master_port)
 
         try:
-            # Initialize process group
-            if config.world_size > 1:
+            # Initialize process group only if not already initialized
+            if config.world_size > 1 and not dist.is_initialized():
                 dist.init_process_group(
                     backend=config.backend,
                     init_method=config.init_method,
@@ -469,12 +546,13 @@ class UnifiedDistributedTrainer:
                     self._original_model
                 )
 
-            # Wrap with DDP
+            # Wrap with DDP (only pass CUDA device_ids when model actually resides on CUDA)
+            use_cuda_device = self._device.type == "cuda"
             if config.world_size > 1:
                 self._ddp_model = DDP(
                     self._original_model,
-                    device_ids=[config.local_rank] if torch.cuda.is_available() else None,
-                    output_device=config.local_rank if torch.cuda.is_available() else None,
+                    device_ids=[config.local_rank] if use_cuda_device else None,
+                    output_device=config.local_rank if use_cuda_device else None,
                     find_unused_parameters=config.find_unused_parameters,
                     broadcast_buffers=config.broadcast_buffers,
                     bucket_cap_mb=config.bucket_cap_mb,
@@ -496,8 +574,8 @@ class UnifiedDistributedTrainer:
                     learning_rate_decay=config.staleness_lr_decay,
                 )
 
-            # Initialize AMP
-            if config.use_amp and torch.cuda.is_available():
+            # Initialize AMP (only when training on CUDA)
+            if config.use_amp and use_cuda_device:
                 dtype = torch.bfloat16 if config.amp_dtype == "bfloat16" else torch.float16
                 self._scaler = torch.cuda.amp.GradScaler(enabled=(dtype == torch.float16))
 
@@ -515,7 +593,7 @@ class UnifiedDistributedTrainer:
             )
             return True
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, ImportError, AttributeError) as e:
             logger.error(f"[DistributedUnified] Setup failed: {e}")
             return False
 
@@ -569,17 +647,23 @@ class UnifiedDistributedTrainer:
             outputs = self._ddp_model(inputs)
             loss = loss_fn(outputs, targets) if targets is not None else loss_fn(outputs)
 
-        # Backward pass
-        if self._optimizer:
+        sync_every = config.gradient_sync_every
+        is_window_start = (self._step % sync_every) == 0
+        is_window_end = ((self._step + 1) % sync_every) == 0
+
+        # Zero gradients only at the start of an accumulation window
+        if self._optimizer and is_window_start:
             self._optimizer.zero_grad()
 
+        # Backward pass (scale loss across accumulation steps so gradient is the mean)
+        backward_loss = loss / sync_every if sync_every > 1 else loss
         if self._scaler is not None:
-            self._scaler.scale(loss).backward()
+            self._scaler.scale(backward_loss).backward()
         else:
-            loss.backward()
+            backward_loss.backward()
 
-        # Gradient compression (if enabled)
-        if self._compressor is not None and self._step % config.gradient_sync_every == 0:
+        # Gradient compression (if enabled) at end of accumulation window
+        if self._compressor is not None and is_window_end:
             gradients = {
                 name: param.grad.clone()
                 for name, param in self._ddp_model.named_parameters()
@@ -594,8 +678,8 @@ class UnifiedDistributedTrainer:
                 if name in decompressed:
                     param.grad = decompressed[name]
 
-        # Optimizer step
-        if self._optimizer and self._step % config.gradient_sync_every == 0:
+        # Optimizer step at end of accumulation window
+        if self._optimizer and is_window_end:
             if self._scaler is not None:
                 self._scaler.step(self._optimizer)
                 self._scaler.update()
@@ -615,7 +699,7 @@ class UnifiedDistributedTrainer:
         return loss.item()
 
     def save_checkpoint(self, path: Path | None = None):
-        """Save training checkpoint.
+        """Save training checkpoint atomically.
 
         Args:
             path: Optional custom path (defaults to checkpoint_dir)
@@ -627,7 +711,8 @@ class UnifiedDistributedTrainer:
         if config.rank != 0:
             return
 
-        path = path or (self._checkpoint_dir / f"checkpoint_{self._step}.pt")
+        path = Path(path) if path is not None else (self._checkpoint_dir / f"checkpoint_{self._step}.pt")
+        path.parent.mkdir(parents=True, exist_ok=True)
 
         checkpoint = {
             "step": self._step,
@@ -646,25 +731,46 @@ class UnifiedDistributedTrainer:
         if self._scaler is not None:
             checkpoint["scaler_state_dict"] = self._scaler.state_dict()
 
-        torch.save(checkpoint, path)
+        tmp_path = path.with_name(
+            f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            torch.save(checkpoint, tmp_path)
+            with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except (OSError, RuntimeError, ValueError, TypeError, pickle.PickleError):
+            tmp_path.unlink(missing_ok=True)
+            raise
+
         logger.info(f"[DistributedUnified] Checkpoint saved to {path}")
 
-        # Cleanup old checkpoints (keep last 3)
-        checkpoints = sorted(self._checkpoint_dir.glob("checkpoint_*.pt"))
+        # Cleanup old checkpoints numerically by step (keep last 3)
+        checkpoints = sorted(
+            self._checkpoint_dir.glob("checkpoint_*.pt"),
+            key=_checkpoint_step,
+        )
         for old_ckpt in checkpoints[:-3]:
-            old_ckpt.unlink()
+            old_ckpt.unlink(missing_ok=True)
 
     def _try_resume(self):
-        """Try to resume from latest checkpoint."""
+        """Try to resume from latest checkpoint (numerically highest step)."""
         _torch, _, _ = _get_torch_distributed()
 
-        checkpoints = sorted(self._checkpoint_dir.glob("checkpoint_*.pt"))
+        checkpoints = sorted(
+            self._checkpoint_dir.glob("checkpoint_*.pt"),
+            key=_checkpoint_step,
+        )
         if not checkpoints:
             return
 
         latest = checkpoints[-1]
         try:
-            checkpoint = safe_load_checkpoint(latest, map_location=self._device, warn_on_unsafe=False)
+            checkpoint = safe_load_checkpoint(
+                latest,
+                map_location=str(self._device),
+                warn_on_unsafe=False,
+            )
             self._original_model.load_state_dict(checkpoint["model_state_dict"])
             self._step = checkpoint.get("step", 0)
             self._epoch = checkpoint.get("epoch", 0)
@@ -677,7 +783,7 @@ class UnifiedDistributedTrainer:
 
             logger.info(f"[DistributedUnified] Resumed from {latest} (step={self._step})")
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, pickle.PickleError) as e:
             logger.warning(f"[DistributedUnified] Failed to resume: {e}")
 
     def cleanup(self):

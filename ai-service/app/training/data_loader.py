@@ -16,7 +16,6 @@ Key Features:
 """
 from __future__ import annotations
 
-
 import logging
 import os
 from collections.abc import Iterator
@@ -24,6 +23,7 @@ from typing import Any
 
 import numpy as np
 
+from app.training.training_exclusions import TrainingExclusion, check_training_input
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
 
@@ -76,132 +76,137 @@ class FileHandle:
         if not os.path.exists(self.path):
             raise FileNotFoundError(f"Data file not found: {self.path}")
 
+        check_training_input(self.path)
         ext = os.path.splitext(self.path)[1].lower()
 
-        if ext in ('.npz', '.npy'):
-            self._format = 'npz'
-            # Use mmap_mode='r' for memory-efficient access.
-            # Note: For NPZ archives, arrays are still loaded lazily; mmap_mode
-            # mainly applies to NPY.
-            self._data = safe_load_npz(
-                self.path,
-                mmap_mode='r',
-            )
-
-            if 'features' not in self._data:
-                raise ValueError(
-                    f"Invalid data format in {self.path}: "
-                    "missing 'features' key"
+        try:
+            if ext in ('.npz', '.npy'):
+                self._format = 'npz'
+                # Use mmap_mode='r' for memory-efficient access.
+                # Note: For NPZ archives, arrays are still loaded lazily; mmap_mode
+                # mainly applies to NPY.
+                self._data = safe_load_npz(
+                    self.path,
+                    mmap_mode='r',
                 )
 
-            self._total_samples = len(self._data['values'])
-
-            # Build valid indices (filtering empty policies if requested).
-            # Some legacy datasets store sparse policies as object arrays, which
-            # require allow_pickle=True at access time. safe_load_npz can only
-            # fall back when np.load raises immediately, but NpzFile is lazy and
-            # may not raise until the object array is accessed.
-            if self.filter_empty_policies and 'policy_indices' in self._data:
-                try:
-                    policy_indices_arr = self._data['policy_indices']
-                except ValueError as e:
-                    msg = str(e)
-                    if "allow_pickle=False" in msg or "pickle" in msg.lower():
-                        logger.warning(
-                            "[StreamingDataLoader] Reloading NPZ with allow_pickle=True "
-                            "to access object policy arrays: %s",
-                            self.path,
-                        )
-                        try:
-                            self._data.close()
-                        except (OSError, ValueError) as close_err:
-                            # Cleanup failure is acceptable during reload
-                            logger.debug(f"[StreamingDataLoader] Close during reload: {close_err}")
-                        self._data = np.load(self.path, mmap_mode=None, allow_pickle=True)
-                        policy_indices_arr = self._data['policy_indices']
-                    else:
-                        raise
-
-                self._valid_indices = np.array([
-                    i for i in range(self._total_samples)
-                    if len(policy_indices_arr[i]) > 0
-                ], dtype=np.int64)
-
-                filtered = self._total_samples - len(self._valid_indices)
-                if filtered > 0:
-                    logger.debug(
-                        f"Filtered {filtered} terminal states from "
-                        f"{self.path}"
+                if 'features' not in self._data:
+                    raise ValueError(
+                        f"Invalid data format in {self.path}: "
+                        "missing 'features' key"
                     )
-            else:
-                self._valid_indices = np.arange(
-                    self._total_samples, dtype=np.int64
-                )
 
-        elif ext in ('.h5', '.hdf5'):
-            if not HDF5_AVAILABLE or h5py is None:
-                raise ImportError(
-                    "h5py is required for HDF5 support. "
-                    "Install with: pip install h5py"
-                )
-            self._format = 'hdf5'
-            self._data = h5py.File(self.path, 'r')
+                self._total_samples = len(self._data['values'])
 
-            if 'features' not in self._data:
-                raise ValueError(
-                    f"Invalid data format in {self.path}: "
-                    "missing 'features' key"
-                )
+                # Build valid indices (filtering empty policies if requested).
+                # Some legacy datasets store sparse policies as object arrays, which
+                # require allow_pickle=True at access time. safe_load_npz can only
+                # fall back when np.load raises immediately, but NpzFile is lazy and
+                # may not raise until the object array is accessed.
+                if self.filter_empty_policies and 'policy_indices' in self._data:
+                    try:
+                        policy_indices_arr = self._data['policy_indices']
+                    except ValueError as e:
+                        msg = str(e)
+                        if "allow_pickle=False" in msg or "pickle" in msg.lower():
+                            logger.warning(
+                                "[StreamingDataLoader] Reloading NPZ with allow_pickle=True "
+                                "to access object policy arrays: %s",
+                                self.path,
+                            )
+                            try:
+                                self._data.close()
+                            except (OSError, ValueError) as close_err:
+                                # Cleanup failure is acceptable during reload
+                                logger.debug(f"[StreamingDataLoader] Close during reload: {close_err}")
+                            self._data = np.load(self.path, mmap_mode=None, allow_pickle=True)
+                            policy_indices_arr = self._data['policy_indices']
+                        else:
+                            raise
 
-            self._total_samples = len(self._data['values'])
-
-            # For HDF5, we need different handling of sparse policies
-            # They might be stored differently - handle gracefully
-            if self.filter_empty_policies and 'policy_indices' in self._data:
-                # HDF5 may store sparse policies as variable-length arrays
-                # or as separate datasets. Check and handle appropriately.
-                try:
-                    policy_indices_ds = self._data['policy_indices']
                     self._valid_indices = np.array([
                         i for i in range(self._total_samples)
-                        if len(policy_indices_ds[i]) > 0
+                        if len(policy_indices_arr[i]) > 0
                     ], dtype=np.int64)
-                    filtered_count = self._total_samples - len(self._valid_indices)
-                    if filtered_count > 0:
-                        logger.info(f"HDF5 policy filtering: {filtered_count} empty policies filtered from {self.path}")
-                except (KeyError, TypeError, IndexError) as e:
-                    # If we can't filter, use all indices but log the issue
-                    logger.warning(
-                        f"HDF5 policy filtering failed for {self.path}: {e}. "
-                        f"Using all {self._total_samples} samples (may include empty policies)"
+
+                    filtered = self._total_samples - len(self._valid_indices)
+                    if filtered > 0:
+                        logger.debug(
+                            f"Filtered {filtered} terminal states from "
+                            f"{self.path}"
+                        )
+                else:
+                    self._valid_indices = np.arange(
+                        self._total_samples, dtype=np.int64
                     )
+
+            elif ext in ('.h5', '.hdf5'):
+                if not HDF5_AVAILABLE or h5py is None:
+                    raise ImportError(
+                        "h5py is required for HDF5 support. "
+                        "Install with: pip install h5py"
+                    )
+                self._format = 'hdf5'
+                self._data = h5py.File(self.path, 'r')
+
+                if 'features' not in self._data:
+                    raise ValueError(
+                        f"Invalid data format in {self.path}: "
+                        "missing 'features' key"
+                    )
+
+                self._total_samples = len(self._data['values'])
+
+                # For HDF5, we need different handling of sparse policies
+                # They might be stored differently - handle gracefully
+                if self.filter_empty_policies and 'policy_indices' in self._data:
+                    # HDF5 may store sparse policies as variable-length arrays
+                    # or as separate datasets. Check and handle appropriately.
+                    try:
+                        policy_indices_ds = self._data['policy_indices']
+                        self._valid_indices = np.array([
+                            i for i in range(self._total_samples)
+                            if len(policy_indices_ds[i]) > 0
+                        ], dtype=np.int64)
+                        filtered_count = self._total_samples - len(self._valid_indices)
+                        if filtered_count > 0:
+                            logger.info(f"HDF5 policy filtering: {filtered_count} empty policies filtered from {self.path}")
+                    except (KeyError, TypeError, IndexError) as e:
+                        # If we can't filter, use all indices but log the issue
+                        logger.warning(
+                            f"HDF5 policy filtering failed for {self.path}: {e}. "
+                            f"Using all {self._total_samples} samples (may include empty policies)"
+                        )
+                        self._valid_indices = np.arange(
+                            self._total_samples, dtype=np.int64
+                        )
+                else:
                     self._valid_indices = np.arange(
                         self._total_samples, dtype=np.int64
                     )
             else:
-                self._valid_indices = np.arange(
-                    self._total_samples, dtype=np.int64
+                raise ValueError(f"Unsupported file format: {ext}")
+
+            # Detect v2 multi-player value vectors
+            if 'values_mp' in self._data and 'num_players' in self._data:
+                self._has_multi_player_values = True
+                # Infer max_players from shape of values_mp
+                values_mp_shape = self._data['values_mp'].shape
+                if len(values_mp_shape) == 2:
+                    self._max_players = values_mp_shape[1]
+                logger.debug(
+                    f"Detected v2 multi-player format (max_players={self._max_players})"
                 )
-        else:
-            raise ValueError(f"Unsupported file format: {ext}")
 
-        # Detect v2 multi-player value vectors
-        if 'values_mp' in self._data and 'num_players' in self._data:
-            self._has_multi_player_values = True
-            # Infer max_players from shape of values_mp
-            values_mp_shape = self._data['values_mp'].shape
-            if len(values_mp_shape) == 2:
-                self._max_players = values_mp_shape[1]
-            logger.debug(
-                f"Detected v2 multi-player format (max_players={self._max_players})"
-            )
-
-        # Detect if policy data is available (value-only datasets won't have it)
-        self._has_policy = 'policy_indices' in self._data and 'policy_values' in self._data
-        if not self._has_policy:
-            logger.info(
-                f"No policy data in {self.path} - value-only training mode"
-            )
+            # Detect if policy data is available (value-only datasets won't have it)
+            self._has_policy = 'policy_indices' in self._data and 'policy_values' in self._data
+            if not self._has_policy:
+                logger.info(
+                    f"No policy data in {self.path} - value-only training mode"
+                )
+        except Exception:
+            self.close()
+            raise
 
         logger.debug(
             f"Opened {self.path}: {len(self._valid_indices)} valid samples "
@@ -301,11 +306,15 @@ class FileHandle:
         if self._data is None or 'victory_types' not in self._data:
             return None
 
-        # Get victory types for valid indices
-        victory_types = np.array([
-            self._data['victory_types'][int(idx)]
-            for idx in self._valid_indices
-        ])
+        if len(self._valid_indices) == 0:
+            return np.array([], dtype=np.float32)
+
+        # Read victory_types once per call rather than re-decompressing per sample
+        if self._format == 'npz':
+            victory_types = np.asarray(self._data['victory_types'])[self._valid_indices]
+        else:
+            vt_ds = self._data['victory_types']
+            victory_types = np.array([vt_ds[int(idx)] for idx in self._valid_indices])
 
         # Count victory types
         unique, counts = np.unique(victory_types, return_counts=True)
@@ -317,7 +326,9 @@ class FileHandle:
             weights[i] = 1.0 / type_counts[vt]
 
         # Normalize so weights sum to number of samples
-        weights = weights * len(weights) / weights.sum()
+        weight_sum = float(weights.sum())
+        if weight_sum > 0.0:
+            weights = weights * len(weights) / weight_sum
 
         logger.info(
             f"Victory type distribution in {self.path}: "
@@ -398,65 +409,72 @@ class FileHandle:
         # Map to actual data indices
         actual_indices = self._valid_indices[indices]
 
+        if len(actual_indices) == 0:
+            features_ds = self._data['features']
+            globals_ds = self._data['globals']
+            return (
+                np.empty((0, *features_ds.shape[1:]), dtype=features_ds.dtype),
+                np.empty((0, *globals_ds.shape[1:]), dtype=globals_ds.dtype),
+                np.empty((0,), dtype=np.float32),
+                [],
+                [],
+            )
+
         if self._format == 'npz':
-            # For npz with mmap, we need to load each index
-            # (can't do fancy indexing on mmap'd arrays efficiently)
-            features_list = []
-            globals_list = []
-            values_list: list[float] = []
-            policy_indices_list: list[np.ndarray] = []
-            policy_values_list: list[np.ndarray] = []
-
-            for actual_idx in actual_indices:
-                idx = int(actual_idx)
-                features_list.append(
-                    np.array(self._data['features'][idx])
-                )
-                globals_list.append(
-                    np.array(self._data['globals'][idx])
-                )
-                values_list.append(float(self._data['values'][idx]))
-                # Handle missing policy data (value-only training)
-                if self._has_policy:
-                    policy_indices_list.append(
-                        np.asarray(self._data['policy_indices'][idx])
-                    )
-                    policy_values_list.append(
-                        np.asarray(self._data['policy_values'][idx])
-                    )
-                else:
-                    policy_indices_list.append(np.array([], dtype=np.int32))
-                    policy_values_list.append(np.array([], dtype=np.float32))
-
-            features_batch = np.stack(features_list, axis=0)
-            globals_batch = np.stack(globals_list, axis=0)
-            values_batch = np.array(values_list, dtype=np.float32)
-
-        else:
-            # HDF5 supports fancy indexing
-            sorted_indices = np.sort(actual_indices)
-            # Need to reorder after loading
-            reorder = np.argsort(np.argsort(actual_indices))
-
-            features_batch = np.array(
-                self._data['features'][sorted_indices.tolist()]
-            )[reorder]
-            globals_batch = np.array(
-                self._data['globals'][sorted_indices.tolist()]
-            )[reorder]
-            values_batch = np.array(
-                self._data['values'][sorted_indices.tolist()],
-                dtype=np.float32
-            )[reorder]
+            # Read each NPZ entry ONCE per batch instead of re-decompressing
+            # the zip member B times inside a per-sample loop.
+            features_batch = np.array(self._data['features'][actual_indices])
+            globals_batch = np.array(self._data['globals'][actual_indices])
+            values_batch = np.asarray(
+                self._data['values'][actual_indices], dtype=np.float32
+            )
 
             # Handle missing policy data (value-only training)
             if self._has_policy:
+                pol_indices_arr = self._data['policy_indices']
+                pol_values_arr = self._data['policy_values']
                 policy_indices_list = [
-                    np.asarray(self._data['policy_indices'][int(i)])
+                    np.asarray(pol_indices_arr[int(i)]) for i in actual_indices
+                ]
+                policy_values_list = [
+                    np.asarray(pol_values_arr[int(i)]) for i in actual_indices
+                ]
+            else:
+                policy_indices_list = [
+                    np.array([], dtype=np.int32) for _ in actual_indices
+                ]
+                policy_values_list = [
+                    np.array([], dtype=np.float32) for _ in actual_indices
+                ]
+
+        else:
+            # HDF5 fancy indexing requires strictly increasing unique indices
+            unique_sorted, inverse = np.unique(
+                actual_indices, return_inverse=True
+            )
+            unique_list = unique_sorted.tolist()
+
+            features_batch = np.array(
+                self._data['features'][unique_list]
+            )[inverse]
+            globals_batch = np.array(
+                self._data['globals'][unique_list]
+            )[inverse]
+            values_batch = np.array(
+                self._data['values'][unique_list],
+                dtype=np.float32
+            )[inverse]
+
+            # Handle missing policy data (value-only training)
+            if self._has_policy:
+                pol_indices_ds = self._data['policy_indices']
+                pol_values_ds = self._data['policy_values']
+                policy_indices_list = [
+                    np.asarray(pol_indices_ds[int(i)])
                     for i in actual_indices
                 ]
                 policy_values_list = [
-                    np.asarray(self._data['policy_values'][int(i)])
+                    np.asarray(pol_values_ds[int(i)])
                     for i in actual_indices
                 ]
             else:
@@ -534,30 +552,32 @@ class FileHandle:
         if self._has_multi_player_values:
             actual_indices = self._valid_indices[indices]
 
-            if self._format == 'npz':
-                values_mp_list = []
-                num_players_list = []
-                for actual_idx in actual_indices:
-                    idx = int(actual_idx)
-                    values_mp_list.append(
-                        np.array(self._data['values_mp'][idx])
-                    )
-                    num_players_list.append(
-                        int(self._data['num_players'][idx])
-                    )
-                values_mp_batch = np.stack(values_mp_list, axis=0)
-                num_players_batch = np.array(num_players_list, dtype=np.int32)
-            else:
-                # HDF5 with fancy indexing
-                sorted_indices = np.sort(actual_indices)
-                reorder = np.argsort(np.argsort(actual_indices))
+            if len(actual_indices) == 0:
+                values_mp_ds = self._data['values_mp']
+                values_mp_batch = np.empty(
+                    (0, *values_mp_ds.shape[1:]), dtype=values_mp_ds.dtype
+                )
+                num_players_batch = np.empty((0,), dtype=np.int32)
+            elif self._format == 'npz':
                 values_mp_batch = np.array(
-                    self._data['values_mp'][sorted_indices.tolist()]
-                )[reorder]
+                    self._data['values_mp'][actual_indices]
+                )
+                num_players_batch = np.asarray(
+                    self._data['num_players'][actual_indices], dtype=np.int32
+                )
+            else:
+                # HDF5 fancy indexing requires strictly increasing unique indices
+                unique_sorted, inverse = np.unique(
+                    actual_indices, return_inverse=True
+                )
+                unique_list = unique_sorted.tolist()
+                values_mp_batch = np.array(
+                    self._data['values_mp'][unique_list]
+                )[inverse]
                 num_players_batch = np.array(
-                    self._data['num_players'][sorted_indices.tolist()],
+                    self._data['num_players'][unique_list],
                     dtype=np.int32
-                )[reorder]
+                )[inverse]
 
         return (
             features_batch, globals_batch, values_batch,
@@ -568,14 +588,14 @@ class FileHandle:
     def close(self) -> None:
         """Close file handle and release resources."""
         if self._data is not None:
-            if self._format == 'hdf5' and hasattr(self._data, 'close'):
+            if hasattr(self._data, 'close'):
                 self._data.close()
             self._data = None
 
     def __del__(self) -> None:
         self.close()
 
-    def __enter__(self) -> "FileHandle":
+    def __enter__(self) -> FileHandle:
         """Context manager entry."""
         return self
 
@@ -645,6 +665,15 @@ class StreamingDataLoader:
             return_value_weights: Append per-sample value-loss weights (equal
                 total weight per game) as the last element of every batch
         """
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        if world_size <= 0:
+            raise ValueError(f"world_size must be positive, got {world_size}")
+        if rank < 0 or rank >= world_size:
+            raise ValueError(
+                f"rank must be in [0, {world_size}), got {rank}"
+            )
+
         if isinstance(data_paths, str):
             data_paths = [data_paths]
         self.holdout = holdout
@@ -699,7 +728,10 @@ class StreamingDataLoader:
                 logger.info(
                     f"Loaded file: {path} ({handle.num_samples} samples)"
                 )
-            except Exception as e:
+            except TrainingExclusion:
+                self.close()
+                raise
+            except Exception as e:  # noqa: BLE001 - one unreadable file must not stop the run
                 logger.warning(f"Failed to open {path}: {e}")
 
         if not self._file_handles:
@@ -956,13 +988,7 @@ class StreamingDataLoader:
         if self._total_samples == 0:
             return 0
 
-        # Calculate shard size (samples for this rank)
-        if self.world_size > 1:
-            # Each rank gets approximately total_samples / world_size samples
-            total = self._total_samples
-            shard_size = (total + self.world_size - 1) // self.world_size
-        else:
-            shard_size = self._total_samples
+        shard_size = self.shard_size
 
         if self.drop_last:
             return shard_size // self.batch_size
@@ -1146,14 +1172,14 @@ class StreamingDataLoader:
 
     def close(self) -> None:
         """Close all file handles and release resources."""
-        for handle in self._file_handles:
+        for handle in getattr(self, "_file_handles", ()):
             handle.close()
         self._file_handles = []
 
     def __del__(self) -> None:
         self.close()
 
-    def __enter__(self) -> "StreamingDataLoader":
+    def __enter__(self) -> StreamingDataLoader:
         """Context manager entry."""
         return self
 
@@ -1481,7 +1507,9 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
 
         # If only file weighting, return early
         if not has_sample_weighting:
-            weights = weights / np.sum(weights) * len(weights)
+            weight_sum = float(np.sum(weights))
+            if len(weights) > 0 and weight_sum > 0.0:
+                weights = weights / weight_sum * len(weights)
             return weights
 
         # Collect metadata from all files
@@ -1536,14 +1564,17 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
 
         if needs_phase_metadata and (not metadata_found or not all_move_numbers):
             logger.info(
-                "Metadata not available in all files; using uniform weights"
+                "Metadata not available in all files; preserving file weights only"
+                if has_file_weighting
+                else "Metadata not available in all files; using uniform weights"
             )
-            return np.ones(self._total_samples, dtype=np.float32)
-
-        # Compute weights
-        weights = np.ones(self._total_samples, dtype=np.float32)
+            weight_sum = float(np.sum(weights))
+            if len(weights) > 0 and weight_sum > 0.0:
+                return weights / weight_sum * len(weights)
+            return weights
 
         # Phase/move metadata available - concatenate if needed
+        # Preserve file-level weights computed above when multiplying sample weights.
         if metadata_found and all_move_numbers:
             self._metadata_available = True
             move_numbers = np.concatenate(all_move_numbers)
@@ -1684,7 +1715,11 @@ class WeightedStreamingDataLoader(StreamingDataLoader):
         # of this function before sample-level weighting
 
         # Final normalization
-        weights = weights / np.sum(weights) * len(weights)
+        if len(weights) == 0:
+            return weights
+        weight_sum = float(np.sum(weights))
+        if weight_sum > 0.0:
+            weights = weights / weight_sum * len(weights)
 
         logger.info(
             "Computed sample weights: min=%.3f, max=%.3f, mean=%.3f",
@@ -1891,6 +1926,14 @@ def merge_data_files(
             f"limit: {LIMITS.MEMORY_MAX_PERCENT}%)"
         )
 
+    from app.training.training_exclusions import check_export_path
+
+    check_export_path(output_path, noncanonical=False)
+    all_ids: list[str] = []
+    multiplayer: bool | None = None
+    seats: list[int] = []
+    targets: list[np.ndarray] = []
+    tagged: bool | None = None
     # Collect all data
     all_features: list[np.ndarray] = []
     all_globals: list[np.ndarray] = []
@@ -1906,6 +1949,17 @@ def merge_data_files(
             continue
 
         handle = FileHandle(path, filter_empty_policies=True)
+        ids = handle._read_game_ids()
+        if multiplayer is None:
+            multiplayer = handle.has_multi_player_values
+        if multiplayer != handle.has_multi_player_values:
+            handle.close()
+            raise ValueError("Incomplete multiplayer targets in data merge")
+        if tagged is None:
+            tagged = ids is not None
+        if tagged != (ids is not None) or (ids is not None and len(ids) != handle._total_samples):
+            handle.close()
+            raise ValueError("Incomplete game IDs in data merge")
 
         for i in range(handle.num_samples):
             if max_samples is not None and total_count >= max_samples:
@@ -1923,7 +1977,15 @@ def merge_data_files(
                 # Return with samples collected so far rather than crashing
                 break
 
-            feat, glob, val, pol_idx, pol_val = handle.get_sample(i)
+            feat, glob, val, pol_idx, pol_val, values_mp, players = handle.get_sample_with_mp(i)
+            if multiplayer:
+                if players is None or values_mp is None:
+                    handle.close()
+                    raise ValueError("Missing multiplayer targets in data merge")
+                targets.append(values_mp)
+                seats.append(players)
+            if ids is not None:
+                all_ids.append(str(ids[handle._valid_indices[i]]))
             all_features.append(feat)
             all_globals.append(glob)
             all_values.append(val)
@@ -1957,6 +2019,11 @@ def merge_data_files(
             raise ImportError("h5py is required for HDF5 output")
 
         with h5py.File(output_path, 'w') as f:
+            if multiplayer:
+                f.create_dataset("values_mp", data=np.stack(targets))
+                f.create_dataset("num_players", data=np.asarray(seats))
+            if tagged:
+                f.create_dataset("game_ids", data=all_ids, dtype=h5py.string_dtype(encoding="utf-8"))
             f.create_dataset(
                 'features', data=features_arr, compression='gzip'
             )
@@ -1986,6 +2053,8 @@ def merge_data_files(
     else:
         np.savez_compressed(
             output_path,
+            **({"game_ids": np.asarray(all_ids)} if tagged else {}),
+            **({"values_mp": np.stack(targets), "num_players": np.asarray(seats)} if multiplayer else {}),
             features=features_arr,
             globals=globals_arr,
             values=values_arr,
@@ -2098,7 +2167,7 @@ class PrefetchIterator:
                 if self._transfer_to_device is not None:
                     batch = self._transfer_tensors(batch)
                 self._queue.put(batch)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self._exception = e
         finally:
             # Signal end of iteration

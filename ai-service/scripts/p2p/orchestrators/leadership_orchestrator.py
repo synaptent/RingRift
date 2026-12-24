@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import safe_create_task
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -1151,7 +1152,7 @@ class LeadershipOrchestrator(BaseOrchestrator):
             import aiohttp
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, json=payload, timeout=aiohttp.ClientTimeout(total=5)
+                    url, headers=cluster_auth_headers(), json=payload, timeout=aiohttp.ClientTimeout(total=5)
                 ) as response:
                     return response.status == 200
         except Exception:

@@ -149,7 +149,7 @@ Planned focus areas:
 - **Intent:**
   - Emphasise that the player has **no real moves** (placements, moves, captures) rather than “no moves” overall; explicitly connect FE cap removals to Ring Elimination totals.
 - **Target code surfaces (implementation later):**
-  - [`GameHUD.tsx`](../../../src/client/components/GameHUD.tsx) weird-state banner rendering.
+  - `GameHUD.tsx` weird-state banner rendering.
   - A central mapping module (for example, extend [`weirdStateReasons.ts`](../../../src/shared/engine/weirdStateReasons.ts)) or equivalent mapping module.
 - **Tests to touch (planned):**
   - Add / update HUD copy regression tests in a `GameHudWeirdStateUxRegression.test.tsx` file under `tests/unit/`.
@@ -262,7 +262,7 @@ This iteration intentionally stops at the **design and planning** layer. The fol
 
 - **UX-CODE-7A – Refine ANM/FE HUD and overlay copy**
   - **Scope:** Implement Change 4.1A.
-  - **Targets:** [`UX_RULES_WEIRD_STATES_SPEC.md`](../UX_RULES_WEIRD_STATES_SPEC.md), [`UX_RULES_COPY_SPEC.md`](../UX_RULES_COPY_SPEC.md), [`GameHUD.tsx`](../../../src/client/components/GameHUD.tsx), weird-state mapping utilities.
+  - **Targets:** [`UX_RULES_WEIRD_STATES_SPEC.md`](../UX_RULES_WEIRD_STATES_SPEC.md), [`UX_RULES_COPY_SPEC.md`](../UX_RULES_COPY_SPEC.md), `GameHUD.tsx`, weird-state mapping utilities.
   - **Tests:** HUD weird-state regression tests (copy snapshots and telemetry labels).
 
 - **UX-CODE-7B – Extend FE loop teaching flow**

@@ -13,7 +13,7 @@ from app.config.thresholds import (
     GUMBEL_BUDGET_STANDARD,
     get_gauntlet_simulations,
 )
-from app.models import BoardType
+from app.models import BoardType, GameState, GameStatus
 from app.training.board_encoding_contract import get_expected_channels
 from app.training.env import TrainingEnvConfig, make_env
 
@@ -60,6 +60,35 @@ def test_canonical_model_artifacts_are_present_or_declared_external() -> None:
         assert "docs/REPRODUCIBILITY.md" in manifest
 
 
+def _completed_hex_record(
+    seed: int, policy_limit: int, *, skip_every_third: bool = False,
+) -> tuple[GameState, list[dict]]:
+    """Replay every move to a real result, keeping the original small policy sample."""
+    env = make_env(TrainingEnvConfig(board_type=BoardType.HEX8, num_players=2, max_moves=400))
+    state = env.reset(seed=seed)
+    moves = []
+    for decision in range(400):
+        legal_moves = env.legal_moves()
+        assert legal_moves, "Generated contract game ran out of legal moves"
+        move = legal_moves[0]
+        payload = move.model_dump(by_alias=True, exclude_none=True, mode="json")
+        if decision < policy_limit and (not skip_every_third or decision % 3 != 0):
+            payload["mcts_policy"] = {"0": 1.0}
+        else:
+            payload["policy_target"] = False
+        moves.append(payload)
+        state, _reward, done, info = env.step(move)
+        for automatic in info["auto_generated_moves"]:
+            moves.append({
+                **automatic.model_dump(by_alias=True, exclude_none=True, mode="json"),
+                "policy_target": False,
+            })
+        if done:
+            break
+    assert state.game_status == GameStatus.COMPLETED
+    return state, moves
+
+
 def test_npz_export_produces_expected_schema(tmp_path: Path, monkeypatch) -> None:
     """A tiny legal JSONL self-play record exports to the training NPZ schema."""
     monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
@@ -67,22 +96,7 @@ def test_npz_export_produces_expected_schema(tmp_path: Path, monkeypatch) -> Non
 
     from scripts.jsonl_to_npz import convert_jsonl_to_npz
 
-    env = make_env(TrainingEnvConfig(board_type=BoardType.HEX8, num_players=2, max_moves=120))
-    state = env.reset(seed=123)
-    moves = []
-
-    for _ in range(20):
-        legal_moves = env.legal_moves()
-        assert legal_moves, "Generated contract game ran out of legal moves"
-        move = legal_moves[0]
-        move_payload = move.model_dump(by_alias=True, exclude_none=True, mode="json")
-        move_payload.setdefault("mcts_policy", {"0": 1.0})
-        if len(moves) % 3 == 0:
-            move_payload["policy_target"] = False
-        moves.append(move_payload)
-        state, _reward, done, _info = env.step(move)
-        if done:
-            break
+    state, moves = _completed_hex_record(seed=123, policy_limit=20, skip_every_third=True)
 
     jsonl_path = tmp_path / "contract_game.jsonl"
     npz_path = tmp_path / "contract_game.npz"
@@ -93,7 +107,7 @@ def test_npz_export_produces_expected_schema(tmp_path: Path, monkeypatch) -> Non
                 "game_id": "contract_hex8_2p",
                 "board_type": "hex8",
                 "num_players": 2,
-                "winner": state.winner or 1,
+                "winner": state.winner,
                 "status": game_status,
                 "num_moves": len(moves),
                 "moves": moves,
@@ -115,6 +129,7 @@ def test_npz_export_produces_expected_schema(tmp_path: Path, monkeypatch) -> Non
     assert stats.games_processed == 1
     assert stats.positions_extracted > 0
     assert stats.positions_extracted < len(moves)
+    assert stats.positions_extracted <= sum(m.get("policy_target", True) for m in moves)
     assert npz_path.exists()
 
     expected_keys = {
@@ -146,6 +161,8 @@ def test_npz_export_produces_expected_schema(tmp_path: Path, monkeypatch) -> Non
         assert data["features"].shape[1] == get_expected_channels(BoardType.HEX8, "v2")
         assert data["globals"].shape[0] == stats.positions_extracted
         assert data["values"].shape[0] == stats.positions_extracted
+        assert all(moves[int(i)].get("policy_target", True) for i in data["move_numbers"])
+        assert np.all(data["total_game_moves"] == len(moves))
 
 
 def test_npz_export_can_emit_v5_heuristics(tmp_path: Path, monkeypatch) -> None:
@@ -155,20 +172,7 @@ def test_npz_export_can_emit_v5_heuristics(tmp_path: Path, monkeypatch) -> None:
 
     from scripts.jsonl_to_npz import convert_jsonl_to_npz
 
-    env = make_env(TrainingEnvConfig(board_type=BoardType.HEX8, num_players=2, max_moves=80))
-    state = env.reset(seed=456)
-    moves = []
-
-    for _ in range(12):
-        legal_moves = env.legal_moves()
-        assert legal_moves, "Generated contract game ran out of legal moves"
-        move = legal_moves[0]
-        move_payload = move.model_dump(by_alias=True, exclude_none=True, mode="json")
-        move_payload.setdefault("mcts_policy", {"0": 1.0})
-        moves.append(move_payload)
-        state, _reward, done, _info = env.step(move)
-        if done:
-            break
+    state, moves = _completed_hex_record(seed=456, policy_limit=12)
 
     jsonl_path = tmp_path / "contract_game_v5.jsonl"
     npz_path = tmp_path / "contract_game_v5.npz"
@@ -179,7 +183,7 @@ def test_npz_export_can_emit_v5_heuristics(tmp_path: Path, monkeypatch) -> None:
                 "game_id": "contract_hex8_2p_v5",
                 "board_type": "hex8",
                 "num_players": 2,
-                "winner": state.winner or 1,
+                "winner": state.winner,
                 "status": game_status,
                 "num_moves": len(moves),
                 "moves": moves,

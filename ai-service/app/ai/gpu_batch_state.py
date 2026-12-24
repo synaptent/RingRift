@@ -23,6 +23,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
+from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+from app.utils.victory_type import STALEMATE_TURN_ACTIONS
+
 from .gpu_batch import get_device
 from .gpu_game_types import (
     MAX_RING_STACK_DEPTH,
@@ -30,7 +33,6 @@ from .gpu_game_types import (
     GameStatus,
     MoveType,
 )
-from app.rules.legacy.move_type_aliases import convert_legacy_move_type
 
 if TYPE_CHECKING:
     from app.models import GameState
@@ -75,6 +77,13 @@ _CPU_TO_GPU_MOVE_TYPE = {
     'forced_elimination': MoveType.FORCED_ELIMINATION,
 }
 
+# Record types that count as acting for the RR-CANON-R173 last-actor tie-break:
+# the types the rules engine counts, plus the legacy generic capture and claim.
+GPU_TURN_ACTIONS = tuple(sorted(
+    {int(gpu) for cpu, gpu in _CPU_TO_GPU_MOVE_TYPE.items() if cpu in STALEMATE_TURN_ACTIONS}
+    | {int(MoveType.CAPTURE), int(MoveType.TERRITORY_CLAIM)}
+))
+
 
 def _cpu_move_type_to_gpu(cpu_move_type: MoveType | str | Any) -> int:
     """Convert CPU MoveType to GPU MoveType integer value."""
@@ -87,6 +96,23 @@ def _cpu_move_type_to_gpu(cpu_move_type: MoveType | str | Any) -> int:
     value = convert_legacy_move_type(str(value), warn=False)
     gpu_type = _CPU_TO_GPU_MOVE_TYPE.get(value, MoveType.SKIP)
     return int(gpu_type)
+
+
+# What the last two history columns hold, for the kinds that do not name a captured stack.
+_LAST_COLUMNS = {
+    MoveType.RECOVERY_SLIDE: "extraction_stack",
+    MoveType.LINE_FORMATION: "line_end",
+    MoveType.CHOOSE_LINE_OPTION: "line_end",
+}
+
+
+def _last_columns(move_type: int, first: int, second: int) -> dict[str, Any]:
+    """Name the last two history columns of a record, or return {} when they are unused."""
+    if move_type == MoveType.CHOOSE_TERRITORY_OPTION:
+        return {"region_border": first} if first >= 0 else {}
+    if first < 0 or second < 0:
+        return {}
+    return {_LAST_COLUMNS.get(move_type, "capture_target"): (first, second)}
 
 
 # =============================================================================
@@ -150,7 +176,9 @@ class BatchGameState:
     buried_at: torch.Tensor  # int8 count of buried rings at this position
 
     # LPS tracking (RR-CANON-R172): tensor mirrors of GameState fields.
-    # We track a full-round cycle over all non-permanently-eliminated players.
+    # A round may start at any seat, so one count runs from each starting seat
+    # (the ``_by_start`` tensors, index 1 = that seat). The fields without that
+    # suffix report the count that is furthest along.
     lps_round_index: torch.Tensor  # int32 (batch_size,)
     lps_current_round_first_player: torch.Tensor  # int8 (batch_size,) 0=unset
     lps_current_round_seen_mask: torch.Tensor  # bool (batch_size, num_players+1)
@@ -158,6 +186,10 @@ class BatchGameState:
     lps_exclusive_player_for_completed_round: torch.Tensor  # int8 (batch_size,) 0=none
     lps_consecutive_exclusive_rounds: torch.Tensor  # int16 (batch_size,)
     lps_consecutive_exclusive_player: torch.Tensor  # int8 (batch_size,) 0=none
+    lps_seen_by_start: torch.Tensor  # bool (batch_size, num_players+1, num_players+1): [start, player]
+    lps_real_action_by_start: torch.Tensor  # bool (batch_size, num_players+1, num_players+1): [start, player]
+    lps_exclusive_rounds_by_start: torch.Tensor  # int16 (batch_size, num_players+1)
+    lps_exclusive_player_by_start: torch.Tensor  # int8 (batch_size, num_players+1) 0=none
 
     # RR-CANON-R123: Pending line elimination tracking
     # When True, player must eliminate one ring via explicit move before
@@ -167,6 +199,9 @@ class BatchGameState:
     # Move history: (batch_size, max_moves, 9)
     # Columns: [move_type, player, from_y, from_x, to_y, to_x, phase, capture_target_y, capture_target_x]
     # -1 indicates unused slot or N/A (e.g., capture_target for non-capture moves)
+    # A recovery keeps the stack that paid for it in the last two columns, and a line its
+    # other end. A territory region keeps the color of the markers around it in column 7,
+    # 0 if it has none: together with the cell in to_y, to_x that names one region.
     # Phase column enables canonical export with phase tracking (December 2025)
     # Capture target columns enable canonical export of capture moves (December 2025)
     move_history: torch.Tensor
@@ -202,8 +237,9 @@ class BatchGameState:
             device: GPU device (auto-detected if None)
             max_history_moves: Maximum moves to track in history
             rings_per_player: Starting rings per player (None = board default)
-            board_type: Board type string ("square8", "square19", "hexagonal")
-                        If "hexagonal", marks out-of-bounds cells as collapsed.
+            board_type: Board type string ("square8", "square19", "hex8", "hexagonal").
+                        None means hex8 for size 9 and hexagonal for size 25. On hex
+                        boards, canvas cells outside the hex are marked as collapsed.
 
         Returns:
             Initialized BatchGameState with all games ready to start
@@ -214,6 +250,10 @@ class BatchGameState:
         # Handle board_size if passed as tuple (e.g., (8, 8) instead of 8)
         if isinstance(board_size, tuple):
             board_size = board_size[0]  # Use first dimension
+
+        # Only the hex boards use these canvas sizes
+        if board_type is None:
+            board_type = {9: "hex8", 25: "hexagonal"}.get(board_size)
 
         # Determine starting rings based on board type or size
         if rings_per_player is None:
@@ -286,6 +326,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=torch.zeros(batch_size, dtype=torch.int8, device=device),
             lps_consecutive_exclusive_rounds=torch.zeros(batch_size, dtype=torch.int16, device=device),
             lps_consecutive_exclusive_player=torch.zeros(batch_size, dtype=torch.int8, device=device),
+            lps_seen_by_start=torch.zeros((batch_size, num_players + 1, num_players + 1), dtype=torch.bool, device=device),
+            lps_real_action_by_start=torch.zeros((batch_size, num_players + 1, num_players + 1), dtype=torch.bool, device=device),
+            lps_exclusive_rounds_by_start=torch.zeros((batch_size, num_players + 1), dtype=torch.int16, device=device),
+            lps_exclusive_player_by_start=torch.zeros((batch_size, num_players + 1), dtype=torch.int8, device=device),
 
             # Move history (9 columns: move_type, player, from_y, from_x, to_y, to_x, phase, capture_target_y, capture_target_x)
             move_history=torch.full((batch_size, max_history_moves, 9), -1, dtype=torch.int16, device=device),
@@ -308,10 +352,9 @@ class BatchGameState:
         # Mark hex out-of-bounds cells as collapsed if using hexagonal board
         if board_type in ("hexagonal", "hex8"):
             # Hexagonal boards use a grid with corners cut off
-            # hexagonal: radius 8, 25x25 grid
-            # hex8: radius 4, 9x9 grid
-            radius = 8 if board_type == "hexagonal" else 4
-            center = board_size // 2
+            # hexagonal: radius 12, 25x25 grid, 469 cells
+            # hex8: radius 4, 9x9 grid, 61 cells
+            radius = center = board_size // 2
             for r in range(board_size):
                 for c in range(board_size):
                     # Axial distance from center for hex grid
@@ -324,7 +367,7 @@ class BatchGameState:
 
         return state
 
-    def clone(self) -> "BatchGameState":
+    def clone(self) -> BatchGameState:
         """Create a deep copy of this BatchGameState.
 
         All tensors are cloned to new memory, allowing independent modification.
@@ -385,6 +428,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=self.lps_exclusive_player_for_completed_round.clone(),
             lps_consecutive_exclusive_rounds=self.lps_consecutive_exclusive_rounds.clone(),
             lps_consecutive_exclusive_player=self.lps_consecutive_exclusive_player.clone(),
+            lps_seen_by_start=self.lps_seen_by_start.clone(),
+            lps_real_action_by_start=self.lps_real_action_by_start.clone(),
+            lps_exclusive_rounds_by_start=self.lps_exclusive_rounds_by_start.clone(),
+            lps_exclusive_player_by_start=self.lps_exclusive_player_by_start.clone(),
 
             # Move history
             move_history=self.move_history.clone(),
@@ -400,7 +447,7 @@ class BatchGameState:
             num_players=self.num_players,
         )
 
-    def expand_to_batch(self, n_copies: int) -> "BatchGameState":
+    def expand_to_batch(self, n_copies: int) -> BatchGameState:
         """Expand single game state to a batch of n_copies identical states.
 
         Useful for MCTS when simulating multiple rollouts from the same position.
@@ -413,6 +460,8 @@ class BatchGameState:
         """
         if self.batch_size != 1:
             raise ValueError(f"expand_to_batch requires batch_size=1, got {self.batch_size}")
+        if isinstance(n_copies, bool) or not isinstance(n_copies, int) or n_copies < 1:
+            raise ValueError(f"n_copies must be a positive integer, got {n_copies!r}")
 
         return BatchGameState(
             # Board state - expand along batch dimension
@@ -466,6 +515,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=self.lps_exclusive_player_for_completed_round.expand(n_copies).clone(),
             lps_consecutive_exclusive_rounds=self.lps_consecutive_exclusive_rounds.expand(n_copies).clone(),
             lps_consecutive_exclusive_player=self.lps_consecutive_exclusive_player.expand(n_copies).clone(),
+            lps_seen_by_start=self.lps_seen_by_start.expand(n_copies, -1, -1).clone(),
+            lps_real_action_by_start=self.lps_real_action_by_start.expand(n_copies, -1, -1).clone(),
+            lps_exclusive_rounds_by_start=self.lps_exclusive_rounds_by_start.expand(n_copies, -1).clone(),
+            lps_exclusive_player_by_start=self.lps_exclusive_player_by_start.expand(n_copies, -1).clone(),
 
             # Move history
             move_history=self.move_history.expand(n_copies, -1, -1).clone(),
@@ -530,7 +583,7 @@ class BatchGameState:
             raise ValueError("game_states list cannot be empty")
 
         from app.models import BoardType
-        from app.rules.core import get_rings_per_player, infer_total_rings_in_play
+        from app.rules.core import get_rings_per_player
 
         batch_size = len(game_states)
         first_game = game_states[0]
@@ -598,9 +651,18 @@ class BatchGameState:
                 batch.cap_height[g, row, col] = stack.cap_height
                 # Copy full ring composition (December 2025 - ring_stack tensor)
                 if hasattr(stack, 'rings') and stack.rings:
-                    for i, ring_owner in enumerate(stack.rings):
+                    rings_seq = list(stack.rings)
+                    for i, ring_owner in enumerate(rings_seq):
                         if i < MAX_RING_STACK_DEPTH:
                             batch.ring_stack[g, row, col, i] = ring_owner
+                    # Populate ring_under_cap and buried_at for recovery / capture parity
+                    cap_h = int(stack.cap_height)
+                    below_cap = rings_seq[:-cap_h] if 0 < cap_h < len(rings_seq) else []
+                    if below_cap:
+                        batch.ring_under_cap[g, row, col] = below_cap[-1]
+                        for buried_owner in below_cap:
+                            if 1 <= buried_owner <= num_players:
+                                batch.buried_at[g, buried_owner, row, col] += 1
 
             # Copy collapsed spaces
             for pos_key, territory_owner in board.collapsed_spaces.items():
@@ -632,15 +694,12 @@ class BatchGameState:
                     # Check for is_eliminated attribute (may not exist in all versions)
                     if hasattr(player, 'is_eliminated'):
                         batch.is_eliminated[g, p] = player.is_eliminated
-                    # eliminated_rings may not exist in older states
-                    if hasattr(player, 'eliminated_rings'):
-                        batch.eliminated_rings[g, p] = player.eliminated_rings
                     if hasattr(player, 'buried_rings'):
                         batch.buried_rings[g, p] = player.buried_rings
-                    if hasattr(player, 'rings_caused_eliminated'):
-                        batch.rings_caused_eliminated[g, p] = player.rings_caused_eliminated
                     if hasattr(player, 'territory_spaces'):
                         batch.territory_count[g, p] = player.territory_spaces
+
+            batch.set_eliminated_rings(g, game_state)
 
             # Copy game metadata
             batch.current_player[g] = game_state.current_player
@@ -671,6 +730,10 @@ class BatchGameState:
             if hasattr(game_state, 'must_move_from') and game_state.must_move_from:
                 batch.must_move_from_y[g] = game_state.must_move_from[0]
                 batch.must_move_from_x[g] = game_state.must_move_from[1]
+            elif getattr(game_state, 'must_move_from_stack_key', None):
+                m_row, m_col = parse_position_key(game_state.must_move_from_stack_key)
+                batch.must_move_from_y[g] = m_row
+                batch.must_move_from_x[g] = m_col
 
             # Copy LPS tracking state if present
             if hasattr(game_state, 'lps_round_index'):
@@ -689,19 +752,38 @@ class BatchGameState:
                 batch.lps_consecutive_exclusive_rounds[g] = game_state.lps_consecutive_exclusive_rounds
             if hasattr(game_state, 'lps_consecutive_exclusive_player') and game_state.lps_consecutive_exclusive_player:
                 batch.lps_consecutive_exclusive_player[g] = game_state.lps_consecutive_exclusive_player
+            # The engine keeps one count, from one starting seat. The others start afresh.
+            start = getattr(game_state, 'lps_current_round_first_player', None)
+            if start:
+                for p, had_real_action in (getattr(game_state, 'lps_current_round_actor_mask', None) or {}).items():
+                    batch.lps_seen_by_start[g, start, int(p)] = True
+                    batch.lps_real_action_by_start[g, start, int(p)] = bool(had_real_action)
+                batch.lps_exclusive_rounds_by_start[g, start] = batch.lps_consecutive_exclusive_rounds[g]
+                batch.lps_exclusive_player_by_start[g, start] = batch.lps_consecutive_exclusive_player[g]
 
-            # Copy move history
+            # Copy move history (columns: [move_type, player, from_y, from_x, to_y, to_x, phase, cap_y, cap_x])
             for i, move in enumerate(game_state.move_history[:max_history_moves]):
                 # Convert CPU MoveType (string enum) to GPU MoveType (int enum)
                 batch.move_history[g, i, 0] = _cpu_move_type_to_gpu(move.type)
                 batch.move_history[g, i, 1] = move.player
                 if move.from_pos:
-                    batch.move_history[g, i, 2] = move.from_pos.x if hasattr(move.from_pos, 'x') else move.from_pos[0]
-                    batch.move_history[g, i, 3] = move.from_pos.y if hasattr(move.from_pos, 'y') else move.from_pos[1]
+                    fx = move.from_pos.x if hasattr(move.from_pos, 'x') else move.from_pos[0]
+                    fy = move.from_pos.y if hasattr(move.from_pos, 'y') else move.from_pos[1]
+                    batch.move_history[g, i, 2] = (fy + radius) if is_hex else fy
+                    batch.move_history[g, i, 3] = (fx + radius) if is_hex else fx
                 # Move uses 'to' field, not 'to_pos'
                 if move.to:
-                    batch.move_history[g, i, 4] = move.to.x if hasattr(move.to, 'x') else move.to[0]
-                    batch.move_history[g, i, 5] = move.to.y if hasattr(move.to, 'y') else move.to[1]
+                    tx = move.to.x if hasattr(move.to, 'x') else move.to[0]
+                    ty = move.to.y if hasattr(move.to, 'y') else move.to[1]
+                    batch.move_history[g, i, 4] = (ty + radius) if is_hex else ty
+                    batch.move_history[g, i, 5] = (tx + radius) if is_hex else tx
+                # Copy capture_target into columns 7-8 if present
+                cap_target = getattr(move, 'capture_target', None)
+                if cap_target is not None:
+                    cx = cap_target.x if hasattr(cap_target, 'x') else cap_target[0]
+                    cy = cap_target.y if hasattr(cap_target, 'y') else cap_target[1]
+                    batch.move_history[g, i, 7] = (cy + radius) if is_hex else cy
+                    batch.move_history[g, i, 8] = (cx + radius) if is_hex else cx
                 # Copy phase from move if present (column 6) - December 2025: canonical mapping
                 if hasattr(move, 'phase') and move.phase is not None:
                     # Map CPU phase to GPU phase (canonical phases)
@@ -724,6 +806,26 @@ class BatchGameState:
                     batch.move_history[g, i, 6] = move_phase_map.get(cpu_phase, GamePhase.RING_PLACEMENT)
 
         return batch
+
+    def set_eliminated_rings(self, game_idx: int, game_state: GameState) -> None:
+        """Fill both elimination counts of one game from the engine's state.
+
+        The engine's ``eliminated_rings`` is the victory count: rings this player
+        removed, whoever owned them. It keeps no count of rings a player lost, so
+        those are the rings that are neither on the board nor in hand.
+        """
+        from app.rules.core import get_rings_per_player
+
+        supply = get_rings_per_player(game_state.board.type)
+        on_board: dict[int, int] = {}
+        for stack in game_state.board.stacks.values():
+            for owner in stack.rings or ():
+                on_board[owner] = on_board.get(owner, 0) + 1
+        for player in game_state.players:
+            p = player.player_number
+            if 1 <= p <= self.num_players:
+                self.rings_caused_eliminated[game_idx, p] = player.eliminated_rings
+                self.eliminated_rings[game_idx, p] = max(0, supply - player.rings_in_hand - on_board.get(p, 0))
 
     def to_game_state(self, game_idx: int) -> GameState:
         """Convert a single game from the batch back to a CPU GameState.
@@ -846,8 +948,10 @@ class BatchGameState:
         )
 
         # Pre-extract player arrays and scalar values in batched transfers
-        eliminated_rings_np = self.eliminated_rings[game_idx].cpu().numpy()
+        # The engine's eliminated_rings is the victory count (rings this player removed).
+        eliminated_rings_np = self.rings_caused_eliminated[game_idx].cpu().numpy()
         rings_in_hand_np = self.rings_in_hand[game_idx].cpu().numpy()
+        territory_count_np = self.territory_count[game_idx].cpu().numpy()
         lps_action_mask_np = self.lps_current_round_real_action_mask[game_idx].cpu().numpy()
 
         # Stack all 9 scalar fields into a single GPU→CPU sync
@@ -891,7 +995,7 @@ class BatchGameState:
                     timeRemaining=600000,  # 10 min default
                     ringsInHand=int(rings_in_hand_np[p]),
                     eliminatedRings=elim_rings,
-                    territorySpaces=0,  # Not tracked in GPU state
+                    territorySpaces=int(territory_count_np[p]),
                 )
             )
 
@@ -945,9 +1049,15 @@ class BatchGameState:
             territoryVictoryThreshold=50,  # Default 50%
         )
 
-        # Set must_move_from constraint via stack key
+        # Set must_move_from constraint via stack key (cube coords for hex, x,y for square)
         if mmy >= 0 and mmx >= 0:
-            game_state.must_move_from_stack_key = f"{mmx},{mmy}"
+            if is_hex:
+                cube_x = mmx - radius
+                cube_y = mmy - radius
+                cube_z = -cube_x - cube_y
+                game_state.must_move_from_stack_key = f"{cube_x},{cube_y},{cube_z}"
+            else:
+                game_state.must_move_from_stack_key = f"{mmx},{mmy}"
 
         # Set LPS tracking state
         game_state.lps_round_index = lps_round_idx
@@ -1050,14 +1160,17 @@ class BatchGameState:
             to_y = row[4]
             to_x = row[5]
             phase = row[6]
+            capture_target_y = row[7] if len(row) > 7 else -1
+            capture_target_x = row[8] if len(row) > 8 else -1
 
-            move = {
+            move: dict[str, Any] = {
                 "move_type": MoveType(move_type).name,
                 "player": player,
                 "from_pos": (from_y, from_x) if from_y >= 0 else None,
                 "to_pos": (to_y, to_x) if to_y >= 0 else None,
                 "phase": GamePhase(phase).name if phase >= 0 else None,
             }
+            move.update(_last_columns(move_type, capture_target_y, capture_target_x))
             moves.append(move)
 
         return moves
@@ -1115,9 +1228,7 @@ class BatchGameState:
                     "to_pos": (to_y, to_x) if to_y >= 0 else None,
                     "phase": GamePhase(phase).name if phase >= 0 else None,
                 }
-                # Include capture_target for capture moves (needed for correct replay)
-                if capture_target_y >= 0 and capture_target_x >= 0:
-                    move["capture_target"] = (capture_target_y, capture_target_x)
+                move.update(_last_columns(move_type, capture_target_y, capture_target_x))
                 game_moves.append(move)
             all_moves.append(game_moves)
 
@@ -1178,8 +1289,8 @@ class BatchGameState:
         if self.rings_caused_eliminated[game_idx, winner].item() >= elim_threshold:
             return "ring_elimination", None
 
-        # Check if stalemate (move count at max)
-        if self.move_count[game_idx].item() >= max_moves:
+        # Global stalemate (RR-CANON-R173) can only happen once no stacks remain.
+        if not bool((self.stack_owner[game_idx] > 0).any().item()):
             tiebreaker = self._determine_tiebreaker(game_idx)
             return "stalemate", tiebreaker
 
@@ -1191,70 +1302,96 @@ class BatchGameState:
             _, line_counts = detect_lines_vectorized(self, winner)
             if line_counts[game_idx].item() > 0:
                 return "line", None
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, IndexError) as e:
             # Line detection may fail on edge cases, fall through to unknown
             logger.debug("Line detection failed for victory type: %s", e)
 
         # Default fallback
         return "unknown", None
 
-    def _determine_tiebreaker(self, game_idx: int) -> str:
-        """Determine which tiebreaker was used for a stalemate.
+    STALEMATE_RUNGS = ("territory", "eliminations", "markers", "last_actor")
 
-        Args:
-            game_idx: Index of the game in the batch
+    def resolve_global_stalemate(
+        self, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply the RR-CANON-R173 stalemate ladder to the games in ``mask``.
 
-        Returns:
-            Tiebreaker type: "territory", "eliminations", "markers", "last_actor"
+        Rungs, each comparing only the players still tied after the rungs
+        above it: territory, eliminated rings (rings in hand count as
+        eliminated), markers on the board, then the tied player who most
+        recently completed a turn action (bookkeeping no-action moves and
+        skips do not count).
+
+        There is no seat or turn-order fallback. If the move records cannot
+        show which tied player acted last, the game is left unresolved.
+
+        Returns ``(winner, rung)``: ``winner`` is the 1-indexed winner per
+        game (0 outside ``mask`` or if unresolved); ``rung`` is the index into
+        ``STALEMATE_RUNGS`` of the rung that left a single player (-1 where
+        ``winner`` is 0). The state is not modified.
         """
-        winner = self.winner[game_idx].item()
-        if winner <= 0:
+        n = self.num_players
+        device = self.device
+        players = torch.arange(1, n + 1, device=device)
+
+        territory = self.territory_count[:, 1 : n + 1].long()
+        eliminated = (
+            self.rings_caused_eliminated[:, 1 : n + 1].long()
+            + self.rings_in_hand[:, 1 : n + 1].long()
+        )
+        markers = (
+            (self.marker_owner.long().unsqueeze(1) == players.view(1, n, 1, 1))
+            .flatten(2)
+            .sum(dim=2)
+        )
+
+        tied = mask.view(-1, 1).expand(-1, n).clone()
+        rung = torch.full((self.batch_size,), -1, dtype=torch.long, device=device)
+        for r, key in enumerate((territory, eliminated, markers)):
+            best = key.masked_fill(~tied, -1).max(dim=1, keepdim=True).values
+            tied = tied & (key == best)
+            rung[mask & (rung < 0) & (tied.sum(dim=1) == 1)] = r
+
+        # Last rung. Records past ``max_history_moves`` are not stored, so a
+        # game longer than that cannot be settled from its history.
+        complete = self.move_count.long() <= self.max_history_moves
+        rows = torch.where(mask & (rung < 0) & complete)[0]
+        if len(rows) > 0:
+            types = self.move_history[rows, :, 0].long()
+            actors = self.move_history[rows, :, 1].long()
+            turn_actions = torch.tensor(GPU_TURN_ACTIONS, device=device)
+            by_tied = torch.gather(
+                torch.cat([torch.zeros_like(tied[rows, :1]), tied[rows]], dim=1),
+                1,
+                actors.clamp(0, n),
+            )
+            index = torch.arange(types.shape[1], device=device).expand_as(types)
+            last = (
+                index.masked_fill(~(torch.isin(types, turn_actions) & by_tied), -1)
+                .max(dim=1)
+                .values
+            )
+            found = last >= 0
+            last_actor = actors.gather(1, last.clamp(min=0).view(-1, 1))
+            tied[rows] = tied[rows] & found.view(-1, 1) & (players.view(1, n) == last_actor)
+            rung[rows[found]] = len(self.STALEMATE_RUNGS) - 1
+
+        winner = torch.where(
+            rung >= 0, tied.long().argmax(dim=1) + 1, torch.zeros_like(rung)
+        )
+        return winner, rung
+
+    def _determine_tiebreaker(self, game_idx: int) -> str:
+        """Name the RR-CANON-R173 rung that decided game ``game_idx``'s stalemate.
+
+        Returns one of ``STALEMATE_RUNGS``, or "none" when the game has no winner.
+        """
+        if int(self.winner[game_idx].item()) <= 0:
             return "none"
-
-        # Check territory advantage
-        max_territory = 0
-        territory_leader = 0
-        for p in range(1, self.num_players + 1):
-            t = self.territory_count[game_idx, p].item()
-            if t > max_territory:
-                max_territory = t
-                territory_leader = p
-        if territory_leader == winner and max_territory > 0:
-            # Check if other players have same territory
-            others_same = False
-            for p in range(1, self.num_players + 1):
-                if p != winner and self.territory_count[game_idx, p].item() == max_territory:
-                    others_same = True
-                    break
-            if not others_same:
-                return "territory"
-
-        # Check eliminations advantage
-        max_elims = 0
-        elim_leader = 0
-        for p in range(1, self.num_players + 1):
-            e = self.rings_caused_eliminated[game_idx, p].item()
-            if e > max_elims:
-                max_elims = e
-                elim_leader = p
-        if elim_leader == winner and max_elims > 0:
-            others_same = False
-            for p in range(1, self.num_players + 1):
-                if p != winner and self.rings_caused_eliminated[game_idx, p].item() == max_elims:
-                    others_same = True
-                    break
-            if not others_same:
-                return "eliminations"
-
-        # Check marker counts
-        marker_counts = []
-        for p in range(1, self.num_players + 1):
-            marker_counts.append((self.marker_owner[game_idx] == p).sum().item())
-        if len(set(marker_counts)) > 1:
-            return "markers"
-
-        # Default to last_actor
-        return "last_actor"
+        mask = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
+        mask[game_idx] = True
+        rung = int(self.resolve_global_stalemate(mask)[1][game_idx].item())
+        return self.STALEMATE_RUNGS[rung] if rung >= 0 else "none"
 
     def derive_victory_types_batch(self, max_moves: int) -> tuple[list[str], list[str | None]]:
         """Derive victory types for all games in batch (optimized).
@@ -1287,8 +1424,10 @@ class BatchGameState:
         lps_player_cpu = self.lps_consecutive_exclusive_player.cpu().numpy()
         territory_cpu = self.territory_count.cpu().numpy()
         elims_cpu = self.rings_caused_eliminated.cpu().numpy()
-        marker_owner_cpu = self.marker_owner.cpu().numpy()
-        move_count_cpu = self.move_count.cpu().numpy()
+        bare_board = ~(self.stack_owner > 0).flatten(1).any(dim=1)
+        bare_board_cpu = bare_board.cpu().numpy()
+        _, stalemate_rungs = self.resolve_global_stalemate(bare_board & (self.winner > 0))
+        stalemate_rungs_cpu = stalemate_rungs.cpu().numpy()
 
         # Precompute line detection for all games at once
         from app.ai.gpu_line_detection import detect_lines_vectorized
@@ -1297,7 +1436,7 @@ class BatchGameState:
             try:
                 _, line_counts = detect_lines_vectorized(self, p)
                 line_winners[p] = line_counts.cpu().numpy()
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, IndexError) as e:
                 logger.debug("Line detection failed for player %d: %s", p, e)
                 line_winners[p] = None
 
@@ -1313,11 +1452,13 @@ class BatchGameState:
                 continue
 
             # Check LPS victory
-            if lps_rounds_cpu[g] >= self.lps_rounds_required:
-                if lps_player_cpu[g] == winner:
-                    victory_types.append("lps")
-                    tiebreakers.append(None)
-                    continue
+            if (
+                lps_rounds_cpu[g] >= self.lps_rounds_required
+                and lps_player_cpu[g] == winner
+            ):
+                victory_types.append("lps")
+                tiebreakers.append(None)
+                continue
 
             # Check territory victory
             winner_territory = territory_cpu[g, winner]
@@ -1333,14 +1474,11 @@ class BatchGameState:
                 tiebreakers.append(None)
                 continue
 
-            # Check stalemate
-            if move_count_cpu[g] >= max_moves:
-                # Determine tiebreaker using pre-transferred data
-                tb = self._determine_tiebreaker_from_cpu(
-                    g, winner, territory_cpu, elims_cpu, marker_owner_cpu
-                )
+            # Global stalemate (RR-CANON-R173): only possible on a bare board.
+            if bare_board_cpu[g]:
                 victory_types.append("stalemate")
-                tiebreakers.append(tb)
+                rung = int(stalemate_rungs_cpu[g])
+                tiebreakers.append(self.STALEMATE_RUNGS[rung] if rung >= 0 else "none")
                 continue
 
             # Check line victory
@@ -1354,48 +1492,6 @@ class BatchGameState:
             tiebreakers.append(None)
 
         return victory_types, tiebreakers
-
-    def _determine_tiebreaker_from_cpu(
-        self,
-        game_idx: int,
-        winner: int,
-        territory_cpu,
-        elims_cpu,
-        marker_owner_cpu,
-    ) -> str:
-        """Determine tiebreaker using pre-transferred CPU arrays."""
-        if winner <= 0:
-            return "none"
-
-        # Check territory advantage
-        territory_counts = territory_cpu[game_idx, 1:self.num_players + 1]
-        max_territory = territory_counts.max()
-        if max_territory > 0:
-            territory_leader = territory_counts.argmax() + 1
-            if territory_leader == winner:
-                if (territory_counts == max_territory).sum() == 1:
-                    return "territory"
-
-        # Check eliminations advantage
-        elim_counts = elims_cpu[game_idx, 1:self.num_players + 1]
-        max_elims = elim_counts.max()
-        if max_elims > 0:
-            elim_leader = elim_counts.argmax() + 1
-            if elim_leader == winner:
-                if (elim_counts == max_elims).sum() == 1:
-                    return "eliminations"
-
-        # Check marker counts
-        marker_counts = []
-        for p in range(1, self.num_players + 1):
-            marker_counts.append((marker_owner_cpu[game_idx] == p).sum())
-        max_markers = max(marker_counts, default=0)
-        if max_markers > 0:
-            winner_markers = marker_counts[winner - 1]
-            if winner_markers == max_markers and marker_counts.count(max_markers) == 1:
-                return "markers"
-
-        return "last_actor"
 
     def encode_for_nn(
         self,
@@ -1761,15 +1857,16 @@ class BatchGameState:
         # Global features (20 dimensions) - hex-specific layout
         globals_vec = torch.zeros((B, 20), dtype=torch.float32, device=device)
 
-        # Phase one-hot encoding (indices 0-4)
-        # Match HexStateEncoder phase mapping
+        # Phase one-hot encoding (indices 0-4) using actual GPU GamePhase enum values
         phase = self.current_phase  # (B,)
-        # GamePhase enum: RING_PLACEMENT=1, MOVEMENT=2, CAPTURE=3, LINE_PROCESSING=4, etc.
-        globals_vec[:, 0] = (phase == 1).float()  # RING_PLACEMENT
-        globals_vec[:, 1] = (phase == 2).float()  # MOVEMENT
-        globals_vec[:, 2] = (phase == 3).float()  # CAPTURE
-        globals_vec[:, 3] = (phase == 4).float()  # LINE_PROCESSING
-        globals_vec[:, 4] = ((phase == 5) | (phase == 6)).float()  # TERRITORY_PROCESSING or FORCED_ELIMINATION
+        globals_vec[:, 0] = (phase == GamePhase.RING_PLACEMENT).float()
+        globals_vec[:, 1] = ((phase == GamePhase.MOVEMENT) | (phase == GamePhase.RECOVERY)).float()
+        globals_vec[:, 2] = ((phase == GamePhase.CAPTURE) | (phase == GamePhase.CHAIN_CAPTURE)).float()
+        globals_vec[:, 3] = (phase == GamePhase.LINE_PROCESSING).float()
+        globals_vec[:, 4] = (
+            (phase == GamePhase.TERRITORY_PROCESSING)
+            | (phase == GamePhase.FORCED_ELIMINATION)
+        ).float()
 
         # Rings info (indices 5-8)
         batch_indices = torch.arange(B, device=device, dtype=torch.long)
@@ -1788,11 +1885,11 @@ class BatchGameState:
         if opp_count > 0:
             globals_vec[:, 6] = ((total_rings - my_rings) / opp_count) / rings_per_player
 
-        # Eliminated rings (indices 7-8)
-        globals_vec[:, 7] = self.eliminated_rings[batch_indices, my_player_clamped].float() / rings_per_player
+        # Rings removed by each player (indices 7-8), as in training/encoding.py
+        globals_vec[:, 7] = self.rings_caused_eliminated[batch_indices, my_player_clamped].float() / rings_per_player
         # Opponent eliminated (average)
-        total_elim = self.eliminated_rings[:, 1:self.num_players + 1].sum(dim=1).float()
-        my_elim = self.eliminated_rings[batch_indices, my_player_clamped].float()
+        total_elim = self.rings_caused_eliminated[:, 1:self.num_players + 1].sum(dim=1).float()
+        my_elim = self.rings_caused_eliminated[batch_indices, my_player_clamped].float()
         if opp_count > 0:
             globals_vec[:, 8] = ((total_elim - my_elim) / opp_count) / rings_per_player
 
@@ -1804,7 +1901,7 @@ class BatchGameState:
         globals_vec[:, 11] = 1.0 if self.num_players == 4 else 0.0
 
         # Territory counts (indices 12-13)
-        max_cells = 397.0 if self.board_size == 25 else 61.0  # Approximate valid hex cells
+        max_cells = 469.0 if self.board_size == 25 else 61.0  # Canonical valid hex cells
         my_territory_count = self.territory_count[batch_indices, my_player_clamped].float()
         globals_vec[:, 12] = (my_territory_count / max_cells).clamp(max=1.0)
 

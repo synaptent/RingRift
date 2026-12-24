@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from app.ai.position_key import board_contents
+from app.rules.recorded_departure import departed_seats
 
 
 def _rules_key(rules: dict) -> tuple | str:
@@ -64,6 +65,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         rules = state._rules_options or {}
         moves = state._move_history
         pending = state._pending_line_reward_elimination
+        departed = state._departed
         thresholds = (state._victory_threshold, state._territory_victory_threshold, state._territory_victory_minimum)
     else:
         board = state.board
@@ -72,6 +74,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         rules = state.rules_options or {}
         moves = state.move_history
         pending = state.pending_line_reward_elimination
+        departed = frozenset(departed_seats(state))
         thresholds = (state.victory_threshold, state.territory_victory_threshold, state.territory_victory_minimum)
     counts = frozenset(
         (p.player_number, p.rings_in_hand, p.eliminated_rings, p.territory_spaces)
@@ -88,6 +91,8 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         frozenset(actor_mask.items()) if actor_mask else frozenset(),
         state.lps_exclusive_player_for_completed_round, state.lps_consecutive_exclusive_rounds,
         state.lps_consecutive_exclusive_player, state.lps_rounds_required,
+        frozenset(state.lps_counts.items()),
         turn_evidence,
+        departed,
         _rules_key(rules),
     ))

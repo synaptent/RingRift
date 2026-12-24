@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import psutil  # Backward-compatible test patch target.
 
-from .inference_evidence import checked_values, record_cnn_forward, record_fallback
+from .inference_evidence import checked_values, record_cnn_forward, record_fallback, record_no_search
 from .legal_priors import (
     MIN_LEGAL_POLICY_MASS as _MIN_LEGAL_POLICY_MASS,
     PolicyError,
@@ -737,6 +737,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # One legal move (often a forced no_*_action step): nothing to decide.
         # Searching it used the whole think time (7-14 s on large boards).
         if len(valid_moves) == 1:
+            record_no_search("only move")
             self._training_root = None
             self._training_root_lite = None
             self.move_count += 1
@@ -1145,6 +1146,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             "lps_current_round_first_player",
             "lps_consecutive_exclusive_rounds",
             "lps_consecutive_exclusive_player",
+            "lps_counts",
         )
         if any(getattr(a, f) != getattr(b, f) for f in lps_fields):
             return False

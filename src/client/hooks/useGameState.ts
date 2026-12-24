@@ -35,6 +35,8 @@ import {
   type ToBoardViewModelOptions,
 } from '../adapters/gameViewModels';
 
+const EMPTY_SYSTEM_EVENTS: string[] = [];
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
 // ═══════════════════════════════════════════════════════════════════════════
@@ -163,7 +165,7 @@ export function useGameState(): RawGameState {
  * const hudVM = useHUDViewModel({ instruction: 'Place a ring', currentUserId: user.id });
  *
  * if (!hudVM) return null;
- * return <GameHUD viewModel={hudVM} />;
+ * return <GameTable hud={hudVM} />;
  * ```
  */
 export function useHUDViewModel(options: UseHUDViewModelOptions = {}): HUDViewModel | null {
@@ -174,8 +176,11 @@ export function useHUDViewModel(options: UseHUDViewModelOptions = {}): HUDViewMo
   return useMemo(() => {
     if (!gameState) return null;
 
-    // Derive isSpectator (simplified - actual logic may involve user lookup)
-    const isSpectator = false; // This should be passed or derived from auth context
+    // Derive spectator status when currentUserId is provided and players exist
+    const isSpectator =
+      typeof currentUserId === 'string' && currentUserId.length > 0 && gameState.players.length > 0
+        ? !gameState.players.some((p) => p.id === currentUserId)
+        : false;
 
     const viewModelOptions: ToHUDViewModelOptions = {
       instruction,
@@ -242,7 +247,12 @@ export function useBoardViewModel(options: ToBoardViewModelOptions = {}): BoardV
  */
 export function useEventLogViewModel(options: UseEventLogViewModelOptions = {}): EventLogViewModel {
   const { gameState, victoryState } = useGame();
-  const { systemEvents = [], maxEntries = 40, boardType, squareRankFromBottom } = options;
+  const {
+    systemEvents = EMPTY_SYSTEM_EVENTS,
+    maxEntries = 40,
+    boardType,
+    squareRankFromBottom,
+  } = options;
 
   // Default to gameState.boardType if not explicitly provided
   const effectiveBoardType = boardType ?? gameState?.boardType ?? 'square8';

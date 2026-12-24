@@ -26,6 +26,9 @@ import {
   getSandboxAiDiagnostics,
 } from '../sandbox/sandboxAiDiagnostics';
 
+const SERVICE_DOWN =
+  "The computer player isn't answering, so a much simpler one is moving in its place.";
+
 /**
  * AI service connection status.
  */
@@ -61,7 +64,7 @@ export interface AIServiceStatusActions {
   /** Record a successful AI service call */
   recordSuccess: () => void;
   /** Record a failed AI service call */
-  recordFailure: (reason?: string) => void;
+  recordFailure: () => void;
   /** Attempt to reconnect to AI service */
   retryConnection: () => Promise<boolean>;
   /** Dismiss the status message (but keep tracking) */
@@ -126,8 +129,29 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     }
   }, [isServiceConfigured, status]);
 
-  // Track the last seen diagnostic timestamps to detect changes
-  const lastDiagnosticTimestampRef = useRef<Record<number, number>>({});
+  // A health request must not overwrite a newer move or a different game.
+  const statusVersion = useRef(0);
+  const gameStartedAt = useRef(0);
+  const lastDiagnostics = useRef<ReturnType<typeof getSandboxAiDiagnostics>>({});
+
+  // Connectivity is shared, but a successful response says nothing about
+  // whether a different seat has recovered its full engine.
+  const weakerSeats = useRef(new Map<number, { warning: string; dismissed: boolean }>());
+  const refreshSeatWarnings = useCallback((serviceSuccessAt?: number) => {
+    const active = weakerSeats.current;
+    const warnings: string[] = [];
+    for (const [player, seat] of active) {
+      if (!seat.dismissed) warnings.push(`Player ${player}: ${seat.warning}`);
+    }
+    const nextStatus = active.size ? 'degraded' : 'connected';
+    setStatus(nextStatus);
+    setMessage(warnings.join(' ') || null);
+    if (serviceSuccessAt !== undefined) {
+      setFailureCount(0);
+      setLastSuccessAt(serviceSuccessAt);
+    }
+    return nextStatus;
+  }, []);
 
   // Poll sandbox AI diagnostics to detect service failures
   // This picks up on failures reported by sandboxAI.ts
@@ -137,47 +161,51 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     }
 
     const pollInterval = window.setInterval(() => {
-      const diagnostics = getSandboxAiDiagnostics();
+      // The store is keyed by seat number, not by the order of responses.
+      const updates = Object.values(getSandboxAiDiagnostics()).sort(
+        (a, b) => a.timestamp - b.timestamp
+      );
+      let currentStatus = status;
+      for (const entry of updates) {
+        const playerNum = entry.playerNumber;
+        const previous = lastDiagnostics.current[playerNum];
 
-      for (const [playerNumStr, entry] of Object.entries(diagnostics)) {
-        const playerNum = parseInt(playerNumStr, 10);
-        const lastTimestamp = lastDiagnosticTimestampRef.current[playerNum] || 0;
+        // New entries may share a millisecond, including across game resets.
+        if (
+          entry !== previous &&
+          entry.timestamp >= gameStartedAt.current &&
+          (!previous || entry.timestamp >= previous.timestamp)
+        ) {
+          lastDiagnostics.current[playerNum] = entry;
+          statusVersion.current += 1;
 
-        // Only process new entries
-        if (entry.timestamp > lastTimestamp) {
-          lastDiagnosticTimestampRef.current[playerNum] = entry.timestamp;
-
-          // Update status based on decision source
-          const downgrade = describeSandboxAiFallback(entry);
-          if (entry.source === 'service' && downgrade) {
-            // Service answered, but with a weaker engine than the level
-            // promises (e.g. its network failed to load). Tell the player.
-            setFailureCount(0);
-            setLastSuccessAt(entry.timestamp);
-            // Announce once per downgrade so Dismiss sticks for the game.
-            if (status !== 'degraded') {
-              setStatus('degraded');
-              setMessage(downgrade);
+          if (entry.source === 'service' || entry.source === 'local') {
+            const warning =
+              entry.source === 'local'
+                ? 'You chose a simpler computer player for this game.'
+                : describeSandboxAiFallback(entry);
+            const active = weakerSeats.current;
+            if (!warning) {
+              active.delete(playerNum);
+            } else if (warning !== active.get(playerNum)?.warning) {
+              active.set(playerNum, { warning, dismissed: false });
             }
-          } else if (entry.source === 'service') {
-            // Service call succeeded - update status
-            setStatus('connected');
-            setFailureCount(0);
-            setLastSuccessAt(entry.timestamp);
-            if (message !== null) {
-              setMessage(null);
+            // A local decision neither confirms nor restores service connectivity.
+            if (entry.source === 'service') {
+              currentStatus = refreshSeatWarnings(entry.timestamp);
+            } else if (currentStatus !== 'fallback') {
+              currentStatus = refreshSeatWarnings();
             }
-          } else if (entry.source === 'unavailable' || entry.source === 'local') {
+          } else if (entry.source === 'unavailable') {
+            weakerSeats.current.delete(playerNum);
             // Service was unavailable - record failure
             setFailureCount((prev) => prev + 1);
             setLastFailureAt(entry.timestamp);
 
-            if (status === 'connected' || status === 'unknown' || status === 'degraded') {
+            if (currentStatus !== 'fallback') {
+              currentStatus = 'fallback';
               setStatus('fallback');
-              const errorDetail = entry.error ? ` (${entry.error})` : '';
-              setMessage(
-                `AI service unavailable. Using local heuristics for AI moves.${errorDetail}`
-              );
+              setMessage(SERVICE_DOWN);
             }
           }
         }
@@ -187,40 +215,33 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     return () => {
       window.clearInterval(pollInterval);
     };
-  }, [isServiceConfigured, status, message]);
+  }, [isServiceConfigured, status, refreshSeatWarnings]);
 
   const recordSuccess = useCallback(() => {
-    setStatus('connected');
-    setFailureCount(0);
-    setLastSuccessAt(Date.now());
+    statusVersion.current += 1;
+    refreshSeatWarnings(Date.now());
+  }, [refreshSeatWarnings]);
 
-    // Clear failure message after recovery
-    if (message !== null) {
-      setMessage(null);
+  const recordFailure = useCallback(() => {
+    statusVersion.current += 1;
+    const newCount = failureCount + 1;
+    setFailureCount(newCount);
+    setLastFailureAt(Date.now());
+
+    // Only show fallback message after first failure if we were previously connected
+    if (status === 'connected' || status === 'unknown') {
+      setStatus('fallback');
+      setMessage(SERVICE_DOWN);
     }
-  }, [message]);
-
-  const recordFailure = useCallback(
-    (reason?: string) => {
-      const newCount = failureCount + 1;
-      setFailureCount(newCount);
-      setLastFailureAt(Date.now());
-
-      // Only show fallback message after first failure if we were previously connected
-      if (status === 'connected' || status === 'unknown') {
-        setStatus('fallback');
-        const baseMessage = 'AI service unavailable. Using local heuristics for AI moves.';
-        setMessage(reason ? `${baseMessage} (${reason})` : baseMessage);
-      }
-    },
-    [failureCount, status]
-  );
+  }, [failureCount, status]);
 
   const retryConnection = useCallback(async (): Promise<boolean> => {
     if (!isServiceConfigured) {
       return false;
     }
 
+    const version = ++statusVersion.current;
+    let healthy = false;
     try {
       // Quick health check to the AI service
       const response = await fetch(apiPath('/games/sandbox/ai/health'), {
@@ -228,23 +249,33 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
         signal: AbortSignal.timeout(5000),
       });
 
-      if (response.ok) {
-        recordSuccess();
-        return true;
-      }
+      healthy = response.ok;
     } catch {
-      // Ignore - will return false
+      // A failed request is relevant only if this check is still current.
     }
 
-    recordFailure('Health check failed');
-    return false;
+    if (version !== statusVersion.current) return false;
+    if (healthy) recordSuccess();
+    else recordFailure();
+    return healthy;
   }, [isServiceConfigured, recordSuccess, recordFailure]);
 
   const dismissMessage = useCallback(() => {
+    if (status === 'degraded') {
+      for (const seat of weakerSeats.current.values()) seat.dismissed = true;
+    }
     setMessage(null);
-  }, []);
+  }, [status]);
 
   const resetForNewGame = useCallback(() => {
+    statusVersion.current += 1;
+    gameStartedAt.current = Date.now();
+    weakerSeats.current.clear();
+    // The diagnostics store survives engine replacement. Mark its current
+    // entries seen without removing them from other consumers.
+    lastDiagnostics.current = { ...getSandboxAiDiagnostics() };
+    setLastSuccessAt(null);
+    setLastFailureAt(null);
     setStatus(isServiceConfigured ? 'unknown' : 'unavailable');
     setMessage(null);
     setFailureCount(0);

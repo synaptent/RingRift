@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from app.rules.final_ranking import final_ranking
 from app.utils.numpy_utils import safe_load_npz
 
 if TYPE_CHECKING:
@@ -79,42 +81,40 @@ def value_from_final_winner(final_state: GameState, perspective: int) -> float:
     return compute_value(winner, perspective)
 
 
+def final_places(final_state: GameState) -> dict[int, int]:
+    """Place of every seat in a decided game, 1 = winner, ties shared (1, 2, 2, 4).
+
+    Follows the written ranking (RR-CANON-R175 to R179). Without a winner there
+    is none, so eliminated rings and then territory decide.
+    """
+    ranking = final_ranking(final_state)
+    if ranking is not None:
+        return ranking.ranks
+    keys = {
+        p.player_number: (
+            p.player_number == final_state.winner,
+            p.eliminated_rings,
+            p.territory_spaces,
+        )
+        for p in final_state.players
+    }
+    return {seat: 1 + sum(k > key for k in keys.values()) for seat, key in keys.items()}
+
+
 def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int, float]:
     """Map every seat to a rank value in [-1, +1] for a decided game.
 
-    The canonical winner is always first; everyone else is ordered by
-    eliminated_rings, then territory_spaces. Players with identical scores share
-    the average of the ranks they span, so seat order never decides a tie (this
-    matches scripts/jsonl_to_npz.py and parallel_encoding.py). Players missing
-    from ``final_state.players`` were eliminated and get last place (-1.0).
+    Players who share a place get the average of the places they span, so seat
+    order never decides a tie. Players missing from ``final_state.players`` were
+    eliminated and get last place (-1.0).
     """
-    winner = final_state.winner
-    ranked = sorted(
-        (
-            (
-                (
-                    player.player_number == winner,
-                    player.eliminated_rings,
-                    player.territory_spaces,
-                ),
-                player.player_number,
-            )
-            for player in final_state.players
-        ),
-        key=lambda item: item[0],
-        reverse=True,
-    )
-
+    if num_players == 2:
+        return {seat: compute_value(final_state.winner, seat) for seat in (1, 2)}
+    places = final_places(final_state)
     values = dict.fromkeys(range(1, num_players + 1), -1.0)
-    start = 0
-    while start < len(ranked):
-        end = start + 1
-        while end < len(ranked) and ranked[end][0] == ranked[start][0]:
-            end += 1
-        average_rank = (start + 1 + end) / 2.0
-        for _, player_num in ranked[start:end]:
-            values[player_num] = 1.0 - 2.0 * (average_rank - 1.0) / (num_players - 1)
-        start = end
+    for seat, place in places.items():
+        average = place + (sum(other == place for other in places.values()) - 1) / 2.0
+        values[seat] = 1.0 - 2.0 * (average - 1.0) / (num_players - 1)
     return values
 
 
@@ -135,8 +135,8 @@ def value_from_final_ranking(
       - 3-player: 1st=+1, 2nd=0, 3rd=-1
       - 4-player: 1st=+1, 2nd=+0.333, 3rd=-0.333, 4th=-1
 
-    The winner is always ranked first. The rest are ranked by eliminated_rings
-    (more = better), then territory_spaces; exact ties share an averaged rank.
+    Places follow RR-CANON-R175 to R179 (see ``final_places``). Players who share
+    a place get the average of the places they span.
 
     IMPORTANT: Handles eliminated players correctly - if the perspective player
     is not in final_state.players, they were eliminated and get worst rank (-1.0).
@@ -220,21 +220,76 @@ def compute_multi_player_values(
     return values
 
 
+def _policy_weight(raw: object) -> float:
+    """Reject corrupt JSON weights before filtering zeroes or unmapped actions."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("Expected a numeric policy weight")
+    try:
+        weight = float(raw)
+    except OverflowError as exc:
+        raise ValueError("Policy weight exceeds float range") from exc
+    if not math.isfinite(weight) or weight < 0:
+        raise ValueError("Expected a finite, nonnegative policy weight")
+    return weight
+
+
+def positive_policy_weights(policy: object) -> list[tuple[str, float]]:
+    """Validate the whole distribution before sampling or mapping its actions."""
+    if not isinstance(policy, dict):
+        raise ValueError("Expected a policy object")
+    positive = []
+    for key, raw in policy.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("Expected a nonempty policy key")
+        weight = _policy_weight(raw)
+        if weight > 0:
+            positive.append((key, weight))
+    if not positive:
+        raise ValueError("Policy has no positive weight")
+    return positive
+
+
 def merge_policy_targets(
     indices: list[int], values: list[float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sparse policy target with every slot listed once.
-
-    Several searched moves can share one policy slot (for example placements that
-    differ only in ring count). Their probabilities belong together.
-    """
+    """Combine overlapping policy slots and normalize before narrowing to float32."""
     merged: dict[int, float] = {}
     for index, value in zip(indices, values, strict=True):
-        merged[int(index)] = merged.get(int(index), 0.0) + float(value)
-    return (
-        np.fromiter(merged.keys(), dtype=np.int32, count=len(merged)),
-        np.fromiter(merged.values(), dtype=np.float32, count=len(merged)),
-    )
+        slot = int(index)
+        merged[slot] = merged.get(slot, 0.0) + _policy_weight(value)
+    total = sum(merged.values())
+    if not math.isfinite(total) or total <= 0:
+        raise ValueError("Expected a positive finite policy total")
+    probabilities = np.fromiter((v / total for v in merged.values()), dtype=np.float32, count=len(merged))
+    if (
+        not np.isfinite(probabilities).all()
+        or (probabilities < 0).any()
+        or not math.isclose(float(probabilities.sum(dtype=np.float64)), 1.0, abs_tol=1e-6)
+    ):
+        raise ValueError("Invalid normalized policy after float32 conversion")
+    return np.fromiter(merged, dtype=np.int32, count=len(merged)), probabilities
+
+
+def finish_if_last_with_rings(state: GameState, seat: int | None) -> GameState | None:
+    """The finished game if only ``seat`` has rings left, else None.
+
+    Older records end at that point. That player now needs three more rounds
+    first (R172), so the replay itself is still active there.
+    """
+    from app.models import GamePhase, GameStatus
+    from app.rules.core import count_rings_in_play_for_player
+
+    # A pending move or capture can still change the result.
+    if state.game_status != GameStatus.ACTIVE or state.current_phase not in (
+        GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING, GamePhase.RING_PLACEMENT,
+    ):
+        return None
+    with_rings = [
+        p.player_number for p in state.players if count_rings_in_play_for_player(state, p.player_number) > 0
+    ]
+    if with_rings != [seat]:
+        return None
+    return state.model_copy(update={"game_status": GameStatus.COMPLETED, "winner": seat})
 
 
 def _finish_turn_if_won(state: GameState, seat: int) -> GameState | None:
@@ -293,7 +348,7 @@ def resolve_multiplayer_outcome(
     if stopped_by is not None:
         return None, stopped_by
     if stored_winner is not None and state.game_status == GameStatus.ACTIVE:
-        finished = _finish_turn_if_won(state, stored_winner)
+        finished = finish_if_last_with_rings(state, stored_winner) or _finish_turn_if_won(state, stored_winner)
         if finished is not None:
             return finished, None
     return None, "undecided"

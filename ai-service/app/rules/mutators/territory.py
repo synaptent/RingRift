@@ -18,6 +18,7 @@ from app.core.zobrist import ZobristHash
 from app.models import GameState, Move, MoveType, Position
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
+from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _ZOBRIST = ZobristHash()
 
@@ -245,12 +246,7 @@ class TerritoryMutator(Mutator):
         Used to determine whether territory processing should use
         recovery self-elimination context (RR-CANON-R114).
         """
-        for move in reversed(state.move_history):
-            if move.player != player_number:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(state, player_number)
 
     def _eliminate_top_ring_at(
         self,
@@ -264,7 +260,9 @@ class TerritoryMutator(Mutator):
         per-player eliminated_rings to match TS semantics.
         """
         board = state.board
-        pos_key = position.to_key()
+        # Hex data may be keyed "x,y" or "x,y,z". Use the key get_stack finds, or
+        # callers that loop until the stack is gone never finish.
+        pos_key = BoardManager.get_stack_key(position, board)
         stack = board.stacks.get(pos_key)
         if not stack or stack.stack_height == 0:
             return
@@ -308,7 +306,7 @@ class TerritoryMutator(Mutator):
                 else:
                     break
             stack.cap_height = h
-            BoardManager.set_stack(position, stack, board)
+            board.stacks[pos_key] = stack
             # Add new stack hash
             if state.zobrist_hash is not None:
                 state.zobrist_hash ^= zobrist.get_stack_hash(

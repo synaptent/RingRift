@@ -458,6 +458,17 @@ export function enumerateCaptureMoves(
     return results;
   }
 
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const fromZ = isHex ? (from.z ?? -from.x - from.y) : 0;
+  const normalizedFrom: Position = isHex ? { x: from.x, y: from.y, z: fromZ } : from;
+  const fromKey = positionToString(normalizedFrom);
+  const view: CaptureSegmentBoardView = {
+    isValidPosition: adapters.isValidPosition,
+    isCollapsedSpace: adapters.isCollapsedSpace,
+    getStackAt: adapters.getStackAt,
+    getMarkerOwner: adapters.getMarkerOwner,
+  };
+
   for (const dir of directions) {
     let step = 1;
     let targetPos: Position | undefined;
@@ -467,7 +478,7 @@ export function enumerateCaptureMoves(
       const pos: Position = {
         x: from.x + dir.x * step,
         y: from.y + dir.y * step,
-        ...(dir.z !== undefined && { z: (from.z || 0) + dir.z * step }),
+        ...(dir.z !== undefined && { z: fromZ + dir.z * step }),
       };
 
       if (!adapters.isValidPosition(pos)) {
@@ -492,13 +503,16 @@ export function enumerateCaptureMoves(
 
     if (!targetPos) continue;
 
+    const targetZ = isHex ? (targetPos.z ?? -targetPos.x - targetPos.y) : 0;
+    const targetKey = positionToString(targetPos);
+
     // 2. Find landing positions beyond target
     let landingStep = 1;
     while (true) {
       const landingPos: Position = {
         x: targetPos.x + dir.x * landingStep,
         y: targetPos.y + dir.y * landingStep,
-        ...(dir.z !== undefined && { z: (targetPos.z || 0) + dir.z * landingStep }),
+        ...(dir.z !== undefined && { z: targetZ + dir.z * landingStep }),
       };
 
       if (!adapters.isValidPosition(landingPos)) {
@@ -515,16 +529,9 @@ export function enumerateCaptureMoves(
       }
 
       // Validate the full segment using the shared validator
-      const view: CaptureSegmentBoardView = {
-        isValidPosition: adapters.isValidPosition,
-        isCollapsedSpace: adapters.isCollapsedSpace,
-        getStackAt: adapters.getStackAt,
-        getMarkerOwner: adapters.getMarkerOwner,
-      };
-
       const ok = validateCaptureSegmentOnBoard(
         boardType,
-        from,
+        normalizedFrom,
         targetPos,
         landingPos,
         playerNumber,
@@ -533,10 +540,10 @@ export function enumerateCaptureMoves(
 
       if (ok) {
         results.push({
-          id: `capture-${positionToString(from)}-${positionToString(targetPos)}-${positionToString(landingPos)}-${moveNumber}`,
+          id: `capture-${fromKey}-${targetKey}-${positionToString(landingPos)}-${moveNumber}`,
           type: 'overtaking_capture',
           player: playerNumber,
-          from,
+          from: normalizedFrom,
           captureTarget: targetPos,
           to: landingPos,
           timestamp: new Date(),
@@ -963,18 +970,26 @@ export function applyCapture(state: GameState, move: Move): CaptureMutationResul
     };
   }
 
+  if (!move.to) {
+    return {
+      success: false,
+      reason: 'Move.to is required for capture moves',
+    };
+  }
+
   try {
-    const outcome = applyCaptureSegment(state, {
+    const nextState = mutateCapture(state, {
+      type: 'OVERTAKING_CAPTURE',
+      playerId: move.player,
       from: move.from,
-      target: move.captureTarget,
-      landing: move.to,
-      player: move.player,
+      captureTarget: move.captureTarget,
+      to: move.to,
     });
 
-    // Collect chain capture positions if continuation is required
+    // Compute chain capture continuations once (avoids duplicate enumeration)
+    const info = getChainCaptureContinuationInfo(nextState, move.player, move.to);
     const chainCaptures: Position[] = [];
-    if (outcome.chainContinuationRequired) {
-      const info = getChainCaptureContinuationInfo(outcome.nextState, move.player, move.to);
+    if (info.mustContinue) {
       for (const continuation of info.availableContinuations) {
         if (continuation.to) {
           chainCaptures.push(continuation.to);
@@ -984,7 +999,7 @@ export function applyCapture(state: GameState, move: Move): CaptureMutationResul
 
     return {
       success: true,
-      newState: outcome.nextState,
+      newState: nextState,
       chainCaptures,
     };
   } catch (error) {

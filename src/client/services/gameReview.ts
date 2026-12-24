@@ -5,6 +5,7 @@ import { summarizeBoard } from '../../shared/engine/core';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import {
   replaySandboxActions,
   reconstructStateAtMoveWithOptions,
@@ -146,7 +147,13 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
  * every prefix on every slider tick is prohibitively slow on large boards. */
 export async function loadOnlineReview(game: GameState, signal?: AbortSignal): Promise<GameReview> {
   const [history, details] = await readHostedRecording(game.id, signal);
-  if (history.gameId !== game.id || !history.result || !history.moves.length) {
+  if (
+    !history ||
+    history.gameId !== game.id ||
+    !history.result ||
+    !Array.isArray(history.moves) ||
+    !history.moves.length
+  ) {
     throw new Error('No completed move record is available for this game.');
   }
   const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
@@ -200,6 +207,18 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
   const stored = await getGuestGame(id);
   if (!stored) throw new Error('The recorded game is no longer available in this browser.');
   const { initialState: opening, finalState: end, metadata, moves: raw } = stored;
+  if (
+    !opening ||
+    !end ||
+    !metadata ||
+    !opening.board ||
+    !end.board ||
+    !Array.isArray(opening.players) ||
+    !Array.isArray(end.players) ||
+    !Array.isArray(end.moveHistory)
+  ) {
+    throw new Error('The recorded game is incomplete or inconsistent.');
+  }
   const count = opening.players.length;
   if (
     !Array.isArray(raw) ||
@@ -283,6 +302,7 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     final.winner !== end.winner ||
     final.gameStatus !== 'completed' ||
     (outcome === 'timeout' &&
+      !playsOnAfterDeparture(final) &&
       (final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
         winnerAfterDeparture(final, final.currentPlayer) !== end.winner))
   ) {

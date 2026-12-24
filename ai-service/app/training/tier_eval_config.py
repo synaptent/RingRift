@@ -12,12 +12,28 @@ be added by extending the TIER_EVAL_CONFIGS mapping.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
 from app.models import AIType, BoardType
 
 TierRole = Literal["baseline", "previous_tier", "peer", "other"]
+_VALID_TIER_ROLES = frozenset({"baseline", "previous_tier", "peer", "other"})
+
+
+def _is_valid_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _validate_probability(name: str, value: float) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not (0.0 <= value <= 1.0)
+    ):
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
 
 
 @dataclass(frozen=True)
@@ -31,6 +47,31 @@ class TierOpponentConfig:
     role: TierRole = "baseline"
     weight: float = 1.0
     games: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError(f"TierOpponentConfig.id must be a non-empty string, got {self.id!r}")
+        if not _is_valid_positive_int(self.difficulty):
+            raise ValueError(
+                f"TierOpponentConfig.difficulty must be a positive int, got {self.difficulty!r}"
+            )
+        if self.role not in _VALID_TIER_ROLES:
+            raise ValueError(
+                f"TierOpponentConfig.role must be one of {sorted(_VALID_TIER_ROLES)}, got {self.role!r}"
+            )
+        if (
+            isinstance(self.weight, bool)
+            or not isinstance(self.weight, (int, float))
+            or not math.isfinite(self.weight)
+            or self.weight <= 0.0
+        ):
+            raise ValueError(
+                f"TierOpponentConfig.weight must be a finite positive number, got {self.weight!r}"
+            )
+        if self.games is not None and not _is_valid_positive_int(self.games):
+            raise ValueError(
+                f"TierOpponentConfig.games must be None or a positive int, got {self.games!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -59,6 +100,47 @@ class TierEvaluationConfig:
     # Wilson interval rather than the raw win rate.
     promotion_confidence: float = 0.95
     description: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tier_name, str) or not self.tier_name.strip():
+            raise ValueError(f"tier_name must be a non-empty string, got {self.tier_name!r}")
+        if not isinstance(self.display_name, str) or not self.display_name.strip():
+            raise ValueError(
+                f"display_name must be a non-empty string, got {self.display_name!r}"
+            )
+        if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or self.num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {self.num_players!r}")
+        if not _is_valid_positive_int(self.num_games):
+            raise ValueError(f"num_games must be a positive int, got {self.num_games!r}")
+        if not _is_valid_positive_int(self.candidate_difficulty):
+            raise ValueError(
+                f"candidate_difficulty must be a positive int, got {self.candidate_difficulty!r}"
+            )
+        if self.time_budget_ms is not None and (
+            isinstance(self.time_budget_ms, bool)
+            or not isinstance(self.time_budget_ms, int)
+            or self.time_budget_ms < 0
+        ):
+            raise ValueError(
+                f"time_budget_ms must be None or a non-negative int, got {self.time_budget_ms!r}"
+            )
+        if self.min_win_rate_vs_baseline is not None:
+            _validate_probability("min_win_rate_vs_baseline", self.min_win_rate_vs_baseline)
+        _validate_probability(
+            "min_win_rate_vs_previous_tier", self.min_win_rate_vs_previous_tier
+        )
+        if self.max_regression_vs_previous_tier is not None:
+            _validate_probability(
+                "max_regression_vs_previous_tier", self.max_regression_vs_previous_tier
+            )
+        _validate_probability("promotion_confidence", self.promotion_confidence)
+        seen_ids: set[str] = set()
+        for opp in self.opponents:
+            if opp.id in seen_ids:
+                raise ValueError(
+                    f"Duplicate opponent id {opp.id!r} in tier {self.tier_name!r}"
+                )
+            seen_ids.add(opp.id)
 
 
 TIER_EVAL_CONFIGS: dict[str, TierEvaluationConfig] = {}
@@ -877,7 +959,9 @@ def get_tier_config(tier_name: str) -> TierEvaluationConfig:
     The lookup is case-insensitive and expects identifiers such as "D2",
     "d4", "D6", etc.
     """
-    key = tier_name.upper()
+    if not isinstance(tier_name, str):
+        raise TypeError(f"tier_name must be a str, got {type(tier_name).__name__}")
+    key = tier_name.strip().upper()
     try:
         return TIER_EVAL_CONFIGS[key]
     except KeyError as exc:
@@ -906,6 +990,27 @@ class HeuristicTierSpec:
     candidate_profile_id: str
     baseline_profile_id: str
     description: str = ""
+
+    def __post_init__(self) -> None:
+        for field_name, val in (
+            ("id", self.id),
+            ("name", self.name),
+            ("eval_pool_id", self.eval_pool_id),
+            ("candidate_profile_id", self.candidate_profile_id),
+            ("baseline_profile_id", self.baseline_profile_id),
+        ):
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(
+                    f"HeuristicTierSpec.{field_name} must be a non-empty string, got {val!r}"
+                )
+        if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or self.num_players < 2:
+            raise ValueError(
+                f"HeuristicTierSpec.num_players must be an integer >= 2, got {self.num_players!r}"
+            )
+        if not _is_valid_positive_int(self.num_games):
+            raise ValueError(
+                f"HeuristicTierSpec.num_games must be a positive int, got {self.num_games!r}"
+            )
 
 
 # Square8-focused heuristic tiers for eval-pool based evaluation. These are

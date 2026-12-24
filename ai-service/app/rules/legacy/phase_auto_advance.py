@@ -23,8 +23,6 @@ import logging
 import warnings
 from typing import TYPE_CHECKING
 
-from app.rules.legacy._deprecation import deprecated_legacy
-
 if TYPE_CHECKING:
     from app.models import GameState
 
@@ -35,7 +33,7 @@ _auto_advance_calls = 0
 _warned = False
 
 
-def auto_advance_phase(state: "GameState", max_iterations: int = 100) -> "GameState":
+def auto_advance_phase(state: GameState, max_iterations: int = 100) -> GameState:
     """Auto-advance through phase-handling moves until at a playable phase.
 
     .. deprecated:: 2024.12
@@ -72,8 +70,8 @@ def auto_advance_phase(state: "GameState", max_iterations: int = 100) -> "GameSt
     global _auto_advance_calls, _warned
 
     # Import here to avoid circular imports
-    from app.models import GamePhase, GameStatus, Move, MoveType
-    from app.rules import GameEngine
+    from app.game_engine import GameEngine
+    from app.models import GamePhase, Move, MoveType
 
     _auto_advance_calls += 1
 
@@ -86,7 +84,7 @@ def auto_advance_phase(state: "GameState", max_iterations: int = 100) -> "GameSt
         )
         _warned = True
 
-    def _get_status(s: "GameState") -> str:
+    def _get_status(s: GameState) -> str:
         return s.game_status.value if hasattr(s.game_status, "value") else str(s.game_status)
 
     safety = 0
@@ -96,15 +94,23 @@ def auto_advance_phase(state: "GameState", max_iterations: int = 100) -> "GameSt
         player = state.current_player
 
         if phase == GamePhase.LINE_PROCESSING:
-            # Auto-process lines
+            # Auto-process lines (including pending line-reward eliminations)
             line_moves = GameEngine._get_line_processing_moves(state, player)
             if line_moves:
+                elim_moves = [m for m in line_moves if m.type == MoveType.ELIMINATE_RINGS_FROM_STACK]
                 choose_moves = [m for m in line_moves if m.type == MoveType.CHOOSE_LINE_OPTION]
                 process_moves = [m for m in line_moves if m.type == MoveType.PROCESS_LINE]
-                picked = choose_moves[0] if choose_moves else (process_moves[0] if process_moves else None)
-                if picked:
-                    state = GameEngine.apply_move(state, picked)
-                    continue
+                picked = (
+                    elim_moves[0]
+                    if elim_moves
+                    else (
+                        choose_moves[0]
+                        if choose_moves
+                        else (process_moves[0] if process_moves else line_moves[0])
+                    )
+                )
+                state = GameEngine.apply_move(state, picked)
+                continue
             # No lines - insert NO_LINE_ACTION
             no_line = Move(
                 id="legacy-auto-no-line",

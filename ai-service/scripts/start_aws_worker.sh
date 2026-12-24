@@ -3,6 +3,7 @@
 #
 # This script is designed to be run on the AWS staging instance.
 # It starts the cluster_worker.py in the background with proper environment.
+# The worker listens on loopback and this machine's Tailscale addresses.
 #
 # Usage:
 #   ./start_aws_worker.sh           # Start worker in foreground
@@ -33,7 +34,22 @@ activate_venv() {
     fi
 }
 
+# The worker refuses all work without the cluster token
+require_token() {
+    if [ -n "${RINGRIFT_CLUSTER_AUTH_TOKEN:-}" ]; then
+        return
+    fi
+    local file="${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-/etc/ringrift/cluster_auth_token}"
+    if [ ! -r "$file" ] || [ ! -s "$file" ]; then
+        echo "Error: no cluster token in $file, or this user cannot read it" >&2
+        echo "Set RINGRIFT_CLUSTER_AUTH_TOKEN_FILE to a file this user can read." >&2
+        exit 1
+    fi
+}
+
 start_foreground() {
+    require_token
+
     echo "Starting RingRift CMA-ES worker..."
     echo "  Port: $PORT"
     echo "  Worker ID: $WORKER_ID"
@@ -52,6 +68,8 @@ start_foreground() {
 }
 
 start_daemon() {
+    require_token
+
     if [ -f "$PID_FILE" ]; then
         OLD_PID=$(cat "$PID_FILE")
         if kill -0 "$OLD_PID" 2>/dev/null; then
@@ -170,6 +188,8 @@ case "${1:-}" in
         echo "Environment variables:"
         echo "  RINGRIFT_WORKER_PORT  Worker port (default: 8765)"
         echo "  RINGRIFT_WORKER_ID    Worker ID (default: aws-staging)"
+        echo "  RINGRIFT_CLUSTER_AUTH_TOKEN_FILE"
+        echo "                        Cluster token file (default: /etc/ringrift/cluster_auth_token)"
         ;;
     "")
         start_foreground

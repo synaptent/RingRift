@@ -7,6 +7,7 @@ globals_dim validation) into shared helper functions.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
@@ -83,34 +84,39 @@ def _read_npz_metadata(data_path_str: str, *, distributed: bool, is_main: bool) 
                     meta.globals_dim = int(glob_shape[1])
 
             if "policy_encoding" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     meta.policy_encoding = str(np.asarray(d["policy_encoding"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    # Metadata field missing, wrong type, or empty array
-                    pass
 
             if "history_length" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     meta.history_length = int(np.asarray(d["history_length"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    # Metadata field missing, wrong type, or empty array
-                    pass
 
             if "feature_version" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     meta.feature_version = int(np.asarray(d["feature_version"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    # Metadata field missing, wrong type, or empty array
-                    pass
 
-            if "policy_indices" in d:
-                pi = d["policy_indices"]
+            pi_key = (
+                "policy_indices"
+                if "policy_indices" in d
+                else ("pol_indices" if "pol_indices" in d else None)
+            )
+            if pi_key is not None:
+                pi = d[pi_key]
                 max_idx = -1
                 for i in range(len(pi)):
-                    arr = np.asarray(pi[i])
+                    item = pi[i]
+                    if item is None:
+                        continue
+                    arr = np.asarray(item)
                     if arr.size == 0:
                         continue
-                    local_max = int(np.asarray(arr).max())
+                    if np.issubdtype(arr.dtype, np.floating):
+                        finite_vals = arr[np.isfinite(arr)]
+                        if finite_vals.size == 0:
+                            continue
+                        local_max = int(finite_vals.max())
+                    else:
+                        local_max = int(arr.max())
                     if local_max > max_idx:
                         max_idx = local_max
                 if max_idx >= 0:
@@ -121,10 +127,8 @@ def _read_npz_metadata(data_path_str: str, *, distributed: bool, is_main: bool) 
                 "num_heuristic_features" in d or "heuristics" in d
             )
             if "encoder_type" in d:
-                try:
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
                     meta.npz_encoder_type = str(np.asarray(d["encoder_type"]).item())
-                except (ValueError, TypeError, AttributeError):
-                    pass
     except (OSError, KeyError, ValueError, AttributeError) as exc:
         # OSError: file I/O errors reading NPZ
         # KeyError: missing keys in dataset
@@ -427,10 +431,13 @@ def _infer_encoding_channels(
     use_hex_v4: bool,
     distributed: bool,
     is_main: bool,
+    use_hex_model: bool = True,
+    use_hex_v5: bool = False,
+    use_hex_v5_large: bool = False,
 ) -> int:
     """Infer input encoding channels from dataset and validate compatibility."""
     if isinstance(data_path, list):
-        data_path_str = data_path[0] if data_path else ""
+        data_path_str = next((p for p in data_path if p and os.path.exists(p)), data_path[0] if data_path else "")
     else:
         data_path_str = data_path
 
@@ -441,7 +448,7 @@ def _infer_encoding_channels(
                 if "features" in d:
                     feat_shape = d["features"].shape
                     if len(feat_shape) >= 2:
-                        inferred_in_channels = feat_shape[1]  # (N, C, H, W)
+                        inferred_in_channels = int(feat_shape[1])  # (N, C, H, W)
         except (OSError, KeyError, ValueError, AttributeError) as exc:
             # OSError: file I/O errors reading NPZ
             # KeyError: missing 'features' in dataset
@@ -449,29 +456,29 @@ def _infer_encoding_channels(
             # AttributeError: shape attribute errors
             if not distributed or is_main:
                 logger.warning(
-                    "Failed to infer hex in_channels from %s: %s",
+                    "Failed to infer in_channels from %s: %s",
                     data_path_str,
                     exc,
                 )
 
-    hex_base_channels = 16 if (use_hex_v3 or use_hex_v4) else 10
-    expected_in_channels = hex_base_channels * (config.history_length + 1)
+    if use_hex_model:
+        base_channels = 16 if (use_hex_v3 or use_hex_v4 or use_hex_v5 or use_hex_v5_large) else 10
+    else:
+        base_channels = 14
+    expected_in_channels = base_channels * (config.history_length + 1)
 
     if inferred_in_channels is not None:
-        # April 2026: Accept both hex (40ch) and square (56ch) encodings.
-        # Square boards use 14 base channels × 4 frames = 56, which is valid
-        # for v2 architecture on square boards. The old check only knew about
-        # hex encodings and rejected square data, causing cuda_error:rc=1 on
-        # all square8/square19 training.
-        known_valid_channels = {40, 56, 64}  # v2-hex, v2-square, v3/v4
+        # April 2026: Accept both hex (40ch/64ch) and square (56ch) encodings
+        # as well as the board/history-matched expected_in_channels.
+        known_valid_channels = {40, 56, 64, expected_in_channels}
         if inferred_in_channels != expected_in_channels:
             if inferred_in_channels in known_valid_channels:
                 # Data uses a valid encoding — trust it even if it doesn't match
-                # the hex-based expectation. The model will be created with the
+                # the default expectation. The model will be created with the
                 # correct channel count from the NPZ.
                 if not distributed or is_main:
                     logger.info(
-                        "Dataset has %d channels (expected %d for hex); "
+                        "Dataset has %d channels (expected %d); "
                         "accepting as valid %s encoding from %s",
                         inferred_in_channels, expected_in_channels,
                         "square" if inferred_in_channels == 56 else "hex/other",
@@ -556,6 +563,25 @@ def infer_dataset_metadata(
     Raises:
         ValueError: If dataset is incompatible with training configuration.
     """
+    # Lazily resolve optional injectable defaults so standalone callers work
+    if BoardType is None:
+        from app.models import BoardType as DefaultBoardType
+        BoardType = DefaultBoardType
+    if get_policy_size_for_board is None:
+        from app.ai.neural_net import get_policy_size_for_board as default_policy_size_fn
+        get_policy_size_for_board = default_policy_size_fn
+    if normalize_board_type is None:
+        from app.utils.canonical_naming import normalize_board_type as default_norm_fn
+        normalize_board_type = default_norm_fn
+    if validate_hex_policy_indices is None:
+        from app.ai.neural_losses import validate_hex_policy_indices as default_validate_hex
+        validate_hex_policy_indices = default_validate_hex
+    if detect_tier_from_checkpoint is None:
+        from app.training.checkpoint_inspection import (
+            detect_tier_from_checkpoint as default_detect_tier,
+        )
+        detect_tier_from_checkpoint = default_detect_tier
+
     # Determine canonical spatial board_size for the CNN from config.
     if config.board_type == BoardType.SQUARE19:
         board_size = 19
@@ -571,10 +597,12 @@ def infer_dataset_metadata(
     config_feature_version = int(getattr(config, "feature_version", 1) or 1)
 
     # Validate model_id matches board_type to prevent architecture mismatch errors (P0)
-    if use_hex_model and "sq8" in config.model_id.lower():
+    raw_model_id = getattr(config, "model_id", None) or ""
+    model_id_lower = str(raw_model_id).lower()
+    if use_hex_model and any(tok in model_id_lower for tok in ("sq8", "sq19", "square")):
         if resume_path:
             raise ValueError(
-                f"Model ID '{config.model_id}' contains 'sq8' but board_type is "
+                f"Model ID '{raw_model_id}' indicates a square board but board_type is "
                 f"{config.board_type.name} which uses HexNeuralNet architecture. "
                 "Use a model ID that reflects the hex board type (e.g., 'ringrift_hex_2p')."
             )
@@ -582,28 +610,28 @@ def infer_dataset_metadata(
             board_prefix = "hex8" if config.board_type == BoardType.HEX8 else "hex"
             new_model_id = f"ringrift_{board_prefix}_{num_players}p"
             logger.warning(
-                f"Model ID '{config.model_id}' is for sq8 but training {config.board_type.name}. "
+                f"Model ID '{raw_model_id}' is for square board but training {config.board_type.name}. "
                 f"Using '{new_model_id}' instead."
             )
             config.model_id = new_model_id
-    if not use_hex_model and ("hex" in config.model_id.lower() and "sq" not in config.model_id.lower()):
+    if not use_hex_model and ("hex" in model_id_lower and "sq" not in model_id_lower):
         if resume_path:
             raise ValueError(
-                f"Model ID '{config.model_id}' appears to be for hex but board_type is "
+                f"Model ID '{raw_model_id}' appears to be for hex but board_type is "
                 f"{config.board_type.name}. Use a model ID that matches the board type."
             )
         else:
             board_prefix = normalize_board_type(config.board_type)
             new_model_id = f"ringrift_{board_prefix}_{num_players}p"
             logger.warning(
-                f"Model ID '{config.model_id}' is for hex but training {config.board_type.name}. "
+                f"Model ID '{raw_model_id}' is for hex but training {config.board_type.name}. "
                 f"Using '{new_model_id}' instead."
             )
             config.model_id = new_model_id
 
-    # Resolve first data path for metadata reading
+    # Resolve first existing data path for metadata reading
     if isinstance(data_path, list):
-        data_path_str = data_path[0] if data_path else ""
+        data_path_str = next((p for p in data_path if p and os.path.exists(p)), data_path[0] if data_path else "")
     else:
         data_path_str = data_path
 
@@ -822,6 +850,9 @@ def infer_dataset_metadata(
         model_version=model_version,
         use_hex_v3=use_hex_v3,
         use_hex_v4=use_hex_v4,
+        use_hex_model=use_hex_model,
+        use_hex_v5=use_hex_v5,
+        use_hex_v5_large=use_hex_v5_large,
         distributed=distributed,
         is_main=is_main,
     )

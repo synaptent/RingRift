@@ -9,14 +9,14 @@ This document tracks the Last Player Standing (LPS) victory condition threshold 
 According to `RULES_CANONICAL_SPEC.md` (RR-CANON-R172):
 
 - **Requirement**: **3 consecutive full rounds** where the same player is the exclusive real-action holder.
-- **Text**: "There exists at least one full round... After the first round completes... on the following round P remains the only player... After the second round completes... on the following round P remains the only player... After the third round completes... P is declared the winner".
+- **Text**: "There exists at least one full round... After the first round completes... on the following round P remains the only player... After the second round completes... on the following round P remains the only player... After the third round completes... P is declared the winner". The win is declared at the start of P's next turn..
 
 ## Findings
 
 ### 1. Documentation Status
 
 - **Canonical rulebook:** `../../rules/COMPLETE_RULES.md` §13.3 now explicitly describes the three-round requirement from `RULES_CANONICAL_SPEC.md`.
-- **Implementation spec:** `../../rules/COMPACT_RULES.md` §7.3 is explicit about three consecutive full rounds with required real actions each round.
+- **Implementation spec:** `../../rules/COMPACT_RULES.md` §7.3 is explicit about three consecutive full rounds with a real action available each round.
 - **Human-readable rules:** `../../rules/HUMAN_RULES.md` §5.3 now mirrors the three-round flow.
 - **UX specs:** `docs/ux/UX_RULES_COPY_SPEC.md` and `docs/ux/UX_RULES_WEIRD_STATES_SPEC.md` now both call out the three-round requirement in tooltips/teaching copy.
 

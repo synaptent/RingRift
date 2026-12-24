@@ -208,6 +208,23 @@ cmd_setup_all() {
     log_ok "All workers set up!"
 }
 
+# Runs on the worker, before it starts. Finds the cluster token where
+# setup_node_resilience.sh or its macOS version puts it, unless the worker's
+# environment already names one. The token itself never passes through here.
+# shellcheck disable=SC2016  # Expands on the worker
+REMOTE_FIND_TOKEN='
+if [ -z "${RINGRIFT_CLUSTER_AUTH_TOKEN:-}${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-}" ]; then
+    for file in /etc/ringrift/cluster_auth_token "$HOME/Library/Application Support/RingRift/cluster_auth_token"; do
+        if [ -r "$file" ]; then export RINGRIFT_CLUSTER_AUTH_TOKEN_FILE="$file"; break; fi
+    done
+fi
+'
+# shellcheck disable=SC2016
+REMOTE_HAS_TOKEN='
+[ -n "${RINGRIFT_CLUSTER_AUTH_TOKEN:-}" ] ||
+    { [ -r "${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-}" ] && [ -s "${RINGRIFT_CLUSTER_AUTH_TOKEN_FILE:-}" ]; }
+'
+
 # Start worker service on a host
 cmd_start() {
     local host="$1"
@@ -219,7 +236,13 @@ cmd_start() {
 
     log_info "Starting worker on ${host}..."
 
-    ssh "$host" "cd ${REMOTE_PROJECT_DIR}/ai-service && \
+    if ! ssh "$host" "${REMOTE_FIND_TOKEN}${REMOTE_HAS_TOKEN}"; then
+        log_error "No readable cluster token on ${host}; its worker would refuse all work"
+        log_error "See docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md"
+        exit 1
+    fi
+
+    ssh "$host" "${REMOTE_FIND_TOKEN}cd ${REMOTE_PROJECT_DIR}/ai-service && \
         source venv/bin/activate && \
         pkill -f 'cluster_worker.py' || true && \
         PYTHONPATH=. nohup python scripts/cluster_worker.py --register-bonjour > /tmp/cluster_worker.log 2>&1 &"
@@ -256,10 +279,10 @@ cmd_status() {
 
         local host="$line"
 
-        # Test HTTP health endpoint
-        if curl -s --connect-timeout 2 "http://${host}:8765/health" &>/dev/null; then
-            local health
-            health=$(curl -s "http://${host}:8765/health")
+        # Ask on the worker itself: it does not listen on the local network
+        local health
+        if health=$(ssh -n -o BatchMode=yes -o ConnectTimeout=3 "$host" \
+            "curl -sf --max-time 5 http://127.0.0.1:8765/health" 2>/dev/null); then
             local tasks
             tasks=$(echo "$health" | sed -n 's/.*"tasks_completed":\s*\([0-9]*\).*/\1/p' || echo "?")
             log_ok "${host} - Worker running (tasks: ${tasks})"

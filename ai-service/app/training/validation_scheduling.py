@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import time
 from collections import deque
 from collections.abc import Callable
@@ -46,6 +47,15 @@ import torch
 import torch.nn as nn
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 @dataclass
@@ -122,10 +132,32 @@ class ValidationIntervalManager:
             warmup_steps: Skip validation for first N steps.
             track_best: Track and report best validation loss.
         """
+        if isinstance(interval_steps, bool) or interval_steps <= 0:
+            raise ValueError(f"interval_steps must be > 0, got {interval_steps!r}")
+        if interval_epochs is not None and (
+            not _is_finite_number(interval_epochs) or interval_epochs <= 0.0
+        ):
+            raise ValueError(
+                f"interval_epochs must be a positive finite float, got {interval_epochs!r}"
+            )
+        if not _is_finite_number(subset_size):
+            raise ValueError(f"subset_size must be finite, got {subset_size!r}")
+        if isinstance(min_interval_steps, bool) or min_interval_steps <= 0:
+            raise ValueError(
+                f"min_interval_steps must be > 0, got {min_interval_steps!r}"
+            )
+        if isinstance(max_interval_steps, bool) or max_interval_steps < min_interval_steps:
+            raise ValueError(
+                f"max_interval_steps ({max_interval_steps!r}) must be >= "
+                f"min_interval_steps ({min_interval_steps!r})"
+            )
+        if isinstance(warmup_steps, bool) or warmup_steps < 0:
+            raise ValueError(f"warmup_steps must be >= 0, got {warmup_steps!r}")
+
         self.validation_fn = validation_fn
         self.interval_steps = interval_steps
-        self.interval_epochs = interval_epochs
-        self.subset_size = min(1.0, max(0.01, subset_size))
+        self.interval_epochs = float(interval_epochs) if interval_epochs is not None else None
+        self.subset_size = min(1.0, max(0.01, float(subset_size)))
         self.adaptive_interval = adaptive_interval
         self.min_interval_steps = min_interval_steps
         self.max_interval_steps = max_interval_steps
@@ -133,12 +165,14 @@ class ValidationIntervalManager:
         self.track_best = track_best
 
         self._last_val_step = -interval_steps  # Allow immediate first validation
-        self._last_val_epoch = -1.0
+        self._last_val_epoch = (
+            -self.interval_epochs if self.interval_epochs is not None else -1.0
+        )
         self._current_interval = interval_steps
         self._results: list[ValidationResult] = []
         self._best_loss = float("inf")
         self._best_step = 0
-        self._loss_history: deque = deque(maxlen=10)
+        self._loss_history: deque[float] = deque(maxlen=10)
 
     def should_validate(self, step: int, epoch: int = 0, epoch_fraction: float = 0.0) -> bool:
         """Check if validation should be performed.
@@ -170,6 +204,7 @@ class ValidationIntervalManager:
         epoch: int = 0,
         val_loader: torch.utils.data.DataLoader | None = None,
         device: torch.device | None = None,
+        epoch_fraction: float = 0.0,
     ) -> ValidationResult:
         """Perform validation and record results.
 
@@ -179,6 +214,7 @@ class ValidationIntervalManager:
             epoch: Current epoch.
             val_loader: Optional validation dataloader (if validation_fn not set).
             device: Device for validation.
+            epoch_fraction: Fraction through current epoch (0-1) for sub-epoch tracking.
 
         Returns:
             ValidationResult with loss and metrics.
@@ -195,10 +231,12 @@ class ValidationIntervalManager:
         else:
             raise ValueError("Either validation_fn or val_loader must be provided")
 
-        duration = time.time() - start_time
+        val_loss = float(val_loss)
+        duration = max(0.0, time.time() - start_time)
 
-        # Check for improvement
-        is_improvement = val_loss < self._best_loss
+        # Check for improvement (non-finite losses are never valid improvements)
+        is_finite_loss = math.isfinite(val_loss)
+        is_improvement = is_finite_loss and val_loss < self._best_loss
         if is_improvement and self.track_best:
             self._best_loss = val_loss
             self._best_step = step
@@ -217,8 +255,9 @@ class ValidationIntervalManager:
 
         # Update tracking
         self._last_val_step = step
-        self._last_val_epoch = epoch
-        self._loss_history.append(val_loss)
+        self._last_val_epoch = float(epoch) + float(epoch_fraction)
+        if is_finite_loss:
+            self._loss_history.append(val_loss)
 
         # Adapt interval if enabled
         if self.adaptive_interval and len(self._loss_history) >= 3:
@@ -240,75 +279,100 @@ class ValidationIntervalManager:
     ) -> tuple[float, dict[str, float], int]:
         """Default validation loop."""
         if device is None:
-            device = next(model.parameters()).device
+            first_param = next(model.parameters(), None)
+            device = first_param.device if first_param is not None else torch.device("cpu")
 
+        was_training = model.training
         model.eval()
         total_loss = 0.0
         total_samples = 0
+        loss_samples = 0
+        saw_targets = False
         metrics: dict[str, float] = {}
         batches_used = 0
 
-        # Determine subset size
-        total_batches = len(val_loader)
-        batches_to_use = max(1, int(total_batches * self.subset_size))
+        # Determine subset size (IterableDataset loaders may not implement __len__)
+        batches_to_use: int | None
+        try:
+            total_batches = len(val_loader)
+            batches_to_use = 0 if total_batches == 0 else max(1, int(total_batches * self.subset_size))
+        except TypeError:
+            batches_to_use = None
 
-        with torch.no_grad():
-            for i, batch in enumerate(val_loader):
-                if i >= batches_to_use:
-                    break
+        try:
+            with torch.no_grad():
+                for i, batch in enumerate(val_loader):
+                    if batches_to_use is not None and i >= batches_to_use:
+                        break
 
-                # Handle different batch formats
-                if isinstance(batch, (list, tuple)):
-                    inputs = batch[0].to(device)
-                    targets = batch[1].to(device) if len(batch) > 1 else None
-                else:
-                    inputs = batch.to(device)
-                    targets = None
-
-                outputs = model(inputs)
-
-                # Compute loss if targets available
-                if targets is not None:
-                    if isinstance(outputs, tuple):
-                        # Assume (policy, value) outputs
-                        loss = nn.functional.mse_loss(outputs[1], targets)
+                    # Handle different batch formats
+                    if isinstance(batch, (list, tuple)):
+                        inputs = batch[0].to(device)
+                        targets = batch[1].to(device) if len(batch) > 1 else None
                     else:
-                        loss = nn.functional.mse_loss(outputs, targets)
-                    total_loss += loss.item() * len(inputs)
+                        inputs = batch.to(device)
+                        targets = None
 
-                total_samples += len(inputs)
-                batches_used = i + 1
+                    outputs = model(inputs)
+                    batch_size = len(inputs)
 
-        avg_loss = total_loss / max(1, total_samples)
+                    # Compute loss if targets available
+                    if targets is not None:
+                        saw_targets = True
+                        if isinstance(outputs, tuple):
+                            # Assume (policy, value) outputs
+                            loss = nn.functional.mse_loss(outputs[1], targets)
+                        else:
+                            loss = nn.functional.mse_loss(outputs, targets)
+                        batch_loss = float(loss.item())
+                        if math.isfinite(batch_loss):
+                            total_loss += batch_loss * batch_size
+                            loss_samples += batch_size
+
+                    total_samples += batch_size
+                    batches_used = i + 1
+        finally:
+            model.train(was_training)
+
+        if total_samples == 0:
+            avg_loss = float("inf")
+        elif loss_samples > 0:
+            avg_loss = total_loss / loss_samples
+        elif saw_targets:
+            avg_loss = float("nan")
+        else:
+            avg_loss = 0.0
+
         metrics["samples"] = float(total_samples)
-        metrics["batches"] = float(min(batches_to_use, batches_used))
+        metrics["batches"] = float(
+            min(batches_to_use, batches_used) if batches_to_use is not None else batches_used
+        )
 
-        model.train()
         return avg_loss, metrics, total_samples
 
     def _adapt_interval(self) -> None:
         """Adapt validation interval based on loss variance."""
-        losses = list(self._loss_history)
+        losses = [loss for loss in self._loss_history if math.isfinite(loss)]
+        if len(losses) < 3:
+            return
 
         # Compute coefficient of variation
-        mean_loss = np.mean(losses)
-        std_loss = np.std(losses)
+        mean_loss = float(np.mean(losses))
+        std_loss = float(np.std(losses))
 
-        if mean_loss > 0:
-            cv = std_loss / mean_loss
+        if abs(mean_loss) > 0.0:
+            cv = std_loss / abs(mean_loss)
         else:
-            cv = 0
+            cv = 0.0
 
         # High variance = validate more frequently
         # Low variance = validate less frequently
         if cv > 0.1:  # High variance
-            self._current_interval = max(
-                self.min_interval_steps, int(self._current_interval * 0.8)
-            )
+            shrunk = min(self._current_interval - 1, int(self._current_interval * 0.8))
+            self._current_interval = max(self.min_interval_steps, shrunk)
         elif cv < 0.02:  # Low variance
-            self._current_interval = min(
-                self.max_interval_steps, int(self._current_interval * 1.2)
-            )
+            grown = max(self._current_interval + 1, int(self._current_interval * 1.2))
+            self._current_interval = min(self.max_interval_steps, grown)
 
     def get_best(self) -> tuple[float, int]:
         """Get best validation loss and step."""
@@ -324,6 +388,7 @@ class ValidationIntervalManager:
             return {"num_validations": 0}
 
         losses = [r.val_loss for r in self._results]
+        finite_losses = [loss for loss in losses if math.isfinite(loss)]
         durations = [r.duration_seconds for r in self._results]
 
         return {
@@ -331,7 +396,7 @@ class ValidationIntervalManager:
             "best_loss": self._best_loss,
             "best_step": self._best_step,
             "latest_loss": losses[-1],
-            "mean_loss": float(np.mean(losses)),
+            "mean_loss": float(np.mean(finite_losses)) if finite_losses else float("nan"),
             "mean_duration": float(np.mean(durations)),
             "current_interval": self._current_interval,
             "improvements": sum(1 for r in self._results if r.is_improvement),
@@ -340,7 +405,9 @@ class ValidationIntervalManager:
     def reset(self) -> None:
         """Reset validation state for new training run."""
         self._last_val_step = -self.interval_steps
-        self._last_val_epoch = -1.0
+        self._last_val_epoch = (
+            -self.interval_epochs if self.interval_epochs is not None else -1.0
+        )
         self._current_interval = self.interval_steps
         self._results.clear()
         self._best_loss = float("inf")
@@ -396,15 +463,41 @@ class EnhancedEarlyStopping:
                 fraction of patience (default 0.5 = 50%).
             config_name: Config name for event emission (e.g., "hex8_2p").
         """
+        if mode not in ("min", "max"):
+            raise ValueError(f"mode must be 'min' or 'max', got {mode!r}")
+        if isinstance(patience, bool) or patience <= 0:
+            raise ValueError(f"patience must be > 0, got {patience!r}")
+        resolved_elo_patience = patience if elo_patience is None else elo_patience
+        if isinstance(resolved_elo_patience, bool) or resolved_elo_patience <= 0:
+            raise ValueError(
+                f"elo_patience must be > 0, got {resolved_elo_patience!r}"
+            )
+        if not _is_finite_number(min_delta) or min_delta < 0.0:
+            raise ValueError(f"min_delta must be finite and >= 0, got {min_delta!r}")
+        if not _is_finite_number(elo_min_improvement) or elo_min_improvement < 0.0:
+            raise ValueError(
+                f"elo_min_improvement must be finite and >= 0, got {elo_min_improvement!r}"
+            )
+        if isinstance(min_epochs, bool) or min_epochs < 0:
+            raise ValueError(f"min_epochs must be >= 0, got {min_epochs!r}")
+        if (
+            not _is_finite_number(plateau_warning_threshold)
+            or not 0.0 <= plateau_warning_threshold <= 1.0
+        ):
+            raise ValueError(
+                "plateau_warning_threshold must be a finite float in [0.0, 1.0], "
+                f"got {plateau_warning_threshold!r}"
+            )
+
         self.patience = patience
-        self.min_delta = min_delta
-        self.elo_patience = elo_patience or patience
-        self.elo_min_improvement = elo_min_improvement
+        self.min_delta = float(min_delta)
+        self.elo_patience = resolved_elo_patience
+        self.elo_min_improvement = float(elo_min_improvement)
         self.mode = mode
         self.restore_best = restore_best
         self.min_epochs = min_epochs
         self.emit_events = emit_events
-        self.plateau_warning_threshold = plateau_warning_threshold
+        self.plateau_warning_threshold = float(plateau_warning_threshold)
         self.config_name = config_name
 
         self.best_loss = float("inf") if mode == "min" else float("-inf")
@@ -436,33 +529,44 @@ class EnhancedEarlyStopping:
         Returns:
             True if training should stop.
         """
-        improved = False
+        loss_improved = False
+        elo_improved = False
 
         # Check loss improvement
         if val_loss is not None:
-            if self._is_improvement(val_loss, self.best_loss):
-                self.best_loss = val_loss
+            val_loss_f = float(val_loss)
+            if self._is_improvement(val_loss_f, self.best_loss):
+                self.best_loss = val_loss_f
                 self.loss_counter = 0
-                improved = True
+                loss_improved = True
+                self._loss_plateau_emitted = False
             else:
                 self.loss_counter += 1
 
         # Check Elo improvement
         if current_elo is not None:
-            if current_elo > self.best_elo + self.elo_min_improvement:
-                self.best_elo = current_elo
+            current_elo_f = float(current_elo)
+            if math.isfinite(current_elo_f) and (
+                not math.isfinite(self.best_elo)
+                or current_elo_f > self.best_elo + self.elo_min_improvement
+            ):
+                self.best_elo = current_elo_f
                 self.elo_counter = 0
-                improved = True
+                elo_improved = True
+                self._elo_plateau_emitted = False
             else:
                 self.elo_counter += 1
 
-        # Save best model state (always track, even during min_epochs)
-        if improved and model is not None:
-            self.best_state = copy.deepcopy(model.state_dict())
+        improved = loss_improved or elo_improved
+
+        # Always update best_epoch on improvement (even if model is None)
+        if improved:
             self.best_epoch = epoch
-            # Reset plateau warning flags on improvement
-            self._loss_plateau_emitted = False
-            self._elo_plateau_emitted = False
+            if model is not None:
+                self.best_state = {
+                    k: v.detach().clone() if isinstance(v, torch.Tensor) else copy.deepcopy(v)
+                    for k, v in model.state_dict().items()
+                }
 
         # Check and emit plateau warnings (emit even during min_epochs for feedback)
         self._check_and_emit_plateau_warnings(val_loss, current_elo)
@@ -494,7 +598,11 @@ class EnhancedEarlyStopping:
         return self._stopped
 
     def _is_improvement(self, current: float, best: float) -> bool:
-        """Check if current value is an improvement over best."""
+        """Check if current value is a valid finite improvement over best."""
+        if not math.isfinite(current):
+            return False
+        if not math.isfinite(best):
+            return True
         if self.mode == "min":
             return current < best - self.min_delta
         return current > best + self.min_delta
@@ -536,7 +644,7 @@ class EnhancedEarlyStopping:
                 f"(epochs={epochs_since_improvement}, config={self.config_name})",
                 context="early_stopping",
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError, OSError) as e:
             logger.debug(f"[EnhancedEarlyStopping] Event emission failed: {e}")
 
     def _check_and_emit_plateau_warnings(
@@ -546,24 +654,34 @@ class EnhancedEarlyStopping:
     ) -> None:
         """Check if plateau warning threshold reached and emit events."""
         # Loss plateau warning
-        if val_loss is not None and not self._loss_plateau_emitted:
+        if (
+            val_loss is not None
+            and math.isfinite(val_loss)
+            and math.isfinite(self.best_loss)
+            and not self._loss_plateau_emitted
+        ):
             warning_threshold = int(self.patience * self.plateau_warning_threshold)
             if self.loss_counter >= warning_threshold and warning_threshold > 0:
                 self._emit_plateau_event(
                     plateau_type="loss",
-                    current_value=val_loss,
+                    current_value=float(val_loss),
                     best_value=self.best_loss,
                     epochs_since_improvement=self.loss_counter,
                 )
                 self._loss_plateau_emitted = True
 
         # Elo plateau warning
-        if current_elo is not None and not self._elo_plateau_emitted:
+        if (
+            current_elo is not None
+            and math.isfinite(current_elo)
+            and math.isfinite(self.best_elo)
+            and not self._elo_plateau_emitted
+        ):
             warning_threshold = int(self.elo_patience * self.plateau_warning_threshold)
             if self.elo_counter >= warning_threshold and warning_threshold > 0:
                 self._emit_plateau_event(
                     plateau_type="elo",
-                    current_value=current_elo,
+                    current_value=float(current_elo),
                     best_value=self.best_elo,
                     epochs_since_improvement=self.elo_counter,
                 )

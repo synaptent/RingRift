@@ -1474,8 +1474,12 @@ class DaemonManagerLifecycleMixin:
         - GET /ready: Readiness probe
         - GET /metrics: Prometheus-style metrics
         - GET /status: Detailed daemon status
+        - POST /event: Events forwarded from P2P nodes
 
         Default port: 8790 (configurable via RINGRIFT_HEALTH_PORT env var)
+
+        December 2026: Listens on loopback and Tailscale only. Everything but
+        /health and /ready needs the cluster token.
 
         January 2026: Runs in a separate thread with its own event loop to isolate
         from main loop blocking. This ensures health endpoints always respond even
@@ -1488,6 +1492,8 @@ class DaemonManagerLifecycleMixin:
         except ImportError:
             logger.warning("aiohttp not available for health server: pip install aiohttp")
             return
+
+        from app.config.cluster_listener import PrivateListener, cluster_token_middleware
 
         port = int(os.environ.get("RINGRIFT_HEALTH_PORT", "8790"))
 
@@ -1589,7 +1595,7 @@ daemon_manager_running_daemons {sum(1 for d in manager._daemons.values() if d.st
             async def run_server() -> None:
                 """Set up and run the aiohttp server."""
                 try:
-                    app = web.Application()
+                    app = web.Application(middlewares=[cluster_token_middleware()])
                     app.router.add_get('/health', handle_health)
                     app.router.add_get('/ready', handle_ready)
                     app.router.add_get('/metrics', handle_metrics)
@@ -1599,21 +1605,23 @@ daemon_manager_running_daemons {sum(1 for d in manager._daemons.values() if d.st
                     runner = web.AppRunner(app)
                     await runner.setup()
 
-                    # Try dual-stack IPv6 first, fall back to IPv4
                     try:
-                        site = web.TCPSite(runner, '::', port)
-                        await site.start()
-                        logger.info(f"Health server listening on http://[::]:{port} (dual-stack, isolated thread)")
-                    except OSError:
-                        site = web.TCPSite(runner, '0.0.0.0', port)
-                        await site.start()
-                        logger.info(f"Health server listening on http://0.0.0.0:{port} (IPv4-only, isolated thread)")
+                        listener = PrivateListener(
+                            "Health server",
+                            lambda host: web.TCPSite(runner, host, port).start(),
+                        )
+                        await listener.bind()
+                        logger.info(f"Health server listening on {listener.hosts}, port {port} (isolated thread)")
 
-                    # Keep running
-                    while manager._running:
-                        await thread_asyncio.sleep(1)
-
-                    await runner.cleanup()
+                        # Keep running. Tailscale may come up after this process.
+                        seconds = 0
+                        while manager._running:
+                            await thread_asyncio.sleep(1)
+                            seconds += 1
+                            if seconds % 60 == 0:
+                                await listener.bind()
+                    finally:
+                        await runner.cleanup()
 
                 except OSError as e:
                     if "address already in use" in str(e).lower():

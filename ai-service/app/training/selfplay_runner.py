@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import signal
 import sqlite3
@@ -37,8 +38,10 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError
+from ..rules.core import host_move_cap
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .elo_recording import record_selfplay_match, EloRecordResult
+from .search_policy import visit_policy
 
 if TYPE_CHECKING:
     from ..models import BoardType, GameState, Move
@@ -129,6 +132,7 @@ class SelfplayRunner(ABC):
         self._quality_throttle_factor = 1.0  # 1.0 = full speed, 0.0 = paused
         self._quality_paused = False  # True when quality is critically low
         self._quality_event_subscription = None
+        self._event_subscriptions: list[tuple[Any, Any, Any]] = []
 
         # Phase 14 Feedback Loop: Curriculum and selfplay target events (December 2025)
         self._curriculum_difficulty = 1.0  # Multiplier for opponent difficulty
@@ -330,10 +334,19 @@ class SelfplayRunner(ABC):
 
             rate_multiplier = accelerator.get_selfplay_rate_recommendation(config_key)
 
-            # Only adjust if rate is non-default
-            if rate_multiplier != 1.0:
+            # Only adjust if rate is finite, positive, and non-default
+            if (
+                isinstance(rate_multiplier, (int, float))
+                and not isinstance(rate_multiplier, bool)
+                and math.isfinite(rate_multiplier)
+                and rate_multiplier > 0
+                and rate_multiplier != 1.0
+            ):
                 original_games = self.config.num_games
-                self.config.num_games = int(self.config.num_games * rate_multiplier)
+                adjusted = int(self.config.num_games * rate_multiplier)
+                if original_games > 0:
+                    adjusted = max(1, adjusted)
+                self.config.num_games = adjusted
 
                 logger.info(
                     f"  [Adaptive] Selfplay rate adjusted for {config_key}: "
@@ -388,10 +401,31 @@ class SelfplayRunner(ABC):
 
     def teardown(self) -> None:
         """Called after run loop. Override for custom cleanup."""
+        self._unsubscribe_events()
         self._close_database()
         logger.info(f"SelfplayRunner finished: {self.stats.games_completed} games")
         logger.info(f"  Duration: {self.stats.elapsed_seconds:.1f}s")
         logger.info(f"  Throughput: {self.stats.games_per_second:.2f} games/sec")
+
+    def _unsubscribe_events(self) -> None:
+        """Unsubscribe all event handlers registered during setup."""
+        if not self._event_subscriptions:
+            return
+        try:
+            from app.coordination.event_router import unsubscribe as router_unsubscribe
+        except ImportError:
+            router_unsubscribe = None
+
+        subs = list(self._event_subscriptions)
+        self._event_subscriptions.clear()
+        for target, event_type, handler in subs:
+            try:
+                if target is not None and hasattr(target, "unsubscribe"):
+                    target.unsubscribe(event_type, handler)
+                elif router_unsubscribe is not None:
+                    router_unsubscribe(event_type, handler)
+            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                pass
 
     def _load_model(self) -> None:
         """Load neural network model if configured.
@@ -643,13 +677,22 @@ class SelfplayRunner(ABC):
             def on_quality_warning(event):
                 """Handle LOW_QUALITY_DATA_WARNING events."""
                 payload = event.payload if hasattr(event, "payload") else event
-                event_config = f"{payload.get('board_type')}_{payload.get('num_players')}p"
+                event_config = payload.get("config_key") or payload.get("config")
+                if not event_config:
+                    event_config = f"{payload.get('board_type')}_{payload.get('num_players')}p"
 
                 # Only respond to our config's quality events
                 if event_config != config_key:
                     return
 
-                quality_score = payload.get("quality_score", 1.0)
+                raw_quality = payload.get("quality_score", 1.0)
+                quality_score = (
+                    float(raw_quality)
+                    if isinstance(raw_quality, (int, float))
+                    and not isinstance(raw_quality, bool)
+                    and math.isfinite(raw_quality)
+                    else 1.0
+                )
                 severity = payload.get("severity", "warning")
 
                 if severity == "critical" or quality_score < 0.5:
@@ -671,12 +714,21 @@ class SelfplayRunner(ABC):
             def on_quality_updated(event):
                 """Handle QUALITY_SCORE_UPDATED events to restore throttle."""
                 payload = event.payload if hasattr(event, "payload") else event
-                event_config = f"{payload.get('board_type')}_{payload.get('num_players')}p"
+                event_config = payload.get("config_key") or payload.get("config")
+                if not event_config:
+                    event_config = f"{payload.get('board_type')}_{payload.get('num_players')}p"
 
                 if event_config != config_key:
                     return
 
-                quality_score = payload.get("quality_score", 1.0)
+                raw_quality = payload.get("quality_score", 1.0)
+                if not (
+                    isinstance(raw_quality, (int, float))
+                    and not isinstance(raw_quality, bool)
+                    and math.isfinite(raw_quality)
+                ):
+                    return
+                quality_score = float(raw_quality)
 
                 # Restore full rate if quality is good
                 if quality_score >= 0.8:
@@ -690,7 +742,13 @@ class SelfplayRunner(ABC):
 
             # Subscribe to quality events
             router.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, on_quality_warning)
+            self._event_subscriptions.append(
+                (router, DataEventType.LOW_QUALITY_DATA_WARNING, on_quality_warning)
+            )
             router.subscribe(DataEventType.QUALITY_SCORE_UPDATED, on_quality_updated)
+            self._event_subscriptions.append(
+                (router, DataEventType.QUALITY_SCORE_UPDATED, on_quality_updated)
+            )
 
             logger.debug(f"[SelfplayRunner] Subscribed to quality events for {config_key}")
 
@@ -843,8 +901,11 @@ class SelfplayRunner(ABC):
 
                 if parameter == "temperature_scale" and new_value is not None:
                     # Adjust temperature scheduler multiplier
+                    val = float(new_value)
+                    if not math.isfinite(val) or val < 0.0:
+                        return
                     old_scale = getattr(self, "_gauntlet_temperature_scale", 1.0)
-                    self._gauntlet_temperature_scale = float(new_value)
+                    self._gauntlet_temperature_scale = val
                     logger.info(
                         f"[GauntletFeedback] Temperature scale for {config_key}: "
                         f"{old_scale:.2f} → {self._gauntlet_temperature_scale:.2f} "
@@ -852,15 +913,21 @@ class SelfplayRunner(ABC):
                     )
                 elif parameter == "quality_threshold_boost" and new_value is not None:
                     # Increase quality gating threshold
-                    self._gauntlet_quality_boost = float(new_value)
+                    val = float(new_value)
+                    if not math.isfinite(val):
+                        return
+                    self._gauntlet_quality_boost = val
                     logger.info(
                         f"[GauntletFeedback] Quality threshold boost for {config_key}: "
                         f"+{self._gauntlet_quality_boost:.2f} (reason: {reason})"
                     )
                 elif parameter == "selfplay_rate_multiplier" and new_value is not None:
                     # Adjust selfplay generation rate
+                    val = float(new_value)
+                    if not math.isfinite(val) or val <= 0.0:
+                        return
                     old_rate = getattr(self, "_gauntlet_rate_multiplier", 1.0)
-                    self._gauntlet_rate_multiplier = float(new_value)
+                    self._gauntlet_rate_multiplier = val
                     logger.info(
                         f"[GauntletFeedback] Selfplay rate for {config_key}: "
                         f"{old_rate:.2f}x → {self._gauntlet_rate_multiplier:.2f}x "
@@ -879,7 +946,9 @@ class SelfplayRunner(ABC):
                 if event_config != config_key:
                     return
 
-                rate_multiplier = payload.get("rate_multiplier", 1.0)
+                rate_multiplier = float(payload.get("rate_multiplier", 1.0))
+                if not math.isfinite(rate_multiplier) or rate_multiplier < 0.0:
+                    return
                 new_penalty = payload.get("new_penalty", 0.0)
                 reason = payload.get("reason", "")
 
@@ -910,27 +979,43 @@ class SelfplayRunner(ABC):
 
                 # Temperature multiplier adjustment
                 if "temperature_multiplier" in payload:
-                    old_val = getattr(self, "_adaptive_temperature_multiplier", 1.0)
-                    self._adaptive_temperature_multiplier = float(payload["temperature_multiplier"])
-                    applied_changes.append(f"temp={old_val:.2f}→{self._adaptive_temperature_multiplier:.2f}")
+                    val = float(payload["temperature_multiplier"])
+                    if math.isfinite(val) and val >= 0.0:
+                        old_val = getattr(self, "_adaptive_temperature_multiplier", 1.0)
+                        self._adaptive_temperature_multiplier = val
+                        applied_changes.append(
+                            f"temp={old_val:.2f}→{self._adaptive_temperature_multiplier:.2f}"
+                        )
 
                 # Search budget multiplier adjustment
                 if "search_budget_multiplier" in payload:
-                    old_val = getattr(self, "_adaptive_search_budget_multiplier", 1.0)
-                    self._adaptive_search_budget_multiplier = float(payload["search_budget_multiplier"])
-                    applied_changes.append(f"budget={old_val:.2f}→{self._adaptive_search_budget_multiplier:.2f}")
+                    val = float(payload["search_budget_multiplier"])
+                    if math.isfinite(val) and val > 0.0:
+                        old_val = getattr(self, "_adaptive_search_budget_multiplier", 1.0)
+                        self._adaptive_search_budget_multiplier = val
+                        applied_changes.append(
+                            f"budget={old_val:.2f}→{self._adaptive_search_budget_multiplier:.2f}"
+                        )
 
                 # Exploration boost adjustment
                 if "exploration_boost" in payload:
-                    old_val = getattr(self, "_adaptive_exploration_boost", 0.0)
-                    self._adaptive_exploration_boost = float(payload["exploration_boost"])
-                    applied_changes.append(f"explore_boost={old_val:.2f}→{self._adaptive_exploration_boost:.2f}")
+                    val = float(payload["exploration_boost"])
+                    if math.isfinite(val) and val >= 0.0:
+                        old_val = getattr(self, "_adaptive_exploration_boost", 0.0)
+                        self._adaptive_exploration_boost = val
+                        applied_changes.append(
+                            f"explore_boost={old_val:.2f}→{self._adaptive_exploration_boost:.2f}"
+                        )
 
                 # Opponent strength multiplier
                 if "opponent_strength_multiplier" in payload:
-                    old_val = getattr(self, "_adaptive_opponent_strength", 1.0)
-                    self._adaptive_opponent_strength = float(payload["opponent_strength_multiplier"])
-                    applied_changes.append(f"opp_str={old_val:.2f}→{self._adaptive_opponent_strength:.2f}")
+                    val = float(payload["opponent_strength_multiplier"])
+                    if math.isfinite(val) and val > 0.0:
+                        old_val = getattr(self, "_adaptive_opponent_strength", 1.0)
+                        self._adaptive_opponent_strength = val
+                        applied_changes.append(
+                            f"opp_str={old_val:.2f}→{self._adaptive_opponent_strength:.2f}"
+                        )
 
                 if applied_changes:
                     reason = payload.get("reason", "adaptive_feedback")
@@ -956,14 +1041,16 @@ class SelfplayRunner(ABC):
                 if event_config != config_key:
                     return
 
-                new_rate = payload.get("new_rate", 1.0)
+                new_rate = float(payload.get("new_rate", 1.0))
+                if not math.isfinite(new_rate) or new_rate <= 0.0:
+                    return
                 old_rate = payload.get("old_rate", 1.0)
                 direction = payload.get("direction", "unchanged")
                 momentum_state = payload.get("momentum_state", "unknown")
                 change_pct = payload.get("change_percent", 0.0)
 
                 # Apply the rate change
-                self._gauntlet_rate_multiplier = float(new_rate)
+                self._gauntlet_rate_multiplier = new_rate
 
                 logger.info(
                     f"[FeedbackAccelerator] Selfplay rate {direction} for {config_key}: "
@@ -989,7 +1076,9 @@ class SelfplayRunner(ABC):
                 if event_config != config_key:
                     return
 
-                boost_factor = payload.get("boost_factor", 1.0)
+                boost_factor = float(payload.get("boost_factor", 1.0))
+                if not math.isfinite(boost_factor):
+                    return
                 reason = payload.get("reason", "unknown")
                 anomaly_count = payload.get("anomaly_count", 0)
 
@@ -1007,16 +1096,21 @@ class SelfplayRunner(ABC):
                     )
 
             # Subscribe to feedback events using DataEventType enums
-            subscribe(DataEventType.CURRICULUM_ADVANCED, on_curriculum_advanced)
-            subscribe(DataEventType.SELFPLAY_TARGET_UPDATED, on_selfplay_target_updated)
-            subscribe(DataEventType.TRAINING_BLOCKED_BY_QUALITY, on_training_blocked_by_quality)
-            subscribe(DataEventType.MODEL_PROMOTED, on_promotion_success)
-            subscribe(DataEventType.PROMOTION_FAILED, on_promotion_failed)
-            subscribe(DataEventType.HYPERPARAMETER_UPDATED, on_hyperparameter_updated)
-            subscribe(DataEventType.QUALITY_PENALTY_APPLIED, on_quality_penalty_applied)
-            subscribe(DataEventType.ADAPTIVE_PARAMS_CHANGED, on_adaptive_params_changed)  # Phase 5
-            subscribe(DataEventType.SELFPLAY_RATE_CHANGED, on_selfplay_rate_changed)  # Phase 1.3 Dec 2025
-            subscribe(DataEventType.EXPLORATION_BOOST, on_exploration_boost)  # Sprint 12 Jan 2026
+            feedback_subs = (
+                (DataEventType.CURRICULUM_ADVANCED, on_curriculum_advanced),
+                (DataEventType.SELFPLAY_TARGET_UPDATED, on_selfplay_target_updated),
+                (DataEventType.TRAINING_BLOCKED_BY_QUALITY, on_training_blocked_by_quality),
+                (DataEventType.MODEL_PROMOTED, on_promotion_success),
+                (DataEventType.PROMOTION_FAILED, on_promotion_failed),
+                (DataEventType.HYPERPARAMETER_UPDATED, on_hyperparameter_updated),
+                (DataEventType.QUALITY_PENALTY_APPLIED, on_quality_penalty_applied),
+                (DataEventType.ADAPTIVE_PARAMS_CHANGED, on_adaptive_params_changed),
+                (DataEventType.SELFPLAY_RATE_CHANGED, on_selfplay_rate_changed),
+                (DataEventType.EXPLORATION_BOOST, on_exploration_boost),
+            )
+            for event_type, handler in feedback_subs:
+                subscribe(event_type, handler)
+                self._event_subscriptions.append((None, event_type, handler))
 
             logger.debug(f"[SelfplayRunner] Subscribed to feedback events for {config_key}")
 
@@ -1269,13 +1363,18 @@ class SelfplayRunner(ABC):
             from app.distributed.cluster_manifest import get_cluster_manifest
 
             manifest = get_cluster_manifest()
+            engine_mode_val = (
+                self.config.engine_mode.value
+                if getattr(self.config, "engine_mode", None) is not None
+                else (str(self.config.engine) if hasattr(self.config, "engine") else None)
+            )
             manifest.register_game(
                 game_id=game_id,
                 node_id=manifest.node_id,
                 db_path=str(db_path),
                 board_type=self.config.board_type,
                 num_players=self.config.num_players,
-                engine_mode=str(self.config.engine) if hasattr(self.config, 'engine') else None,
+                engine_mode=engine_mode_val,
             )
         except Exception as e:
             # Registration failure should not block selfplay
@@ -1468,7 +1567,8 @@ class SelfplayRunner(ABC):
                 board_type=self.config.board_type,
                 num_players=self.config.num_players,
                 harness_type=harness_type,
-                winner_player=result.winner,
+                # GameState.winner is 1-based; record_selfplay_match takes a 0-based index
+                winner_player=(result.winner - 1) if result.winner else None,
                 game_length=result.num_moves,
                 duration_sec=result.duration_ms / 1000.0,
             )
@@ -1554,11 +1654,13 @@ class SelfplayRunner(ABC):
 
         # Combined scale factor (exploration_boost increases temperature during opening)
         combined_scale = gauntlet_scale * adaptive_multiplier * (1.0 + exploration_boost)
+        if not math.isfinite(combined_scale) or combined_scale < 0.0:
+            combined_scale = 1.0
 
         # Use persistent scheduler with exploration boost (preferred)
         if self._temperature_scheduler is not None:
             base_temp = self._temperature_scheduler.get_temperature(move_number, game_state)
-            return base_temp * combined_scale
+            return max(0.0, base_temp * combined_scale)
 
         # Fallback: create one-off scheduler if model_elo is set but scheduler wasn't initialized
         if self.config.model_elo is not None:
@@ -1569,7 +1671,7 @@ class SelfplayRunner(ABC):
                     model_elo=self.config.model_elo,
                     exploration_moves=getattr(self.config, 'temperature_threshold', 30),
                 )
-                return scheduler.get_temperature(move_number, game_state) * combined_scale
+                return max(0.0, scheduler.get_temperature(move_number, game_state) * combined_scale)
             except ImportError:
                 pass  # Fall through to default logic
             except (AttributeError, TypeError, ValueError) as e:
@@ -1580,8 +1682,8 @@ class SelfplayRunner(ABC):
         opening_temp = getattr(self.config, 'opening_temperature', 1.0)
         base_temp = getattr(self.config, 'base_temperature', 0.1)
         if move_number < threshold:
-            return opening_temp * combined_scale
-        return base_temp * combined_scale
+            return max(0.0, opening_temp * combined_scale)
+        return max(0.0, base_temp * combined_scale)
 
     def run(self) -> RunStats:
         """Main run loop. Executes setup, games, teardown."""
@@ -1593,8 +1695,12 @@ class SelfplayRunner(ABC):
             # Apply Gauntlet rate multiplier (weak model → more games, strong model → fewer)
             # Also apply quality penalty rate (low quality data → fewer games)
             combined_rate = self._gauntlet_rate_multiplier * self._quality_penalty_rate
+            if not math.isfinite(combined_rate) or combined_rate < 0.0:
+                combined_rate = 1.0
             base_target = int(self.config.num_games * combined_rate)
-            target_games = base_target + self._extra_games_requested
+            initial_extra = max(0, self._extra_games_requested)
+            self._extra_games_requested = 0
+            target_games = base_target + initial_extra
             if combined_rate != 1.0:
                 logger.info(
                     f"[FeedbackLoop] Adjusted target games: {self.config.num_games} × "
@@ -1616,7 +1722,7 @@ class SelfplayRunner(ABC):
 
                     # Progress logging
                     log_interval = getattr(self.config, 'log_interval', 10)
-                    if (game_idx + 1) % log_interval == 0:
+                    if log_interval > 0 and (game_idx + 1) % log_interval == 0:
                         throttle_info = "" if self._quality_throttle_factor >= 1.0 else f" [throttle={self._quality_throttle_factor:.1f}]"
                         extra_info = f" (+{self._extra_games_requested} extra)" if self._extra_games_requested > 0 else ""
                         logger.info(
@@ -1660,6 +1766,8 @@ class HeuristicSelfplayRunner(SelfplayRunner):
 
     def setup(self) -> None:
         super().setup()
+        if not self.running:
+            return
         from ..game_engine import GameEngine
         from ..ai.factory import AIFactory
         from ..models import AIConfig, AIType, BoardType
@@ -1698,14 +1806,24 @@ class HeuristicSelfplayRunner(SelfplayRunner):
         moves = []
         move_objects = []  # Actual Move objects for DB storage
 
-        max_moves = getattr(self.config, 'max_moves', 500)  # Default max moves
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player
             ai = self._ais[current_player]
 
             move = ai.select_move(state)
             if not move:
-                break
+                # Check for RR-CANON-R075 bookkeeping move before declaring stuck
+                requirement = self._engine.get_phase_requirement(state, current_player)
+                if requirement is not None:
+                    move = self._engine.synthesize_bookkeeping_move(requirement, state)
+                if not move:
+                    break
 
             state = self._engine.apply_move(state, move)
             moves.append({"player": current_player, "move": str(move)})
@@ -1716,9 +1834,9 @@ class HeuristicSelfplayRunner(SelfplayRunner):
 
         # Record PFSP result (Phase 7 - December 2025)
         if pfsp_opponent is not None:
-            # Player 0 is current model, others are opponent
-            current_model_won = winner == 0
-            is_draw = winner is None or winner < 0
+            # RingRift players are 1-indexed: player 1 is current model, others are opponent
+            current_model_won = winner == 1
+            is_draw = winner is None or winner <= 0
             self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
 
         return GameResult(
@@ -1825,6 +1943,8 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
 
     def setup(self) -> None:
         super().setup()
+        if not self.running:
+            return
         from ..ai.factory import create_mcts
         from ..models import BoardType
         from ..ai.gumbel_common import get_budget_for_difficulty
@@ -1842,7 +1962,7 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         # _adaptive_search_budget_multiplier: from ADAPTIVE_PARAMS_CHANGED events (Phase 4.1)
         combined_difficulty = self._curriculum_difficulty * self._promotion_difficulty_boost
         adaptive_budget_mult = getattr(self, "_adaptive_search_budget_multiplier", 1.0)
-        budget = int(base_budget * combined_difficulty * adaptive_budget_mult)
+        budget = max(16, int(base_budget * combined_difficulty * adaptive_budget_mult))
         if combined_difficulty != 1.0 or adaptive_budget_mult != 1.0:
             logger.info(
                 f"[Curriculum] Budget adjusted: {base_budget} * {combined_difficulty:.2f} * {adaptive_budget_mult:.2f} = {budget} "
@@ -1906,7 +2026,7 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         combined_difficulty = self._curriculum_difficulty * self._promotion_difficulty_boost
         adaptive_budget_mult = getattr(self, "_adaptive_search_budget_multiplier", 1.0)
         opponent_strength = getattr(self, "_adaptive_opponent_strength", 1.0)
-        new_budget = int(self._base_budget * combined_difficulty * adaptive_budget_mult)
+        new_budget = max(16, int(self._base_budget * combined_difficulty * adaptive_budget_mult))
         if new_budget != self._current_budget:
             logger.info(
                 f"[Curriculum] Reinitializing MCTS: budget {self._current_budget} -> {new_budget} "
@@ -1915,6 +2035,7 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
             )
             from ..ai.factory import create_mcts
             self._current_budget = new_budget
+            device = self._get_device()
             for p in range(1, self.config.num_players + 1):
                 # Dec 2025: Apply opponent_strength to non-player-1 MCTS
                 # This completes ADAPTIVE_PARAMS_CHANGED feedback loop
@@ -1928,10 +2049,12 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
                     player_number=p,
                     mode="standard",
                     simulation_budget=player_budget,
-                    device=self._get_device(),
+                    device=device,
                     # December 2025: Pass loaded neural network for GPU batch evaluation
                     neural_net=getattr(self, '_neural_net', None),
                 )
+                if device.startswith("cuda"):
+                    self._mcts_instances[p]._use_gpu_tree = True
 
         start_time = time.time()
         game_id = str(uuid.uuid4())
@@ -1950,7 +2073,13 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
         search_stats_list = []  # Rich search stats per move
 
         from ..rules.core import GameStatus
-        while state.game_status != GameStatus.COMPLETED and len(moves) < self.config.max_moves:
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
+        while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:
                 # No interactive moves - check for bookkeeping move requirement
@@ -1972,8 +2101,10 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
 
             # Get move from MCTS (use correct player's MCTS instance)
             mcts = self._mcts_instances[state.current_player]
+            searched = False
             try:
                 move = mcts.select_move(state)
+                searched = move is not None
                 if move is None:
                     # MCTS returned None - fall back to random move
                     logger.warning(f"MCTS returned None for game {game_id}, falling back to random")
@@ -1985,24 +2116,9 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
                 import random
                 move = random.choice(valid_moves)
 
-            # Extract MCTS distribution data after move selection
-            # get_visit_distribution() returns (moves, probs) from last search
-            # get_search_stats() returns rich stats from GPU tree search (may be None for CPU)
-            try:
-                moves_list, probs_list = mcts.get_visit_distribution()
-                if moves_list and probs_list:
-                    # Convert to dict format: {move_key: probability}
-                    from app.training.mcts_labeling import build_move_key
-                    move_probs = {build_move_key(m): float(p) for m, p in zip(moves_list, probs_list)}
-                else:
-                    move_probs = None
-            except (AttributeError, TypeError, ValueError):
-                move_probs = None
-
-            try:
-                search_stats = mcts.get_search_stats()
-            except AttributeError:
-                search_stats = None
+            # A failed selection may leave the previous root on the searcher.
+            move_probs = visit_policy(mcts) if searched else None
+            search_stats = mcts.get_search_stats() if searched and hasattr(mcts, "get_search_stats") else None
 
             move_probs_list.append(move_probs)
             search_stats_list.append(search_stats)
@@ -2025,8 +2141,8 @@ class GumbelMCTSSelfplayRunner(SelfplayRunner):
 
         # Record PFSP result (Phase 7 - December 2025)
         if pfsp_opponent is not None:
-            current_model_won = winner == 0
-            is_draw = winner is None or winner < 0
+            current_model_won = winner == 1
+            is_draw = winner is None or winner <= 0
             self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
 
         return GameResult(
@@ -2076,6 +2192,9 @@ class GNNSelfplayRunner(SelfplayRunner):
 
     def setup(self) -> None:
         # Custom setup logging
+        if not self._check_process_limit():
+            self.running = False
+            return
         logger.info(f"GNNSelfplayRunner starting: {self.config.board_type}_{self.config.num_players}p")
         logger.info(f"  Engine: gnn ({self._model_tier})")
         logger.info(f"  Target games: {self.config.num_games}")
@@ -2115,8 +2234,11 @@ class GNNSelfplayRunner(SelfplayRunner):
         if self.config.weights_file and Path(self.config.weights_file).exists():
             from app.utils.torch_utils import safe_load_checkpoint
             checkpoint = safe_load_checkpoint(self.config.weights_file, map_location=device)
-            if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                self._model.load_state_dict(checkpoint["model_state_dict"])
+            if isinstance(checkpoint, dict) and (
+                "model_state_dict" in checkpoint or "state_dict" in checkpoint
+            ):
+                state_dict = checkpoint.get("model_state_dict") or checkpoint.get("state_dict")
+                self._model.load_state_dict(state_dict)
             else:
                 self._model.load_state_dict(checkpoint)
             logger.info(f"Loaded GNN model from {self.config.weights_file}")
@@ -2154,7 +2276,13 @@ class GNNSelfplayRunner(SelfplayRunner):
         def is_game_over(s):
             return s.game_status == GameStatus.COMPLETED or s.current_phase == GamePhase.GAME_OVER
 
-        while not is_game_over(state) and len(moves) < 300:  # max 300 moves
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
+        while not is_game_over(state) and len(moves) < max_moves:
             valid_moves = GameEngine.get_valid_moves(state, state.current_player)
             if not valid_moves:
                 # No interactive moves - check for bookkeeping move requirement
@@ -2196,7 +2324,14 @@ class GNNSelfplayRunner(SelfplayRunner):
                     policy_logits = policy_logits.squeeze(0)
 
                     # Apply temperature and Gumbel sampling
-                    policy = policy_logits / self._temperature
+                    safe_temp = (
+                        self._temperature
+                        if isinstance(self._temperature, (int, float))
+                        and math.isfinite(self._temperature)
+                        and self._temperature > 0.0
+                        else 1e-6
+                    )
+                    policy = policy_logits / safe_temp
                     gumbel = torch.distributions.Gumbel(0, 1).sample(policy.shape).to(device)
                     sampled = policy + gumbel
 
@@ -2245,8 +2380,8 @@ class GNNSelfplayRunner(SelfplayRunner):
 
         # Record PFSP result (Phase 7 - December 2025)
         if pfsp_opponent is not None:
-            current_model_won = winner == 0
-            is_draw = winner is None or winner < 0
+            current_model_won = winner == 1
+            is_draw = winner is None or winner <= 0
             self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
 
         return GameResult(
@@ -2294,8 +2429,9 @@ def run_selfplay(
     Returns:
         RunStats with game results
     """
-    # Resolve engine alias to canonical enum value
-    engine_value = ENGINE_MODE_ALIASES.get(engine, engine)
+    # Resolve engine alias to canonical enum value (case/whitespace-insensitive)
+    engine_norm = engine.strip().lower()
+    engine_value = ENGINE_MODE_ALIASES.get(engine_norm, engine_norm)
 
     config = SelfplayConfig(
         board_type=board_type,
@@ -2305,13 +2441,27 @@ def run_selfplay(
         **kwargs,
     )
 
-    if engine in ("heuristic", "heuristic-only", "heuristic_only"):
+    if engine_value == EngineMode.HEURISTIC.value or engine_norm in (
+        "heuristic",
+        "heuristic-only",
+        "heuristic_only",
+    ):
         runner = HeuristicSelfplayRunner(config)
-    elif engine in ("gumbel_mcts", "gumbel-mcts", "gumbel"):
+    elif engine_value == EngineMode.GUMBEL_MCTS.value or engine_norm in (
+        "gumbel_mcts",
+        "gumbel-mcts",
+        "gumbel",
+    ):
         runner = GumbelMCTSSelfplayRunner(config)
-    elif engine in ("gnn", "gnn-policy", "gnn_policy"):
+    elif engine_value == EngineMode.GNN.value or engine_norm in ("gnn", "gnn-policy", "gnn_policy"):
         runner = GNNSelfplayRunner(config, model_tier="gnn")
-    elif engine in ("hybrid", "hybrid-gnn", "hybrid_gnn", "cnn-gnn", "cnn_gnn"):
+    elif engine_value == EngineMode.HYBRID.value or engine_norm in (
+        "hybrid",
+        "hybrid-gnn",
+        "hybrid_gnn",
+        "cnn-gnn",
+        "cnn_gnn",
+    ):
         runner = GNNSelfplayRunner(config, model_tier="hybrid")
     else:
         raise ValueError(

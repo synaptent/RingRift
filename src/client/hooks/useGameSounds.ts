@@ -70,10 +70,10 @@ export function useGameSounds(): UseGameSoundsResult {
     (moveType: MoveType, isCapture = false) => {
       if (!sound) return;
 
-      if (isCapture || moveType === 'capture') {
-        sound.playSound('capture');
-      } else if (moveType === 'chain_capture') {
+      if (moveType === 'chain_capture') {
         sound.playSound('chain_capture');
+      } else if (isCapture || moveType === 'capture') {
+        sound.playSound('capture');
       } else if (moveType === 'place_ring') {
         sound.playSound('place');
       } else if (moveType === 'move_stack') {

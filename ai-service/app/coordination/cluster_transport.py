@@ -62,14 +62,70 @@ December 2025 - RingRift AI Service
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import shlex
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
+
+
+def _format_url_host(host: str) -> str:
+    """Format host for URL authority, bracketing bare IPv6 literals."""
+    if ":" in host and not (host.startswith("[") and host.endswith("]")):
+        return f"[{host}]"
+    return host
+
+
+def _has_path_traversal(rel_path: str) -> bool:
+    """Return True if a relative transfer path contains traversal segments or NUL bytes."""
+    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
+        return True
+    if rel_path.startswith("/"):
+        return True
+    parts = Path(rel_path).parts
+    return any(part in ("..", "") for part in parts)
+
+
+async def _reap_process(proc: Any) -> None:
+    """Kill and reap an async subprocess if it is still running."""
+    if proc is None:
+        return
+    kill = getattr(proc, "kill", None)
+    if callable(kill) and not isinstance(getattr(proc, "returncode", None), int):
+        with contextlib.suppress(ProcessLookupError, OSError):
+            kill()
+        wait = getattr(proc, "wait", None)
+        if callable(wait):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                await wait()
+
+
+def _write_bytes_atomic(local_path: Path, data: bytes) -> None:
+    """Write bytes atomically via temporary file in destination directory."""
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{local_path.name}.",
+        suffix=".tmp",
+        dir=str(local_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+        os.replace(tmp_path, local_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 # Import centralized timeout constants (December 2025)
 try:
@@ -128,7 +184,7 @@ except ImportError:
     record_transport_corruption = None
 
 
-def _is_corruption_error(error: Exception) -> bool:
+def _is_corruption_error(error: Exception | str) -> bool:
     """Check if an error indicates binary stream corruption.
 
     These errors typically indicate that binary data was corrupted during
@@ -156,14 +212,15 @@ def _is_corruption_error(error: Exception) -> bool:
 
 # Canonical definitions now in transport_base.py
 from app.coordination.transport_base import (
-    TransportError as _CanonicalTransportError,
-    RetryableTransportError,
     PermanentTransportError,
-    TransportResult as _CanonicalTransportResult,
+    RetryableTransportError,
     # Dec 30, 2025: SSH error classification for smart retry decisions
     SSHErrorClassifier,
     SSHErrorType,
+    TransportError as _CanonicalTransportError,
+    TransportResult as _CanonicalTransportResult,
 )
+
 
 # Backward-compatible wrapper for TransportError (different __init__ signature)
 # The canonical version is a dataclass; this preserves the old interface
@@ -207,7 +264,7 @@ class TimeoutConfig:
     retry_backoff: float = 1.5
 
     @classmethod
-    def for_large_transfers(cls) -> "TimeoutConfig":
+    def for_large_transfers(cls) -> TimeoutConfig:
         """Config optimized for large file transfers (>100MB)."""
         return cls(
             connect_timeout=60,
@@ -216,7 +273,7 @@ class TimeoutConfig:
         )
 
     @classmethod
-    def for_quick_requests(cls) -> "TimeoutConfig":
+    def for_quick_requests(cls) -> TimeoutConfig:
         """Config optimized for quick API requests."""
         return cls(
             connect_timeout=10,
@@ -248,7 +305,7 @@ class NodeConfig:
     @property
     def http_base_url(self) -> str:
         """Get the HTTP base URL for this node."""
-        host = self.tailscale_ip or self.hostname
+        host = _format_url_host(self.tailscale_ip or self.hostname)
         return f"{self.http_scheme}://{host}:{self.http_port}"
 
     @property
@@ -257,7 +314,7 @@ class NodeConfig:
         return self.tailscale_ip or self.hostname
 
     @classmethod
-    def from_hostname(cls, hostname: str) -> "NodeConfig":
+    def from_hostname(cls, hostname: str) -> NodeConfig:
         """Create NodeConfig from hostname, loading NAT status from config.
 
         January 5, 2026: Helper to create NodeConfig with NAT-blocked status
@@ -275,16 +332,24 @@ class NodeConfig:
             if config_path.exists():
                 with open(config_path) as f:
                     config = yaml.safe_load(f)
-                nodes = config.get("p2p_nodes", {})
-                if hostname in nodes:
-                    node_info = nodes[hostname]
-                    nat_blocked = node_info.get("nat_blocked", False)
-                    force_relay = node_info.get("force_relay_mode", False)
-                    tailscale_ip = node_info.get("tailscale_ip")
-                    ssh_port = node_info.get("ssh_port", 22)
-                    base_path = node_info.get("ringrift_path", "ai-service")
-        except (ImportError, OSError, ValueError) as e:
+                if isinstance(config, dict):
+                    nodes = config.get("p2p_nodes")
+                    if isinstance(nodes, dict) and hostname in nodes:
+                        node_info = nodes[hostname]
+                        if isinstance(node_info, dict):
+                            nat_blocked = bool(node_info.get("nat_blocked", False))
+                            force_relay = bool(node_info.get("force_relay_mode", False))
+                            tailscale_ip = node_info.get("tailscale_ip")
+                            ssh_port = node_info.get("ssh_port", 22)
+                            base_path = node_info.get("ringrift_path", "ai-service")
+        except (ImportError, OSError, ValueError, TypeError) as e:
             logger.debug(f"Failed to load node config for {hostname}: {e}")
+        except Exception as e:
+            # Catch yaml.YAMLError without requiring top-level yaml import
+            if type(e).__name__.endswith("Error") and type(e).__module__.startswith("yaml"):
+                logger.debug(f"Failed to parse YAML node config for {hostname}: {e}")
+            else:
+                raise
 
         return cls(
             hostname=hostname,
@@ -308,13 +373,23 @@ def is_node_nat_blocked(hostname: str) -> bool:
             return False
         with open(config_path) as f:
             config = yaml.safe_load(f)
-        nodes = config.get("p2p_nodes", {})
-        if hostname in nodes:
+        if not isinstance(config, dict):
+            return False
+        nodes = config.get("p2p_nodes")
+        if isinstance(nodes, dict) and hostname in nodes:
             node_info = nodes[hostname]
-            return node_info.get("nat_blocked", False) or node_info.get("force_relay_mode", False)
+            if isinstance(node_info, dict):
+                return bool(
+                    node_info.get("nat_blocked", False)
+                    or node_info.get("force_relay_mode", False)
+                )
         return False
-    except (ImportError, OSError, ValueError):
+    except (ImportError, OSError, ValueError, TypeError):
         return False
+    except Exception as e:
+        if type(e).__name__.endswith("Error") and type(e).__module__.startswith("yaml"):
+            return False
+        raise
 
 
 # TransportResult is now imported from transport_base.py (December 28, 2025)
@@ -333,11 +408,13 @@ from app.coordination.circuit_breaker_base import (
 CircuitBreaker = OperationCircuitBreaker
 
 # Import HealthCheckResult for DaemonManager integration
+HealthCheckResult: Any
 try:
-    from app.coordination.protocols import HealthCheckResult
+    from app.coordination.protocols import HealthCheckResult as _HealthCheckResult
+    HealthCheckResult = _HealthCheckResult
 except ImportError:
     # Fallback if protocols not available
-    HealthCheckResult = None  # type: ignore
+    HealthCheckResult = None
 
 
 class ClusterTransport:
@@ -460,14 +537,23 @@ class ClusterTransport:
         Returns:
             TransportResult with success status and details
         """
+        if direction not in ("push", "pull"):
+            return TransportResult(
+                success=False,
+                error=f"Invalid transfer direction: {direction!r} (expected 'push' or 'pull')",
+            )
+
         if not self.can_attempt(node.hostname):
             return TransportResult(
                 success=False,
                 error="Circuit breaker open",
             )
 
-        start_time = time.time()
-        full_remote_path = f"{node.base_path}/{remote_path}"
+        start_time = time.perf_counter()
+        if remote_path.startswith("/") or not node.base_path:
+            full_remote_path = remote_path
+        else:
+            full_remote_path = f"{node.base_path.rstrip('/')}/{remote_path.lstrip('/')}"
 
         # Try transports in order of preference:
         # 1. Tailscale (direct IP, fastest if available)
@@ -524,11 +610,27 @@ class ClusterTransport:
                     self.record_success(node.hostname)
                     self.record_transport_success(node.hostname, transport_name)
                     result.transport_used = transport_name
-                    result.latency_ms = (time.time() - start_time) * 1000
+                    result.latency_ms = (time.perf_counter() - start_time) * 1000
                     return result
                 else:
                     # Transport returned failure result (not exception)
-                    self.record_transport_failure(node.hostname, transport_name)
+                    # Do not poison Tailscale breaker when node simply has no Tailscale IP configured
+                    if not (transport_name == "tailscale" and not node.tailscale_ip and result.error == "No Tailscale IP"):
+                        self.record_transport_failure(node.hostname, transport_name)
+                    if (
+                        HAS_CORRUPTION_TRACKING
+                        and record_transport_corruption is not None
+                        and transport_name in ("tailscale", "ssh")
+                        and result.error
+                        and _is_corruption_error(result.error)
+                    ):
+                        record_transport_corruption(
+                            node.hostname, transport_name, result.error
+                        )
+                        logger.info(
+                            f"Recorded corruption event for {node.hostname} on "
+                            f"{transport_name}: {result.error}"
+                        )
             except (OSError, ValueError, TypeError, RuntimeError) as e:
                 # OSError: network/file errors
                 # ValueError: invalid path or parameters
@@ -565,7 +667,7 @@ class ClusterTransport:
         return TransportResult(
             success=False,
             error=error_msg,
-            latency_ms=(time.time() - start_time) * 1000,
+            latency_ms=(time.perf_counter() - start_time) * 1000,
         )
 
     async def _transfer_via_tailscale(
@@ -632,10 +734,6 @@ class ClusterTransport:
         See also:
         - scripts/lib/transfer.py:base64_push - sync version
         """
-        import base64
-
-        start_time = time.time()
-
         if direction == "push":
             return await self._base64_push(local_path, remote_path, node)
         else:
@@ -662,6 +760,7 @@ class ClusterTransport:
                 "consider chunked transfer for better memory efficiency"
             )
 
+        proc = None
         try:
             # Read and encode file (non-blocking to avoid event loop stall)
             # Dec 29, 2025: Use asyncio.to_thread for large file reads
@@ -671,9 +770,12 @@ class ClusterTransport:
 
             encoded_data = await asyncio.to_thread(_read_and_encode)
 
-            # Ensure remote directory exists and decode file
+            # Ensure remote directory exists and decode file (shlex-quoted against injection)
             remote_dir = str(Path(remote_path).parent)
-            decode_cmd = f"mkdir -p '{remote_dir}' && base64 -d > '{remote_path}'"
+            decode_cmd = (
+                f"mkdir -p {shlex.quote(remote_dir)} && "
+                f"base64 -d > {shlex.quote(remote_path)}"
+            )
 
             cmd = [
                 "ssh", "-q",
@@ -704,7 +806,11 @@ class ClusterTransport:
                 )
             else:
                 # Dec 30, 2025: Classify SSH errors for smarter retry decisions
-                error_msg = stderr.decode()[:200] if stderr else "base64 push failed"
+                error_msg = (
+                    stderr.decode("utf-8", errors="replace")[:200]
+                    if stderr
+                    else "base64 push failed"
+                )
                 error_type = SSHErrorClassifier.classify(error_msg)
 
                 if error_type == SSHErrorType.AUTH:
@@ -719,19 +825,25 @@ class ClusterTransport:
                     },
                 )
 
+        except asyncio.CancelledError:
+            await _reap_process(proc)
+            raise
         except asyncio.TimeoutError:
+            await _reap_process(proc)
             return TransportResult(
                 success=False,
                 error="Base64 transfer timeout",
                 metadata={"error_type": SSHErrorType.NETWORK, "retryable": True},
             )
         except MemoryError:
+            await _reap_process(proc)
             return TransportResult(
                 success=False,
                 error="File too large for base64 in memory",
                 metadata={"error_type": SSHErrorType.UNKNOWN, "retryable": False},
             )
-        except (OSError, IOError) as e:
+        except OSError as e:
+            await _reap_process(proc)
             error_msg = str(e)
             return TransportResult(
                 success=False,
@@ -751,6 +863,7 @@ class ClusterTransport:
         """Pull file from remote using base64 encoding."""
         import base64
 
+        proc = None
         try:
             cmd = [
                 "ssh", "-q",
@@ -758,7 +871,7 @@ class ClusterTransport:
                 "-o", f"ConnectTimeout={self.connect_timeout}",
                 "-p", str(node.ssh_port),
                 node.ssh_target,
-                f"base64 '{remote_path}'",
+                f"base64 {shlex.quote(remote_path)}",
             ]
 
             proc = await asyncio.create_subprocess_exec(
@@ -773,24 +886,26 @@ class ClusterTransport:
             )
 
             if proc.returncode == 0:
-                # Decode and write locally (wrapped to avoid blocking event loop)
-                file_data = base64.b64decode(stdout)
+                # Decode and write atomically in thread pool
+                def _decode_and_write() -> int:
+                    file_data = base64.b64decode(stdout)
+                    _write_bytes_atomic(local_path, file_data)
+                    return len(file_data)
 
-                def _write_file() -> None:
-                    local_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(local_path, "wb") as f:
-                        f.write(file_data)
-
-                await asyncio.to_thread(_write_file)
+                bytes_written = await asyncio.to_thread(_decode_and_write)
 
                 return TransportResult(
                     success=True,
                     transport_used="base64",
-                    bytes_transferred=len(file_data),
+                    bytes_transferred=bytes_written,
                 )
             else:
                 # Dec 30, 2025: Classify SSH errors for smarter retry decisions
-                error_msg = stderr.decode()[:200] if stderr else "base64 pull failed"
+                error_msg = (
+                    stderr.decode("utf-8", errors="replace")[:200]
+                    if stderr
+                    else "base64 pull failed"
+                )
                 error_type = SSHErrorClassifier.classify(error_msg)
 
                 if error_type == SSHErrorType.AUTH:
@@ -805,7 +920,11 @@ class ClusterTransport:
                     },
                 )
 
+        except asyncio.CancelledError:
+            await _reap_process(proc)
+            raise
         except asyncio.TimeoutError:
+            await _reap_process(proc)
             return TransportResult(
                 success=False,
                 error="Base64 transfer timeout",
@@ -817,7 +936,8 @@ class ClusterTransport:
                 error=f"Base64 decode error: {e}",
                 metadata={"error_type": SSHErrorType.UNKNOWN, "retryable": False},
             )
-        except (OSError, IOError) as e:
+        except OSError as e:
+            await _reap_process(proc)
             error_msg = str(e)
             return TransportResult(
                 success=False,
@@ -865,19 +985,31 @@ class ClusterTransport:
         # Determine the file category and relative path
         # Expected remote_path format: ai-service/models/foo.pth or ai-service/data/foo.db
         if "models/" in remote_path:
-            relative_path = "models/" + remote_path.split("models/")[-1]
+            subpath = remote_path.split("models/")[-1]
+            if _has_path_traversal(subpath):
+                return TransportResult(
+                    success=False,
+                    error=f"Invalid path traversal in remote_path: {remote_path}",
+                )
+            relative_path = "models/" + subpath
         elif "data/" in remote_path:
-            relative_path = "data/" + remote_path.split("data/")[-1]
+            subpath = remote_path.split("data/")[-1]
+            if _has_path_traversal(subpath):
+                return TransportResult(
+                    success=False,
+                    error=f"Invalid path traversal in remote_path: {remote_path}",
+                )
+            relative_path = "data/" + subpath
         else:
             return TransportResult(
                 success=False,
                 error=f"HTTP push only supports models/ or data/ paths, got: {remote_path}",
             )
 
-        # Build URL using P2P port
-        host = node.tailscale_ip or node.hostname
-        p2p_port = getattr(node, 'p2p_port', P2P_DEFAULT_PORT)
-        url = f"http://{host}:{p2p_port}/files/upload"
+        # Build URL using P2P port and node scheme (IPv6-safe)
+        host = _format_url_host(node.tailscale_ip or node.hostname)
+        p2p_port = getattr(node, "p2p_port", P2P_DEFAULT_PORT)
+        url = f"{node.http_scheme}://{host}:{p2p_port}/files/upload"
 
         file_size = local_path.stat().st_size
 
@@ -902,7 +1034,7 @@ class ClusterTransport:
                 )
                 form.add_field("path", relative_path)
 
-                async with session.post(url, data=form) as resp:
+                async with session.post(url, headers=cluster_auth_headers(), data=form) as resp:
                     if resp.status == 404:
                         # Endpoint not implemented on remote
                         return TransportResult(
@@ -947,7 +1079,7 @@ class ClusterTransport:
                 error="File too large for HTTP upload (out of memory)",
                 metadata={"retryable": False},
             )
-        except (OSError, IOError) as e:
+        except OSError as e:
             return TransportResult(
                 success=False,
                 error=f"HTTP upload file error: {e}",
@@ -994,10 +1126,20 @@ class ClusterTransport:
         if "models/" in remote_path:
             # Extract filename after models/
             file_name = remote_path.split("models/")[-1]
+            if _has_path_traversal(file_name):
+                return TransportResult(
+                    success=False,
+                    error=f"Invalid path traversal in remote_path: {remote_path}",
+                )
             endpoint = f"/files/models/{file_name}"
         elif "data/" in remote_path:
             # Extract filename after data/
             file_name = remote_path.split("data/")[-1]
+            if _has_path_traversal(file_name):
+                return TransportResult(
+                    success=False,
+                    error=f"Invalid path traversal in remote_path: {remote_path}",
+                )
             endpoint = f"/files/data/{file_name}"
         else:
             return TransportResult(
@@ -1005,58 +1147,52 @@ class ClusterTransport:
                 error=f"HTTP transfer only supports models/ or data/ paths, got: {remote_path}",
             )
 
-        # Build URL using P2P port
-        host = node.tailscale_ip or node.hostname
-        p2p_port = getattr(node, 'p2p_port', 8770)
-        url = f"http://{host}:{p2p_port}{endpoint}"
+        # Build URL using P2P port and node scheme (IPv6-safe)
+        host = _format_url_host(node.tailscale_ip or node.hostname)
+        p2p_port = getattr(node, "p2p_port", 8770)
+        url = f"{node.http_scheme}://{host}:{p2p_port}{endpoint}"
 
         try:
             timeout = aiohttp.ClientTimeout(total=self.operation_timeout)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url) as resp:
-                    if resp.status == 404:
-                        return TransportResult(
-                            success=False,
-                            error=f"File not found via HTTP: {endpoint}",
-                        )
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        return TransportResult(
-                            success=False,
-                            error=f"HTTP {resp.status}: {error_text[:100]}",
-                        )
-
-                    # Buffer download, then write to file in thread pool
-                    # (avoids blocking event loop during file write)
-                    chunks: list[bytes] = []
-                    async for chunk in resp.content.iter_chunked(1024 * 1024):
-                        chunks.append(chunk)
-                    file_data = b"".join(chunks)
-                    bytes_downloaded = len(file_data)
-
-                    def _write_downloaded_file() -> None:
-                        local_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(local_path, "wb") as f:
-                            f.write(file_data)
-
-                    await asyncio.to_thread(_write_downloaded_file)
-
-                    logger.info(
-                        f"HTTP download complete: {url} -> {local_path} "
-                        f"({bytes_downloaded / 1024 / 1024:.1f} MB)"
-                    )
-
+            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url, headers=cluster_auth_headers()) as resp:
+                if resp.status == 404:
                     return TransportResult(
-                        success=True,
-                        transport_used="http",
-                        bytes_transferred=bytes_downloaded,
+                        success=False,
+                        error=f"File not found via HTTP: {endpoint}",
                     )
+                if resp.status != 200:
+                    error_text = await resp.text()
+                    return TransportResult(
+                        success=False,
+                        error=f"HTTP {resp.status}: {error_text[:100]}",
+                    )
+
+                # Buffer download, then write atomically in thread pool
+                # (avoids blocking event loop during file write)
+                chunks: list[bytes] = []
+                async for chunk in resp.content.iter_chunked(1024 * 1024):
+                    chunks.append(chunk)
+                file_data = b"".join(chunks)
+                bytes_downloaded = len(file_data)
+
+                await asyncio.to_thread(_write_bytes_atomic, local_path, file_data)
+
+                logger.info(
+                    f"HTTP download complete: {url} -> {local_path} "
+                    f"({bytes_downloaded / 1024 / 1024:.1f} MB)"
+                )
+
+                return TransportResult(
+                    success=True,
+                    transport_used="http",
+                    bytes_transferred=bytes_downloaded,
+                )
 
         except aiohttp.ClientError as e:
             return TransportResult(success=False, error=f"HTTP client error: {e}")
         except asyncio.TimeoutError:
             return TransportResult(success=False, error="HTTP transfer timeout")
-        except (OSError, IOError) as e:
+        except OSError as e:
             return TransportResult(success=False, error=f"HTTP file write error: {e}")
 
     async def _rsync_transfer(
@@ -1078,7 +1214,9 @@ class ClusterTransport:
         # Feb 2026: Memory-aware transfer fallback
         try:
             from app.coordination.rsync_command_builder import (
-                should_use_rsync, aria2_pull_file, trigger_remote_pull,
+                aria2_pull_file,
+                should_use_rsync,
+                trigger_remote_pull,
             )
             if not should_use_rsync():
                 if direction == "pull" and "@" in remote_spec and ":" in remote_spec:
@@ -1146,6 +1284,7 @@ class ClusterTransport:
             cmd.append(bwlimit_arg)
         cmd.extend([src, dst])
 
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1165,7 +1304,11 @@ class ClusterTransport:
                 )
             else:
                 # Dec 30, 2025: Classify SSH/rsync errors for smarter retry decisions
-                error_msg = stderr.decode()[:200] if stderr else "rsync failed"
+                error_msg = (
+                    stderr.decode("utf-8", errors="replace")[:200]
+                    if stderr
+                    else "rsync failed"
+                )
                 error_type = SSHErrorClassifier.classify(error_msg)
 
                 # Log differently based on error type
@@ -1187,13 +1330,18 @@ class ClusterTransport:
                     },
                 )
 
+        except asyncio.CancelledError:
+            await _reap_process(proc)
+            raise
         except asyncio.TimeoutError:
+            await _reap_process(proc)
             return TransportResult(
                 success=False,
                 error="Transfer timeout",
                 metadata={"error_type": SSHErrorType.NETWORK, "retryable": True},
             )
         except (OSError, FileNotFoundError, PermissionError) as e:
+            await _reap_process(proc)
             # OSError: subprocess/network errors
             # FileNotFoundError: rsync or file not found
             # PermissionError: insufficient permissions
@@ -1245,17 +1393,18 @@ class ClusterTransport:
             )
 
         timeout_val = timeout or DEFAULT_HTTP_TIMEOUT
-        start_time = time.time()
+        start_time = time.perf_counter()
+        normalized_endpoint = endpoint if endpoint.startswith("/") else f"/{endpoint}"
 
         try:
             client_timeout = aiohttp.ClientTimeout(total=timeout_val)
             async with aiohttp.ClientSession(timeout=client_timeout) as session:
-                url = f"{node.http_base_url}{endpoint}"
+                url = f"{node.http_base_url}{normalized_endpoint}"
 
                 kwargs: dict[str, Any] = {}
-                if data:
+                if data is not None:
                     kwargs["data"] = data
-                if json_data:
+                if json_data is not None:
                     kwargs["json"] = json_data
 
                 async with session.request(method, url, **kwargs) as resp:
@@ -1274,7 +1423,7 @@ class ClusterTransport:
                             success=True,
                             transport_used="http",
                             data=response_data,
-                            latency_ms=(time.time() - start_time) * 1000,
+                            latency_ms=(time.perf_counter() - start_time) * 1000,
                         )
                     else:
                         self.record_failure(http_target)
@@ -1282,7 +1431,7 @@ class ClusterTransport:
                             success=False,
                             error=f"HTTP {resp.status}",
                             data=response_data,
-                            latency_ms=(time.time() - start_time) * 1000,
+                            latency_ms=(time.perf_counter() - start_time) * 1000,
                         )
 
         except asyncio.TimeoutError:
@@ -1290,7 +1439,7 @@ class ClusterTransport:
             return TransportResult(
                 success=False,
                 error="HTTP request timeout",
-                latency_ms=(time.time() - start_time) * 1000,
+                latency_ms=(time.perf_counter() - start_time) * 1000,
             )
         except (aiohttp.ClientError, OSError) as e:
             # aiohttp.ClientError: HTTP client errors (connection, request, response)
@@ -1299,7 +1448,7 @@ class ClusterTransport:
             return TransportResult(
                 success=False,
                 error=str(e),
-                latency_ms=(time.time() - start_time) * 1000,
+                latency_ms=(time.perf_counter() - start_time) * 1000,
             )
 
     async def http_request_with_failover(
@@ -1319,14 +1468,30 @@ class ClusterTransport:
                 hostname=node.tailscale_ip,
                 http_port=node.http_port,
                 http_scheme=node.http_scheme,
+                p2p_port=node.p2p_port,
             )
             result = await self.http_request(ts_node, endpoint, method, **kwargs)
             if result.success:
                 result.transport_used = "http_tailscale"
                 return result
 
-        # Fall back to hostname
-        result = await self.http_request(node, endpoint, method, **kwargs)
+        # Fall back to hostname (clearing tailscale_ip so http_base_url uses hostname)
+        fallback_node = (
+            NodeConfig(
+                hostname=node.hostname,
+                tailscale_ip=None,
+                ssh_port=node.ssh_port,
+                http_port=node.http_port,
+                http_scheme=node.http_scheme,
+                base_path=node.base_path,
+                p2p_port=node.p2p_port,
+                nat_blocked=node.nat_blocked,
+                force_relay_mode=node.force_relay_mode,
+            )
+            if node.tailscale_ip
+            else node
+        )
+        result = await self.http_request(fallback_node, endpoint, method, **kwargs)
         if result.success:
             result.transport_used = "http_hostname"
         return result
@@ -1341,6 +1506,7 @@ class ClusterTransport:
             return True
 
         # Try SSH ping
+        proc = None
         try:
             cmd = [
                 "ssh", "-q", "-o", f"ConnectTimeout={self.connect_timeout}",
@@ -1354,7 +1520,11 @@ class ClusterTransport:
             )
             await asyncio.wait_for(proc.wait(), timeout=self.connect_timeout + 5)
             return proc.returncode == 0
+        except asyncio.CancelledError:
+            await _reap_process(proc)
+            raise
         except (asyncio.TimeoutError, OSError, FileNotFoundError) as e:
+            await _reap_process(proc)
             # asyncio.TimeoutError: SSH connection timeout
             # OSError: subprocess/network errors
             # FileNotFoundError: ssh command not found
@@ -1362,23 +1532,33 @@ class ClusterTransport:
             return False
 
     def reset_circuit_breakers(self) -> None:
-        """Reset all circuit breakers."""
+        """Reset all circuit breakers (both node-level and per-transport)."""
         self._circuit_breaker.reset_all()
+        self._transport_circuit_breaker.reset_all()
 
     def get_health_summary(self) -> dict[str, Any]:
-        """Get health summary of all circuit breakers."""
+        """Get health summary of all circuit breakers without mutating HALF_OPEN slots."""
         all_states = self._circuit_breaker.get_all_states()
-        return {
-            target: {
-                "state": status.state.value,
-                "failures": status.failure_count,
-                "can_attempt": self.can_attempt(target),
-                "consecutive_opens": status.consecutive_opens,
-            }
-            for target, status in all_states.items()
-        }
+        summary: dict[str, Any] = {}
+        with self._circuit_breaker._lock:
+            max_ho = self._circuit_breaker.config.half_open_max_calls
+            for target, status in all_states.items():
+                if status.state.value == "closed":
+                    can_try = True
+                elif status.state.value == "half_open":
+                    circuit = self._circuit_breaker._circuits.get(target)
+                    can_try = circuit is None or circuit.half_open_calls < max_ho
+                else:
+                    can_try = False
+                summary[target] = {
+                    "state": status.state.value,
+                    "failures": status.failure_count,
+                    "can_attempt": can_try,
+                    "consecutive_opens": status.consecutive_opens,
+                }
+        return summary
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> Any:
         """Return health status for DaemonManager integration.
 
         December 2025: Added for unified health monitoring across all
@@ -1389,7 +1569,7 @@ class ClusterTransport:
         """
         if HealthCheckResult is None:
             # Fallback when protocols not importable
-            return {"healthy": True, "status": "unknown", "details": {}}  # type: ignore
+            return {"healthy": True, "status": "unknown", "details": {}}
 
         # Node-level circuit breaker stats
         all_states = self._circuit_breaker.get_all_states()
@@ -1443,13 +1623,16 @@ class ClusterTransport:
 
 # Singleton instance for convenience
 _transport_instance: ClusterTransport | None = None
+_transport_singleton_lock = threading.RLock()
 
 
 def get_cluster_transport() -> ClusterTransport:
     """Get the singleton ClusterTransport instance."""
     global _transport_instance
     if _transport_instance is None:
-        _transport_instance = ClusterTransport()
+        with _transport_singleton_lock:
+            if _transport_instance is None:
+                _transport_instance = ClusterTransport()
     return _transport_instance
 
 
@@ -1458,20 +1641,15 @@ def get_cluster_transport() -> ClusterTransport:
 # =============================================================================
 
 __all__ = [
-    # Main class
     "ClusterTransport",
-    # Data classes
     "NodeConfig",
-    "TimeoutConfig",  # Canonical name (Dec 2025)
-    "TransportConfig",  # Deprecated alias for backward compat
-    "TransportResult",
-    # Error classes
-    "TransportError",
-    "RetryableTransportError",
     "PermanentTransportError",
-    # SSH error classification (Dec 30, 2025)
+    "RetryableTransportError",
     "SSHErrorClassifier",
     "SSHErrorType",
-    # Functions
+    "TimeoutConfig",
+    "TransportConfig",
+    "TransportError",
+    "TransportResult",
     "get_cluster_transport",
 ]

@@ -56,7 +56,6 @@ export function classifyDecisionSurface(
         candidateTypes: ['choose_line_option'],
       };
     }
-    return null;
   }
 
   if (phase === 'territory_processing') {
@@ -67,6 +66,10 @@ export function classifyDecisionSurface(
         candidateTypes: ['choose_territory_option', 'skip_territory_processing'],
       };
     }
+  }
+
+  // A full line and a territory can each leave a separate ring payment due.
+  if (phase === 'line_processing' || phase === 'territory_processing') {
     if (moves.some((m) => m.type === 'eliminate_rings_from_stack')) {
       return {
         choiceType: 'ring_elimination',
@@ -74,7 +77,6 @@ export function classifyDecisionSurface(
         candidateTypes: ['eliminate_rings_from_stack'],
       };
     }
-    return null;
   }
 
   if (phase === 'chain_capture') {
@@ -100,10 +102,10 @@ const positionKey = (pos: Position | undefined | null): string => {
   if (!pos) {
     return '~';
   }
-  // Position has x, y required; z is optional
-  const x = typeof pos.x === 'number' ? pos.x : 0;
-  const y = typeof pos.y === 'number' ? pos.y : 0;
-  const z = typeof pos.z === 'number' ? pos.z : 0;
+  // Position has x, y required; z is optional. Normalize non-finite values to 0.
+  const x = typeof pos.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
+  const y = typeof pos.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;
+  const z = typeof pos.z === 'number' && Number.isFinite(pos.z) ? pos.z : 0;
   return `${x},${y},${z}`;
 };
 
@@ -162,7 +164,9 @@ export function selectTimeoutMove(
   for (const move of moves) {
     if (!candidateTypes.includes(move.type)) continue;
     const key = sortKeyForDecisionMove(move);
-    if (!best || key < bestKey || (key === bestKey && move.id < best.id)) {
+    const moveId = typeof move.id === 'string' ? move.id : '';
+    const bestId = best && typeof best.id === 'string' ? best.id : '';
+    if (!best || key < bestKey || (key === bestKey && moveId < bestId)) {
       best = move;
       bestKey = key;
     }

@@ -35,7 +35,9 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import math
 import socket
 import time
 import uuid
@@ -43,30 +45,60 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-# December 2025: Use consolidated daemon stats base class
-from app.coordination.daemon_stats import EvaluationDaemonStats
-from app.coordination.event_utils import make_config_key, parse_config_key
-from app.coordination.event_emission_helpers import safe_emit_event
-from app.training.composite_participant import extract_harness_type
-from app.coordination.handler_base import HandlerBase
-from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 from app.ai.harness.base_harness import HarnessType, ModelType
 from app.ai.harness.harness_registry import (
     is_harness_valid_for_player_count,
 )
+from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
+
+# December 2025: Use consolidated daemon stats base class
+from app.coordination.daemon_stats import EvaluationDaemonStats
+from app.coordination.event_emission_helpers import safe_emit_event
+from app.coordination.event_utils import make_config_key, parse_config_key
+from app.coordination.handler_base import HandlerBase
+from app.coordination.tournament_execution_mixin import TournamentExecutionMixin
+from app.training.composite_participant import extract_harness_type
 
 # December 30, 2025: Game count for graduated thresholds
 from app.utils.game_discovery import get_game_counts_summary
 
+logger = logging.getLogger(__name__)
+
+
+def _coerce_finite_float(value: Any) -> float | None:
+    """Coerce value to a finite float, rejecting bools, None, NaN, and Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def _coerce_valid_win_rate(value: Any) -> float | None:
+    """Coerce value to a finite win rate in [0.0, 1.0]."""
+    rate = _coerce_finite_float(value)
+    if rate is None or rate < 0.0 or rate > 1.0:
+        return None
+    return rate
+
+
+def _extract_event_payload(event: Any) -> dict[str, Any]:
+    """Extract dict payload from either an event object or a raw dict."""
+    if isinstance(event, dict):
+        return event
+    payload = getattr(event, "payload", None)
+    return payload if isinstance(payload, dict) else {}
+
+
 __all__ = [
+    "GenerationTournamentScheduler",
+    "OpponentDiversityMatrix",
+    "OpponentSpec",
     "TournamentDaemon",
     "TournamentDaemonConfig",
     "TournamentStats",
-    "OpponentSpec",
-    "OpponentDiversityMatrix",
-    "GenerationTournamentScheduler",
     "TournamentTypeSelector",
     "get_tournament_daemon",
     "reset_tournament_daemon",
@@ -268,6 +300,11 @@ class OpponentSpec:
     model_id: str | None = None
     name_override: str | None = None
 
+    def __post_init__(self) -> None:
+        """Sanitize difficulty to a finite value in [0.0, 1.0]."""
+        coerced = _coerce_finite_float(self.difficulty)
+        self.difficulty = 1.0 if coerced is None else max(0.0, min(1.0, coerced))
+
     @property
     def name(self) -> str:
         """Generate a descriptive name for this opponent."""
@@ -347,11 +384,17 @@ class OpponentDiversityMatrix:
         # 4. Heuristic opponents at various difficulties
         opponents.extend(self._get_heuristic_opponents())
 
-        # Filter by player count validity
-        valid_opponents = [
-            opp for opp in opponents
-            if opp.is_valid_for_players(num_players)
-        ]
+        # Filter by player count validity and deduplicate identical specs while preserving order
+        seen_specs: set[tuple[ModelType, HarnessType, float, str | None]] = set()
+        valid_opponents: list[OpponentSpec] = []
+        for opp in opponents:
+            if not opp.is_valid_for_players(num_players):
+                continue
+            spec_key = (opp.model_type, opp.harness_type, opp.difficulty, opp.model_id)
+            if spec_key in seen_specs:
+                continue
+            seen_specs.add(spec_key)
+            valid_opponents.append(opp)
 
         # Trim to diversity level limit
         if len(valid_opponents) > max_opponents:
@@ -541,7 +584,7 @@ class GenerationTournamentScheduler:
                 board_type=board_type,
                 num_players=num_players,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self._logger.error(f"Failed to get generations: {e}")
             return []
 
@@ -550,7 +593,7 @@ class GenerationTournamentScheduler:
         untested: list[tuple[Any, Any]] = []
 
         for gen in all_gens:
-            if gen.parent_generation is None:
+            if gen.parent_generation is None or gen.parent_generation == gen.generation_id:
                 continue
 
             parent = gen_by_id.get(gen.parent_generation)
@@ -576,7 +619,7 @@ class GenerationTournamentScheduler:
                 )
                 if not has_parent_match:
                     untested.append((parent, gen))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 self._logger.warning(
                     f"Error checking tournaments for gen {gen.generation_id}: {e}"
                 )
@@ -606,15 +649,24 @@ class GenerationTournamentScheduler:
         priority = 0.0
 
         # Recency bonus (newer = higher priority)
-        priority += child.generation_id * 0.1
+        gen_id = _coerce_finite_float(getattr(child, "generation_id", None))
+        if gen_id is not None and gen_id > 0:
+            priority += gen_id * 0.1
 
-        # Training data bonus
-        if child.training_samples:
-            priority += min(child.training_samples / 100000, 1.0) * 0.3
+        # Training data bonus (clamp to [0.0, 1.0] so negative/NaN samples never corrupt priority)
+        samples = _coerce_finite_float(getattr(child, "training_samples", None))
+        if samples is not None and samples > 0:
+            priority += min(samples / 100000, 1.0) * 0.3
 
         # Version bump bonus (v2 vs v1 is interesting)
-        if child.version > parent.version:
-            priority += 0.5
+        child_ver = getattr(child, "version", None)
+        parent_ver = getattr(parent, "version", None)
+        if child_ver is not None and parent_ver is not None:
+            try:
+                if child_ver > parent_ver:
+                    priority += 0.5
+            except TypeError:
+                pass
 
         return priority
 
@@ -656,7 +708,14 @@ class TournamentTypeSelector:
         Args:
             weights: Optional custom weights. Uses DEFAULT_WEIGHTS if not provided.
         """
-        self._weights = weights or self.DEFAULT_WEIGHTS.copy()
+        if weights:
+            sanitized: dict[str, float] = {}
+            for key, value in weights.items():
+                coerced = _coerce_finite_float(value)
+                sanitized[key] = max(0.0, coerced) if coerced is not None else 0.0
+            self._weights = sanitized
+        else:
+            self._weights = self.DEFAULT_WEIGHTS.copy()
         self._logger = logging.getLogger(f"{__name__}.TournamentTypeSelector")
 
     def select_type(self, context: dict[str, Any] | None = None) -> str:
@@ -674,33 +733,46 @@ class TournamentTypeSelector:
         """
         import random
 
-        weights = self._weights.copy()
+        weights = self._weights.copy() or self.DEFAULT_WEIGHTS.copy()
 
-        if context:
+        if isinstance(context, dict):
             # Boost generation tournaments when untested pairs exist
-            if context.get("untested_generation_pairs", 0) > 0:
+            if (
+                "generation_head_to_head" in weights
+                and (_coerce_finite_float(context.get("untested_generation_pairs")) or 0) > 0
+            ):
                 weights["generation_head_to_head"] += 0.2
 
             # Boost multi-harness when models lack coverage
-            if context.get("models_lacking_harness_coverage", 0) > 0:
+            if (
+                "multi_harness_eval" in weights
+                and (_coerce_finite_float(context.get("models_lacking_harness_coverage")) or 0) > 0
+            ):
                 weights["multi_harness_eval"] += 0.15
 
             # Boost stale reevaluation when many old ratings
-            if context.get("stale_model_count", 0) > 5:
+            if (
+                "stale_reevaluation" in weights
+                and (_coerce_finite_float(context.get("stale_model_count")) or 0) > 5
+            ):
                 weights["stale_reevaluation"] += 0.15
 
             # Boost calibration when explicitly needed
-            if context.get("calibration_needed", False):
+            if "calibration" in weights and context.get("calibration_needed", False):
                 weights["calibration"] += 0.20
 
-        # Normalize weights
-        total = sum(weights.values())
-        if total > 0:
-            weights = {k: v / total for k, v in weights.items()}
+        # Normalize weights; fall back to uniform if all weights are zero
+        types = list(weights.keys())
+        total = sum(v for v in weights.values() if math.isfinite(v) and v > 0.0)
+        if total > 0.0:
+            probs = [
+                (weights[t] / total) if (math.isfinite(weights[t]) and weights[t] > 0.0) else 0.0
+                for t in types
+            ]
+        else:
+            probs = [1.0 / len(types)] * len(types)
 
         # Weighted random selection
-        types = list(weights.keys())
-        probs = [weights[t] for t in types]
         selected = random.choices(types, weights=probs, k=1)[0]
 
         self._logger.debug(
@@ -721,11 +793,12 @@ class TournamentTypeSelector:
             tournament_type: Tournament type name.
             weight: New weight (0.0-1.0).
         """
+        coerced = _coerce_finite_float(weight)
+        if coerced is None:
+            return
         if tournament_type in self._weights:
-            self._weights[tournament_type] = max(0.0, min(1.0, weight))
+            self._weights[tournament_type] = max(0.0, min(1.0, coerced))
 
-
-from app.coordination.tournament_execution_mixin import TournamentExecutionMixin
 
 class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
     """Daemon that automatically schedules tournaments based on events.
@@ -789,54 +862,22 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
     async def _on_start(self) -> None:
         """Hook called after HandlerBase start (spawns background tasks)."""
-        # Start periodic ladder tournaments
-        if self.config.enable_periodic_ladder:
-            self._periodic_task = self._safe_create_task(
-                self._periodic_ladder_loop(),
-                context="tournament_periodic_ladder"
-            )
-
-        # Start calibration tournaments (Dec 2025)
-        if self.config.enable_calibration_tournaments:
-            self._calibration_task = self._safe_create_task(
-                self._calibration_loop(),
-                context="tournament_calibration"
-            )
-
-        # Start cross-NN version tournaments (Dec 2025)
-        if self.config.enable_cross_nn_tournaments:
-            self._cross_nn_task = self._safe_create_task(
-                self._cross_nn_loop(),
-                context="tournament_cross_nn"
-            )
-
-        # Jan 2026: Start periodic multi-harness evaluation loop
-        if self.config.enable_periodic_multi_harness:
-            self._multi_harness_task = self._safe_create_task(
-                self._periodic_multi_harness_loop(),
-                context="tournament_periodic_multi_harness"
-            )
-
-        # Jan 2026: Start stale evaluation detection loop
-        if self.config.enable_stale_evaluation_detection:
-            self._stale_eval_task = self._safe_create_task(
-                self._stale_evaluation_loop(),
-                context="tournament_stale_eval"
-            )
-
-        # Jan 2026: Start cross-config tournament loop
-        if self.config.enable_cross_config_tournaments:
-            self._cross_config_task = self._safe_create_task(
-                self._cross_config_loop(),
-                context="tournament_cross_config"
-            )
-
-        # Jan 2026: Start top-N round-robin tournament loop
-        if self.config.enable_topn_roundrobin:
-            self._topn_roundrobin_task = self._safe_create_task(
-                self._periodic_topn_roundrobin_loop(),
-                context="tournament_topn_roundrobin"
-            )
+        task_specs = [
+            (self.config.enable_periodic_ladder, "_periodic_task", self._periodic_ladder_loop, "tournament_periodic_ladder"),
+            (self.config.enable_calibration_tournaments, "_calibration_task", self._calibration_loop, "tournament_calibration"),
+            (self.config.enable_cross_nn_tournaments, "_cross_nn_task", self._cross_nn_loop, "tournament_cross_nn"),
+            (self.config.enable_periodic_multi_harness, "_multi_harness_task", self._periodic_multi_harness_loop, "tournament_periodic_multi_harness"),
+            (self.config.enable_stale_evaluation_detection, "_stale_eval_task", self._stale_evaluation_loop, "tournament_stale_eval"),
+            (self.config.enable_cross_config_tournaments, "_cross_config_task", self._cross_config_loop, "tournament_cross_config"),
+            (self.config.enable_topn_roundrobin, "_topn_roundrobin_task", self._periodic_topn_roundrobin_loop, "tournament_topn_roundrobin"),
+        ]
+        for enabled, attr_name, loop_fn, context in task_specs:
+            if not enabled:
+                continue
+            existing = getattr(self, attr_name)
+            if existing is not None and not existing.done():
+                continue
+            setattr(self, attr_name, self._safe_create_task(loop_fn(), context=context))
 
         logger.info(
             f"TournamentDaemon started (periodic_ladder={self.config.enable_periodic_ladder}, "
@@ -850,68 +891,21 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
     async def _on_stop(self) -> None:
         """Hook called before HandlerBase stop (cancels background tasks)."""
-        # Cancel periodic task
-        if self._periodic_task:
-            self._periodic_task.cancel()
-            try:
-                await asyncio.wait_for(self._periodic_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._periodic_task = None
-
-        # Cancel calibration task (Dec 2025)
-        if self._calibration_task:
-            self._calibration_task.cancel()
-            try:
-                await asyncio.wait_for(self._calibration_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._calibration_task = None
-
-        # Cancel cross-NN task (Dec 2025)
-        if self._cross_nn_task:
-            self._cross_nn_task.cancel()
-            try:
-                await asyncio.wait_for(self._cross_nn_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._cross_nn_task = None
-
-        # Cancel multi-harness task (Jan 2026)
-        if self._multi_harness_task:
-            self._multi_harness_task.cancel()
-            try:
-                await asyncio.wait_for(self._multi_harness_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._multi_harness_task = None
-
-        # Cancel stale evaluation task (Jan 2026)
-        if self._stale_eval_task:
-            self._stale_eval_task.cancel()
-            try:
-                await asyncio.wait_for(self._stale_eval_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._stale_eval_task = None
-
-        # Cancel cross-config task (Jan 2026)
-        if self._cross_config_task:
-            self._cross_config_task.cancel()
-            try:
-                await asyncio.wait_for(self._cross_config_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._cross_config_task = None
-
-        # Cancel top-N round-robin task (Jan 2026)
-        if self._topn_roundrobin_task:
-            self._topn_roundrobin_task.cancel()
-            try:
-                await asyncio.wait_for(self._topn_roundrobin_task, timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-            self._topn_roundrobin_task = None
+        for attr_name in (
+            "_periodic_task",
+            "_calibration_task",
+            "_cross_nn_task",
+            "_multi_harness_task",
+            "_stale_eval_task",
+            "_cross_config_task",
+            "_topn_roundrobin_task",
+        ):
+            task = getattr(self, attr_name)
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                    await asyncio.wait_for(task, timeout=5.0)
+                setattr(self, attr_name, None)
 
         logger.info("TournamentDaemon stopped")
 
@@ -920,25 +914,41 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
         Called every cycle_interval (10s) to check for pending evaluations.
         """
+        # Non-blocking check for evaluation request
         try:
-            # Non-blocking check for evaluation request
-            try:
-                request = self._evaluation_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return  # Nothing to process
+            request = self._evaluation_queue.get_nowait()
+        except asyncio.QueueEmpty:
+            return  # Nothing to process
+
+        try:
+            if not isinstance(request, dict):
+                self._record_error("Invalid evaluation queue item (not a dict)")
+                return
+
+            model_path = request.get("model_path")
+            board_type = request.get("board_type")
+            num_players = request.get("num_players")
+            if not model_path or not board_type or not num_players:
+                self._record_error(f"Incomplete evaluation request: {request}")
+                return
 
             # Run evaluation
-            await self._run_evaluation(
-                model_path=request["model_path"],
-                board_type=request["board_type"],
-                num_players=request["num_players"],
+            eval_result = await self._run_evaluation(
+                model_path=model_path,
+                board_type=board_type,
+                num_players=num_players,
                 trigger=request.get("trigger", "unknown"),
             )
-            self._record_success()
+            if isinstance(eval_result, dict) and not eval_result.get("success", False):
+                self._record_error(str(eval_result.get("error") or "evaluation_failed"))
+            else:
+                self._record_success()
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error processing evaluation: {e}")
             self._record_error(str(e))
+        finally:
+            self._evaluation_queue.task_done()
 
     async def start(self) -> None:
         """Start the tournament daemon (delegates to HandlerBase)."""
@@ -952,14 +962,13 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         """Check if daemon is running."""
         return self._running
 
-
     def _on_training_completed(self, event) -> None:
         """Handle TRAINING_COMPLETED event."""
         self._tournament_stats.event_triggers += 1
 
-        payload = getattr(event, "payload", {}) or {}
+        payload = _extract_event_payload(event)
         model_path = payload.get("model_path")
-        config = payload.get("config", "")
+        config = payload.get("config_key") or payload.get("config", "")
         success = payload.get("success", True)
 
         if not success:
@@ -972,7 +981,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
         # Parse config
         board_type, num_players = self._parse_config(config)
-        if not board_type:
+        if not board_type or not num_players:
             logger.warning(f"Could not parse config: {config}")
             return
 
@@ -994,7 +1003,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         """
         self._tournament_stats.event_triggers += 1
 
-        payload = getattr(event, "payload", {}) or {}
+        payload = _extract_event_payload(event)
         model_id = payload.get("model_id")
         config_key = payload.get("config_key") or payload.get("config", "")
         model_path = payload.get("model_path", "")
@@ -1010,7 +1019,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             return
 
         # Parse config to get board_type and num_players
-        board_type, num_players = self._parse_config(config_key)
+        board_type, _num_players = self._parse_config(config_key)
         if not board_type:
             logger.warning(f"Could not parse config for post-promotion tournament: {config_key}")
             return
@@ -1052,7 +1061,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in periodic ladder: {e}")
                 self._tournament_stats.record_failure(str(e))
 
@@ -1075,11 +1084,11 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
                 if results.get("all_valid"):
                     logger.info("Calibration tournament: all matchups valid")
                 else:
-                    logger.warning(f"Calibration tournament: some matchups invalid")
+                    logger.warning("Calibration tournament: some matchups invalid")
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in calibration loop: {e}")
                 self._tournament_stats.record_failure(str(e))
 
@@ -1107,7 +1116,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in cross-NN loop: {e}")
                 self._tournament_stats.record_failure(str(e))
 
@@ -1130,13 +1139,13 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             Evaluation results dict
         """
         self._tournament_stats.evaluations_triggered += 1
-        start_time = time.time()
+        start_mono = time.monotonic()
 
         # Mar 6, 2026: Cross-process resource governor.
         # Prevents tournament evaluation from overloading node.
         _governor_slot = None
         try:
-            from app.utils.coordinator_governor import get_governor, OperationType
+            from app.utils.coordinator_governor import OperationType, get_governor
             _governor_slot = get_governor().try_acquire(
                 OperationType.TOURNAMENT,
                 description=f"tournament:{make_config_key(board_type, num_players)}",
@@ -1153,12 +1162,12 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
                     "win_rates": {}, "elo": None, "games_played": 0,
                     "duration_seconds": 0.0,
                 }
-        except Exception as _gov_err:
+        except Exception as _gov_err:  # noqa: BLE001
             logger.debug(f"[TournamentDaemon] Governor unavailable: {_gov_err}")
 
         logger.info(f"Starting evaluation: {model_path} ({board_type}_{num_players}p)")
 
-        results = {
+        results: dict[str, Any] = {
             "model_path": model_path,
             "board_type": board_type,
             "num_players": num_players,
@@ -1171,136 +1180,149 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         }
 
         try:
-            # Run gauntlet evaluation
-            from app.training.game_gauntlet import BaselineOpponent, run_baseline_gauntlet
+            try:
+                # Run gauntlet evaluation
+                from app.training.game_gauntlet import BaselineOpponent, run_baseline_gauntlet
 
-            # Create recording config if enabled (Dec 2025 - tournament games for training)
-            recording_config = None
-            if self.config.enable_game_recording:
+                # Create recording config if enabled (Dec 2025 - tournament games for training)
+                recording_config = None
+                if self.config.enable_game_recording:
+                    try:
+                        from app.db.unified_recording import RecordingConfig, RecordSource
+                        recording_config = RecordingConfig(
+                            board_type=board_type,
+                            num_players=num_players,
+                            source=RecordSource.TOURNAMENT,
+                            engine_mode="gauntlet",
+                            db_prefix=self.config.recording_db_prefix,
+                            db_dir=self.config.recording_db_dir,
+                            store_history_entries=True,
+                        )
+                        logger.debug(f"Tournament recording enabled for {board_type}_{num_players}p")
+                    except ImportError:
+                        logger.debug("Recording module not available, games will not be saved")
+
+                # Dec 30, 2025: Get game count for graduated thresholds
+                config_key = make_config_key(board_type, num_players)
                 try:
-                    from app.db.unified_recording import RecordingConfig, RecordSource
-                    recording_config = RecordingConfig(
+                    game_counts = get_game_counts_summary()
+                    game_count = game_counts.get(config_key, 0)
+                except (OSError, RuntimeError):
+                    game_count = None  # Will use fallback thresholds
+
+                gauntlet_results = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        run_baseline_gauntlet,
+                        model_path=model_path,
                         board_type=board_type,
                         num_players=num_players,
-                        source=RecordSource.TOURNAMENT,
-                        engine_mode="gauntlet",
-                        db_prefix=self.config.recording_db_prefix,
-                        db_dir=self.config.recording_db_dir,
-                        store_history_entries=True,
-                    )
-                    logger.debug(f"Tournament recording enabled for {board_type}_{num_players}p")
-                except ImportError:
-                    logger.debug("Recording module not available, games will not be saved")
-
-            # Dec 30, 2025: Get game count for graduated thresholds
-            config_key = make_config_key(board_type, num_players)
-            try:
-                game_counts = get_game_counts_summary()
-                game_count = game_counts.get(config_key, 0)
-            except (OSError, RuntimeError):
-                game_count = None  # Will use fallback thresholds
-
-            gauntlet_results = await asyncio.wait_for(
-                asyncio.to_thread(
-                    run_baseline_gauntlet,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=num_players,
-                    games_per_opponent=self.config.games_per_baseline,
-                    opponents=[BaselineOpponent.RANDOM, BaselineOpponent.HEURISTIC],
-                    recording_config=recording_config,
-                    game_count=game_count,  # Dec 30: Graduated thresholds
-                ),
-                timeout=self.config.evaluation_timeout_seconds,
-            )
-
-            results["success"] = True
-            results["games_played"] = gauntlet_results.total_games
-            results["win_rates"] = {
-                opponent: stats.get("win_rate", 0.0)
-                for opponent, stats in gauntlet_results.opponent_results.items()
-            }
-
-            # Update ELO
-            if gauntlet_results.estimated_elo:
-                results["elo"] = gauntlet_results.estimated_elo
-                await self._update_elo(model_path, board_type, num_players, gauntlet_results)
-
-            self._tournament_stats.games_played += results["games_played"]
-            self._tournament_stats.last_evaluation_time = time.time()
-
-            logger.info(
-                f"Evaluation complete: {model_path} - "
-                f"win_rates={results['win_rates']}, elo={results['elo']}"
-            )
-
-            # Dec 31, 2025: Multi-harness evaluation for harness diversity
-            # Only run if model passed the baseline gate (60%+ vs heuristic)
-            heuristic_winrate = results["win_rates"].get("heuristic", 0.0)
-            if (
-                self.config.enable_multi_harness_evaluation
-                and heuristic_winrate >= self.config.multi_harness_min_baseline_winrate
-            ):
-                try:
-                    multi_harness_results = await self._run_multi_harness_evaluation(
-                        model_path, board_type, num_players
-                    )
-                    results["multi_harness"] = multi_harness_results
-                    logger.info(
-                        f"Multi-harness evaluation complete: best_harness={multi_harness_results.get('best_harness')}, "
-                        f"best_elo={multi_harness_results.get('best_elo')}"
-                    )
-                except Exception as e:
-                    logger.warning(f"Multi-harness evaluation failed (non-fatal): {e}")
-                    results["multi_harness_error"] = str(e)
-            elif self.config.enable_multi_harness_evaluation:
-                logger.debug(
-                    f"Skipping multi-harness: heuristic winrate {heuristic_winrate:.1%} < "
-                    f"{self.config.multi_harness_min_baseline_winrate:.1%} threshold"
+                        games_per_opponent=self.config.games_per_baseline,
+                        opponents=[BaselineOpponent.RANDOM, BaselineOpponent.HEURISTIC],
+                        recording_config=recording_config,
+                        game_count=game_count,  # Dec 30: Graduated thresholds
+                    ),
+                    timeout=self.config.evaluation_timeout_seconds,
                 )
 
-            # Dec 31, 2025: NNUE baseline evaluation for architecture diversity
-            # Tests model against NNUE-based baselines when NNUE model exists for config
-            if self.config.enable_nnue_baselines and heuristic_winrate >= 0.50:
-                try:
-                    nnue_results = await self._run_nnue_baseline_evaluation(
-                        model_path, board_type, num_players, recording_config
-                    )
-                    if nnue_results:
-                        results["nnue_baselines"] = nnue_results
-                        logger.info(
-                            f"NNUE baseline evaluation complete: {nnue_results}"
+                results["success"] = True
+                results["games_played"] = int(gauntlet_results.total_games or 0)
+                sanitized_win_rates: dict[str, float] = {}
+                for opponent, stats in (gauntlet_results.opponent_results or {}).items():
+                    if not isinstance(stats, dict):
+                        continue
+                    valid_wr = _coerce_valid_win_rate(stats.get("win_rate"))
+                    if valid_wr is not None:
+                        sanitized_win_rates[str(opponent)] = valid_wr
+                results["win_rates"] = sanitized_win_rates
+
+                # Update ELO only when estimated_elo is finite (reject NaN/Inf)
+                estimated_elo = _coerce_finite_float(gauntlet_results.estimated_elo)
+                if estimated_elo is not None and estimated_elo != 0.0:
+                    results["elo"] = estimated_elo
+                    await self._update_elo(model_path, board_type, num_players, gauntlet_results)
+
+                self._tournament_stats.games_played += results["games_played"]
+                self._tournament_stats.last_evaluation_time = time.time()
+
+                logger.info(
+                    f"Evaluation complete: {model_path} - "
+                    f"win_rates={results['win_rates']}, elo={results['elo']}"
+                )
+
+                # Dec 31, 2025: Multi-harness evaluation for harness diversity
+                # Normalize opponent keys case-insensitively (handles "heuristic", "HEURISTIC",
+                # and "BaselineOpponent.HEURISTIC").
+                heuristic_winrate = 0.0
+                for opp_key, wr_val in results["win_rates"].items():
+                    if opp_key.rsplit(".", 1)[-1].lower() == "heuristic":
+                        heuristic_winrate = wr_val
+                        break
+
+                if (
+                    self.config.enable_multi_harness_evaluation
+                    and heuristic_winrate >= self.config.multi_harness_min_baseline_winrate
+                ):
+                    try:
+                        multi_harness_results = await self._run_multi_harness_evaluation(
+                            model_path, board_type, num_players
                         )
-                except Exception as e:
-                    logger.warning(f"NNUE baseline evaluation failed (non-fatal): {e}")
-                    results["nnue_baseline_error"] = str(e)
+                        results["multi_harness"] = multi_harness_results
+                        logger.info(
+                            f"Multi-harness evaluation complete: best_harness={multi_harness_results.get('best_harness')}, "
+                            f"best_elo={multi_harness_results.get('best_elo')}"
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"Multi-harness evaluation failed (non-fatal): {e}")
+                        results["multi_harness_error"] = str(e)
+                elif self.config.enable_multi_harness_evaluation:
+                    logger.debug(
+                        f"Skipping multi-harness: heuristic winrate {heuristic_winrate:.1%} < "
+                        f"{self.config.multi_harness_min_baseline_winrate:.1%} threshold"
+                    )
 
-        except asyncio.TimeoutError:
-            logger.error(f"Evaluation timeout: {model_path}")
-            results["error"] = "timeout"
-            self._tournament_stats.record_failure(f"Evaluation timeout: {model_path}")
+                # Dec 31, 2025: NNUE baseline evaluation for architecture diversity
+                # Tests model against NNUE-based baselines when NNUE model exists for config
+                if self.config.enable_nnue_baselines and heuristic_winrate >= 0.50:
+                    try:
+                        nnue_results = await self._run_nnue_baseline_evaluation(
+                            model_path, board_type, num_players, recording_config
+                        )
+                        if nnue_results:
+                            results["nnue_baselines"] = nnue_results
+                            logger.info(
+                                f"NNUE baseline evaluation complete: {nnue_results}"
+                            )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"NNUE baseline evaluation failed (non-fatal): {e}")
+                        results["nnue_baseline_error"] = str(e)
 
-        except ImportError as e:
-            logger.warning(f"GameGauntlet not available: {e}")
-            # Fall back to basic match execution
-            results = await self._run_basic_evaluation(
-                model_path, board_type, num_players
-            )
+            except asyncio.TimeoutError:
+                logger.error(f"Evaluation timeout: {model_path}")
+                results["error"] = "timeout"
+                self._tournament_stats.record_failure(f"Evaluation timeout: {model_path}")
 
-        except Exception as e:
-            logger.error(f"Evaluation failed: {e}")
-            results["error"] = str(e)
-            self._tournament_stats.record_failure(str(e))
+            except ImportError as e:
+                logger.warning(f"GameGauntlet not available: {e}")
+                # Fall back to basic match execution while preserving trigger/elo keys
+                basic_results = await self._run_basic_evaluation(
+                    model_path, board_type, num_players
+                )
+                results.update(basic_results)
 
-        results["duration_seconds"] = time.time() - start_time
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"Evaluation failed: {e}")
+                results["error"] = str(e)
+                self._tournament_stats.record_failure(str(e))
+        finally:
+            # Always release governor slot even on asyncio.CancelledError / BaseException
+            if _governor_slot is not None:
+                try:
+                    from app.utils.coordinator_governor import get_governor
+                    get_governor().release(_governor_slot)
+                except Exception:  # noqa: BLE001
+                    pass
 
-        # Mar 6, 2026: Release governor slot
-        if _governor_slot is not None:
-            try:
-                from app.utils.coordinator_governor import get_governor
-                get_governor().release(_governor_slot)
-            except Exception:
-                pass
+        results["duration_seconds"] = max(0.0, time.monotonic() - start_mono)
 
         # Emit EVALUATION_COMPLETED event
         await self._emit_evaluation_completed(results)
@@ -1338,7 +1360,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             # Generate matches against baselines
             model_id = Path(model_path).stem
-            agents = [model_id] + self.config.baselines
+            agents = [model_id, *self.config.baselines]
 
             board_type_enum = BoardType(board_type)
             matches = scheduler.generate_matches(
@@ -1354,7 +1376,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             results["scheduled_matches"] = len(matches)
             results["success"] = True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Basic evaluation failed: {e}")
             results["error"] = str(e)
 
@@ -1393,29 +1415,32 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             num_players=num_players,
         )
 
-        # Extract per-harness results for tracking
+        # Extract per-harness results for tracking (sanitizing non-finite Elo/win_rate)
         harness_elos = {}
         for harness_type, elo_rating in result.harness_results.items():
             harness_name = harness_type.value if hasattr(harness_type, "value") else str(harness_type)
+            elo_val = _coerce_finite_float(elo_rating.elo)
+            wr_val = _coerce_valid_win_rate(elo_rating.win_rate)
             harness_elos[harness_name] = {
-                "elo": elo_rating.elo,
-                "win_rate": elo_rating.win_rate,
+                "elo": elo_val,
+                "win_rate": wr_val,
                 "games": elo_rating.games_played,
             }
 
-            # Emit per-harness EVALUATION_COMPLETED event for Elo tracking
-            await self._emit_harness_evaluation_completed(
-                model_path=model_path,
-                board_type=board_type,
-                num_players=num_players,
-                harness_type=harness_name,
-                elo=elo_rating.elo,
-                win_rate=elo_rating.win_rate,
-            )
+            if elo_val is not None and wr_val is not None:
+                # Emit per-harness EVALUATION_COMPLETED event for Elo tracking
+                await self._emit_harness_evaluation_completed(
+                    model_path=model_path,
+                    board_type=board_type,
+                    num_players=num_players,
+                    harness_type=harness_name,
+                    elo=elo_val,
+                    win_rate=wr_val,
+                )
 
         return {
             "best_harness": result.best_harness.value if result.best_harness else None,
-            "best_elo": result.best_elo,
+            "best_elo": _coerce_finite_float(result.best_elo),
             "total_games": result.total_games,
             "evaluation_time_seconds": result.evaluation_time_seconds,
             "harness_results": harness_elos,
@@ -1490,7 +1515,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         except ImportError as e:
             logger.debug(f"NNUE baseline dependencies not available: {e}")
             return None
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"NNUE baseline evaluation error: {e}")
             return None
 
@@ -1527,8 +1552,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         Returns:
             Tournament results dict
         """
-        self._tournament_stats.evaluations_completed += 1  # Fixed: use base class field, not property
-        start_time = time.time()
+        start_mono = time.monotonic()
 
         results = {
             "tournament_id": str(uuid.uuid4()),
@@ -1555,16 +1579,17 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
                 results["configs_evaluated"] += 1
 
             results["success"] = True
+            self._tournament_stats.evaluations_completed += 1
             self._tournament_stats.last_tournament_time = time.time()
 
         except ImportError:
             logger.warning("Model discovery not available, skipping ladder tournament")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Ladder tournament failed: {e}")
             results["error"] = str(e)
-            self._tournament_stats.errors.append(str(e))
+            self._tournament_stats.record_tournament_failure(str(e))
 
-        results["duration_seconds"] = time.time() - start_time
+        results["duration_seconds"] = max(0.0, time.monotonic() - start_mono)
         return results
 
     async def _run_calibration_tournament(self) -> dict[str, Any]:
@@ -1579,7 +1604,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             Tournament results with calibration validation status
         """
         logger.info("Running calibration tournament to validate Elo ladder")
-        start_time = time.time()
+        start_mono = time.monotonic()
 
         results = {
             "tournament_id": str(uuid.uuid4()),
@@ -1589,12 +1614,12 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         }
 
         try:
+            from app.models import BoardType
             from app.training.game_gauntlet import (
+                BaselineOpponent,
                 create_baseline_ai,
                 play_single_game,
-                BaselineOpponent,
             )
-            from app.models import BoardType
 
             # Define calibration matchups: (stronger, weaker, expected_win_rate)
             # Dec 31, 2025: Added NNUE calibration pairs for architecture diversity
@@ -1609,7 +1634,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             # Use square8_2p for calibration (fast games)
             board_type = BoardType.SQUARE8
             num_players = 2
-            games_per_matchup = self.config.calibration_games
+            games_per_matchup = max(0, int(self.config.calibration_games))
 
             # Create recording config if enabled (Dec 2025 - tournament games for training)
             recording_config = None
@@ -1634,43 +1659,57 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
                 for game_num in range(games_per_matchup):
                     try:
-                        # Alternate which player is "stronger" for position fairness
-                        # Dec 29: Fixed argument order (baseline, player, board_type, num_players)
+                        # Alternate which 1-indexed seat is "stronger" for position fairness
                         if game_num % 2 == 0:
-                            player_0_ai = create_baseline_ai(
+                            stronger_player = 1
+                            stronger_ai = create_baseline_ai(
                                 stronger, 1, board_type, num_players=num_players
                             )
-                            player_1_ai = create_baseline_ai(
+                            weaker_ai = create_baseline_ai(
                                 weaker, 2, board_type, num_players=num_players
                             )
-                            stronger_player = 0
                         else:
-                            player_0_ai = create_baseline_ai(
+                            stronger_player = 2
+                            weaker_ai = create_baseline_ai(
                                 weaker, 1, board_type, num_players=num_players
                             )
-                            player_1_ai = create_baseline_ai(
+                            stronger_ai = create_baseline_ai(
                                 stronger, 2, board_type, num_players=num_players
                             )
 
-                        game_result = play_single_game(
-                            board_type=board_type,
-                            num_players=num_players,
-                            player_ais=[player_0_ai, player_1_ai],
+                        game_result = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                play_single_game,
+                                candidate_ai=stronger_ai,
+                                opponent_ai=weaker_ai,
+                                board_type=board_type,
+                                num_players=num_players,
+                                candidate_player=stronger_player,
+                                recording_config=recording_config,
+                            ),
                             timeout=self.config.game_timeout_seconds,
-                            recording_config=recording_config,
                         )
 
-                        if game_result.get("winner") == stronger_player:
+                        if isinstance(game_result, dict):
+                            stronger_won = bool(
+                                game_result.get("candidate_won")
+                                if "candidate_won" in game_result
+                                else game_result.get("winner") == stronger_player
+                            )
+                        else:
+                            stronger_won = bool(getattr(game_result, "candidate_won", False))
+
+                        if stronger_won:
                             wins += 1
 
                         self._tournament_stats.games_played += 1
 
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.warning(f"Calibration game failed: {e}")
 
-                actual_rate = wins / games_per_matchup if games_per_matchup > 0 else 0
-                # Allow 10% margin below expected rate
-                calibration_valid = actual_rate >= expected_rate * 0.9
+                actual_rate = wins / games_per_matchup if games_per_matchup > 0 else 0.0
+                # Allow 10% margin below expected rate (require > 0 games)
+                calibration_valid = games_per_matchup > 0 and actual_rate >= expected_rate * 0.9
 
                 results["matchups"][matchup_key] = {
                     "wins": wins,
@@ -1694,12 +1733,12 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         except ImportError as e:
             logger.warning(f"Calibration tournament dependencies not available: {e}")
             results["error"] = str(e)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Calibration tournament failed: {e}")
             results["error"] = str(e)
-            self._tournament_stats.errors.append(str(e))
+            self._tournament_stats.record_tournament_failure(str(e))
 
-        results["duration_seconds"] = time.time() - start_time
+        results["duration_seconds"] = max(0.0, time.monotonic() - start_mono)
         logger.info(f"Calibration tournament completed: {results.get('all_valid', False)}")
         return results
 
@@ -1739,11 +1778,14 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             if hasattr(gauntlet_results, "opponent_results"):
                 total_games = sum(
                     int(stats.get("games", 0))
-                    for stats in gauntlet_results.opponent_results.values()
+                    for stats in (gauntlet_results.opponent_results or {}).values()
+                    if isinstance(stats, dict)
                 )
+                est_elo = _coerce_finite_float(getattr(gauntlet_results, "estimated_elo", None))
+                elo_str = f"{est_elo:.0f}" if est_elo is not None else "N/A"
                 logger.info(
                     f"ELO for {model_id}: {total_games} games already recorded inline "
-                    f"(estimated_elo={gauntlet_results.estimated_elo:.0f})"
+                    f"(estimated_elo={elo_str})"
                 )
                 return
 
@@ -1776,26 +1818,42 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
         except ImportError:
             logger.warning("EloService not available for ELO updates")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to update ELO: {e}")
 
     async def _emit_evaluation_completed(self, results: dict[str, Any]) -> None:
         """Emit EVALUATION_COMPLETED event."""
         try:
-            from app.coordination.event_router import publish, DataEventType
+            from app.coordination.event_router import DataEventType, publish
 
             board_type = results.get("board_type", "")
             num_players = results.get("num_players", 0)
+            config_key = (
+                make_config_key(board_type, num_players)
+                if board_type and isinstance(num_players, int) and num_players > 0
+                else None
+            )
+            raw_win_rates = results.get("win_rates")
+            sanitized_win_rates = (
+                {
+                    k: wr
+                    for k, v in raw_win_rates.items()
+                    if (wr := _coerce_valid_win_rate(v)) is not None
+                }
+                if isinstance(raw_win_rates, dict)
+                else {}
+            )
+            sanitized_elo = _coerce_finite_float(results.get("elo"))
             await publish(
                 event_type=DataEventType.EVALUATION_COMPLETED,
                 payload={
                     "model_path": results.get("model_path"),
                     "board_type": board_type,
                     "num_players": num_players,
-                    "config_key": f"{board_type}_{num_players}p",
+                    "config_key": config_key,
                     "success": results.get("success", False),
-                    "win_rates": results.get("win_rates", {}),
-                    "elo": results.get("elo"),
+                    "win_rates": sanitized_win_rates,
+                    "elo": sanitized_elo,
                     "games_played": results.get("games_played", 0),
                 },
                 source="tournament_daemon",
@@ -1803,7 +1861,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
         except ImportError:
             pass  # Event router not available
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit EVALUATION_COMPLETED: {e}")
 
     async def evaluate_model(
@@ -1866,7 +1924,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in periodic multi-harness loop: {e}")
                 self._tournament_stats.record_failure(str(e))
 
@@ -1887,9 +1945,19 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             from app.models.discovery import find_tournament_models
 
             models = find_tournament_models()
-            priority_configs = set(self.config.multi_harness_priority_configs)
+            priority_order = {
+                cfg: idx for idx, cfg in enumerate(self.config.multi_harness_priority_configs)
+            }
+            priority_configs = set(priority_order)
+            ordered_models = sorted(
+                models.items(),
+                key=lambda item: (
+                    0 if make_config_key(item[0][0], item[0][1]) in priority_configs else 1,
+                    priority_order.get(make_config_key(item[0][0], item[0][1]), len(priority_order)),
+                ),
+            )
 
-            for (board_type, num_players), model_path in models.items():
+            for (board_type, num_players), model_path in ordered_models:
                 config_key = make_config_key(board_type, num_players)
 
                 # Prioritize configured configs, but still run others
@@ -1925,7 +1993,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
                     except ImportError:
                         pass  # Event emission not critical
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.warning(f"Multi-harness eval failed for {config_key}: {e}")
 
             results["success"] = True
@@ -1933,7 +2001,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
         except ImportError:
             logger.warning("Model discovery not available for multi-harness")
             results["error"] = "import_error"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Periodic multi-harness failed: {e}")
             results["error"] = str(e)
 
@@ -1969,7 +2037,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in stale evaluation loop: {e}")
 
     async def _find_stale_models(self) -> list[dict[str, Any]]:
@@ -1979,7 +2047,10 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
             List of model info dicts for models needing re-evaluation
         """
         stale_models = []
-        threshold_seconds = self.config.stale_evaluation_threshold_days * 24 * 3600
+        threshold_days = _coerce_finite_float(self.config.stale_evaluation_threshold_days)
+        if threshold_days is None or threshold_days < 0.0:
+            threshold_days = 1.0
+        threshold_seconds = threshold_days * 24 * 3600
         current_time = time.time()
 
         try:
@@ -1993,31 +2064,34 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
                 model_id = Path(model_path).stem
                 config_key = make_config_key(board_type, num_players)
 
-                # Check when model was last evaluated
-                last_eval = self._last_harness_eval_time.get(config_key, 0)
+                # Check when model was last evaluated (ignore non-finite / negative timestamps)
+                raw_last_eval = _coerce_finite_float(self._last_harness_eval_time.get(config_key, 0.0))
+                last_eval = raw_last_eval if (raw_last_eval is not None and raw_last_eval >= 0.0) else 0.0
 
                 # Also check Elo service for last match time
                 try:
                     rating_info = elo_service.get_rating(model_id)
                     if rating_info and hasattr(rating_info, "last_match_time"):
-                        last_match = rating_info.last_match_time or 0
-                        last_eval = max(last_eval, last_match)
-                except Exception:
+                        last_match = _coerce_finite_float(rating_info.last_match_time)
+                        if last_match is not None and last_match >= 0.0:
+                            last_eval = max(last_eval, last_match)
+                except Exception:  # noqa: BLE001
                     pass
 
                 # Check if stale
-                if current_time - last_eval > threshold_seconds:
+                age_seconds = current_time - last_eval
+                if age_seconds > threshold_seconds:
                     stale_models.append({
                         "model_path": str(model_path),
                         "board_type": board_type,
                         "num_players": num_players,
                         "config_key": config_key,
-                        "days_stale": (current_time - last_eval) / (24 * 3600),
+                        "days_stale": max(0.0, age_seconds / (24 * 3600)),
                     })
 
         except ImportError:
             logger.debug("Dependencies not available for stale detection")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Error finding stale models: {e}")
 
         return stale_models
@@ -2055,10 +2129,9 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in cross-config loop: {e}")
                 self._tournament_stats.record_failure(str(e))
-
 
     async def _periodic_topn_roundrobin_loop(self) -> None:
         """Top-N round-robin tournament loop (Jan 2026).
@@ -2094,7 +2167,7 @@ class TournamentDaemon(TournamentExecutionMixin, HandlerBase):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error in top-N round-robin loop: {e}")
                 self._tournament_stats.record_failure(str(e))
 

@@ -129,7 +129,8 @@ class GPUMinimaxAI(MinimaxAI):
         board_size_map = {
             BoardType.SQUARE8: 8,
             BoardType.SQUARE19: 19,
-            BoardType.HEXAGONAL: 25,  # Hex uses 25x25 embedding
+            BoardType.HEX8: 9,        # Hex8 uses 9x9 embedding (radius 4)
+            BoardType.HEXAGONAL: 25,  # Hex uses 25x25 embedding (radius 12)
         }
         self._board_size = board_size_map.get(self._board_type, 8)
 
@@ -253,30 +254,41 @@ class GPUMinimaxAI(MinimaxAI):
 
         # Create mutable state once for the entire search
         mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
+        self._search_aborted = False
 
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
                 break
 
+            self._search_aborted = False
             current_best_move = None
             current_best_score = float('-inf')
             alpha = float('-inf')
             beta = float('inf')
+            depth_completed = True
 
             for _, move in scored_moves:
                 if time.time() - self.start_time > self.time_limit:
+                    self._search_aborted = True
+                    depth_completed = False
                     break
 
                 # Use make/unmake pattern
                 undo = mutable_state.make_move(move)
-                score = self._alpha_beta_gpu(
-                    mutable_state,
-                    depth - 1,
-                    alpha,
-                    beta,
-                    (mutable_state.current_player == self.player_number),
-                )
-                mutable_state.unmake_move(undo)
+                try:
+                    score = self._alpha_beta_gpu(
+                        mutable_state,
+                        depth - 1,
+                        alpha,
+                        beta,
+                        (mutable_state.current_player == self.player_number),
+                    )
+                finally:
+                    mutable_state.unmake_move(undo)
+
+                if self._search_aborted:
+                    depth_completed = False
+                    break
 
                 if score > current_best_score:
                     current_best_score = score
@@ -289,8 +301,11 @@ class GPUMinimaxAI(MinimaxAI):
             # Flush any remaining leaves at end of depth
             self._flush_leaf_buffer()
 
-            if current_best_move:
+            # Only commit best_move from a fully completed depth (or depth 1 fallback)
+            if current_best_move and (depth_completed or depth == 1):
                 best_move = current_best_move
+            if not depth_completed:
+                break
 
         return best_move
 
@@ -349,6 +364,7 @@ class GPUMinimaxAI(MinimaxAI):
         bonus = 0.0
         if move.type in {
             MoveType.OVERTAKING_CAPTURE,
+            MoveType.CONTINUE_CAPTURE_SEGMENT,
             MoveType.CHAIN_CAPTURE,
         }:
             bonus += 1000.0  # Captures are highest priority
@@ -375,9 +391,12 @@ class GPUMinimaxAI(MinimaxAI):
         """
         self.nodes_visited += 1
         if self.nodes_visited % 1000 == 0 and time.time() - self.start_time > self.time_limit:
+            self._search_aborted = True
             return self._evaluate_mutable(state)
 
         state_hash = state.zobrist_hash
+        orig_alpha = alpha
+        orig_beta = beta
 
         # Transposition table lookup
         entry = self.transposition_table.get(state_hash)
@@ -423,23 +442,27 @@ class GPUMinimaxAI(MinimaxAI):
             max_eval = float('-inf')
             for i, move in enumerate(ordered_moves):
                 undo = state.make_move(move)
-                next_is_me = (state.current_player == self.player_number)
+                try:
+                    next_is_me = (state.current_player == self.player_number)
 
-                # Principal Variation Search (PVS)
-                if i == 0:
-                    eval_score = self._alpha_beta_gpu(
-                        state, depth - 1, alpha, beta, next_is_me
-                    )
-                else:
-                    eval_score = self._alpha_beta_gpu(
-                        state, depth - 1, alpha, alpha + 0.01, next_is_me
-                    )
-                    if alpha < eval_score < beta:
+                    # Principal Variation Search (PVS)
+                    if i == 0:
                         eval_score = self._alpha_beta_gpu(
-                            state, depth - 1, eval_score, beta, next_is_me
+                            state, depth - 1, alpha, beta, next_is_me
                         )
+                    else:
+                        eval_score = self._alpha_beta_gpu(
+                            state, depth - 1, alpha, alpha + 0.01, next_is_me
+                        )
+                        if not getattr(self, "_search_aborted", False) and alpha < eval_score < beta:
+                            eval_score = self._alpha_beta_gpu(
+                                state, depth - 1, eval_score, beta, next_is_me
+                            )
+                finally:
+                    state.unmake_move(undo)
 
-                state.unmake_move(undo)
+                if getattr(self, "_search_aborted", False):
+                    return max_eval if max_eval != float('-inf') else eval_score
 
                 max_eval = max(max_eval, eval_score)
                 alpha = max(alpha, eval_score)
@@ -448,9 +471,9 @@ class GPUMinimaxAI(MinimaxAI):
                     break
 
             flag = 'exact'
-            if max_eval <= alpha:
+            if max_eval <= orig_alpha:
                 flag = 'upperbound'
-            elif max_eval >= beta:
+            elif max_eval >= orig_beta:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -463,23 +486,27 @@ class GPUMinimaxAI(MinimaxAI):
             min_eval = float('inf')
             for i, move in enumerate(ordered_moves):
                 undo = state.make_move(move)
-                next_is_me = (state.current_player == self.player_number)
+                try:
+                    next_is_me = (state.current_player == self.player_number)
 
-                # Principal Variation Search (PVS)
-                if i == 0:
-                    eval_score = self._alpha_beta_gpu(
-                        state, depth - 1, alpha, beta, next_is_me
-                    )
-                else:
-                    eval_score = self._alpha_beta_gpu(
-                        state, depth - 1, beta - 0.01, beta, next_is_me
-                    )
-                    if alpha < eval_score < beta:
+                    # Principal Variation Search (PVS)
+                    if i == 0:
                         eval_score = self._alpha_beta_gpu(
-                            state, depth - 1, alpha, eval_score, next_is_me
+                            state, depth - 1, alpha, beta, next_is_me
                         )
+                    else:
+                        eval_score = self._alpha_beta_gpu(
+                            state, depth - 1, beta - 0.01, beta, next_is_me
+                        )
+                        if not getattr(self, "_search_aborted", False) and alpha < eval_score < beta:
+                            eval_score = self._alpha_beta_gpu(
+                                state, depth - 1, alpha, eval_score, next_is_me
+                            )
+                finally:
+                    state.unmake_move(undo)
 
-                state.unmake_move(undo)
+                if getattr(self, "_search_aborted", False):
+                    return min_eval if min_eval != float('inf') else eval_score
 
                 min_eval = min(min_eval, eval_score)
                 beta = min(beta, eval_score)
@@ -488,9 +515,9 @@ class GPUMinimaxAI(MinimaxAI):
                     break
 
             flag = 'exact'
-            if min_eval <= alpha:
+            if min_eval <= orig_alpha:
                 flag = 'upperbound'
-            elif min_eval >= beta:
+            elif min_eval >= orig_beta:
                 flag = 'lowerbound'
 
             self.transposition_table.put(state_hash, {
@@ -704,16 +731,31 @@ class GPUMinimaxAI(MinimaxAI):
                 batch.territory_owner[idx, row, col] = player
                 batch.is_collapsed[idx, row, col] = True
 
-        # Copy player state
+        # Copy player state (keyed by player.player_number, not list order)
         for j, player in enumerate(state.players):
-            player_num = j + 1
+            player_num = getattr(player, 'player_number', j + 1)
+            if not isinstance(player_num, int) or not (1 <= player_num < batch.rings_in_hand.shape[1]):
+                player_num = j + 1
             batch.rings_in_hand[idx, player_num] = player.rings_in_hand
-            batch.eliminated_rings[idx, player_num] = player.eliminated_rings
+            batch.rings_caused_eliminated[idx, player_num] = player.eliminated_rings
             batch.territory_count[idx, player_num] = player.territory_spaces
 
-            # Handle buried rings if available
-            if hasattr(player, 'buried_rings'):
+            # Handle explicit buried_rings if present on stub/player
+            if hasattr(player, 'buried_rings') and isinstance(player.buried_rings, int):
                 batch.buried_rings[idx, player_num] = player.buried_rings
+
+        # Also count canonical buried rings from stacks (rings below top controlling ring)
+        buried_from_stacks: dict[int, int] = {}
+        for stack in state.board.stacks.values():
+            rings = getattr(stack, 'rings', ())
+            owner = getattr(stack, 'controlling_player', None)
+            if len(rings) > 1:
+                for ring_owner in rings[:-1]:
+                    if isinstance(ring_owner, int) and ring_owner != owner:
+                        buried_from_stacks[ring_owner] = buried_from_stacks.get(ring_owner, 0) + 1
+        for p_num, buried_count in buried_from_stacks.items():
+            if 1 <= p_num < batch.buried_rings.shape[1]:
+                batch.buried_rings[idx, p_num] = buried_count
 
         # Copy game metadata
         batch.current_player[idx] = state.current_player

@@ -62,9 +62,8 @@ History:
 from __future__ import annotations
 
 import logging
-from abc import ABC, abstractmethod
-from collections import deque
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import torch
@@ -73,6 +72,43 @@ if TYPE_CHECKING:
     from app.models import GameState, Move
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_int(
+    name: str,
+    value: Any,
+    *,
+    min_value: int | None = None,
+) -> int:
+    """Validate an integer field (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an int, got {value!r}")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {value}")
+    return value
+
+
+def _validate_float(
+    name: str,
+    value: Any,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    strictly_positive: bool = False,
+) -> float:
+    """Validate a finite numeric field (rejecting booleans/NaN/Inf)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    if strictly_positive and numeric <= 0.0:
+        raise ValueError(f"{name} must be > 0, got {numeric}")
+    if min_value is not None and numeric < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {numeric}")
+    if max_value is not None and numeric > max_value:
+        raise ValueError(f"{name} must be <= {max_value}, got {numeric}")
+    return numeric
 
 
 # =============================================================================
@@ -125,6 +161,48 @@ class OnlineLearningConfig:
     # Board settings (for feature extraction)
     board_size: int = 8
 
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Validate all hyperparameters and cross-field invariants."""
+        self.buffer_size = _validate_int("buffer_size", self.buffer_size, min_value=1)
+        self.min_games_before_update = _validate_int(
+            "min_games_before_update", self.min_games_before_update, min_value=1
+        )
+        if self.min_games_before_update > self.buffer_size:
+            raise ValueError(
+                f"min_games_before_update ({self.min_games_before_update}) "
+                f"must be <= buffer_size ({self.buffer_size})"
+            )
+        self.learning_rate = _validate_float(
+            "learning_rate", self.learning_rate, strictly_positive=True
+        )
+        self.batch_size = _validate_int("batch_size", self.batch_size, min_value=1)
+        self.gradient_clip = _validate_float(
+            "gradient_clip", self.gradient_clip, min_value=0.0
+        )
+        self.td_weight = _validate_float("td_weight", self.td_weight, min_value=0.0)
+        self.outcome_weight = _validate_float(
+            "outcome_weight", self.outcome_weight, min_value=0.0
+        )
+        if self.td_weight + self.outcome_weight <= 0.0:
+            raise ValueError("At least one of td_weight or outcome_weight must be > 0")
+        self.gamma = _validate_float("gamma", self.gamma, min_value=0.0, max_value=1.0)
+        self.td_lambda = _validate_float(
+            "td_lambda", self.td_lambda, min_value=0.0, max_value=1.0
+        )
+        self.winner_energy_target = _validate_float(
+            "winner_energy_target", self.winner_energy_target
+        )
+        self.loser_energy_target = _validate_float(
+            "loser_energy_target", self.loser_energy_target
+        )
+        self.board_size = _validate_int("board_size", self.board_size, min_value=1)
+
+
+_ONLINE_LEARNING_CONFIG_FIELDS = frozenset(f.name for f in fields(OnlineLearningConfig))
+
 
 @dataclass
 class OnlineLearningMetrics:
@@ -146,14 +224,22 @@ class OnlineLearningMetrics:
     buffer_size: int = 0
     status: str = "ok"
 
+    def __post_init__(self) -> None:
+        self.total_loss = _validate_float("total_loss", self.total_loss)
+        self.td_loss = _validate_float("td_loss", self.td_loss)
+        self.outcome_loss = _validate_float("outcome_loss", self.outcome_loss)
+        self.samples = _validate_int("samples", self.samples, min_value=0)
+        self.games = _validate_int("games", self.games, min_value=0)
+        self.buffer_size = _validate_int("buffer_size", self.buffer_size, min_value=0)
+
 
 @dataclass
 class Transition:
     """A single state-action transition for learning."""
-    state: "GameState"
-    move: "Move"
+    state: GameState
+    move: Move
     player: int
-    next_state: "GameState | None"
+    next_state: GameState | None
     energy: float | None = None
 
 
@@ -184,6 +270,18 @@ class OnlineLearningStats:
     avg_recent_loss: float = 0.0
     learning_rate: float = 1e-5
 
+    def __post_init__(self) -> None:
+        self.games_trained = _validate_int("games_trained", self.games_trained, min_value=0)
+        self.total_updates = _validate_int("total_updates", self.total_updates, min_value=0)
+        self.buffer_size = _validate_int("buffer_size", self.buffer_size, min_value=0)
+        self.buffer_capacity = _validate_int(
+            "buffer_capacity", self.buffer_capacity, min_value=0
+        )
+        self.avg_recent_loss = _validate_float("avg_recent_loss", self.avg_recent_loss)
+        self.learning_rate = _validate_float(
+            "learning_rate", self.learning_rate, min_value=0.0
+        )
+
 
 # =============================================================================
 # Abstract Base Class
@@ -195,10 +293,10 @@ class OnlineLearner(Protocol):
 
     def record_transition(
         self,
-        state: "GameState",
-        move: "Move",
+        state: GameState,
+        move: Move,
         player: int,
-        next_state: "GameState | None" = None,
+        next_state: GameState | None = None,
     ) -> None:
         """Record a state-action transition during gameplay."""
         ...
@@ -216,6 +314,7 @@ class OnlineLearner(Protocol):
         ...
 
 
+@runtime_checkable
 class TDStepLearner(Protocol):
     """Protocol for single-step TD learning implementations.
 
@@ -230,11 +329,11 @@ class TDStepLearner(Protocol):
 
     def td_step_update(
         self,
-        state: "GameState",
-        move: "Move",
+        state: GameState,
+        move: Move,
         player: int,
-        next_state: "GameState",
-        next_move: "Move",
+        next_state: GameState,
+        next_move: Move,
         reward: float = 0.0,
     ) -> float:
         """Single TD-style update step.
@@ -264,30 +363,40 @@ class TDStepLearner(Protocol):
 
 # Re-export from canonical location (consolidated December 2025)
 
+class _StubEBMOOnlineConfig:
+    """Stub for EBMOOnlineConfig when import fails."""
+
+
+class _StubEBMOOnlineLearner:
+    """Stub for EBMOOnlineLearner when import fails."""
+
+
+class _StubEBMOOnlineAI:
+    """Stub for EBMOOnlineAI when import fails."""
+
+
+EBMOOnlineConfig: Any
+EBMOOnlineLearner: Any
+EBMOOnlineAI: Any
+EBMOGameRecord: Any
+EBMOTransition: Any
+
 try:
     from app.ai.ebmo_online_learner import (
+        EBMOOnlineAI,
         EBMOOnlineConfig,
         EBMOOnlineLearner,
-        EBMOOnlineAI,
         GameRecord as EBMOGameRecord,
         Transition as EBMOTransition,
     )
     HAS_EBMO_ONLINE = True
 except ImportError:
     HAS_EBMO_ONLINE = False
-
-    # Provide stub classes for type checking
-    class EBMOOnlineConfig:  # type: ignore[no-redef]
-        """Stub for EBMOOnlineConfig when import fails."""
-        pass
-
-    class EBMOOnlineLearner:  # type: ignore[no-redef]
-        """Stub for EBMOOnlineLearner when import fails."""
-        pass
-
-    class EBMOOnlineAI:  # type: ignore[no-redef]
-        """Stub for EBMOOnlineAI when import fails."""
-        pass
+    EBMOOnlineConfig = _StubEBMOOnlineConfig
+    EBMOOnlineLearner = _StubEBMOOnlineLearner
+    EBMOOnlineAI = _StubEBMOOnlineAI
+    EBMOGameRecord = GameRecord
+    EBMOTransition = Transition
 
 
 # =============================================================================
@@ -312,18 +421,30 @@ def create_online_learner(
         OnlineLearner instance
 
     Raises:
-        ValueError: If learner_type is not supported
+        ValueError: If model is None, config is invalid, or learner_type is not supported
         ImportError: If required dependencies are not available
     """
-    if learner_type == "ebmo":
+    if model is None:
+        raise ValueError("model must not be None")
+    if not isinstance(learner_type, str):
+        raise ValueError(f"Unknown learner type: {learner_type!r}")
+
+    normalized_type = learner_type.strip().lower()
+    if normalized_type == "ebmo":
         if not HAS_EBMO_ONLINE:
             raise ImportError(
                 "EBMO online learning not available. "
-                "Check app.ai.archive.ebmo_online module."
+                "Check app.ai.ebmo_online_learner module."
             )
 
         ebmo_config = None
         if config is not None:
+            if not isinstance(config, OnlineLearningConfig):
+                raise TypeError(
+                    f"config must be an OnlineLearningConfig or None, "
+                    f"got {type(config).__name__}"
+                )
+            config.validate()
             ebmo_config = EBMOOnlineConfig(
                 buffer_size=config.buffer_size,
                 min_games_before_update=config.min_games_before_update,
@@ -386,21 +507,25 @@ def get_online_learning_config(
         ),
     }
 
-    if profile not in profiles:
+    if not isinstance(profile, str):
+        raise ValueError(
+            f"Unknown profile: {profile!r}. Available: {list(profiles.keys())}"
+        )
+
+    profile_key = profile.strip().lower()
+    if profile_key not in profiles:
         raise ValueError(
             f"Unknown profile: {profile}. "
             f"Available: {list(profiles.keys())}"
         )
 
-    config = profiles[profile]
-
-    # Apply overrides
-    for key, value in overrides.items():
-        if hasattr(config, key):
-            setattr(config, key, value)
-        else:
+    for key in overrides:
+        if key not in _ONLINE_LEARNING_CONFIG_FIELDS:
             raise ValueError(f"Unknown config key: {key}")
 
+    config = profiles[profile_key]
+    if overrides:
+        return replace(config, **overrides)
     return config
 
 
@@ -409,23 +534,19 @@ def get_online_learning_config(
 # =============================================================================
 
 __all__ = [
-    # Configuration
+    "HAS_EBMO_ONLINE",
+    "EBMOGameRecord",
+    "EBMOOnlineAI",
+    "EBMOOnlineConfig",
+    "EBMOOnlineLearner",
+    "EBMOTransition",
+    "GameRecord",
+    "OnlineLearner",
     "OnlineLearningConfig",
     "OnlineLearningMetrics",
     "OnlineLearningStats",
-    # Data structures
-    "Transition",
-    "GameRecord",
-    # Protocols
-    "OnlineLearner",
     "TDStepLearner",
-    # EBMO implementation
-    "EBMOOnlineConfig",
-    "EBMOOnlineLearner",
-    "EBMOOnlineAI",
-    # Factory functions
+    "Transition",
     "create_online_learner",
     "get_online_learning_config",
-    # Feature flag
-    "HAS_EBMO_ONLINE",
 ]

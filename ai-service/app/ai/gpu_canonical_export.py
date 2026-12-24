@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .gpu_game_types import GamePhase, MoveType
+from .gpu_game_types import GamePhase, GameStatus, MoveType
 
 if TYPE_CHECKING:
     from .gpu_batch_state import BatchGameState
@@ -162,6 +162,26 @@ def gpu_phase_to_canonical(gpu_phase: int) -> str:
         return "ring_placement"
 
 
+def describe_last_columns(canonical_type: str, first: int, second: int, board_type: str) -> dict[str, Any]:
+    """Name what the last two columns of a history record say about the move.
+
+    A capture keeps its target there, a recovery the stack that paid for it, and a line its
+    other end. A territory region keeps the color of the markers around it, or 0 if only
+    collapsed spaces and edges close it off. Several lines, or several regions, can share
+    the cell in ``to``, so the importer needs lineEnd and regionBorder to find the right one.
+    """
+    if canonical_type == "choose_territory_option":
+        return {"regionBorder": first} if first >= 0 else {}
+    if first < 0 or second < 0:
+        return {}
+    cell = _canvas_to_cube_coords(first, second, board_type)
+    if canonical_type == "recovery_slide":
+        return {"extractionStacks": [",".join(str(value) for value in cell.values())]}
+    if canonical_type in ("process_line", "choose_line_option"):
+        return {"lineEnd": cell}
+    return {"captureTarget": cell}
+
+
 def convert_gpu_move_to_canonical(
     move_type: int,
     player: int,
@@ -185,8 +205,8 @@ def convert_gpu_move_to_canonical(
         to_x: Destination X coordinate (-1 if N/A)
         phase: GPU GamePhase enum value
         board_type: Board type string for coordinate conversion
-        capture_target_y: Capture target Y coordinate (-1 if N/A)
-        capture_target_x: Capture target X coordinate (-1 if N/A)
+        capture_target_y: Capture target Y coordinate, or what describe_last_columns lists (-1 if N/A)
+        capture_target_x: Capture target X coordinate, or what describe_last_columns lists (-1 if N/A)
 
     Returns:
         Canonical move dictionary compatible with import scripts
@@ -207,9 +227,7 @@ def convert_gpu_move_to_canonical(
     if to_y >= 0 and to_x >= 0:
         move["to"] = _canvas_to_cube_coords(to_y, to_x, board_type)
 
-    # Add capture_target for capture moves (December 2025)
-    if capture_target_y >= 0 and capture_target_x >= 0:
-        move["captureTarget"] = _canvas_to_cube_coords(capture_target_y, capture_target_x, board_type)
+    move.update(describe_last_columns(canonical_type, capture_target_y, capture_target_x, board_type))
 
     return move
 
@@ -245,7 +263,8 @@ def convert_gpu_history_to_canonical(
     # Pre-extract move history for this game as numpy to avoid repeated .item() calls
     history_np = state.move_history[game_idx].cpu().numpy()
 
-    for i in range(state.max_history_moves):
+    max_rows = min(state.max_history_moves, history_np.shape[0])
+    for i in range(max_rows):
         move_type = int(history_np[i, 0])
         if move_type < 0:
             break
@@ -332,7 +351,12 @@ def validate_canonical_move_sequence(
         player = move.get("player", 0)
 
         # Check player number is valid
-        if player < 1 or player > num_players:
+        if (
+            isinstance(player, bool)
+            or not isinstance(player, int)
+            or player < 1
+            or player > num_players
+        ):
             errors.append(f"Move {i}: Invalid player {player}")
 
         if not phase:
@@ -375,12 +399,22 @@ def export_game_to_canonical_dict(
     # Get canonical moves
     moves = convert_gpu_history_to_canonical(state, game_idx, board_type)
 
-    # Determine winner (use .cpu().numpy() instead of .item() for consistency)
+    # Determine winner and completion status (use .cpu().numpy() instead of .item() for consistency)
     winner = int(state.winner[game_idx].cpu().numpy())
     winner = winner if winner > 0 else None
 
+    raw_status = (
+        int(state.game_status[game_idx].cpu().numpy())
+        if hasattr(state, "game_status")
+        else (GameStatus.COMPLETED if winner is not None else GameStatus.ACTIVE)
+    )
+    is_completed = winner is not None or raw_status != GameStatus.ACTIVE
+    status_str = "completed" if is_completed else "active"
+
     # Determine victory type
     victory_type, tiebreaker = state.derive_victory_type(game_idx, state.max_history_moves)
+
+    now_iso = datetime.now().isoformat()
 
     # Build game dictionary
     game_dict = {
@@ -390,17 +424,17 @@ def export_game_to_canonical_dict(
         "winner": winner,
         "move_count": len(moves),
         "total_moves": len(moves),
-        "status": "completed" if winner else "active",
-        "game_status": "completed" if winner else "active",
+        "status": status_str,
+        "game_status": status_str,
         "victory_type": victory_type,
         "stalemate_tiebreaker": tiebreaker,
-        "completed": winner is not None,
+        "completed": is_completed,
         "engine_mode": "gpu-batch",
         "opponent_type": "selfplay",
         "player_types": ["gpu-mcts"] * num_players,
         "moves": moves,
-        "timestamp": datetime.now().isoformat(),
-        "created_at": datetime.now().isoformat(),
+        "timestamp": now_iso,
+        "created_at": now_iso,
         "source": "gpu_canonical_export.py",
     }
 
@@ -410,6 +444,7 @@ def export_game_to_canonical_dict(
 __all__ = [
     "convert_gpu_history_to_canonical",
     "convert_gpu_move_to_canonical",
+    "describe_last_columns",
     "export_game_to_canonical_dict",
     "gpu_move_type_to_canonical",
     "gpu_phase_to_canonical",

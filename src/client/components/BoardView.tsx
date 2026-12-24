@@ -1,24 +1,24 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   BoardType,
   BoardState,
   Position,
-  RingStack,
   positionToString,
   positionsEqual,
 } from '../../shared/types/game';
 import { formatPosition, type MoveNotationOptions } from '../../shared/engine/notation';
 import { debugLog, isSandboxAnimationDebugEnabled } from '../../shared/utils/envFlags';
-import { computeBoardMovementGrid } from '../utils/boardMovementGrid';
-import type { MovementGrid } from '../utils/boardMovementGrid';
 import type {
   BoardViewModel,
   CellViewModel,
-  StackViewModel,
   BoardDecisionHighlightsViewModel,
 } from '../adapters/gameViewModels';
-import { getPlayerColors as getThemedPlayerColors } from '../adapters/gameViewModels';
-import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
+import { useAccessibility } from '../contexts/AccessibilityContext';
+import { BoardSurface } from './board/BoardSurface';
+import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
+import { createBoardLayout, isHexBoardType } from './board/geometry';
+import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
+import { useStackDrag, type StackDrag } from './board/useStackDrag';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Touch Gesture Support
@@ -180,25 +180,16 @@ export interface BoardViewProps {
    */
   decisionHighlights?: BoardDecisionHighlightsViewModel;
   /**
-   * Optional scale adjustment factor applied after the auto-scaling calculation.
-   * Defaults to 1.0 (no adjustment). Use values like 0.9 for 10% smaller boards.
-   * This allows different hosts (sandbox vs backend) to have different board sizes.
-   */
-  scaleAdjustment?: number;
-  /** Limit automatic scaling to the parent content width in embedded layouts. */
-  fitParent?: boolean;
-  /**
    * Optional pending ring placement indicator for click-to-increment feature.
    * When provided, shows a badge with the pending count on the specified cell.
    */
   pendingRingPlacement?: { positionKey: string; count: number; playerNumber: number } | null;
+  /**
+   * Lets the player drag a stack to a landing space. Leave it out whenever pressing a
+   * stack means something other than picking it, such as paying a cap.
+   */
+  stackDrag?: StackDrag | undefined;
 }
-
-// Player colours come from the shared themes so the colour-vision setting
-// applies to rings, markers, territory and animations on the board too
-// (BoardView used to keep its own fixed palette).
-const getPlayerColors = (playerNumber: number | undefined, colorVisionMode: ColorVisionMode) =>
-  getThemedPlayerColors(playerNumber, colorVisionMode);
 
 const generateFileLabels = (size: number, skipI = false): string[] => {
   const labels: string[] = [];
@@ -226,374 +217,29 @@ const generateRankLabels = (size: number, fromBottom = false): string[] =>
     ? Array.from({ length: size }, (_, idx) => (size - idx).toString()) // [size..1] - chess style
     : Array.from({ length: size }, (_, idx) => (idx + 1).toString()); // [1..size] - canonical style
 
-const StackWidget: React.FC<{
-  stack: RingStack;
-  boardType: BoardType;
-  animationClass?: string | undefined;
-  isSelected?: boolean | undefined;
-  ownerPlayerId?: number | undefined;
-  isJustMoved?: boolean | undefined;
-}> = ({
-  stack,
-  boardType,
-  animationClass,
-  isSelected = false,
-  ownerPlayerId,
-  isJustMoved = false,
-}) => {
-  const { colorVisionMode } = useAccessibility();
-  const { rings, capHeight, stackHeight } = stack;
-
-  // Engine semantics: rings[0] is the top ring (cap); additional rings
-  // are appended toward the bottom. Reflect that here so colors and cap
-  // highlighting match the actual stack state.
-  const topIndex = 0;
-  const capEndIndex = Math.min(capHeight - 1, rings.length - 1);
-
-  const isSquare8 = boardType === 'square8';
-  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
-
-  // Slight vertical offset so stacks sit comfortably inside both square
-  // and hex cells, leaving room for tall stacks while keeping labels legible.
-  const verticalOffsetClasses = 'translate-y-[3px] md:translate-y-[4px]';
-
-  // Mobile-responsive ring sizing for W3-12 (44px mobile cells)
-  // Cap rings get full height, non-cap rings are slightly shorter
-  const capRingSizeClasses = isSquare8
-    ? 'w-5 sm:w-6 md:w-8 h-[4px] sm:h-[5px] md:h-[6px]'
-    : isHex
-      ? 'w-5 md:w-6 h-[3px] md:h-[4px]'
-      : 'w-5 sm:w-6 md:w-7 h-[4px] sm:h-[4px] md:h-[5px]';
-
-  const nonCapRingSizeClasses = isSquare8
-    ? 'w-5 sm:w-6 md:w-8 h-[3.5px] sm:h-[4.5px] md:h-[5.5px]'
-    : isHex
-      ? 'w-5 md:w-6 h-[2.5px] md:h-[3.5px]'
-      : 'w-5 sm:w-6 md:w-7 h-[3.5px] sm:h-[3.5px] md:h-[4.5px]';
-
-  const labelTextClasses = isSquare8
-    ? 'text-[8px] sm:text-[9px] md:text-[10px]'
-    : isHex
-      ? 'text-[7px] md:text-[8px]'
-      : 'text-[7px] sm:text-[8px] md:text-[9px]';
-
-  // Selection pulse classes: when selected, apply player-specific pulse animation
-  const selectionClasses =
-    isSelected && ownerPlayerId
-      ? `animate-selection-pulse selected-piece player-${ownerPlayerId}`
-      : '';
-
-  return (
-    <div
-      className={`flex flex-col items-center justify-center gap-[1px] ${verticalOffsetClasses} ${animationClass || ''} ${selectionClasses}`}
-    >
-      <div className="flex flex-col items-center -space-y-[1px]">
-        {rings.map((playerNumber, index) => {
-          const { ring, ringBorder } = getPlayerColors(playerNumber, colorVisionMode);
-          const isTop = index === topIndex;
-          const isInCap = index <= capEndIndex;
-
-          const ringSizeClasses = isInCap ? capRingSizeClasses : nonCapRingSizeClasses;
-          const topShadow = isTop ? 'shadow-md shadow-slate-900/70' : '';
-
-          // Z-index: cap rings should be drawn over non-cap rings where they overlap
-          // Higher z-index for rings closer to the top (lower index)
-          const zIndex = rings.length - index;
-
-          if (isInCap) {
-            // Cap rings: thicker border (4px normal, 5px just-moved)
-            const borderWidth = isJustMoved ? 'border-[5px]' : 'border-[4px]';
-            const capOutline = 'ring-[0.5px] ring-offset-[0.5px] ring-offset-slate-900';
-            return (
-              <div
-                key={index}
-                className={`${ringSizeClasses} rounded-full ${borderWidth} ${ring} ${ringBorder} ${capOutline} ${topShadow} relative`}
-                style={{ zIndex }}
-              />
-            );
-          } else {
-            // Non-cap rings: use box-shadow for thin dark gray outline (doesn't consume element space)
-            // This allows the fill color to remain visible
-            const outlineWidth = isJustMoved ? '0.5px' : '0.5px';
-            return (
-              <div
-                key={index}
-                className={`${ringSizeClasses} rounded-full ${ring} ${topShadow} relative`}
-                style={{ zIndex, boxShadow: `0 0 0 ${outlineWidth} rgb(55 65 81)` }}
-              />
-            );
-          }
-        })}
-      </div>
-      <div className={`mt-[1px] leading-tight font-semibold text-slate-900 ${labelTextClasses}`}>
-        H{stackHeight} C{capHeight}
-      </div>
-    </div>
-  );
+/** Classes that colour the segments offered when a line is longer than it needs to be. */
+const lineSegmentClass = (groupId: string, groupIds: string[]): string => {
+  if (groupId === 'collapse-all') return 'line-segment-collapse-all';
+  if (groupId === 'line-context') return 'line-segment-context';
+  if (!groupId.startsWith('segment-')) return '';
+  const index = groupIds.filter((g) => g.startsWith('segment-')).indexOf(groupId);
+  return `line-segment-min-${Math.min(index, 2) + 1}`;
 };
 
-const StackFromViewModel: React.FC<{
-  stack: StackViewModel;
-  boardType: BoardType;
-  animationClass?: string | undefined;
-  isSelected?: boolean | undefined;
-  ownerPlayerId?: number | undefined;
-  isJustMoved?: boolean | undefined;
-}> = ({
-  stack,
-  boardType,
-  animationClass,
-  isSelected = false,
-  ownerPlayerId,
-  isJustMoved = false,
-}) => {
-  const { rings, stackHeight, capHeight } = stack;
+const TERRITORY_REGION_CLASSES = [
+  'territory-region-a',
+  'territory-region-b',
+  'territory-region-c',
+  'territory-region-d',
+];
 
-  const isSquare8 = boardType === 'square8';
-  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
-
-  const verticalOffsetClasses = 'translate-y-[3px] md:translate-y-[4px]';
-
-  // Mobile-responsive ring sizing for W3-12 (44px mobile cells)
-  // Cap rings get full height, non-cap rings are slightly shorter
-  const capRingSizeClasses = isSquare8
-    ? 'w-5 sm:w-6 md:w-8 h-[4px] sm:h-[5px] md:h-[6px]'
-    : isHex
-      ? 'w-5 md:w-6 h-[3px] md:h-[4px]'
-      : 'w-5 sm:w-6 md:w-7 h-[4px] sm:h-[4px] md:h-[5px]';
-
-  const nonCapRingSizeClasses = isSquare8
-    ? 'w-5 sm:w-6 md:w-8 h-[3.5px] sm:h-[4.5px] md:h-[5.5px]'
-    : isHex
-      ? 'w-5 md:w-6 h-[2.5px] md:h-[3.5px]'
-      : 'w-5 sm:w-6 md:w-7 h-[3.5px] sm:h-[3.5px] md:h-[4.5px]';
-
-  const labelTextClasses = isSquare8
-    ? 'text-[8px] sm:text-[9px] md:text-[10px]'
-    : isHex
-      ? 'text-[7px] md:text-[8px]'
-      : 'text-[7px] sm:text-[8px] md:text-[9px]';
-
-  const selectionClasses =
-    isSelected && ownerPlayerId
-      ? `animate-selection-pulse selected-piece player-${ownerPlayerId}`
-      : '';
-
-  return (
-    <div
-      className={`flex flex-col items-center justify-center gap-[1px] ${verticalOffsetClasses} ${animationClass || ''} ${selectionClasses}`}
-    >
-      <div className="flex flex-col items-center -space-y-[1px]">
-        {rings.map((ringVM, index) => {
-          const { colorClass, borderClass, isTop, isInCap } = ringVM;
-
-          const ringSizeClasses = isInCap ? capRingSizeClasses : nonCapRingSizeClasses;
-          const topShadow = isTop ? 'shadow-md shadow-slate-900/70' : '';
-
-          // Z-index: cap rings should be drawn over non-cap rings where they overlap
-          // Higher z-index for rings closer to the top (lower index)
-          const zIndex = rings.length - index;
-
-          if (isInCap) {
-            // Cap rings: thicker border (4px normal, 5px just-moved)
-            const borderWidth = isJustMoved ? 'border-[5px]' : 'border-[4px]';
-            const capOutline = 'ring-[0.5px] ring-offset-[0.5px] ring-offset-slate-900';
-            return (
-              <div
-                key={index}
-                className={`${ringSizeClasses} rounded-full ${borderWidth} ${colorClass} ${borderClass} ${capOutline} ${topShadow} relative`}
-                style={{ zIndex }}
-              />
-            );
-          } else {
-            // Non-cap rings: use box-shadow for thin dark gray outline (doesn't consume element space)
-            // This allows the fill color to remain visible
-            const outlineWidth = isJustMoved ? '0.5px' : '0.5px';
-            return (
-              <div
-                key={index}
-                className={`${ringSizeClasses} rounded-full ${colorClass} ${topShadow} relative`}
-                style={{ zIndex, boxShadow: `0 0 0 ${outlineWidth} rgb(55 65 81)` }}
-              />
-            );
-          }
-        })}
-      </div>
-      <div className={`mt-[1px] leading-tight font-semibold text-slate-900 ${labelTextClasses}`}>
-        H{stackHeight} C{capHeight}
-      </div>
-    </div>
-  );
-};
-
-/**
- * MoveAnimationLayer: Renders an animated piece traveling from source to destination.
- * For chain captures, visits each intermediate position sequentially.
- */
-interface MoveAnimationLayerProps {
-  animation: MoveAnimationData;
-  cellRefs: React.MutableRefObject<Map<string, HTMLButtonElement>>;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-  onComplete: () => void;
-}
-
-const MoveAnimationLayer: React.FC<MoveAnimationLayerProps> = ({
-  animation,
-  cellRefs,
-  containerRef,
-  onComplete,
-}) => {
-  const { colorVisionMode } = useAccessibility();
-  const [currentStep, setCurrentStep] = useState(0);
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
-  const animationRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number | null>(null);
-
-  // Build the full path of positions to visit
-  const path = useMemo(() => {
-    const positions: Position[] = [];
-    if (animation.from) {
-      positions.push(animation.from);
-    }
-    if (animation.intermediatePositions) {
-      positions.push(...animation.intermediatePositions);
-    }
-    positions.push(animation.to);
-    return positions;
-  }, [animation]);
-
-  // Get pixel position for a cell
-  const getCellCenter = useCallback(
-    (pos: Position): { x: number; y: number } | null => {
-      const key = positionToString(pos);
-      const cell = cellRefs.current.get(key);
-      const container = containerRef.current;
-      if (!cell || !container) return null;
-
-      const cellRect = cell.getBoundingClientRect();
-      const containerRect = container.getBoundingClientRect();
-
-      return {
-        x: cellRect.left - containerRect.left + cellRect.width / 2,
-        y: cellRect.top - containerRect.top + cellRect.height / 2,
-      };
-    },
-    [cellRefs, containerRef]
-  );
-
-  // Duration per segment – tuned so motion is readable without feeling sluggish.
-  // Slightly faster than the previous values (~50% speed-up).
-  const segmentDuration = animation.type === 'chain_capture' ? 700 : 800;
-
-  // Animate through the path
-  // NOTE: `position` is intentionally NOT in the dependency array.
-  // Including it would cause infinite re-renders because setPosition() is called
-  // in the animation loop, which would trigger effect cleanup and restart,
-  // preventing the animation from ever completing.
-  useEffect(() => {
-    if (path.length < 2) {
-      onComplete();
-      return;
-    }
-
-    const fromPos = path[currentStep];
-    const toPos = path[currentStep + 1];
-
-    if (!fromPos || !toPos) {
-      onComplete();
-      return;
-    }
-
-    const fromCenter = getCellCenter(fromPos);
-    const toCenter = getCellCenter(toPos);
-
-    if (!fromCenter || !toCenter) {
-      // Cell refs not ready, skip animation
-      onComplete();
-      return;
-    }
-
-    // Set initial position (only on first render when position is null)
-    setPosition((prev) => prev ?? fromCenter);
-
-    startTimeRef.current = null;
-
-    const animate = (timestamp: number) => {
-      if (startTimeRef.current === null) {
-        startTimeRef.current = timestamp;
-      }
-
-      const elapsed = timestamp - startTimeRef.current;
-      const progress = Math.min(elapsed / segmentDuration, 1);
-
-      // Ease-out cubic
-      const eased = 1 - Math.pow(1 - progress, 3);
-
-      const currentX = fromCenter.x + (toCenter.x - fromCenter.x) * eased;
-      const currentY = fromCenter.y + (toCenter.y - fromCenter.y) * eased;
-
-      setPosition({ x: currentX, y: currentY });
-
-      if (progress < 1) {
-        animationRef.current = requestAnimationFrame(animate);
-      } else {
-        // Move to next segment or complete
-        if (currentStep + 2 < path.length) {
-          setCurrentStep((prev) => prev + 1);
-        } else {
-          onComplete();
-        }
-      }
-    };
-
-    animationRef.current = requestAnimationFrame(animate);
-
-    return () => {
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
-    };
-  }, [currentStep, path, getCellCenter, segmentDuration, onComplete]);
-  // ^ position intentionally excluded - see comment above
-  if (!position || path.length < 2) {
-    return null;
-  }
-
-  const colors = getPlayerColors(animation.playerNumber, colorVisionMode);
-
-  return (
-    <div
-      className="absolute pointer-events-none z-50"
-      style={{
-        left: position.x,
-        top: position.y,
-        transform: 'translate(-50%, -50%)',
-      }}
-    >
-      {/* Animated piece representation */}
-      <div className="flex flex-col items-center gap-[1px]">
-        {Array.from({ length: Math.min(animation.stackHeight || 1, 3) }).map((_, i) => (
-          <div
-            key={i}
-            className={`w-6 h-[4px] rounded-full border ${colors.ring} ${colors.ringBorder} shadow-lg`}
-          />
-        ))}
-      </div>
-      {/* Trail effect for chain captures */}
-      {animation.type === 'chain_capture' && (
-        <div
-          className="absolute inset-0 rounded-full opacity-30"
-          style={{
-            background: `radial-gradient(circle, ${colors.ring.replace('bg-', '')} 0%, transparent 70%)`,
-            width: '24px',
-            height: '24px',
-            transform: 'translate(-50%, -50%)',
-          }}
-        />
-      )}
-    </div>
-  );
-};
+/** The board already shows its own error when it has no size to draw. */
+const BoardError = () => (
+  <div className="rounded-xl bg-red-950 p-8 text-center text-red-200">
+    <p className="font-bold">The board could not be drawn</p>
+    <p className="text-sm">Refresh the page to load the game again.</p>
+  </div>
+);
 
 export const BoardView: React.FC<BoardViewProps> = ({
   boardType,
@@ -618,21 +264,24 @@ export const BoardView: React.FC<BoardViewProps> = ({
   shakingCellKey,
   squareRankFromBottom = false,
   decisionHighlights: decisionHighlightsProp,
-  scaleAdjustment = 1.0,
-  fitParent = false,
   pendingRingPlacement,
+  stackDrag,
 }) => {
-  const { colorVisionMode } = useAccessibility();
+  const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
   // Animation state tracking
   const [animations, setAnimations] = useState<AnimationState[]>([]);
   const prevBoardRef = useRef<BoardState | null>(null);
 
   // Keyboard navigation state
   const [focusedPosition, setFocusedPosition] = useState<Position | null>(null);
-  const boardContainerRef = useRef<HTMLDivElement>(null);
-  // Geometry container for DOM-based movement grid alignment (the element
-  // that the SVG overlay is absolutely positioned inside of).
-  const boardGeometryRef = useRef<HTMLDivElement | null>(null);
+  const dragging = useStackDrag({
+    drag: isSpectator ? undefined : stackDrag,
+    selected: selectedPosition,
+    onCellClick,
+    onClearSelection,
+  });
+  const { boardRef: boardContainerRef, dropped, setDropped } = dragging;
+  const draggedKey = dragging.dragged ? positionToString(dragging.dragged) : null;
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // Touch gesture state - persists across renders for double-tap detection
@@ -663,17 +312,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
-
-  // Auto-scaling for large boards (sq19, hexagonal) to fit viewport
-  // RR-FIX-2025-01-10: Scale large boards to fit without requiring zoom out
-  const [boardScale, setBoardScale] = useState<number>(1);
-  const [scaledDimensions, setScaledDimensions] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
-  // Top offset to shift board down within wrapper (more top gap, less bottom gap)
-  const [boardTopOffset, setBoardTopOffset] = useState<number>(0);
-  const scalingWrapperRef = useRef<HTMLDivElement>(null);
 
   // Precompute a lookup map for view-model cells when provided
   const cellByKey = useMemo(() => {
@@ -801,7 +439,28 @@ export const BoardView: React.FC<BoardViewProps> = ({
   }, [showTerritoryRegionOverlays, board]);
 
   const effectiveBoardType: BoardType = viewModel?.boardType ?? boardType;
-  const effectiveSize = viewModel?.size ?? board.size;
+  const boardSize =
+    effectiveBoardType === 'square8'
+      ? 8
+      : effectiveBoardType === 'square19'
+        ? 19
+        : isHexBoardType(effectiveBoardType)
+          ? (viewModel?.size ?? board.size)
+          : 0;
+  const layout = useMemo(
+    () => createBoardLayout(effectiveBoardType, boardSize || 0, showCoordinateLabels),
+    [effectiveBoardType, boardSize, showCoordinateLabels]
+  );
+  const edgeLabels = useMemo(
+    () =>
+      showCoordinateLabels && !layout.hex
+        ? {
+            files: generateFileLabels(boardSize, effectiveBoardType === 'square19'),
+            ranks: generateRankLabels(boardSize, squareRankFromBottom),
+          }
+        : undefined,
+    [showCoordinateLabels, layout, boardSize, effectiveBoardType, squareRankFromBottom]
+  );
   const notationOptions = useMemo<MoveNotationOptions>(
     () => ({
       boardType: effectiveBoardType,
@@ -810,86 +469,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
     [effectiveBoardType, squareRankFromBottom]
   );
 
-  // Build list of all valid positions for navigation
-  const allPositions = useMemo((): FocusableCell[] => {
-    const positions: FocusableCell[] = [];
-
-    if (effectiveBoardType === 'square8' || effectiveBoardType === 'square19') {
-      const size = effectiveBoardType === 'square8' ? 8 : 19;
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const pos: Position = { x, y };
-          positions.push({ position: pos, key: positionToString(pos) });
-        }
-      }
-    } else if (effectiveBoardType === 'hexagonal' || effectiveBoardType === 'hex8') {
-      // Hex board size is bounding box (2*radius + 1), so radius = (size - 1) / 2
-      const radius = (effectiveSize - 1) / 2;
-      for (let q = -radius; q <= radius; q++) {
-        const r1 = Math.max(-radius, -q - radius);
-        const r2 = Math.min(radius, -q + radius);
-        for (let r = r1; r <= r2; r++) {
-          const s = -q - r;
-          const pos: Position = { x: q, y: r, z: s };
-          positions.push({ position: pos, key: positionToString(pos) });
-        }
-      }
-    }
-
-    return positions;
-  }, [effectiveBoardType, effectiveSize]);
+  const allPositions: readonly FocusableCell[] = layout.spaces;
 
   // Find neighboring position in a given direction
   const findNeighbor = useCallback(
     (current: Position, dx: number, dy: number): Position | null => {
-      if (effectiveBoardType === 'square8' || effectiveBoardType === 'square19') {
-        const size = effectiveBoardType === 'square8' ? 8 : 19;
-        const newX = current.x + dx;
-        const newY = current.y + dy;
+      const onBoard = (next: Position) => (layout.byKey.has(positionToString(next)) ? next : null);
+      if (!layout.hex) return onBoard({ x: current.x + dx, y: current.y + dy });
 
-        if (newX >= 0 && newX < size && newY >= 0 && newY < size) {
-          return { x: newX, y: newY };
-        }
-        return null;
-      }
-
-      // Hex board navigation - map arrow keys to approximate hex directions
-      // Using cube coordinates where q + r + s = 0
-      if (effectiveBoardType === 'hexagonal' || effectiveBoardType === 'hex8') {
-        // Hex board size is bounding box (2*radius + 1), so radius = (size - 1) / 2
-        const radius = (effectiveSize - 1) / 2;
-        let newQ = current.x;
-        let newR = current.y;
-
-        // Arrow key mappings for hex grid (approximate visual directions)
-        if (dy === -1) {
-          // Up: decrease q
-          newQ = current.x - 1;
-          newR = current.y;
-        } else if (dy === 1) {
-          // Down: increase q
-          newQ = current.x + 1;
-          newR = current.y;
-        } else if (dx === -1) {
-          // Left: decrease r (or shift diagonally)
-          newR = current.y - 1;
-        } else if (dx === 1) {
-          // Right: increase r (or shift diagonally)
-          newR = current.y + 1;
-        }
-
-        const newS = -newQ - newR;
-
-        // Check if position is valid (within hex radius)
-        if (Math.abs(newQ) <= radius && Math.abs(newR) <= radius && Math.abs(newS) <= radius) {
-          return { x: newQ, y: newR, z: newS };
-        }
-        return null;
-      }
-
-      return null;
+      // On hex boards x is the row and y runs along it.
+      const hexAt = (x: number, y: number) => onBoard({ x, y, z: -x - y });
+      const x = current.x + dy;
+      const y = current.y + dx;
+      // Up goes up and to the left, down goes down and to the right. Where the edge is
+      // in the way, take the other space in that row instead of stopping.
+      return hexAt(x, y) ?? (dy !== 0 ? hexAt(x, y - dy) : null);
     },
-    [effectiveBoardType, effectiveSize]
+    [layout]
   );
 
   // Move focus in a direction
@@ -1028,138 +624,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
     }
   }, [selectedPosition, validTargets.length]);
 
-  // Auto-scale boards to fit viewport with room for sidebar
-  // RR-FIX-2025-01-10: Calculate scale factor based on board natural size vs available space
-  useEffect(() => {
-    const parent = fitParent
-      ? (scalingWrapperRef.current ?? boardContainerRef.current)?.parentElement
-      : null;
-    const calculateScale = () => {
-      // Unlike innerWidth the layout viewport stays stable when a mobile
-      // browser zooms out to accommodate an initially oversized board.
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-      const isDesktop = viewportWidth >= 1024;
-      const usesMediumCellSize = viewportWidth >= 768;
-
-      // Calculate board natural dimensions based on board type and cell sizes
-      let naturalWidth: number;
-      let naturalHeight: number;
-      const gap = 2; // gap between cells
-
-      // Calculate natural board dimensions based on actual CSS cell sizes
-      // Calibrated using diagnostics: target ~15px extra space (like sq19)
-      // Diagnostics showed: sq8 had 81px extra, hex8 had 115px extra, hexagonal had 62px extra
-      if (effectiveBoardType === 'square8') {
-        // Match the Tailwind cell breakpoints exactly: w-10, sm:w-[50px], md:w-[65px].
-        // Using the lg/sidebar breakpoint here underestimates the board at tablet widths,
-        // letting the transformed board overlap the panels that follow it.
-        const cellSize = usesMediumCellSize ? 65 : viewportWidth >= 640 ? 50 : 40;
-        // Buffer for coordinate labels + padding + panel gaps.
-        // Split into X (right) and Y (top+bottom) for independent control.
-        // Reduced buffers to minimize gap between board and status panel.
-        const labelBufferX = 50;
-        const labelBufferY = 55;
-        naturalWidth = 8 * cellSize + 7 * gap + labelBufferX;
-        naturalHeight = 8 * cellSize + 7 * gap + labelBufferY;
-      } else if (effectiveBoardType === 'square19') {
-        const cellSize = usesMediumCellSize ? 56 : 44;
-        // Board is full-size (internal scale-75 was removed), so calculate actual dimensions:
-        // 19 cells + 18 gaps (space-y-0.5 = 2px) + padding (p-2 = 8px each side) + coord labels
-        const gridSize = 19 * cellSize + 18 * gap; // 1064 + 36 = 1100
-        // Split into X (right) and Y (top+bottom) for independent control.
-        // X: 55 + 5 = 60 (right gap +5)
-        // Y: 55 + 20 = 75 (top gap +15, bottom gap +5)
-        const labelBufferX = 60;
-        const labelBufferY = 75;
-        naturalWidth = gridSize + labelBufferX;
-        naturalHeight = gridSize + labelBufferY;
-      } else if (effectiveBoardType === 'hex8') {
-        // Hex8 board (radius 4)
-        // Diagnostics 2026-01-11: board 585x538, wrapper 562x534 (23px width overflow)
-        // Board pre-scale is 450x414, scaled 1.3x = 585x538
-        // naturalWidth should yield wrapper >= 585 after scaling
-        const cellSize = usesMediumCellSize ? 48 : 44;
-        naturalWidth = 9 * cellSize * 1.0 + 50; // ~482 → 482*1.3 = 627 > 585 ✓
-        naturalHeight = 9 * cellSize * 0.93 + 30; // ~432 → 432*1.3 = 562 > 538 ✓
-      } else {
-        // Hexagonal board (radius 12)
-        // Diagnostics 2026-01-11: board 662x608, wrapper 653x620 (9px width overflow)
-        // Add buffer to prevent overflow
-        const cellSize = usesMediumCellSize ? 48 : 44;
-        naturalWidth = 25 * cellSize * 1.0 + 30; // ~1230, extra buffer for width
-        naturalHeight = 25 * cellSize * 0.92 + 15; // ~1115 for full hex (height OK)
-      }
-
-      // Calculate available space for the board
-      // On desktop: leave room for sidebar (~256px) and padding
-      // Height: only deduct for top navbar, not bottom panels (they scroll with content)
-      const sidebarWidth = isDesktop ? 256 : 0;
-      const padding = isDesktop ? 48 : 16;
-      const availableWidth = viewportWidth - sidebarWidth - padding;
-      const availableHeight = viewportHeight - 100; // Just top navbar/header
-
-      // Calculate scale to fit available space
-      const scaleX = availableWidth / naturalWidth;
-      const scaleY = availableHeight / naturalHeight;
-      const fitScale = Math.min(scaleX, scaleY);
-
-      // Board-specific scale multipliers for visual tuning
-      // hex8 appears 30% too small, so multiply by 1.30
-      // sq19 is now full-size (internal scale-75 removed), so no multiplier needed
-      const scaleMultipliers: Record<string, number> = {
-        square8: 1.0,
-        square19: 1.0,
-        hex8: 1.3,
-        hexagonal: 1.0,
-      };
-      const multiplier = scaleMultipliers[effectiveBoardType] ?? 1.0;
-
-      // Apply scale limits: minimum 0.5, allow scaling up with multiplier (max 1.3)
-      const adjustedScale = fitScale * multiplier;
-      const containerScale = Math.max(0.5, Math.min(adjustedScale, 1.3));
-
-      // Final scale for rendering - apply optional scale adjustment from props
-      let finalScale = containerScale * scaleAdjustment;
-      if (parent && parent.clientWidth) {
-        const style = getComputedStyle(parent);
-        const width =
-          parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        if (width > 0) finalScale = Math.min(finalScale, width / naturalWidth);
-      }
-
-      setBoardScale(finalScale);
-
-      // Container dimensions - always use scaled dimensions to match board transform
-      // This ensures container matches the visual size of the transformed board
-      const scaledWidth = Math.ceil(naturalWidth * finalScale);
-      const scaledHeight = Math.ceil(naturalHeight * finalScale);
-      setScaledDimensions((prev) =>
-        prev?.width === scaledWidth && prev.height === scaledHeight
-          ? prev
-          : { width: scaledWidth, height: scaledHeight }
-      );
-
-      // Top offset to shift board down within wrapper (more top gap, less bottom gap)
-      // Square boards need ~12px shift; hex boards are fine as-is
-      const topOffset =
-        effectiveBoardType === 'square8' || effectiveBoardType === 'square19' ? 12 : 0;
-      setBoardTopOffset(topOffset);
-    };
-
-    calculateScale();
-
-    // Recalculate on resize
-    window.addEventListener('resize', calculateScale);
-    const observer =
-      parent && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(calculateScale) : null;
-    if (parent) observer?.observe(parent);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', calculateScale);
-    };
-  }, [effectiveBoardType, scaleAdjustment, fitParent]);
-
   // Register cell ref for keyboard navigation
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
     if (ref) {
@@ -1178,8 +642,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
       switch (anim.type) {
         case 'place':
           return 'animate-piece-appear';
-        case 'move':
-          return 'animate-piece-move';
         case 'capture':
           return 'animate-capture-bounce';
         default:
@@ -1273,1562 +735,327 @@ export const BoardView: React.FC<BoardViewProps> = ({
     }
   }, [board]);
 
-  // Square boards: simple grid using (x, y) coordinates.
-  // Hex board: rendered using the same cube/axial coordinate system
-  // as BoardManager (q = x, r = y, s = z, with q + r + s = 0).
+  // The travelling stack is drawn once. The settled one stays hidden until it arrives.
+  const [arrivedAnimationId, setArrivedAnimationId] = useState<string | null>(null);
+  const travelPath = useMemo(
+    () =>
+      pendingAnimation?.from
+        ? [
+            pendingAnimation.from,
+            ...(pendingAnimation.intermediatePositions ?? []),
+            pendingAnimation.to,
+          ]
+        : pendingAnimation
+          ? [pendingAnimation.to]
+          : [],
+    [pendingAnimation]
+  );
+  // The player has just carried this stack there by hand.
+  const carriedByHand =
+    !!dropped &&
+    !!pendingAnimation?.from &&
+    positionsEqual(dropped.from, pendingAnimation.from) &&
+    positionsEqual(dropped.to, pendingAnimation.to);
+  const travelling =
+    pendingAnimation !== undefined &&
+    !carriedByHand &&
+    travelPath.length > 1 &&
+    !effectiveReducedMotion &&
+    arrivedAnimationId !== pendingAnimation.id;
+  const travellingKey = travelling ? positionToString(pendingAnimation.to) : undefined;
 
-  // DOM-aware movement grid: build grid entirely from DOM cell positions.
-  // This ensures perfect alignment regardless of CSS changes.
-  // Store both the grid AND the dimensions used to compute it, so we can
-  // render with exactly the same coordinate system.
-  // Also store the scale factor for containers with CSS transforms.
-  const [movementGridData, setMovementGridData] = useState<{
-    grid: MovementGrid;
-    width: number;
-    height: number;
-    scaleFactor: number;
-  } | null>(null);
+  const pendingAnimationId = pendingAnimation?.id;
+  const finishAnimation = useCallback(() => {
+    if (pendingAnimationId === undefined) return;
+    setArrivedAnimationId(pendingAnimationId);
+    setDropped(null);
+    onAnimationComplete?.();
+  }, [pendingAnimationId, onAnimationComplete, setDropped]);
+  useEffect(() => {
+    if (pendingAnimationId !== undefined && !travelling) finishAnimation();
+  }, [pendingAnimationId, travelling, finishAnimation]);
 
-  useLayoutEffect(() => {
-    if (!showMovementGrid) {
-      setMovementGridData(null);
-      return;
-    }
+  // The host drops the animation once it has played, but the trace stays until
+  // the next move so that nobody has to have been watching.
+  const [lastMovePath, setLastMovePath] = useState<readonly Position[]>([]);
+  useEffect(() => {
+    if (travelPath.length > 0) setLastMovePath(travelPath);
+  }, [travelPath]);
+  const lastMoveEnd = lastMovePath[lastMovePath.length - 1];
+  const showLastMove =
+    lastMoveEnd !== undefined &&
+    !selectedPosition &&
+    !chainCapturePath?.length &&
+    board.stacks.has(positionToString(lastMoveEnd));
 
-    const container = boardGeometryRef.current;
-    if (!container) {
-      // Fallback to logical grid if no DOM container - use 1x1 viewBox
-      const fallbackGrid = computeBoardMovementGrid(board);
-      setMovementGridData({ grid: fallbackGrid, width: 1, height: 1, scaleFactor: 1 });
-      return;
-    }
+  const validTargetKeys = useMemo(
+    () => new Set(validTargets.map(positionToString)),
+    [validTargets]
+  );
+  // A picked stack that cannot move leaves the places for a new ring marked.
+  const landingKeys = stackDrag ? new Set(stackDrag.targets.map(positionToString)) : null;
+  const animatedKeys = new Set(
+    animations.filter((anim) => anim.type !== 'place').map((anim) => anim.position)
+  );
 
-    // Detect CSS scale transform on the container
-    // getBoundingClientRect() returns scaled dimensions, but we need unscaled
-    // dimensions for the SVG to render correctly inside the scaled container.
-    const computedStyle = window.getComputedStyle(container);
-    const transform = computedStyle.transform;
-    let scaleFactor = 1;
-    if (transform && transform !== 'none') {
-      // Try matrix format first: matrix(a, b, c, d, tx, ty) where scaleX is 'a'
-      const matrixMatch = transform.match(/matrix\(([^,]+),/);
-      if (matrixMatch) {
-        scaleFactor = parseFloat(matrixMatch[1]) || 1;
+  /** Tap, double tap and long press share one record, so a drag cancels them all. */
+  const touchHandlers = (pos: Position, key: string) => ({
+    onTouchStart: (e: React.TouchEvent) => {
+      if (isSpectator || e.touches.length !== 1) {
+        clearPendingLongPress();
+        return;
+      }
+      const ts = touchStateRef.current;
+      if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
+      ts.activeKey = key;
+      ts.longPressTimer = setTimeout(() => {
+        ts.longPressTimer = null;
+        if (ts.activeKey !== key) return;
+        ts.activeKey = null;
+        (onCellLongPress ?? onCellContextMenu)?.(pos);
+      }, LONG_PRESS_DELAY_MS);
+    },
+    onTouchEnd: (e: React.TouchEvent) => {
+      if (isSpectator) return;
+      const ts = touchStateRef.current;
+      const wasActive = ts.activeKey === key;
+      if (ts.longPressTimer) {
+        clearTimeout(ts.longPressTimer);
+        ts.longPressTimer = null;
+      }
+      if (!wasActive) return;
+      ts.activeKey = null;
+      const now = Date.now();
+      if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
+        e.preventDefault();
+        ts.lastTapKey = null;
+        ts.lastTapTime = 0;
+        onCellDoubleClick?.(pos);
       } else {
-        // Try scale format: scale(x) or scale(x, y)
-        const scaleMatch = transform.match(/scale\(([^,)]+)/);
-        if (scaleMatch) {
-          scaleFactor = parseFloat(scaleMatch[1]) || 1;
-        }
+        ts.lastTapKey = key;
+        ts.lastTapTime = now;
       }
+    },
+    onTouchMove: clearPendingLongPress,
+    onTouchCancel: clearPendingLongPress,
+  });
+
+  const owners = new Map<string, number>(board.collapsedSpaces);
+  cellByKey?.forEach((cell, key) => {
+    if (cell.collapsedSpace) owners.set(key, cell.collapsedSpace.ownerPlayerNumber);
+  });
+
+  // Choices about which cap to pay or which area to claim take the whole board:
+  // ordinary targets step back until they are settled.
+  const boardIsAsking = isRingEliminationDecisionContext || isTerritoryRegionDecisionContext;
+
+  const renderSpace = ({ position: pos, key, x, y }: (typeof layout.spaces)[number]) => {
+    const cellVM = cellByKey?.get(key);
+    const stack = cellVM?.stack ?? board.stacks.get(key);
+    const rings = cellVM?.stack
+      ? cellVM.stack.rings.map((ring) => ring.playerNumber)
+      : board.stacks.get(key)?.rings;
+    // A stack and a marker never share a space. If a snapshot says so, show the stack.
+    const boardMarker = board.markers.get(key);
+    const marker =
+      cellVM?.marker?.playerNumber ??
+      (!stack && boardMarker?.type === 'regular' ? boardMarker.player : undefined);
+    const owner = owners.get(key);
+
+    const isSelected =
+      cellVM?.isSelected ?? !!(selectedPosition && positionsEqual(selectedPosition, pos));
+    const isValid = cellVM?.isValidTarget ?? validTargetKeys.has(key);
+    const showTarget = isValid && !boardIsAsking;
+    const isLanding = showTarget && !!selectedPosition && (landingKeys?.has(key) ?? true);
+
+    const highlight = highlightByKey.get(key);
+    const intensity = highlight?.intensity;
+    const groupIds = highlight?.groupIds ?? [];
+    const isCaptureLanding = intensity === 'primary' && isCaptureDirectionDecisionContext;
+    const isCaptureTarget = intensity === 'secondary' && isCaptureDirectionDecisionContext;
+    const isEliminationTarget = intensity === 'primary' && isRingEliminationDecisionContext;
+    const isTerritoryOption = intensity === 'primary' && isTerritoryRegionDecisionContext;
+    const regionIndex =
+      isTerritoryOption && groupIds.length === 1
+        ? Math.max(0, territoryRegionIdsInDisplayOrder.indexOf(groupIds[0]))
+        : -1;
+
+    const hasArrived = !!stack && animatedKeys.has(key);
+    if (hasArrived) {
+      debugLog(
+        isSandboxAnimationDebugEnabled(),
+        '[SandboxAnimationDebug] BoardView: destination pulse',
+        { key, boardType }
+      );
     }
 
-    const containerRect = container.getBoundingClientRect();
-    // getBoundingClientRect returns scaled dimensions - unscale them for internal coords
-    const width = containerRect.width / scaleFactor;
-    const height = containerRect.height / scaleFactor;
+    const lineOverlayPlayer = lineOverlayByKey.get(key);
+    const territoryOverlay = territoryOverlayByKey.get(key);
+    const pendingRings =
+      pendingRingPlacement?.positionKey === key && !cellVM?.stack ? pendingRingPlacement : null;
+    const canDrag =
+      !isSpectator &&
+      !!stackDrag &&
+      (stack?.controllingPlayer === stackDrag.player || (!!pendingRings && isSelected));
+    const isFocused = !!focusedPosition && positionsEqual(focusedPosition, pos);
 
-    if (!width || !height) {
-      const fallbackGrid = computeBoardMovementGrid(board);
-      setMovementGridData({ grid: fallbackGrid, width: 1, height: 1, scaleFactor: 1 });
-      return;
+    const contents = stack
+      ? `Stack height ${stack.stackHeight}, cap ${stack.capHeight}, player ${stack.controllingPlayer}`
+      : marker !== undefined
+        ? `Marker of player ${marker}`
+        : owner !== undefined
+          ? `Territory of player ${owner}`
+          : 'Empty cell';
+    const notes: string[] = [];
+    if (isCaptureLanding) notes.push('Capture landing, valid move target');
+    else if (isCaptureTarget) notes.push('Capture target stack');
+    if (isEliminationTarget) notes.push('Ring elimination candidate');
+    if (isTerritoryOption) {
+      notes.push(
+        groupIds.length > 1
+          ? 'Overlapping territory regions for this choice'
+          : regionIndex >= 0
+            ? `Territory region option ${regionIndex + 1}`
+            : 'Territory region option'
+      );
     }
-
-    // Build centers entirely from DOM - no dependency on computeBoardMovementGrid
-    const centers: MovementGrid['centers'] = [];
-    const centersByKey = new Map<string, { cx: number; cy: number; position: Position }>();
-
-    const cellElements = container.querySelectorAll<HTMLButtonElement>('button[data-x]');
-    cellElements.forEach((el) => {
-      const xAttr = el.getAttribute('data-x');
-      const yAttr = el.getAttribute('data-y');
-      if (xAttr == null || yAttr == null) return;
-
-      const zAttr = el.getAttribute('data-z');
-      const position: Position =
-        zAttr != null
-          ? { x: Number(xAttr), y: Number(yAttr), z: Number(zAttr) }
-          : { x: Number(xAttr), y: Number(yAttr) };
-
-      const key = positionToString(position);
-      const rect = el.getBoundingClientRect();
-      // Unscale the positions from screen coords to pre-transform coords
-      const centerX = (rect.left + rect.width / 2 - containerRect.left) / scaleFactor;
-      const centerY = (rect.top + rect.height / 2 - containerRect.top) / scaleFactor;
-
-      const cx = centerX / width;
-      const cy = centerY / height;
-
-      centersByKey.set(key, { cx, cy, position });
-      centers.push({ key, position, cx, cy });
-    });
-
-    if (centers.length === 0) {
-      const fallbackGrid = computeBoardMovementGrid(board);
-      setMovementGridData({ grid: fallbackGrid, width: 1, height: 1, scaleFactor: 1 });
-      return;
+    if (chainCaptureKeySet?.has(key)) {
+      notes.push(
+        chainCaptureCurrentKey === key
+          ? 'Current capture position in chain'
+          : 'Visited position in capture chain'
+      );
     }
+    if (isValid && notes.length === 0) notes.push('Valid move target');
+    const label = [`Cell ${formatPosition(pos, notationOptions)}`, contents, ...notes].join('. ');
 
-    // Build edges based on board type adjacency rules
-    const edges: MovementGrid['edges'] = [];
-    const addedEdges = new Set<string>();
+    const className = [
+      'board-space',
+      layout.hex ? 'rounded-full' : 'rounded-[8%]',
+      isSpectator ? 'cursor-default' : canDrag ? 'cursor-grab' : 'cursor-pointer',
+      intensity === 'primary' && !isRingEliminationDecisionContext
+        ? 'decision-highlight-primary'
+        : '',
+      intensity === 'primary' && isLineDecisionContext ? 'line-formation-burst' : '',
+      intensity === 'secondary' ? 'decision-highlight-secondary' : '',
+      hasArrived && !boardIsAsking ? 'move-destination-pulse' : '',
+      isCaptureLanding ? 'decision-pulse-capture' : '',
+      isCaptureTarget ? 'capture-target-pulse' : '',
+      isEliminationTarget ? 'decision-pulse-elimination' : '',
+      isTerritoryOption ? 'decision-pulse-territory' : '',
+      isTerritoryOption && groupIds.length > 1 ? 'territory-region-overlap' : '',
+      regionIndex >= 0 ? TERRITORY_REGION_CLASSES[Math.min(regionIndex, 3)] : '',
+      ...(isLineDecisionContext ? groupIds.map((id) => lineSegmentClass(id, groupIds)) : []),
+      isSelected ? 'selected-cell' : '',
+      showTarget ? 'valid-move-cell' : '',
+      isLanding && !intensity ? 'landing-space' : '',
+      shakingCellKey === key ? 'invalid-move-shake' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
 
-    const isHex = effectiveBoardType === 'hexagonal' || effectiveBoardType === 'hex8';
-
-    if (isHex) {
-      // Hex adjacency: 6 neighbors using cube coordinates
-      const hexDirections = [
-        { dx: 1, dy: -1, dz: 0 },
-        { dx: 1, dy: 0, dz: -1 },
-        { dx: 0, dy: 1, dz: -1 },
-        { dx: -1, dy: 1, dz: 0 },
-        { dx: -1, dy: 0, dz: 1 },
-        { dx: 0, dy: -1, dz: 1 },
-      ];
-
-      for (const center of centers) {
-        const { position } = center;
-        const q = position.x;
-        const r = position.y;
-        const s = position.z ?? -q - r;
-
-        for (const { dx, dy, dz } of hexDirections) {
-          const nq = q + dx;
-          const nr = r + dy;
-          const ns = s + dz;
-          if (nq + nr + ns !== 0) continue;
-
-          const neighborKey = positionToString({ x: nq, y: nr, z: ns });
-          if (!centersByKey.has(neighborKey)) continue;
-
-          // Only add each edge once (undirected)
-          const edgeKey =
-            center.key < neighborKey
-              ? `${center.key}->${neighborKey}`
-              : `${neighborKey}->${center.key}`;
-          if (addedEdges.has(edgeKey)) continue;
-          addedEdges.add(edgeKey);
-
-          if (center.key < neighborKey) {
-            edges.push({ fromKey: center.key, toKey: neighborKey });
-          } else {
-            edges.push({ fromKey: neighborKey, toKey: center.key });
-          }
-        }
-      }
-    } else {
-      // Square board adjacency: 8 neighbors (orthogonal + diagonal)
-      const squareDeltas = [
-        { dx: 1, dy: 0 },
-        { dx: -1, dy: 0 },
-        { dx: 0, dy: 1 },
-        { dx: 0, dy: -1 },
-        { dx: 1, dy: 1 },
-        { dx: 1, dy: -1 },
-        { dx: -1, dy: 1 },
-        { dx: -1, dy: -1 },
-      ];
-
-      for (const center of centers) {
-        const { position } = center;
-        for (const { dx, dy } of squareDeltas) {
-          const nx = position.x + dx;
-          const ny = position.y + dy;
-          const neighborKey = positionToString({ x: nx, y: ny });
-          if (!centersByKey.has(neighborKey)) continue;
-
-          const edgeKey =
-            center.key < neighborKey
-              ? `${center.key}->${neighborKey}`
-              : `${neighborKey}->${center.key}`;
-          if (addedEdges.has(edgeKey)) continue;
-          addedEdges.add(edgeKey);
-
-          if (center.key < neighborKey) {
-            edges.push({ fromKey: center.key, toKey: neighborKey });
-          } else {
-            edges.push({ fromKey: neighborKey, toKey: center.key });
-          }
-        }
-      }
-    }
-
-    // Store grid with the exact dimensions used to compute normalized coords.
-    // NOTE: We intentionally avoid depending on the full BoardState here
-    // because hosts like the sandbox clone the board on every render; using
-    // board identity as a dependency would cause this layout effect to fire
-    // after each commit, leading to an infinite update loop. Geometry only
-    // depends on board type and logical size.
-    setMovementGridData({ grid: { centers, edges }, width, height, scaleFactor });
-  }, [showMovementGrid, effectiveBoardType, board.size]);
-
-  // Extract grid and stored dimensions for rendering
-  const movementGrid = movementGridData?.grid ?? null;
-  const storedWidth = movementGridData?.width ?? 0;
-  const storedHeight = movementGridData?.height ?? 0;
-
-  const centersByKey = movementGrid
-    ? new Map(movementGrid.centers.map((center) => [center.key, center] as const))
-    : null;
-
-  const renderMovementOverlay = () => {
-    if (!movementGrid || !centersByKey || movementGrid.edges.length === 0) {
-      return null;
-    }
-
-    // Use the stored dimensions from when grid was computed
-    // This ensures perfect alignment since normalized coords were computed
-    // against these exact dimensions
-    const width = storedWidth;
-    const height = storedHeight;
-
-    if (!width || !height) return null;
-
-    // Scale factors for stroke/circle sizes based on container
-    const scale = Math.min(width, height);
-    const strokeWidth = Math.max(1, scale * 0.003);
-    const dotRadius = Math.max(2, scale * 0.006);
-
-    // For hex boards, apply a small offset to align the grid overlay with cells
-    // The negative spacing on hex rows causes a slight misalignment
-    const isHexBoard = effectiveBoardType === 'hexagonal' || effectiveBoardType === 'hex8';
-    const hexOffset = isHexBoard ? 'translate(-1px, 1px)' : undefined;
+    const spaceName =
+      showCoordinateLabels && layout.hex && !stack && marker === undefined && !showTarget
+        ? formatPosition(pos, notationOptions)
+        : null;
+    const hasArt =
+      stack || marker !== undefined || isSelected || showTarget || pendingRings || spaceName;
 
     return (
-      <svg
-        className="pointer-events-none absolute inset-0"
-        style={{
-          width: '100%',
-          height: '100%',
-          transform: hexOffset,
+      <button
+        key={key}
+        ref={(ref) => registerCellRef(key, ref)}
+        type="button"
+        data-x={pos.x}
+        data-y={pos.y}
+        data-z={layout.hex ? pos.z : undefined}
+        data-owner={owner}
+        data-decision-highlight={intensity}
+        data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
+        data-line-overlay-player={lineOverlayPlayer}
+        data-region-overlay={territoryOverlay ? 'true' : undefined}
+        data-region-overlay-player={territoryOverlay?.player}
+        data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
+        onClick={() => !isSpectator && onCellClick?.(pos)}
+        onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (!isSpectator) onCellContextMenu?.(pos);
         }}
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="xMidYMid slice"
-      >
-        {movementGrid.edges.map((edge) => {
-          const from = centersByKey.get(edge.fromKey);
-          const to = centersByKey.get(edge.toKey);
-          if (!from || !to) return null;
-
-          // Convert normalized coords back to pixels
-          const x1 = from.cx * width;
-          const y1 = from.cy * height;
-          const x2 = to.cx * width;
-          const y2 = to.cy * height;
-
-          return (
-            <line
-              key={`${edge.fromKey}->${edge.toKey}`}
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              stroke="rgba(148, 163, 184, 0.45)"
-              strokeWidth={strokeWidth}
-            />
-          );
-        })}
-
-        {movementGrid.centers.map((center) => (
-          <circle
-            key={center.key}
-            cx={center.cx * width}
-            cy={center.cy * height}
-            r={dotRadius}
-            fill="rgba(148, 163, 184, 0.75)"
-          />
-        ))}
-      </svg>
-    );
-  };
-
-  /**
-   * Renders an SVG overlay showing the chain capture path with arrows.
-   * Arrows connect each position in the sequence, and the current position
-   * (last in path) is highlighted with a pulsing ring.
-   */
-  const renderChainCapturePathOverlay = () => {
-    if (!chainCapturePath || chainCapturePath.length < 2) {
-      return null;
-    }
-
-    const container = boardGeometryRef.current;
-    if (!container) return null;
-
-    const containerRect = container.getBoundingClientRect();
-    const width = containerRect.width;
-    const height = containerRect.height;
-
-    if (!width || !height) return null;
-
-    // Build position to pixel center map from DOM
-    const cellPositions = new Map<string, { cx: number; cy: number }>();
-    const cellElements = container.querySelectorAll<HTMLButtonElement>('button[data-x]');
-    cellElements.forEach((el) => {
-      const xAttr = el.getAttribute('data-x');
-      const yAttr = el.getAttribute('data-y');
-      if (xAttr == null || yAttr == null) return;
-
-      const zAttr = el.getAttribute('data-z');
-      const position: Position =
-        zAttr != null
-          ? { x: Number(xAttr), y: Number(yAttr), z: Number(zAttr) }
-          : { x: Number(xAttr), y: Number(yAttr) };
-
-      const key = positionToString(position);
-      const rect = el.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2 - containerRect.left;
-      const centerY = rect.top + rect.height / 2 - containerRect.top;
-
-      cellPositions.set(key, { cx: centerX, cy: centerY });
-    });
-
-    // Scale factors for visual elements
-    const scale = Math.min(width, height);
-    const strokeWidth = Math.max(2, scale * 0.006);
-    const arrowSize = Math.max(6, scale * 0.015);
-    const currentPosRadius = Math.max(8, scale * 0.02);
-
-    // Generate path segments
-    const pathSegments: Array<{
-      from: { cx: number; cy: number };
-      to: { cx: number; cy: number };
-      key: string;
-    }> = [];
-
-    for (let i = 0; i < chainCapturePath.length - 1; i++) {
-      const fromPos = chainCapturePath[i];
-      const toPos = chainCapturePath[i + 1];
-      const fromKey = positionToString(fromPos);
-      const toKey = positionToString(toPos);
-      const fromCenter = cellPositions.get(fromKey);
-      const toCenter = cellPositions.get(toKey);
-
-      if (fromCenter && toCenter) {
-        pathSegments.push({
-          from: fromCenter,
-          to: toCenter,
-          // A chain may repeat a hop (back and forth over the same
-          // cells), so the hop number keeps keys unique.
-          key: `${i}:${fromKey}->${toKey}`,
-        });
-      }
-    }
-
-    // Current position (end of chain)
-    const currentPos = chainCapturePath[chainCapturePath.length - 1];
-    const currentKey = positionToString(currentPos);
-    const currentCenter = cellPositions.get(currentKey);
-
-    return (
-      <svg
-        className="pointer-events-none absolute inset-0"
+        onFocus={() => setFocusedPosition(pos)}
+        {...touchHandlers(pos, key)}
+        onPointerDown={canDrag ? (e) => dragging.start(e, pos) : undefined}
+        className={className}
         style={{
-          width: '100%',
-          height: '100%',
+          left: `${((x - 50 - layout.view.x) / layout.view.width) * 100}%`,
+          top: `${((y - 50 - layout.view.y) / layout.view.height) * 100}%`,
+          width: `${(100 / layout.view.width) * 100}%`,
+          height: `${(100 / layout.view.height) * 100}%`,
+          // The picked stack follows a finger; anywhere else the page scrolls.
+          touchAction: canDrag && isSelected ? 'none' : undefined,
         }}
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="xMidYMid slice"
+        disabled={isSpectator}
+        tabIndex={isFocused ? 0 : -1}
+        aria-label={label}
+        aria-pressed={isSelected || undefined}
       >
-        {/* Arrow marker definition */}
-        <defs>
-          <marker
-            id="chain-capture-arrow"
-            markerWidth={arrowSize}
-            markerHeight={arrowSize}
-            refX={arrowSize - 1}
-            refY={arrowSize / 2}
-            orient="auto"
-            markerUnits="userSpaceOnUse"
-          >
-            <polygon
-              points={`0,0 ${arrowSize},${arrowSize / 2} 0,${arrowSize}`}
-              fill="rgba(251, 146, 60, 0.9)"
-            />
-          </marker>
-        </defs>
-
-        {/* Path segments as arrows */}
-        {pathSegments.map((segment, index) => {
-          // Shorten the line slightly so arrow doesn't overlap with target
-          const dx = segment.to.cx - segment.from.cx;
-          const dy = segment.to.cy - segment.from.cy;
-          const len = Math.sqrt(dx * dx + dy * dy);
-          const shortenBy = arrowSize * 0.8;
-          const adjustedTo = {
-            cx: segment.to.cx - (dx / len) * shortenBy,
-            cy: segment.to.cy - (dy / len) * shortenBy,
-          };
-
-          // Fade earlier segments slightly
-          const opacity = 0.6 + (index / pathSegments.length) * 0.4;
-
-          return (
-            <line
-              key={segment.key}
-              x1={segment.from.cx}
-              y1={segment.from.cy}
-              x2={adjustedTo.cx}
-              y2={adjustedTo.cy}
-              stroke={`rgba(251, 146, 60, ${opacity})`}
-              strokeWidth={strokeWidth}
-              strokeLinecap="round"
-              markerEnd="url(#chain-capture-arrow)"
-            />
-          );
-        })}
-
-        {/* Highlight circles at each visited position */}
-        {chainCapturePath.slice(0, -1).map((pos, index) => {
-          const key = positionToString(pos);
-          const center = cellPositions.get(key);
-          if (!center) return null;
-
-          const opacity = 0.3 + (index / chainCapturePath.length) * 0.3;
-          return (
-            <circle
-              key={`visited-${index}-${key}`}
-              cx={center.cx}
-              cy={center.cy}
-              r={currentPosRadius * 0.7}
-              fill="none"
-              stroke={`rgba(251, 146, 60, ${opacity})`}
-              strokeWidth={strokeWidth * 0.8}
-            />
-          );
-        })}
-
-        {/* Current position - pulsing highlight (inner ring pulses, outer ring pings once) */}
-        {currentCenter && (
-          <>
-            <circle
-              cx={currentCenter.cx}
-              cy={currentCenter.cy}
-              r={currentPosRadius}
-              fill="none"
-              stroke="rgba(251, 146, 60, 0.9)"
-              strokeWidth={strokeWidth * 1.2}
-              className="animate-pulse"
-            />
-            <circle
-              cx={currentCenter.cx}
-              cy={currentCenter.cy}
-              r={currentPosRadius * 1.5}
-              fill="none"
-              stroke="rgba(251, 146, 60, 0.4)"
-              strokeWidth={strokeWidth * 0.6}
-              className="animate-ping"
-              style={{ animationDuration: '1.5s', animationIterationCount: 1 }}
-            />
-          </>
-        )}
-      </svg>
-    );
-  };
-
-  // Square boards: simple grid using (x, y) coordinates.
-  // Hex board: rendered using the same cube/axial coordinate system
-  // as BoardManager (q = x, r = y, s = z, with q + r + s = 0).
-
-  const renderSquareCoordinateLabels = (size: number) => {
-    const skipI = effectiveBoardType === 'square19';
-    const files = generateFileLabels(size, skipI);
-    const ranks = generateRankLabels(size, squareRankFromBottom ?? false);
-    // RR-FIX-2026-01-14: Adjusted offsets to bring coordinates closer to board
-    // All labels now have minimal gaps for tight, uniform layout
-    const topOffset = effectiveBoardType === 'square19' ? 24 : 18;
-    const bottomOffset = effectiveBoardType === 'square19' ? 16 : 4;
-    const leftOffset = effectiveBoardType === 'square19' ? 18 : 12;
-    const rightOffset = effectiveBoardType === 'square19' ? 16 : 4;
-    const labelClass =
-      'pointer-events-none absolute text-[10px] md:text-[11px] font-semibold tracking-wide text-slate-400 uppercase';
-
-    return (
-      <>
-        <div className="pointer-events-none absolute left-0 right-0" style={{ top: -topOffset }}>
-          {files.map((file, idx) => (
-            <span
-              key={`file-top-${file}`}
-              className={labelClass}
-              style={{
-                left: `${((idx + 0.5) / size) * 100}%`,
-                transform: 'translateX(-50%)',
-              }}
-            >
-              {file}
-            </span>
-          ))}
-        </div>
-        <div
-          className="pointer-events-none absolute left-0 right-0"
-          style={{ bottom: -bottomOffset }}
-        >
-          {files.map((file, idx) => (
-            <span
-              key={`file-bottom-${file}`}
-              className={labelClass}
-              style={{
-                left: `${((idx + 0.5) / size) * 100}%`,
-                transform: 'translateX(-50%)',
-              }}
-            >
-              {file}
-            </span>
-          ))}
-        </div>
-        <div className="pointer-events-none absolute top-0 bottom-0" style={{ left: -leftOffset }}>
-          {ranks.map((rank, idx) => (
-            <span
-              key={`rank-left-${rank}`}
-              className={labelClass}
-              style={{
-                top: `${((idx + 0.5) / size) * 100}%`,
-                transform: 'translateY(-50%)',
-              }}
-            >
-              {rank}
-            </span>
-          ))}
-        </div>
-        <div
-          className="pointer-events-none absolute top-0 bottom-0"
-          style={{ right: -rightOffset }}
-        >
-          {ranks.map((rank, idx) => (
-            <span
-              key={`rank-right-${rank}`}
-              className={labelClass}
-              style={{
-                top: `${((idx + 0.5) / size) * 100}%`,
-                transform: 'translateY(-50%)',
-              }}
-            >
-              {rank}
-            </span>
-          ))}
-        </div>
-      </>
-    );
-  };
-
-  const renderSquareBoard = (size: number) => {
-    // RR-FIX-2026-01-15: Guard against invalid size causing blank board.
-    if (!size || size < 1) {
-      console.error('[BoardView] Invalid size for square board, cannot render cells:', {
-        size,
-        boardSize: board.size,
-        boardType: board.type,
-      });
-      return (
-        <div className="p-8 text-center text-red-500 bg-red-100 border border-red-300 rounded">
-          <p className="font-bold">Board rendering error</p>
-          <p className="text-sm">Board size is invalid. Please refresh the page.</p>
-        </div>
-      );
-    }
-
-    const rows: React.ReactNode[] = [];
-    // Cell sizing: mobile-first responsive sizing for 375px-768px viewports.
-    // Square8: 44px cells fit 8 columns in 375px (8×44 + 7×2 gaps = 366px)
-    // Square19: 44px minimum for touch targets; uses horizontal scroll on mobile.
-    // Touch target minimum: 44px (WCAG 2.1 AAA recommendation)
-    const squareCellSizeClasses =
-      boardType === 'square8'
-        ? 'w-10 h-10 sm:w-[50px] sm:h-[50px] md:w-[65px] md:h-[65px]' // 40px → 50px → 65px (~10% smaller)
-        : 'w-11 h-11 md:w-14 md:h-14'; // 44px minimum for touch, 56px on desktop
-
-    for (let y = 0; y < size; y++) {
-      const cells: React.ReactNode[] = [];
-      for (let x = 0; x < size; x++) {
-        const pos: Position = { x, y };
-        const key = positionToString(pos);
-
-        const cellVM = cellByKey?.get(key);
-
-        const stack = board.stacks.get(key);
-        const marker = board.markers.get(key);
-        const collapsedOwnerFromBoard = board.collapsedSpaces.get(key);
-
-        const effectiveIsSelected =
-          cellVM?.isSelected ?? !!(selectedPosition && positionsEqual(selectedPosition, pos));
-        const effectiveIsValid =
-          cellVM?.isValidTarget ?? validTargets.some((p) => positionsEqual(p, pos));
-
-        // Determine owner of stack for selection pulse color
-        const stackOwner = stack?.rings?.[0];
-
-        const isDarkSquare =
-          cellVM?.isDarkSquare !== undefined ? cellVM.isDarkSquare : (x + y) % 2 === 0;
-        const baseSquareBg = isDarkSquare ? 'bg-slate-300' : 'bg-slate-100';
-
-        const collapsedOwner =
-          cellVM?.collapsedSpace?.ownerPlayerNumber ||
-          (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
-        const territoryClasses = collapsedOwner
-          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
-          : '';
-
-        // Rules-lab overlays: detected lines and territory/disconnected regions.
-        // These are visual debugging aids only and do not affect rules.
-        const lineOverlayPlayer = showLineOverlays ? lineOverlayByKey.get(key) : undefined;
-        const territoryOverlayInfo = showTerritoryRegionOverlays
-          ? territoryOverlayByKey.get(key)
-          : undefined;
-
-        // Decision-phase highlight metadata for this cell, if any. Primary highlights
-        // are rendered more prominently than secondary ones, but both should coexist
-        // cleanly with selection and valid-move styling.
-        const highlightMeta = highlightByKey.get(key);
-        const decisionHighlight = highlightMeta?.intensity;
-        const territoryRegionGroupIds =
-          isTerritoryRegionDecisionContext && highlightMeta?.groupIds ? highlightMeta.groupIds : [];
-        const hasStackForPulse = !!(cellVM?.stack || stack);
-        // Destination pulse for recent moves: derive from the internal
-        // board-diff animation state so we always highlight the actual
-        // landing stack, independent of move-history timing.
-        const isMoveDestination =
-          hasStackForPulse &&
-          animations.some(
-            (anim) =>
-              anim.position === key &&
-              (anim.type === 'move' || anim.type === 'capture' || anim.type === 'chain_capture')
-          );
-
-        if (isMoveDestination) {
-          debugLog(
-            isSandboxAnimationDebugEnabled(),
-            '[SandboxAnimationDebug] BoardView: destination pulse (square)',
-            {
-              key,
-              boardType,
-              hasStack: !!stack,
-              hasCellVMStack: !!cellVM?.stack,
-            }
-          );
-        }
-        let decisionHighlightClass = '';
-        if (decisionHighlight === 'primary') {
-          if (isLineDecisionContext) {
-            decisionHighlightClass = 'decision-highlight-primary line-formation-burst';
-          } else if (!isRingEliminationDecisionContext) {
-            // For elimination decisions, rely on the dedicated amber
-            // pulse/halo classes so they remain visually distinct from
-            // generic cyan decision highlights.
-            decisionHighlightClass = 'decision-highlight-primary';
-          }
-        } else if (decisionHighlight === 'secondary') {
-          decisionHighlightClass = 'decision-highlight-secondary';
-        }
-
-        // Invalid move shake animation: apply when this cell is the target of an invalid move attempt
-        const isShaking = shakingCellKey === key;
-
-        const shouldPulseCaptureLanding =
-          decisionHighlight === 'primary' && isCaptureDirectionDecisionContext;
-        const shouldPulseCaptureTarget =
-          decisionHighlight === 'secondary' && isCaptureDirectionDecisionContext;
-        const shouldPulseEliminationTarget =
-          decisionHighlight === 'primary' && isRingEliminationDecisionContext;
-        const shouldPulseTerritoryRegion =
-          decisionHighlight === 'primary' && isTerritoryRegionDecisionContext;
-
-        // Track palette index for ARIA descriptions; -1 means "not assigned".
-        let territoryRegionPaletteIndex = -1;
-        const territoryRegionClasses: string[] = [];
-        if (shouldPulseTerritoryRegion && territoryRegionGroupIds.length > 0) {
-          if (territoryRegionGroupIds.length > 1) {
-            // Any multi-region overlap gets a dedicated, more intense visual.
-            territoryRegionClasses.push('territory-region-overlap');
-          } else {
-            const regionId = territoryRegionGroupIds[0];
-            const paletteIndex = Math.max(0, territoryRegionIdsInDisplayOrder.indexOf(regionId));
-            territoryRegionPaletteIndex = paletteIndex;
-            switch (paletteIndex) {
-              case 0:
-                territoryRegionClasses.push('territory-region-a');
-                break;
-              case 1:
-                territoryRegionClasses.push('territory-region-b');
-                break;
-              case 2:
-                territoryRegionClasses.push('territory-region-c');
-                break;
-              default:
-                territoryRegionClasses.push('territory-region-d');
-                break;
-            }
-          }
-        }
-
-        // RR-FIX-2026-01-12: Line segment highlighting for overlength line choices
-        const lineSegmentClasses: string[] = [];
-        const allGroupIds = highlightMeta?.groupIds ?? [];
-        if (allGroupIds.length > 0 && isLineDecisionContext) {
-          for (const groupId of allGroupIds) {
-            if (groupId === 'collapse-all') {
-              lineSegmentClasses.push('line-segment-collapse-all');
-            } else if (groupId === 'line-context') {
-              lineSegmentClasses.push('line-segment-context');
-            } else if (groupId.startsWith('segment-')) {
-              // Extract segment index for color coding
-              const segmentIndex = allGroupIds
-                .filter((g) => g.startsWith('segment-'))
-                .indexOf(groupId);
-              switch (segmentIndex) {
-                case 0:
-                  lineSegmentClasses.push('line-segment-min-1');
-                  break;
-                case 1:
-                  lineSegmentClasses.push('line-segment-min-2');
-                  break;
-                default:
-                  lineSegmentClasses.push('line-segment-min-3');
-                  break;
-              }
-            }
-          }
-        }
-
-        // Suppress move-destination pulse when elimination or territory decisions are active
-        // so the user focuses on the decision targets rather than the prior move
-        const suppressMoveDestinationPulse =
-          isRingEliminationDecisionContext || isTerritoryRegionDecisionContext;
-
-        // RR-FIX-2026-01-12: Thinner borders for square boards
-        const borderClass = boardType === 'square19' ? 'border-0' : 'border-[0.5px]';
-        const cellClasses = [
-          `relative ${borderClass} flex items-center justify-center text-[11px] md:text-xs rounded-sm`,
-          squareCellSizeClasses,
-          'border-slate-600 text-slate-900',
-          territoryClasses || baseSquareBg,
-          decisionHighlightClass,
-          isMoveDestination && !suppressMoveDestinationPulse ? 'move-destination-pulse' : '',
-          shouldPulseCaptureLanding ? 'decision-pulse-capture' : '',
-          shouldPulseCaptureTarget ? 'capture-target-pulse' : '',
-          shouldPulseEliminationTarget ? 'decision-pulse-elimination' : '',
-          shouldPulseTerritoryRegion ? 'decision-pulse-territory' : '',
-          ...territoryRegionClasses,
-          ...lineSegmentClasses,
-          effectiveIsSelected ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950' : '',
-          // Valid target highlighting on square boards: thin, bright-green inset
-          // ring plus a deeper emerald tint that reads clearly even over the
-          // dark board container background. Also apply noticeable pulse animation.
-          // Suppress when elimination or territory decisions are active to avoid distraction.
-          effectiveIsValid && !suppressMoveDestinationPulse
-            ? 'outline outline-[2px] outline-emerald-400/95 outline-offset-[-4px] bg-emerald-100/90 valid-move-cell valid-move-cell-square'
-            : '',
-          // Invalid move shake animation
-          isShaking ? 'invalid-move-shake' : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-
-        const hasMarkerVM = !!cellVM?.marker;
-        // If a stack is present, suppress raw marker rendering from the
-        // board state to avoid visual stack+marker overlap. In that case,
-        // rely on the view model (if any) to decide what to show.
-        const hasMarkerBoard = !stack && marker && marker.type === 'regular';
-        const hasMarker = hasMarkerVM || hasMarkerBoard;
-        const markerColorClass =
-          cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker
-            ? getPlayerColors(marker.player, colorVisionMode).marker
-            : null);
-
-        // Mobile-responsive marker sizing for W3-12 (44px mobile cells)
-        const markerOuterSizeClasses =
-          boardType === 'square8' ? 'w-5 h-5 sm:w-6 sm:h-6 md:w-7 md:h-7' : 'w-5 h-5 md:w-6 md:h-6';
-
-        // Check if this cell is keyboard-focused (different from selected)
-        const isFocused = focusedPosition && positionsEqual(focusedPosition, pos);
-        const focusClasses =
-          isFocused && !effectiveIsSelected
-            ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-slate-950'
-            : '';
-
-        // Generate accessible label for the cell. We enrich the generic
-        // "valid move" wording with more specific descriptions for capture
-        // landings/targets, territory-region decisions, and chain-capture
-        // path cells so screen readers surface the same intent as visuals.
-        const stackInfo = cellVM?.stack
-          ? `Stack height ${cellVM.stack.stackHeight}, cap ${cellVM.stack.capHeight}, player ${cellVM.stack.controllingPlayer}`
-          : stack
-            ? `Stack height ${stack.stackHeight}, cap ${stack.capHeight}, player ${stack.controllingPlayer}`
-            : 'Empty cell';
-        const accessibilityAnnotations: string[] = [];
-
-        if (shouldPulseCaptureLanding) {
-          accessibilityAnnotations.push('Capture landing, valid move target');
-        } else if (shouldPulseCaptureTarget) {
-          accessibilityAnnotations.push('Capture target stack');
-        }
-
-        if (shouldPulseEliminationTarget) {
-          accessibilityAnnotations.push('Ring elimination candidate');
-        }
-
-        if (shouldPulseTerritoryRegion) {
-          if (territoryRegionGroupIds.length > 1) {
-            accessibilityAnnotations.push('Overlapping territory regions for this choice');
-          } else if (territoryRegionPaletteIndex >= 0) {
-            const humanIndex = territoryRegionPaletteIndex + 1;
-            accessibilityAnnotations.push(`Territory region option ${humanIndex}`);
-          } else {
-            accessibilityAnnotations.push('Territory region option');
-          }
-        }
-
-        if (chainCaptureKeySet && chainCaptureKeySet.has(key)) {
-          if (chainCaptureCurrentKey && chainCaptureCurrentKey === key) {
-            accessibilityAnnotations.push('Current capture position in chain');
-          } else {
-            accessibilityAnnotations.push('Visited position in capture chain');
-          }
-        }
-
-        if (effectiveIsValid && accessibilityAnnotations.length === 0) {
-          accessibilityAnnotations.push('Valid move target');
-        }
-
-        const accessibilitySuffix =
-          accessibilityAnnotations.length > 0 ? `. ${accessibilityAnnotations.join('. ')}` : '';
-
-        const coordLabel = formatPosition(pos, notationOptions);
-        const cellLabel = `Cell ${coordLabel}. ${stackInfo}${accessibilitySuffix}`;
-
-        cells.push(
-          <button
-            key={key}
-            ref={(ref) => registerCellRef(key, ref)}
-            type="button"
-            data-x={x}
-            data-y={y}
-            data-decision-highlight={decisionHighlight || undefined}
-            data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
-            data-line-overlay-player={
-              lineOverlayPlayer !== undefined ? String(lineOverlayPlayer) : undefined
-            }
-            data-region-overlay={territoryOverlayInfo ? 'true' : undefined}
-            data-region-overlay-player={
-              territoryOverlayInfo ? String(territoryOverlayInfo.player) : undefined
-            }
-            data-region-overlay-disconnected={
-              territoryOverlayInfo?.isDisconnected ? 'true' : undefined
-            }
-            onClick={() => !isSpectator && onCellClick?.(pos)}
-            onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              !isSpectator && onCellContextMenu?.(pos);
-            }}
-            onFocus={() => setFocusedPosition(pos)}
-            onTouchStart={(e) => {
-              if (isSpectator || e.touches.length !== 1) {
-                clearPendingLongPress();
-                return;
-              }
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
-              ts.activeKey = key;
-              ts.longPressTimer = setTimeout(() => {
-                ts.longPressTimer = null;
-                if (ts.activeKey === key) {
-                  ts.activeKey = null;
-                  // Use dedicated long-press handler if provided, otherwise fall back to context menu
-                  if (onCellLongPress) {
-                    onCellLongPress(pos);
-                  } else {
-                    onCellContextMenu?.(pos);
-                  }
+        {hasArt && (
+          <svg viewBox="-50 -50 100 100" className="board-space-art" aria-hidden="true">
+            {isSelected && <SelectedArt onStack={!!stack} />}
+            {showTarget && (
+              <TargetArt
+                kind={
+                  stack ? 'stack' : marker !== undefined ? 'marker' : isLanding ? 'free' : 'open'
                 }
-              }, LONG_PRESS_DELAY_MS);
-            }}
-            onTouchEnd={(e) => {
-              if (isSpectator) return;
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              if (ts.activeKey !== key) return;
-              ts.activeKey = null;
-              const now = Date.now();
-              if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
-                e.preventDefault();
-                ts.lastTapKey = null;
-                ts.lastTapTime = 0;
-                onCellDoubleClick?.(pos);
-              } else {
-                ts.lastTapKey = key;
-                ts.lastTapTime = now;
-              }
-            }}
-            onTouchMove={() => {
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              ts.activeKey = null;
-            }}
-            onTouchCancel={() => {
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              ts.activeKey = null;
-            }}
-            className={`${cellClasses} ${focusClasses} ${isSpectator ? 'cursor-default' : 'cursor-pointer'}`}
-            disabled={isSpectator}
-            tabIndex={isFocused ? 0 : -1}
-            aria-label={cellLabel}
-            aria-pressed={effectiveIsSelected || undefined}
-          >
-            {cellVM?.stack ? (
-              <StackFromViewModel
-                stack={cellVM.stack}
-                boardType={boardType}
-                animationClass={`${getAnimationClass(key) ?? ''} ${
-                  shouldPulseEliminationTarget ? 'decision-elimination-stack-pulse' : ''
-                }`.trim()}
-                isSelected={!!effectiveIsSelected}
-                ownerPlayerId={stackOwner}
-                isJustMoved={isMoveDestination}
               />
-            ) : stack ? (
-              <StackWidget
-                stack={stack}
-                boardType={boardType}
-                animationClass={`${getAnimationClass(key) ?? ''} ${
-                  shouldPulseEliminationTarget ? 'decision-elimination-stack-pulse' : ''
-                }`.trim()}
-                isSelected={!!effectiveIsSelected}
-                ownerPlayerId={stackOwner}
-                isJustMoved={isMoveDestination}
-              />
-            ) : null}
-
-            {hasMarker && markerColorClass && (
-              <div
-                className={`absolute inset-0 m-auto rounded-full border-[6px] ${markerColorClass} bg-transparent shadow-sm shadow-slate-900/70 z-10 flex items-center justify-center ${markerOuterSizeClasses}`}
+            )}
+            {spaceName && (
+              <text
+                y={8}
+                textAnchor="middle"
+                fontFamily="var(--font-display)"
+                fontWeight={600}
+                fontSize={25}
+                fill="var(--color-on-wood)"
+                data-coordinate="space"
               >
-                <div className="w-2/3 h-2/3 rounded-full bg-slate-950/75 flex items-center justify-center">
-                  <div className="w-1/3 h-1/3 rounded-full bg-slate-950/95 border border-slate-900/95" />
-                </div>
-              </div>
+                {spaceName}
+              </text>
             )}
-
-            {collapsedOwner && (
-              <div
-                className={`pointer-events-none absolute inset-[2px] rounded-sm border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
-              />
+            {marker !== undefined && (
+              <g data-piece="marker" data-player={marker}>
+                <MarkerArt player={marker} mode={colorVisionMode} />
+              </g>
             )}
-
-            {/* Pending ring placement - show visual rings with pulsing opacity */}
-            {pendingRingPlacement?.positionKey === key && !cellVM?.stack && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-                <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
-                  {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(
-                      pendingRingPlacement.playerNumber,
-                      colorVisionMode
-                    );
-                    const isSquare8 = boardType === 'square8';
-                    const isHex = boardType === 'hexagonal' || boardType === 'hex8';
-                    const ringSizeClasses = isSquare8
-                      ? 'w-5 sm:w-6 md:w-8 h-[4px] sm:h-[5px] md:h-[6px]'
-                      : isHex
-                        ? 'w-5 md:w-6 h-[3px] md:h-[4px]'
-                        : 'w-5 sm:w-6 md:w-7 h-[4px] sm:h-[4px] md:h-[5px]';
-                    return (
-                      <div
-                        key={i}
-                        className={`${ringSizeClasses} rounded-full border-[4px] ${ring} ${ringBorder} ring-[0.5px] ring-offset-[0.5px] ring-offset-slate-900 shadow-md shadow-slate-900/70`}
-                        style={{ zIndex: pendingRingPlacement.count - i }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
+            {showTarget && marker !== undefined && <SpaceNote text="−1" />}
+            {stack && rings && (
+              <g
+                data-piece="stack"
+                data-height={stack.stackHeight}
+                data-cap={stack.capHeight}
+                data-player={stack.controllingPlayer}
+                className={`${getAnimationClass(key) ?? ''} ${
+                  isEliminationTarget ? 'decision-elimination-stack-pulse' : ''
+                }`.trim()}
+                opacity={travellingKey === key ? 0 : draggedKey === key ? 0.3 : undefined}
+              >
+                <StackArt rings={rings} mode={colorVisionMode} />
+              </g>
             )}
-          </button>
-        );
-      }
-      // RR-FIX-2026-01-12: Thinner gaps for square boards
-      const gapClass = boardType === 'square19' ? 'gap-0' : 'gap-px';
-      rows.push(
-        <div key={y} className={`flex ${gapClass}`}>
-          {cells}
-        </div>
-      );
-    }
-    // Note: sq19 previously had scale-75 here but that's now handled by the outer
-    // scaling wrapper (scaledDimensions + boardScale). Removed to prevent double-scaling
-    // which caused extra empty space within the board container.
-    // RR-FIX-2026-01-12: Thinner vertical spacing for square boards
-    const spaceYClass =
-      boardType === 'square8'
-        ? 'space-y-0.5'
-        : boardType === 'square19'
-          ? 'space-y-0'
-          : 'space-y-0.5';
-    const containerClasses = `relative ${spaceYClass} bg-slate-800/60 p-2 rounded-md border border-slate-700 shadow-inner inline-block`;
-
-    return (
-      <div
-        ref={boardGeometryRef}
-        className={containerClasses}
-        role="grid"
-        aria-label={`${boardType === 'square8' ? '8x8' : '19x19'} game board`}
-      >
-        {rows}
-        {renderMovementOverlay()}
-        {renderChainCapturePathOverlay()}
-        {showCoordinateLabels ? renderSquareCoordinateLabels(size) : null}
-        {/* Move animation layer - key forces remount on new animation */}
-        {pendingAnimation && (
-          <MoveAnimationLayer
-            key={pendingAnimation.id}
-            animation={pendingAnimation}
-            cellRefs={cellRefs}
-            containerRef={boardGeometryRef}
-            onComplete={() => onAnimationComplete?.()}
-          />
+            {pendingRings && (
+              <g className="animate-pulse" data-piece="pending" data-height={pendingRings.count}>
+                <StackArt
+                  rings={Array<number>(pendingRings.count).fill(pendingRings.playerNumber)}
+                  mode={colorVisionMode}
+                />
+              </g>
+            )}
+          </svg>
         )}
-      </div>
+      </button>
     );
   };
 
-  const renderHexBoard = () => {
-    // True hex layout matching BoardManager.generateValidPositions.
-    // For radius R = (size - 1) / 2, valid cube coords (q, r, s) satisfy
-    //   -R <= q <= R
-    //   max(-R, -q-R) <= r <= min(R, -q+R)
-    //   s = -q - r
-    // We render each q as a row and then wrap all rows in a flex column
-    // with slight negative spacing to reduce vertical gaps.
-
-    // RR-FIX-2026-01-15: Guard against invalid board.size causing blank board.
-    // If size is 0 or missing, log error and show fallback message.
-    if (!board.size || board.size < 1) {
-      console.error('[BoardView] Invalid board.size for hex board, cannot render cells:', {
-        size: board.size,
-        boardType: board.type,
-        stacksCount: board.stacks?.size ?? 0,
-      });
-      return (
-        <div className="p-8 text-center text-red-500 bg-red-100 border border-red-300 rounded">
-          <p className="font-bold">Board rendering error</p>
-          <p className="text-sm">Board size is invalid. Please refresh the page.</p>
-        </div>
-      );
-    }
-
-    // Hex board size is bounding box (2*radius + 1), so radius = (size - 1) / 2
-    // e.g. hex8: size=9 => radius=4, hexagonal: size=25 => radius=12
-    const radius = (board.size - 1) / 2;
-    const rows: React.ReactNode[] = [];
-
-    // Helper to generate algebraic labels for hex cells
-    // Matches logic in notation.ts:
-    //   Rank = radius - q + 1
-    //   File = 'a' + (r + radius)
-    const getHexLabel = (q: number, r: number) => {
-      if (!showCoordinateLabels) return null;
-      const rankNum = radius - q + 1;
-      const fileCode = 'a'.charCodeAt(0) + (r + radius);
-      const file = String.fromCharCode(fileCode);
-      return `${file}${rankNum}`;
-    };
-
-    for (let q = -radius; q <= radius; q++) {
-      const r1 = Math.max(-radius, -q - radius);
-      const r2 = Math.min(radius, -q + radius);
-
-      const cells: React.ReactNode[] = [];
-      for (let r = r1; r <= r2; r++) {
-        const s = -q - r;
-        const pos: Position = { x: q, y: r, z: s };
-        const key = positionToString(pos);
-
-        const cellVM = cellByKey?.get(key);
-
-        const stack = board.stacks.get(key);
-        const marker = board.markers.get(key);
-        const collapsedOwnerFromBoard = board.collapsedSpaces.get(key);
-
-        const effectiveIsSelected =
-          cellVM?.isSelected ?? !!(selectedPosition && positionsEqual(selectedPosition, pos));
-        const effectiveIsValid =
-          cellVM?.isValidTarget ?? validTargets.some((p) => positionsEqual(p, pos));
-
-        // Determine owner of stack for selection pulse color
-        const stackOwner = stack?.rings?.[0];
-
-        const collapsedOwner =
-          cellVM?.collapsedSpace?.ownerPlayerNumber ||
-          (collapsedOwnerFromBoard !== undefined ? collapsedOwnerFromBoard : undefined);
-
-        const territoryClasses = collapsedOwner
-          ? getPlayerColors(collapsedOwner, colorVisionMode).territory
-          : 'bg-slate-300/80';
-
-        const lineOverlayPlayer = showLineOverlays ? lineOverlayByKey.get(key) : undefined;
-        const territoryOverlayInfo = showTerritoryRegionOverlays
-          ? territoryOverlayByKey.get(key)
-          : undefined;
-
-        // Decision-phase highlight metadata for this hex cell, if any.
-        const hexHighlightMeta = highlightByKey.get(key);
-        const decisionHighlight = hexHighlightMeta?.intensity;
-        const territoryRegionGroupIdsHex =
-          isTerritoryRegionDecisionContext && hexHighlightMeta?.groupIds
-            ? hexHighlightMeta.groupIds
-            : [];
-        const hasStackForPulse = !!(cellVM?.stack || stack);
-        const isMoveDestination =
-          hasStackForPulse &&
-          animations.some(
-            (anim) =>
-              anim.position === key &&
-              (anim.type === 'move' || anim.type === 'capture' || anim.type === 'chain_capture')
-          );
-
-        if (isMoveDestination) {
-          debugLog(
-            isSandboxAnimationDebugEnabled(),
-            '[SandboxAnimationDebug] BoardView: destination pulse (hex)',
-            {
-              key,
-              boardType,
-              hasStack: !!stack,
-              hasCellVMStack: !!cellVM?.stack,
-            }
-          );
-        }
-        let decisionHighlightClass = '';
-        if (decisionHighlight === 'primary') {
-          if (isLineDecisionContext) {
-            decisionHighlightClass = 'decision-highlight-primary line-formation-burst';
-          } else if (!isRingEliminationDecisionContext) {
-            decisionHighlightClass = 'decision-highlight-primary';
-          }
-        } else if (decisionHighlight === 'secondary') {
-          decisionHighlightClass = 'decision-highlight-secondary';
-        }
-
-        // Invalid move shake animation: apply when this cell is the target of an invalid move attempt
-        const isShaking = shakingCellKey === key;
-
-        const shouldPulseCaptureTargetHex =
-          decisionHighlight === 'secondary' && isCaptureDirectionDecisionContext;
-        const shouldPulseEliminationTargetHex =
-          decisionHighlight === 'primary' && isRingEliminationDecisionContext;
-        const shouldPulseTerritoryRegionHex =
-          decisionHighlight === 'primary' && isTerritoryRegionDecisionContext;
-
-        // RR-DEBUG-2026-01-11: Log per-cell elimination highlight state
-        if (isRingEliminationDecisionContext && (hexHighlightMeta || effectiveIsValid)) {
-          // eslint-disable-next-line no-console
-          console.log('[BoardView][Hex] Cell elimination check:', {
-            key,
-            hasHighlightMeta: !!hexHighlightMeta,
-            decisionHighlight,
-            shouldPulseEliminationTargetHex,
-            effectiveIsValid,
-            isInHighlightByKey: highlightByKey.has(key),
-          });
-        }
-
-        // Track palette index for ARIA descriptions; -1 means "not assigned".
-        let territoryRegionPaletteIndexHex = -1;
-        const territoryRegionClassesHex: string[] = [];
-        if (shouldPulseTerritoryRegionHex && territoryRegionGroupIdsHex.length > 0) {
-          if (territoryRegionGroupIdsHex.length > 1) {
-            territoryRegionClassesHex.push('territory-region-overlap');
-          } else {
-            const regionId = territoryRegionGroupIdsHex[0];
-            const paletteIndex = Math.max(0, territoryRegionIdsInDisplayOrder.indexOf(regionId));
-            territoryRegionPaletteIndexHex = paletteIndex;
-            switch (paletteIndex) {
-              case 0:
-                territoryRegionClassesHex.push('territory-region-a');
-                break;
-              case 1:
-                territoryRegionClassesHex.push('territory-region-b');
-                break;
-              case 2:
-                territoryRegionClassesHex.push('territory-region-c');
-                break;
-              default:
-                territoryRegionClassesHex.push('territory-region-d');
-                break;
-            }
-          }
-        }
-
-        // RR-FIX-2026-01-12: Line segment highlighting for overlength line choices (hex)
-        const lineSegmentClassesHex: string[] = [];
-        const allGroupIdsHex = hexHighlightMeta?.groupIds ?? [];
-        if (allGroupIdsHex.length > 0 && isLineDecisionContext) {
-          for (const groupId of allGroupIdsHex) {
-            if (groupId === 'collapse-all') {
-              lineSegmentClassesHex.push('line-segment-collapse-all');
-            } else if (groupId === 'line-context') {
-              lineSegmentClassesHex.push('line-segment-context');
-            } else if (groupId.startsWith('segment-')) {
-              // Extract segment index for color coding
-              const segmentIndex = allGroupIdsHex
-                .filter((g) => g.startsWith('segment-'))
-                .indexOf(groupId);
-              switch (segmentIndex) {
-                case 0:
-                  lineSegmentClassesHex.push('line-segment-min-1');
-                  break;
-                case 1:
-                  lineSegmentClassesHex.push('line-segment-min-2');
-                  break;
-                default:
-                  lineSegmentClassesHex.push('line-segment-min-3');
-                  break;
-              }
-            }
-          }
-        }
-
-        // Mobile-responsive hex cell sizing for W3-12 (44px touch targets)
-        // Hex cells: 44px minimum for touch, 48px on md (vs square8's 44px/56px/80px)
-        // Using rounded-full for hex shape appearance
-        const hexCellSizeClasses = 'w-11 h-11 md:w-12 md:h-12'; // 44px → 48px
-
-        // Suppress move-destination and valid-target pulse when elimination or territory decisions
-        // are active so the user focuses on the decision targets rather than the prior move
-        const suppressMoveDestinationPulseHex =
-          isRingEliminationDecisionContext || isTerritoryRegionDecisionContext;
-
-        const cellClasses = [
-          `relative ${hexCellSizeClasses} mx-0 flex items-center justify-center text-[11px] md:text-xs rounded-full border`,
-          'border-slate-600 text-slate-100',
-          territoryClasses,
-          decisionHighlightClass,
-          isMoveDestination && !suppressMoveDestinationPulseHex ? 'move-destination-pulse' : '',
-          decisionHighlight === 'primary' && isCaptureDirectionDecisionContext
-            ? 'decision-pulse-capture'
-            : '',
-          shouldPulseCaptureTargetHex ? 'capture-target-pulse' : '',
-          shouldPulseEliminationTargetHex ? 'decision-pulse-elimination' : '',
-          shouldPulseTerritoryRegionHex ? 'decision-pulse-territory' : '',
-          ...territoryRegionClassesHex,
-          ...lineSegmentClassesHex,
-          effectiveIsSelected ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950' : '',
-          // Valid target highlighting with subtle pulse animation
-          // Suppress when elimination or territory decisions are active to avoid distraction.
-          effectiveIsValid && !suppressMoveDestinationPulseHex
-            ? 'outline outline-[2px] outline-emerald-300/90 outline-offset-[-4px] bg-emerald-400/[0.03] valid-move-cell'
-            : '',
-          // Invalid move shake animation
-          isShaking ? 'invalid-move-shake' : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-
-        const hasMarkerVM = !!cellVM?.marker;
-        // Suppress raw marker rendering when a stack is present at the same
-        // position, so hex cells do not visually show both a stack and a
-        // marker overlay. Any combined representation should be driven by
-        // the view model instead.
-        const hasMarkerBoard = !stack && marker && marker.type === 'regular';
-        const hasMarker = hasMarkerVM || hasMarkerBoard;
-        const markerColorClass =
-          cellVM?.marker?.colorClass ??
-          (hasMarkerBoard && marker
-            ? getPlayerColors(marker.player, colorVisionMode).marker
-            : null);
-
-        // Mobile-responsive hex marker sizing (scales with larger 44px cells)
-        const markerOuterSizeClasses = 'w-5 h-5 md:w-6 md:h-6';
-        const label = getHexLabel(q, r);
-
-        // Check if this cell is keyboard-focused (different from selected)
-        const isFocused = focusedPosition && positionsEqual(focusedPosition, pos);
-        const focusClasses =
-          isFocused && !effectiveIsSelected
-            ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-slate-950'
-            : '';
-
-        // Generate accessible label for hex cells
-        const stackInfo = cellVM?.stack
-          ? `Stack height ${cellVM.stack.stackHeight}, cap ${cellVM.stack.capHeight}, player ${cellVM.stack.controllingPlayer}`
-          : stack
-            ? `Stack height ${stack.stackHeight}, cap ${stack.capHeight}, player ${stack.controllingPlayer}`
-            : 'Empty cell';
-        const accessibilityAnnotations: string[] = [];
-
-        if (decisionHighlight === 'primary' && isCaptureDirectionDecisionContext) {
-          accessibilityAnnotations.push('Capture landing, valid move target');
-        } else if (shouldPulseCaptureTargetHex) {
-          accessibilityAnnotations.push('Capture target stack');
-        }
-
-        if (shouldPulseEliminationTargetHex) {
-          accessibilityAnnotations.push('Ring elimination candidate');
-        }
-
-        if (shouldPulseTerritoryRegionHex) {
-          if (territoryRegionGroupIdsHex.length > 1) {
-            accessibilityAnnotations.push('Overlapping territory regions for this choice');
-          } else if (territoryRegionPaletteIndexHex >= 0) {
-            const humanIndex = territoryRegionPaletteIndexHex + 1;
-            accessibilityAnnotations.push(`Territory region option ${humanIndex}`);
-          } else {
-            accessibilityAnnotations.push('Territory region option');
-          }
-        }
-
-        if (chainCaptureKeySet && chainCaptureKeySet.has(key)) {
-          if (chainCaptureCurrentKey && chainCaptureCurrentKey === key) {
-            accessibilityAnnotations.push('Current capture position in chain');
-          } else {
-            accessibilityAnnotations.push('Visited position in capture chain');
-          }
-        }
-
-        if (effectiveIsValid && accessibilityAnnotations.length === 0) {
-          accessibilityAnnotations.push('Valid move target');
-        }
-
-        const accessibilitySuffix =
-          accessibilityAnnotations.length > 0 ? `. ${accessibilityAnnotations.join('. ')}` : '';
-
-        const coordLabel = formatPosition(pos, notationOptions);
-        const cellLabel = `Cell ${coordLabel}. ${stackInfo}${accessibilitySuffix}`;
-
-        cells.push(
-          <button
-            key={key}
-            ref={(ref) => registerCellRef(key, ref)}
-            type="button"
-            data-x={pos.x}
-            data-y={pos.y}
-            data-z={typeof pos.z === 'number' ? pos.z : undefined}
-            data-decision-highlight={decisionHighlight || undefined}
-            data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
-            data-line-overlay-player={
-              lineOverlayPlayer !== undefined ? String(lineOverlayPlayer) : undefined
-            }
-            data-region-overlay={territoryOverlayInfo ? 'true' : undefined}
-            data-region-overlay-player={
-              territoryOverlayInfo ? String(territoryOverlayInfo.player) : undefined
-            }
-            data-region-overlay-disconnected={
-              territoryOverlayInfo?.isDisconnected ? 'true' : undefined
-            }
-            onClick={() => !isSpectator && onCellClick?.(pos)}
-            onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              !isSpectator && onCellContextMenu?.(pos);
-            }}
-            onFocus={() => setFocusedPosition(pos)}
-            onTouchStart={(e) => {
-              if (isSpectator || e.touches.length !== 1) {
-                clearPendingLongPress();
-                return;
-              }
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
-              ts.activeKey = key;
-              ts.longPressTimer = setTimeout(() => {
-                ts.longPressTimer = null;
-                if (ts.activeKey === key) {
-                  ts.activeKey = null;
-                  // Use dedicated long-press handler if provided, otherwise fall back to context menu
-                  if (onCellLongPress) {
-                    onCellLongPress(pos);
-                  } else {
-                    onCellContextMenu?.(pos);
-                  }
-                }
-              }, LONG_PRESS_DELAY_MS);
-            }}
-            onTouchEnd={(e) => {
-              if (isSpectator) return;
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              if (ts.activeKey !== key) return;
-              ts.activeKey = null;
-              const now = Date.now();
-              if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
-                e.preventDefault();
-                ts.lastTapKey = null;
-                ts.lastTapTime = 0;
-                onCellDoubleClick?.(pos);
-              } else {
-                ts.lastTapKey = key;
-                ts.lastTapTime = now;
-              }
-            }}
-            onTouchMove={() => {
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              ts.activeKey = null;
-            }}
-            onTouchCancel={() => {
-              const ts = touchStateRef.current;
-              if (ts.longPressTimer) {
-                clearTimeout(ts.longPressTimer);
-                ts.longPressTimer = null;
-              }
-              ts.activeKey = null;
-            }}
-            className={`${cellClasses} ${focusClasses} ${isSpectator ? 'cursor-default' : 'cursor-pointer'}`}
-            disabled={isSpectator}
-            tabIndex={isFocused ? 0 : -1}
-            aria-label={cellLabel}
-            aria-pressed={effectiveIsSelected || undefined}
-          >
-            {cellVM?.stack ? (
-              <StackFromViewModel
-                stack={cellVM.stack}
-                boardType={boardType}
-                animationClass={`${getAnimationClass(key) ?? ''} ${
-                  shouldPulseEliminationTargetHex ? 'decision-elimination-stack-pulse' : ''
-                }`.trim()}
-                isSelected={!!effectiveIsSelected}
-                ownerPlayerId={stackOwner}
-                isJustMoved={isMoveDestination}
-              />
-            ) : stack ? (
-              <StackWidget
-                stack={stack}
-                boardType={boardType}
-                animationClass={`${getAnimationClass(key) ?? ''} ${
-                  shouldPulseEliminationTargetHex ? 'decision-elimination-stack-pulse' : ''
-                }`.trim()}
-                isSelected={!!effectiveIsSelected}
-                ownerPlayerId={stackOwner}
-                isJustMoved={isMoveDestination}
-              />
-            ) : null}
-
-            {hasMarker && markerColorClass && (
-              <div
-                className={`absolute inset-0 m-auto rounded-full border-[4px] ${markerColorClass} bg-transparent shadow-sm shadow-slate-900/70 z-10 flex items-center justify-center ${markerOuterSizeClasses}`}
-              >
-                <div className="w-2/3 h-2/3 rounded-full bg-slate-950/75 flex items-center justify-center">
-                  <div className="w-1/3 h-1/3 rounded-full bg-slate-950/95 border border-slate-900/95" />
-                </div>
-              </div>
-            )}
-
-            {collapsedOwner && (
-              <div
-                className={`pointer-events-none absolute inset-[1.5px] rounded-full border-2 ${getPlayerColors(collapsedOwner, colorVisionMode).marker} border-opacity-90`}
-              />
-            )}
-
-            {label && !stack && !hasMarker && (
-              <span className="pointer-events-none absolute text-[8px] text-slate-500/50 font-mono">
-                {label}
-              </span>
-            )}
-
-            {/* Pending ring placement - show visual rings with pulsing opacity */}
-            {pendingRingPlacement?.positionKey === key && !cellVM?.stack && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-                <div className="flex flex-col items-center -space-y-[1px] animate-pulse opacity-80">
-                  {Array.from({ length: pendingRingPlacement.count }).map((_, i) => {
-                    const { ring, ringBorder } = getPlayerColors(
-                      pendingRingPlacement.playerNumber,
-                      colorVisionMode
-                    );
-                    const isSquare8 = boardType === 'square8';
-                    const isHex = boardType === 'hexagonal' || boardType === 'hex8';
-                    const ringSizeClasses = isSquare8
-                      ? 'w-5 sm:w-6 md:w-8 h-[4px] sm:h-[5px] md:h-[6px]'
-                      : isHex
-                        ? 'w-5 md:w-6 h-[3px] md:h-[4px]'
-                        : 'w-5 sm:w-6 md:w-7 h-[4px] sm:h-[4px] md:h-[5px]';
-                    return (
-                      <div
-                        key={i}
-                        className={`${ringSizeClasses} rounded-full border-[4px] ${ring} ${ringBorder} ring-[0.5px] ring-offset-[0.5px] ring-offset-slate-900 shadow-md shadow-slate-900/70`}
-                        style={{ zIndex: pendingRingPlacement.count - i }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </button>
-        );
-      }
-
-      rows.push(
-        <div key={q} className="flex justify-center -space-x-0.5">
-          {cells}
-        </div>
-      );
-    }
-
-    // Wrap all rows in a column with slight negative vertical spacing so
-    // circles appear in a tight hexagonal packing without overlaps.
-    // This inner container is the geometry reference for DOM-based grid alignment.
-    return (
-      <div
-        ref={boardGeometryRef}
-        className="relative flex flex-col -space-y-1"
-        role="grid"
-        aria-label="Hexagonal game board"
-      >
-        {rows}
-        {renderMovementOverlay()}
-        {renderChainCapturePathOverlay()}
-        {/* Move animation layer - key forces remount on new animation */}
-        {pendingAnimation && (
-          <MoveAnimationLayer
-            key={pendingAnimation.id}
-            animation={pendingAnimation}
-            cellRefs={cellRefs}
-            containerRef={boardGeometryRef}
-            onComplete={() => onAnimationComplete?.()}
-          />
-        )}
-      </div>
-    );
-  };
-
-  // Render the board with keyboard navigation wrapper
-  const renderBoard = () => {
-    if (effectiveBoardType === 'square8') {
-      return renderSquareBoard(8);
-    }
-    if (effectiveBoardType === 'square19') {
-      return renderSquareBoard(19);
-    }
-    if (effectiveBoardType === 'hexagonal' || effectiveBoardType === 'hex8') {
-      // Hex board has boardGeometryRef and overlay inside renderHexBoard()
-      // for tighter alignment with the actual cell grid (no padding interference)
-      return (
-        <div className="relative inline-block p-2 border border-slate-300 rounded-md bg-white text-slate-900 shadow-inner">
-          {renderHexBoard()}
-        </div>
-      );
-    }
-    return null;
-  };
-
-  // Board scaling (RR-FIX-2025-01-10):
-  // Always use the wrapper when scaledDimensions is set to ensure consistent sizing.
-  // This ensures the board container matches the visual size for layout purposes.
-  const needsScaling = scaledDimensions !== null;
   const boardAriaName =
     effectiveBoardType === 'square8'
       ? '8x8'
@@ -2838,58 +1065,92 @@ export const BoardView: React.FC<BoardViewProps> = ({
           ? 'Hex 8'
           : 'Hexagonal';
 
-  // For scaled boards, we need to wrap in a container that accounts for the transform
-  // The outer wrapper sets the visual size, the inner wrapper applies the transform
-  if (needsScaling && scaledDimensions) {
-    return (
-      <div
-        ref={scalingWrapperRef}
-        className="board-scaling-wrapper"
-        style={{
-          // The wrapper takes on the scaled dimensions so layout flows correctly
-          display: 'inline-block',
-          width: scaledDimensions.width,
-          height: scaledDimensions.height,
-          // No overflow:hidden - let content be visible, wrapper just sets layout size
-        }}
-      >
-        <div
-          ref={boardContainerRef}
-          className="inline-block board-container"
-          data-testid="board-view"
-          tabIndex={0}
-          onKeyDown={handleKeyDown}
-          role="region"
-          aria-label={`${boardAriaName} game board (scaled to ${Math.round(boardScale * 100)}%). Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
-          style={{
-            transform: `scale(${boardScale})`,
-            transformOrigin: 'top left',
-            // Shift board down to create more top gap and less bottom gap
-            marginTop: boardTopOffset > 0 ? boardTopOffset : undefined,
-          }}
-        >
-          {renderBoard()}
-          {/* Screen reader announcements */}
-          <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-            {announcement}
-          </div>
-        </div>
-      </div>
-    );
+  if (!boardSize || boardSize < 1) {
+    console.error('[BoardView] The board has no size to draw:', {
+      size: board.size,
+      boardType: board.type,
+    });
   }
 
+  const ratio = layout.view.width / layout.view.height;
+  const carriedRings = pendingAnimation
+    ? (board.stacks.get(positionToString(pendingAnimation.to))?.rings ??
+      Array<number>(Math.max(1, pendingAnimation.stackHeight ?? 1)).fill(
+        pendingAnimation.playerNumber
+      ))
+    : [];
+
+  const draggedRings =
+    draggedKey === null
+      ? null
+      : (board.stacks.get(draggedKey)?.rings ??
+        (pendingRingPlacement?.positionKey === draggedKey
+          ? Array<number>(pendingRingPlacement.count).fill(pendingRingPlacement.playerNumber)
+          : null));
+
   return (
+    // The board is as wide as its column, unless that would make it taller than
+    // the room its host leaves for it (--board-max-height).
     <div
       ref={boardContainerRef}
-      className="inline-block board-container"
+      className="board-container board-scaling-wrapper"
+      style={{
+        aspectRatio: `${layout.view.width} / ${layout.view.height}`,
+        maxWidth: `calc(var(--board-max-height, 92dvh) * ${ratio.toFixed(4)})`,
+      }}
       data-testid="board-view"
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
       aria-label={`${boardAriaName} game board. Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
     >
-      {renderBoard()}
-      {/* Screen reader announcements */}
+      {!boardSize || boardSize < 1 ? (
+        <BoardError />
+      ) : (
+        <div
+          role="grid"
+          aria-label={layout.hex ? 'Hexagonal game board' : `${boardAriaName} game board`}
+          className={`absolute inset-0 ${draggedKey ? 'dragging-stack' : ''}`}
+          onClickCapture={dragging.swallowClick}
+        >
+          <BoardSurface
+            layout={layout}
+            owners={owners}
+            mode={colorVisionMode}
+            showLines={showMovementGrid}
+            edgeLabels={edgeLabels}
+          />
+          {showLastMove && <LastMoveTrace layout={layout} path={lastMovePath} />}
+          {chainCapturePath && <ChainPath layout={layout} path={chainCapturePath} />}
+          {layout.spaces.map(renderSpace)}
+          {travelling && (
+            <MovingStack
+              key={pendingAnimation.id}
+              layout={layout}
+              path={travelPath}
+              rings={carriedRings}
+              mode={colorVisionMode}
+              onArrive={finishAnimation}
+            />
+          )}
+          {draggedRings && (
+            <div
+              ref={dragging.ghostRef}
+              className="dragged-stack"
+              data-testid="dragged-stack"
+              aria-hidden="true"
+              style={{
+                width: `${(100 / layout.view.width) * 100}%`,
+                height: `${(100 / layout.view.height) * 100}%`,
+              }}
+            >
+              <svg viewBox="-50 -50 100 100" className="board-space-art">
+                <StackArt rings={draggedRings} mode={colorVisionMode} />
+              </svg>
+            </div>
+          )}
+        </div>
+      )}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>

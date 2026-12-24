@@ -27,4 +27,53 @@ describe('CanonicalReplayEngine', () => {
     // CanonicalReplayEngine uses 'active' for parity with Python's selfplay state
     expect(result.state.gameStatus).toBe('active');
   });
+
+  it('counts buried rings in mixed stacks toward their actual owners in getVictoryResult', () => {
+    const base = new CanonicalReplayEngine({
+      gameId: 'buried-score-game',
+      boardType: 'square8',
+      numPlayers: 2,
+    }).getState();
+
+    // Completed state where player 1 won by elimination, with a mixed stack [1, 2, 2]
+    // (player 1 controls cap, player 2 owns 2 buried rings)
+    const stacks = new Map(base.board.stacks);
+    stacks.set('3,3', {
+      position: { x: 3, y: 3 },
+      rings: [1, 2, 2],
+      stackHeight: 3,
+      capHeight: 1,
+      controllingPlayer: 1,
+    });
+    const terminalState = {
+      ...base,
+      gameStatus: 'completed' as const,
+      currentPhase: 'game_over' as const,
+      winner: 1,
+      board: {
+        ...base.board,
+        stacks,
+      },
+      players: base.players.map((p) =>
+        p.playerNumber === 1
+          ? { ...p, ringsInHand: 4, eliminatedRings: 18 }
+          : { ...p, ringsInHand: 2, eliminatedRings: 5 }
+      ),
+    };
+
+    const replay = new CanonicalReplayEngine({
+      gameId: 'buried-score-game',
+      boardType: 'square8',
+      numPlayers: 2,
+      initialState: terminalState,
+    });
+
+    const result = replay.getVictoryResult();
+    expect(result).not.toBeNull();
+    expect(result?.winner).toBe(1);
+    // Player 1: 4 in hand + 1 ring in stack = 5 (NOT 4 + 3 = 7)
+    // Player 2: 2 in hand + 2 buried rings in stack = 4 (NOT 2 + 0 = 2)
+    expect(result?.finalScore.ringsRemaining[1]).toBe(5);
+    expect(result?.finalScore.ringsRemaining[2]).toBe(4);
+  });
 });

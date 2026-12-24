@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from app.models import AIType, BoardType
 
@@ -43,6 +44,10 @@ class LadderTierConfig:
     use_neural_net: bool = False
     # Descent whole-turn win search (AIConfig.turn_tactics).
     turn_tactics: bool = False
+    # Gumbel tree search with network leaf values (AIConfig.gumbel_network_tree).
+    gumbel_network_tree: bool = False
+    # Whole-turn checks in front of the method (AIConfig.turn_guard).
+    turn_guard: Literal["win", "full"] | None = None
     notes: str = ""
 
 
@@ -166,20 +171,23 @@ def _build_default_square8_two_player_configs() -> dict[
                 "and larger search budget."
             ),
         ),
-        # D7 – heuristic-only MCTS on square8, 2-player.
+        # D7 – descent with the network on square8, 2-player (17 Dec 2026).
         (7, BoardType.SQUARE8, 2): LadderTierConfig(
             difficulty=7,
             board_type=BoardType.SQUARE8,
             num_players=2,
-            ai_type=AIType.MCTS,
-            model_id=None,
+            ai_type=AIType.DESCENT,
+            model_id="ringrift_best_sq8_2p",
             heuristic_profile_id="heuristic_v1_sq8_2p",
             randomness=0.0,
             think_time_ms=9600,
-            use_neural_net=False,
+            use_neural_net=True,
             notes=(
-                "Expert square8 2p tier using MCTS without neural guidance "
-                "and a larger search budget."
+                "Expert square8 2p tier: level 6's descent search and network "
+                "with more time. MCTS without a network here was no stronger "
+                "than levels 6 and 4 (17 Dec 2026: 47% and 48% over 64 games "
+                "each); descent with the network beat level 6 in 63 of 100 "
+                "games and the old level 7 in 24 of 40."
             ),
         ),
         # D8 – strong expert MCTS on square8, 2-player (neural).
@@ -1276,15 +1284,85 @@ def _build_hex8_four_player_configs() -> dict[LadderKey, LadderTierConfig]:
     )
 
 
+# Levels 8-10 play level 7's search with more time (user decision, 15 Dec
+# 2026). After the MCTS fixes of 15 Dec, level 7 (MCTS on both boards then)
+# beat level 6 in 17 of 20 square8 and 18 of 20 hex8 games, and level 9
+# (Gumbel) in 14 of 14 (default mode) and 11 of 16 (tree mode).
+_LEVEL_7_TIME_FACTOR = {8: 1.5, 9: 2.0, 10: 3.0}
+
+
+def _levels_8_to_10_from_level_7(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Rebuild levels 8-10 as level 7 with 1.5x, 2x and 3x its think time.
+
+    Of the entries above for levels 8-10 only the randomness is kept, where it
+    is lower than level 7's. Without a level 7 entry for the same board and
+    player count a tier is left unchanged.
+    """
+    out = dict(configs)
+    for (difficulty, board_type, num_players), cfg in configs.items():
+        factor = _LEVEL_7_TIME_FACTOR.get(difficulty)
+        base = configs.get((7, board_type, num_players))
+        if factor is None or base is None:
+            continue
+        out[(difficulty, board_type, num_players)] = replace(
+            base,
+            difficulty=difficulty,
+            randomness=min(base.randomness, cfg.randomness),
+            think_time_ms=round(base.think_time_ms * factor),
+            notes=(
+                f"Level 7 search ({base.ai_type.value}) with {factor:g}x its "
+                "think time; see _levels_8_to_10_from_level_7."
+            ),
+        )
+    return out
+
+
+# Hex8 2-player levels 9-10 play Gumbel tree search with network leaf values in
+# level 7's 2x and 3x time (user decision, 23 Dec 2026). At 15 s a move it beat
+# level 8 (the level 7 search with 1.5x time) 31-9 over 20 new openings, each
+# played from both sides (paired score 77.5% +- 14.2 points). Levels 9 and 10
+# themselves have not been matched against the search they replace.
+_GUMBEL_NETWORK_TREE_TIERS: tuple[LadderKey, ...] = (
+    (9, BoardType.HEX8, 2),
+    (10, BoardType.HEX8, 2),
+)
+
+
+def _with_gumbel_network_tree(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Switch ``_GUMBEL_NETWORK_TREE_TIERS`` to Gumbel, keeping time and model."""
+    out = dict(configs)
+    for key in _GUMBEL_NETWORK_TREE_TIERS:
+        tier = out[key]
+        if not (tier.use_neural_net and tier.model_id):
+            raise ValueError(f"Gumbel network tree tier {key} has no network")
+        out[key] = replace(
+            tier,
+            ai_type=AIType.GUMBEL_MCTS,
+            gumbel_network_tree=True,
+            notes=(
+                "Gumbel tree search with network leaf values; see "
+                "_GUMBEL_NETWORK_TREE_TIERS."
+            ),
+        )
+    return out
+
+
 # Descent tiers that also run the whole-turn win search (turn_tactics, up to
-# 10% of the think time). Approved by the user on 19 Dec 2026 from fair-timing
-# A/B matches of 18 Dec, win search vs the same tier without it: square8 2p
+# 10% of the think time). Square8 2p levels 7-10 (17 Dec 2026): with fair
+# timing, level 7 with it beat the same tier without it 33-7 and level 4 33-7.
+# The rest were approved by the user on 19 Dec 2026 from fair-timing A/B
+# matches of 18 Dec, win search vs the same tier without it: square8 2p
 # level 6 won 27 of 40, hex8 2p level 6 27 of 40, square19 2p level 3 23 of 40,
 # square19 3p level 3 17 of 30 (an even share is 10). Square19 levels 4-6 use
 # the same Descent search with more time and are included untested. Hexagonal
 # is left out: 10 of 20, and no turn win was found there in 244 searches.
 _TURN_WIN_SEARCH_TIERS: frozenset[LadderKey] = frozenset(
-    [(6, BoardType.SQUARE8, 2), (6, BoardType.HEX8, 2)]
+    [(d, BoardType.SQUARE8, 2) for d in (6, 7, 8, 9, 10)]
+    + [(6, BoardType.HEX8, 2)]
     + [(d, BoardType.SQUARE19, n) for d in (3, 4, 5, 6) for n in (2, 3)]
 )
 
@@ -1309,7 +1387,28 @@ def _with_turn_win_search(
     return out
 
 
-_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search({
+# Two-player tiers with whole-turn checks in front of the method
+# (app/ai/turn_guard.py), approved by the user on 23 Dec 2026. "win": take a win
+# that the rest of this turn allows. "full": also leave out moves that let the
+# opponent win next turn, while any other move is left. Level 2 stays easy: it
+# never misses a win this turn but can still blunder. Level 1 stays random. At
+# 1 s a move, five methods with "full" won 143 of 150 square8 and 126 of 150
+# hex8 games against themselves without it.
+_TURN_GUARD_TIERS: dict[LadderKey, Literal["win", "full"]] = {
+    (d, board, 2): "win" if d == 2 else "full"
+    for board in (BoardType.SQUARE8, BoardType.HEX8)
+    for d in range(2, 11)
+}
+
+
+def _with_turn_guard(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Turn the whole-turn checks on for ``_TURN_GUARD_TIERS``."""
+    return {key: replace(tier, turn_guard=_TURN_GUARD_TIERS.get(key)) for key, tier in configs.items()}
+
+
+_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_guard(_with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
@@ -1322,7 +1421,7 @@ _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(
     **_build_default_hex_four_player_configs(),
     **_build_default_square8_three_player_configs(),
     **_build_default_square8_four_player_configs(),
-})
+}))))
 
 
 def get_ladder_tier_config(
@@ -1508,6 +1607,8 @@ def get_effective_ladder_config(
             think_time_ms=base_config.think_time_ms,
             use_neural_net=base_config.use_neural_net,
             turn_tactics=base_config.turn_tactics,
+            gumbel_network_tree=base_config.gumbel_network_tree,
+            turn_guard=base_config.turn_guard,
             notes=base_config.notes + " [runtime override]",
         )
 

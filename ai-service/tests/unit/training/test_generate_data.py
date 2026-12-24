@@ -29,6 +29,7 @@ from app.training.generate_data import (
     _calculate_player_score,
     extract_mcts_visit_distribution,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 # =============================================================================
@@ -367,20 +368,15 @@ class TestCalculateMultiPlayerOutcome:
 
     def test_graded_outcomes_second_place(self):
         """Test graded outcomes give intermediate value to second place."""
-        state = MagicMock()
-        state.winner = 1
-        state.finish_order = [1, 3, 2, 4]  # Finish order
-        state.board.collapsed_spaces = {"p1": 1, "p2": 1, "p3": 3, "p4": 2}
-        state.board.eliminated_rings = {}
-        state.board.markers = {}
+        # Territory, then eliminated rings (more is better), then markers.
+        state = build_position(1, [(0, 0), (0, 2, 1), (0, 2, 3), (1, 0)])
 
         result = calculate_multi_player_outcome(
             state, num_players=4, depth=0, graded=True
         )
 
-        assert result[0] > 0.0  # Winner (player 1)
-        # With graded=True, non-winners should have graduated values
-        # based on finish position
+        # Finish order: 1, 4, 3, 2
+        assert result == pytest.approx([1.0, -1.0, -0.33, 0.33], abs=0.02)
 
     def test_depth_discounting_multiplayer(self):
         """Test depth discounting applies to all players."""

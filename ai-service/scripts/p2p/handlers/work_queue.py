@@ -140,6 +140,7 @@ _event_bridge = get_event_bridge()
 # Work queue singleton (lazy import to avoid circular deps)
 # Dec 2025: Added thread-safe initialization to prevent race conditions
 import threading
+from app.config.cluster_auth import cluster_auth_headers
 
 _work_queue = None
 _work_queue_lock = threading.Lock()
@@ -872,7 +873,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             async with aiohttp.ClientSession() as session:
                 if method == "POST":
                     async with session.post(
-                        full_url,
+                        full_url, headers=cluster_auth_headers(),
                         json=data,
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as resp:
@@ -880,7 +881,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                         return self.json_response(result, status=resp.status)
                 else:
                     async with session.get(
-                        full_url,
+                        full_url, headers=cluster_auth_headers(),
                         params=data,
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as resp:

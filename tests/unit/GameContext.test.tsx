@@ -14,7 +14,11 @@
  */
 
 import React from 'react';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { render, renderHook, act, waitFor } from '@testing-library/react';
+import { EvaluationPanel } from '../../src/client/components/EvaluationPanel';
+import { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
+import { useChatMessages } from '../../src/client/hooks/useGameActions';
+import { useBackendChat } from '../../src/client/hooks/useBackendChat';
 import { GameProvider, useGame } from '../../src/client/contexts/GameContext';
 import type { GameEventHandlers, ConnectionStatus } from '../../src/client/domain/GameAPI';
 import type { GameStateUpdateMessage, GameOverMessage } from '../../src/shared/types/websocket';
@@ -27,11 +31,15 @@ const mockDisconnect = jest.fn();
 const mockSubmitMove = jest.fn();
 const mockSubmitMoveById = jest.fn();
 const mockRespondToChoice = jest.fn();
+const mockRespondToAIFallback = jest.fn();
 const mockSendChatMessage = jest.fn();
 const mockRequestRematch = jest.fn();
 const mockRespondToRematch = jest.fn();
 
 let capturedHandlers: GameEventHandlers | null = null;
+let mockConnectionStatus: ConnectionStatus = 'disconnected';
+
+jest.mock('../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
 
 // Mock SocketGameConnection
 jest.mock('../../src/client/services/GameConnection', () => ({
@@ -43,11 +51,14 @@ jest.mock('../../src/client/services/GameConnection', () => ({
       submitMove: mockSubmitMove,
       submitMoveById: mockSubmitMoveById,
       respondToChoice: mockRespondToChoice,
+      respondToAIFallback: mockRespondToAIFallback,
       sendChatMessage: mockSendChatMessage,
       requestRematch: mockRequestRematch,
       respondToRematch: mockRespondToRematch,
       gameId: null,
-      status: 'disconnected' as ConnectionStatus,
+      get status() {
+        return mockConnectionStatus;
+      },
     };
   }),
 }));
@@ -67,6 +78,7 @@ jest.mock('react-hot-toast', () => {
 
 // Get reference to mocked toast for assertions
 import { toast as mockToast } from 'react-hot-toast';
+import { ServerUnreachableError } from '../../src/client/services/socketSession';
 
 // Mock error reporting
 jest.mock('../../src/client/utils/errorReporting', () => ({
@@ -428,6 +440,1569 @@ describe('GameContext', () => {
       await waitFor(() => {
         expect(result.current.gameState?.moveHistory).toHaveLength(5);
       });
+    });
+  });
+
+  describe('requested game lifecycle', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const snapshot = (gameId: string) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+        timestamp,
+      });
+    describe('offline chat', () => {
+      it('retains the exact draft on refusal and clears only after a manual retry succeeds', async () => {
+        const { result } = renderHook(
+          () => {
+            const game = useGame();
+            const { messages, sendMessage } = useChatMessages();
+            return { game, chat: useBackendChat(messages, sendMessage) };
+          },
+          { wrapper: GameProvider }
+        );
+        await act(async () => result.current.game.connectToGame('a'));
+        act(() => snapshot('a'));
+        const event = { preventDefault: jest.fn() } as unknown as React.FormEvent;
+        const draft = '  hello again  ';
+        act(() => result.current.chat.setChatInput(draft));
+        mockSendChatMessage.mockReturnValueOnce(false);
+        act(() => result.current.chat.handleSubmit(event));
+        expect(result.current.chat.chatInput).toBe(draft);
+        expect(mockToast.error).toHaveBeenCalledWith(
+          expect.stringContaining('Reconnect'),
+          expect.anything()
+        );
+        act(() => snapshot('a'));
+        expect(mockSendChatMessage).toHaveBeenCalledTimes(1);
+        expect(result.current.chat.chatInput).toBe(draft);
+        mockSendChatMessage.mockReturnValueOnce(true);
+        act(() => result.current.chat.handleSubmit(event));
+        expect(mockSendChatMessage).toHaveBeenCalledTimes(2);
+        expect(mockSendChatMessage).toHaveBeenLastCalledWith('hello again');
+        expect(result.current.chat.chatInput).toBe('');
+      });
+
+      it('refuses the old room sender during a switch and after disconnect', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => snapshot('a'));
+        const old = result.current.sendChatMessage;
+        await act(async () => result.current.connectToGame('b'));
+        expect(old('old draft')).toBe(false);
+        act(() => snapshot('b'));
+        expect(old('old draft')).toBe(false);
+        act(() => result.current.disconnect());
+        expect(result.current.sendChatMessage('leaving')).toBe(false);
+        expect(mockSendChatMessage).not.toHaveBeenCalled();
+      });
+    });
+
+    const evaluation = (gameId: string) =>
+      capturedHandlers?.onPositionEvaluation?.({
+        type: 'position_evaluation',
+        data: {
+          gameId,
+          moveNumber: 1,
+          boardType: 'square8',
+          perPlayer: {},
+          engineProfile: 'test',
+          evaluationScale: 'zero_sum_margin',
+        },
+        timestamp,
+      });
+
+    afterEach(() => {
+      mockConnectionStatus = 'disconnected';
+    });
+
+    it.each(['connecting', 'reconnecting', 'connected'] as const)(
+      'keeps the first join while %s before a snapshot',
+      async (status) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        mockConnectionStatus = status;
+        mockDisconnect.mockClear();
+        await act(async () => result.current.connectToGame('a'));
+        expect(mockConnect).toHaveBeenCalledTimes(1);
+        expect(mockDisconnect).not.toHaveBeenCalled();
+        expect(result.current.gameId).toBeNull();
+      }
+    );
+
+    it('ignores the old snapshot while waiting for the replacement board', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => snapshot('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('a'));
+      expect(result.current.gameId).toBeNull();
+      expect(result.current.gameState).toBeNull();
+      expect(result.current.isConnecting).toBe(true);
+      act(() => snapshot('b'));
+      expect(result.current.gameState?.id).toBe('b');
+    });
+
+    describe('conflicting board identities', () => {
+      const conflictingSnapshot = () =>
+        capturedHandlers?.onGameState({
+          type: 'game_update',
+          timestamp,
+          data: { gameId: 'b', gameState: createMockGameState({ id: 'a' }), validMoves: [] },
+        });
+      const finish = (id: string) =>
+        capturedHandlers?.onGameOver({
+          type: 'game_over',
+          timestamp,
+          data: {
+            gameId: 'b',
+            gameState: createMockGameState({ id, gameStatus: 'completed' }),
+            gameResult: {
+              winner: 2,
+              reason: 'resignation',
+              finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+            },
+          },
+        });
+
+      it('requires a matching board before completing a join', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('b'));
+        act(conflictingSnapshot);
+        expect(result.current.gameState).toBeNull();
+        expect(result.current.validMoves).toBeNull();
+        expect(result.current.isConnecting).toBe(true);
+        act(() => snapshot('b'));
+        expect(result.current.gameState?.id).toBe('b');
+      });
+
+      it.each(['update', 'game over'])(
+        'keeps the current board and legal moves on an unrelated %s',
+        async (event) => {
+          const { result } = renderHook(useGame, { wrapper: GameProvider });
+          await act(async () => result.current.connectToGame('b'));
+          act(() => snapshot('b'));
+          const current = result.current;
+          act(() => {
+            if (event === 'update') conflictingSnapshot();
+            else finish('a');
+          });
+          expect(result.current.gameId).toBe('b');
+          expect(result.current.gameState).toBe(current.gameState);
+          expect(result.current.validMoves).toBe(current.validMoves);
+          expect(result.current.victoryState).toBeNull();
+          act(() => finish('b'));
+          expect(result.current.victoryState?.winner).toBe(2);
+          expect(result.current.gameState?.gameStatus).toBe('completed');
+        }
+      );
+    });
+
+    it('keeps an old result off the current board', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('b'));
+      act(() =>
+        capturedHandlers?.onGameOver({
+          type: 'game_over',
+          timestamp,
+          data: {
+            gameId: 'a',
+            gameState: createMockGameState({ id: 'a' }),
+            gameResult: {
+              winner: 2,
+              reason: 'resignation',
+              finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+            },
+          },
+        })
+      );
+      expect(result.current.victoryState).toBeNull();
+      expect(result.current.gameId).toBe('b');
+      expect(result.current.gameState?.id).toBe('b');
+    });
+
+    describe('evaluation order', () => {
+      const emit = (moveNumber: number, score = 1, time = 0) =>
+        capturedHandlers?.onPositionEvaluation?.({
+          type: 'position_evaluation',
+          data: {
+            gameId: 'a',
+            moveNumber,
+            boardType: 'square8',
+            engineProfile: 'test',
+            evaluationScale: 'zero_sum_margin',
+            perPlayer: { 1: { totalEval: score }, 2: { totalEval: -score } },
+          },
+          timestamp: new Date(time).toISOString(),
+        });
+
+      it('keeps the most advanced move visible when earlier responses arrive late', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(0);
+          emit(3, 3.2);
+          emit(1);
+          emit(2);
+        });
+        const { getByTestId } = render(
+          <EvaluationPanel evaluationHistory={result.current.evaluationHistory} players={[]} />
+        );
+        expect(getByTestId('evaluation-panel').textContent).toContain('Move 3');
+        expect(result.current.evaluationHistory.map((e) => e.moveNumber)).toEqual([0, 1, 2, 3]);
+      });
+
+      it('merges repeat scores without losing a newer estimate to an older duplicate', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(1);
+          emit(3, 1, 1);
+          emit(3, 2, 2);
+          emit(3, 1, 1);
+          emit(2);
+          emit(2, 5);
+        });
+        expect(
+          result.current.evaluationHistory.map((e) => [e.moveNumber, e.perPlayer[1]?.totalEval])
+        ).toEqual([
+          [1, 1],
+          [2, 5],
+          [3, 2],
+        ]);
+        await act(async () => result.current.connectToGame('b'));
+        expect(result.current.evaluationHistory).toEqual([]);
+      });
+
+      it('rejects invalid move numbers without displacing the last valid score', async () => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => {
+          emit(2);
+          for (const n of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) emit(n);
+        });
+        expect(result.current.evaluationHistory.map((e) => e.moveNumber)).toEqual([2]);
+      });
+    });
+
+    it('keeps only current evaluations on a legitimate same-game retry', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => {
+        snapshot('b');
+        evaluation('b');
+        evaluation('a');
+        capturedHandlers?.onChatMessage({ sender: 'player', text: 'hello', timestamp });
+      });
+      mockDisconnect.mockClear();
+      mockConnectionStatus = 'disconnected';
+      await act(async () => result.current.connectToGame('b'));
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(result.current.gameState?.id).toBe('b');
+      expect(result.current.chatMessages).toHaveLength(1);
+      expect(result.current.evaluationHistory.map((item) => item.gameId)).toEqual(['b']);
+    });
+
+    it('permits retry after setup rejects before the transport updates its status', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      mockConnectionStatus = 'connecting';
+      mockConnect.mockRejectedValueOnce(new Error('setup failed'));
+      await act(async () => result.current.connectToGame('a'));
+      expect(result.current.error).toBe('setup failed');
+      await act(async () => result.current.connectToGame('a'));
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(result.current.error).toBeNull();
+    });
+
+    it('does not restore a board after leaving the game', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => result.current.disconnect());
+      act(() => snapshot('a'));
+      expect(result.current.gameId).toBeNull();
+      expect(result.current.connectionStatus).toBe('disconnected');
+    });
+
+    it.each(['a', 'b'])('ignores a superseded join rejection after joining %s', async (target) => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      let rejectFirst!: (reason: Error) => void;
+      mockConnect.mockReturnValueOnce(
+        new Promise<void>((_, reject) => {
+          rejectFirst = reject;
+        })
+      );
+      let first!: Promise<void>;
+      act(() => {
+        first = result.current.connectToGame('a');
+      });
+      await act(async () => result.current.connectToGame(target));
+      act(() => snapshot(target));
+      await act(async () => {
+        rejectFirst(new Error('old connection failed'));
+        await first;
+      });
+      expect(result.current.error).toBeNull();
+      expect(result.current.connectionStatus).toBe('connected');
+    });
+  });
+
+  describe('room notifications', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const nextGame = 'cm00000000000000000000001';
+    const request = {
+      gameId: 'b',
+      id: 'req',
+      requesterId: '1',
+      requesterUsername: 'P1',
+      expiresAt: timestamp,
+    };
+    const line = {
+      id: '1',
+      gameId: 'b',
+      userId: '1',
+      username: 'P1',
+      message: 'current',
+      createdAt: timestamp,
+    };
+    const otherLine = { ...line, gameId: 'a', message: 'previous' };
+    const warning = {
+      type: 'decision_phase_timeout_warning',
+      data: { gameId: 'b', playerNumber: 1, phase: 'line_processing', remainingMs: 2000 },
+      timestamp,
+    } as const;
+
+    async function changeRoom() {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      await act(async () => result.current.connectToGame('b'));
+      return result;
+    }
+
+    describe('room choices and presence', () => {
+      const choice: PlayerChoice = {
+        id: 'pick',
+        gameId: 'b',
+        type: 'line_order',
+        playerNumber: 1,
+        prompt: 'Choose a line',
+        options: [],
+        timeoutMs: 5000,
+      };
+      const player = { id: 'other', username: 'Opponent' };
+      const lost = (gameId: string) =>
+        capturedHandlers?.onPlayerDisconnected?.({
+          type: 'player_disconnected',
+          data: { gameId, player },
+          timestamp,
+        });
+      const back = (gameId: string) =>
+        capturedHandlers?.onPlayerReconnected?.({
+          type: 'player_reconnected',
+          data: { gameId, player, playerNumber: 2 },
+          timestamp,
+        });
+
+      it('ignores a prompt from the old game before the new board arrives', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired({ ...choice, gameId: 'a' }));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      });
+
+      it('keeps the pending choice and deadline until its own cancellation', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired(choice));
+        const deadline = result.current.choiceDeadline;
+        expect(deadline).toEqual(expect.any(Number));
+        act(() => capturedHandlers?.onChoiceCanceled('other'));
+        expect(result.current.pendingChoice).toEqual(choice);
+        expect(result.current.choiceDeadline).toBe(deadline);
+        act(() => capturedHandlers?.onChoiceCanceled(choice.id));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      });
+
+      it('never replaces a current decision with an old untimed one', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onChoiceRequired(choice));
+        act(() => capturedHandlers?.onChoiceRequired({ ...choice, gameId: 'a', timeoutMs: 0 }));
+        expect(result.current.pendingChoice).toEqual(choice);
+        expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+      });
+
+      it('ignores a disconnect in another game without notifying the player', async () => {
+        const result = await changeRoom();
+        act(() => lost('a'));
+        expect(result.current.disconnectedOpponents).toEqual([]);
+        expect(mockToast).not.toHaveBeenCalled();
+      });
+
+      describe('connection lifetime', () => {
+        const snapshot = (gameStatus: GameState['gameStatus'] = 'active') =>
+          capturedHandlers?.onGameState({
+            type: 'game_update',
+            timestamp,
+            data: {
+              gameId: 'b',
+              gameState: createMockGameState({ id: 'b', gameStatus }),
+              validMoves: [],
+            },
+          });
+
+        it.each(['completed', 'abandoned', 'finished'] as const)(
+          'ends the wait on a %s snapshot',
+          async (status) => {
+            const result = await changeRoom();
+            act(() => {
+              snapshot();
+              lost('b');
+              snapshot(status);
+            });
+            expect(result.current.disconnectedOpponents).toEqual([]);
+          }
+        );
+
+        it.each(['disconnect', 'reconnecting', 'manual retry'])(
+          'drops stale absence after %s without a return event',
+          async (reason) => {
+            const result = await changeRoom();
+            act(() => {
+              snapshot();
+              lost('b');
+            });
+            expect(result.current.disconnectedOpponents).toMatchObject([player]);
+            if (reason === 'manual retry') {
+              await act(async () => result.current.connectToGame('b'));
+            } else {
+              act(() => {
+                if (reason === 'disconnect') capturedHandlers?.onDisconnect('transport close');
+                else capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+              });
+            }
+            expect(result.current.gameState?.id).toBe('b');
+            act(() => {
+              capturedHandlers?.onConnectionStatusChange?.('connected');
+              snapshot();
+            });
+            expect(result.current.disconnectedOpponents).toEqual([]);
+            expect(mockToast.success).not.toHaveBeenCalledWith(
+              'Opponent reconnected',
+              expect.anything()
+            );
+            act(() => lost('b'));
+            expect(result.current.disconnectedOpponents).toMatchObject([player]);
+          }
+        );
+
+        it('retains fresh events through repeated snapshots and connected callbacks', async () => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+            lost('b');
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            snapshot();
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            snapshot();
+          });
+          expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        });
+
+        it('stops waiting for reconnection at game over', async () => {
+          const result = await changeRoom();
+          act(() => {
+            snapshot();
+            lost('b');
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'b',
+                gameState: createMockGameState({ id: 'b', gameStatus: 'completed' }),
+                gameResult: {
+                  winner: 1,
+                  reason: 'resignation',
+                  finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
+                },
+              },
+            });
+          });
+          expect(result.current.disconnectedOpponents).toEqual([]);
+        });
+      });
+
+      it('keeps a disconnect visible until the same player returns to this game', async () => {
+        const result = await changeRoom();
+        act(() => lost('b'));
+        expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        act(() => back('a'));
+        expect(result.current.disconnectedOpponents).toMatchObject([player]);
+        expect(mockToast.success).not.toHaveBeenCalled();
+        act(() => back('b'));
+        expect(result.current.disconnectedOpponents).toEqual([]);
+        expect(mockToast.success).toHaveBeenCalledTimes(1);
+      });
+
+      it('drops both presence and choice events after a leave', async () => {
+        const result = await changeRoom();
+        act(() => result.current.disconnect());
+        act(() => {
+          lost('b');
+          back('b');
+          capturedHandlers?.onChoiceRequired(choice);
+        });
+        expect(mockToast).not.toHaveBeenCalled();
+        expect(mockToast.success).not.toHaveBeenCalled();
+        expect(result.current.pendingChoice).toBeNull();
+      });
+    });
+
+    describe('chat chronology', () => {
+      const msg = (id: string, seconds: number) => ({
+        ...line,
+        id,
+        message: id,
+        createdAt: new Date(Date.parse(timestamp) + seconds * 1000).toISOString(),
+      });
+      const [a, b, c, d] = [
+        msg('first', 1),
+        msg('second', 2),
+        msg('third', 3),
+        msg('fourth', 4),
+      ] as const;
+      const history = (...messages: (typeof line)[]) =>
+        capturedHandlers?.onChatHistory?.({ gameId: 'b', messages });
+      const live = (item: typeof line) => capturedHandlers?.onChatMessagePersisted?.(item);
+      const display = (...messages: (typeof line)[]) =>
+        messages.map(({ username, message }) => ({ sender: username, text: message }));
+
+      const fromWire = (row: unknown) => row as typeof line;
+      const legacy = (payload: unknown) =>
+        capturedHandlers?.onChatMessage(
+          payload as Parameters<GameEventHandlers['onChatMessage']>[0]
+        );
+      const copy = { sender: a.username, text: a.message, timestamp: a.createdAt };
+
+      it('survives a malformed history envelope and a null legacy event', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onChatHistory?.({ gameId: 'b', messages: {} as (typeof line)[] });
+          legacy(null);
+          live(a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a));
+      });
+
+      it('renders valid neighbours and accepts a repaired history row exactly once', async () => {
+        const result = await changeRoom();
+        act(() => {
+          history(
+            a,
+            ...[
+              null,
+              7,
+              { ...b, id: undefined },
+              { ...b, id: 21 },
+              { ...b, id: ' ' },
+              { ...b, username: {} },
+              { ...c, message: {} },
+            ].map(fromWire),
+            c
+          );
+          live(b);
+          history(a, b, c);
+        });
+        const view = render(
+          <ol>
+            {result.current.chatMessages.map(({ sender, text }, i) => (
+              <li key={i}>
+                {sender}: {text}
+              </li>
+            ))}
+          </ol>
+        );
+        expect(view.getAllByRole('listitem').map((el) => el.textContent)).toEqual([
+          'P1: first',
+          'P1: second',
+          'P1: third',
+        ]);
+      });
+
+      it.each([true, false])(
+        'allows a legacy repair after a damaged live row (has ID %s)',
+        async (hasId) => {
+          const result = await changeRoom();
+          act(() => {
+            live(fromWire({ ...a, message: {} }));
+            legacy(hasId ? { ...copy, id: a.id } : copy);
+            if (hasId) history(a);
+          });
+          expect(result.current.chatMessages).toEqual(display(a));
+        }
+      );
+
+      it('does not use an older mirror for a persisted row without an ID', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(a);
+          live(fromWire({ ...a, id: undefined }));
+          legacy(copy);
+          legacy({ ...copy, text: b.message, id: 8 });
+          legacy({ ...copy, text: c.message, id: 8 });
+        });
+        expect(result.current.chatMessages).toEqual(display(a, a, b, c));
+      });
+
+      it('allows a persisted repair after a malformed legacy event', async () => {
+        const result = await changeRoom();
+        act(() => {
+          legacy(null);
+          legacy({ ...copy, id: a.id, sender: {} });
+          legacy({ ...copy, id: b.id, text: {} });
+          history(a);
+          live(b);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b));
+      });
+
+      it('puts missing and non-string dates last without coercion and preserves arrival order', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(fromWire({ ...b, createdAt: undefined }));
+          legacy({ ...copy, text: c.message, timestamp: 0 });
+          history(fromWire({ ...d, createdAt: { toString: 'not a function' } }), a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
+      it.each([
+        { seen: 'some', initial: [a, b] },
+        { seen: 'latest', initial: [d] },
+        { seen: 'first and latest', initial: [a, d] },
+        { seen: 'no', initial: [] },
+      ])('merges repeated history after seeing $seen live messages', async ({ initial }) => {
+        const result = await changeRoom();
+        act(() => initial.forEach(live));
+        act(() => {
+          history(a, b, c, d);
+          history(a, b, c, d);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
+      it('orders late persisted messages around a live legacy line', async () => {
+        const result = await changeRoom();
+        act(() => {
+          live(d);
+          capturedHandlers?.onChatMessage({
+            sender: b.username,
+            text: b.message,
+            timestamp: b.createdAt,
+          });
+          history(c, d);
+          live(a);
+        });
+        expect(result.current.chatMessages).toEqual(display(a, b, c, d));
+      });
+
+      it('retains arrival order on ties and clears ordering data on room change', async () => {
+        const result = await changeRoom();
+        const tied = msg('another', 2);
+        act(() => {
+          live(b);
+          history(b, tied);
+        });
+        expect(result.current.chatMessages).toEqual(display(b, tied));
+        await act(async () => result.current.connectToGame('c'));
+        act(() => {
+          history(a, b, c);
+          live({ ...a, gameId: 'c' });
+        });
+        expect(result.current.chatMessages).toEqual(display(a));
+      });
+    });
+
+    describe('rematch across rooms', () => {
+      it('ignores Play Again from a previous game during and after the switch', async () => {
+        const result = await changeRoom();
+        const showBoard = (gameId: string) =>
+          capturedHandlers?.onGameState({
+            type: 'game_update',
+            data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+            timestamp,
+          });
+        act(() => showBoard('b'));
+        const previous = result.current.requestRematch;
+        await act(async () => {
+          const pending = result.current.connectToGame('c');
+          previous();
+          await pending;
+        });
+        act(() => showBoard('c'));
+        act(() => previous());
+        expect(mockRequestRematch).not.toHaveBeenCalled();
+        act(() => result.current.requestRematch());
+        expect(mockRequestRematch).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['acceptRematch', 'declineRematch'] as const)(
+        'ignores %s without a pending offer, including an ID from the previous room',
+        async (reply) => {
+          const result = await changeRoom();
+          act(() => capturedHandlers?.onRematchRequested?.(request));
+          const previous = result.current[reply];
+          await act(async () => result.current.connectToGame('c'));
+          act(() => {
+            previous(request.id);
+            result.current[reply](request.id);
+            result.current[reply]('unknown');
+          });
+          expect(mockRespondToRematch).not.toHaveBeenCalled();
+        }
+      );
+
+      it.each(['acceptRematch', 'declineRematch'] as const)(
+        'binds %s to the right room even when the offer ID matches',
+        async (reply) => {
+          const result = await changeRoom();
+          act(() => capturedHandlers?.onRematchRequested?.(request));
+          const previous = result.current[reply];
+          await act(async () => result.current.connectToGame('c'));
+          act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'c' }));
+          act(() => previous(request.id));
+          expect(mockRespondToRematch).not.toHaveBeenCalled();
+          act(() => result.current[reply](request.id));
+          expect(mockRespondToRematch).toHaveBeenCalledTimes(1);
+          expect(mockRespondToRematch).toHaveBeenCalledWith(request.id, reply === 'acceptRematch');
+        }
+      );
+    });
+
+    describe('rematch request identity', () => {
+      const newer = { ...request, id: 'next-offer', expiresAt: '2026-01-01T00:01:00Z' };
+      const accepted = {
+        gameId: 'b',
+        requestId: request.id,
+        status: 'accepted' as const,
+        newGameId: nextGame,
+      };
+      it.each(['accepted', 'declined', 'expired'] as const)(
+        'keeps the replacement offer on an older %s event',
+        async (status) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(request);
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.({ ...accepted, status });
+          });
+          expect(result.current.pendingRematchRequest).toEqual(newer);
+          expect(result.current.rematchGameId).toBeNull();
+          expect(result.current.rematchLastStatus).toBeNull();
+          expect(mockToast).not.toHaveBeenCalled();
+          expect(mockToast.success).not.toHaveBeenCalled();
+          act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: newer.id }));
+          expect(result.current.rematchGameId).toBe(nextGame);
+          expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('ignores retired offers and old answer buttons while a new offer is displayed', async () => {
+        const result = await changeRoom();
+        act(() => capturedHandlers?.onRematchRequested?.(request));
+        const previous = result.current;
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(newer);
+          capturedHandlers?.onRematchRequested?.(request);
+          previous.acceptRematch(request.id);
+          previous.declineRematch(request.id);
+        });
+        expect(result.current.pendingRematchRequest).toEqual(newer);
+        expect(mockRespondToRematch).not.toHaveBeenCalled();
+        act(() => result.current.acceptRematch(newer.id));
+        expect(mockRespondToRematch).toHaveBeenCalledWith(newer.id, true);
+      });
+
+      it('handles a first terminal event after missing the offer, once per room session', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchResponse?.(accepted);
+          capturedHandlers?.onRematchResponse?.(accepted);
+          capturedHandlers?.onRematchRequested?.(request);
+        });
+        expect(mockToast.success).toHaveBeenCalledTimes(1);
+        expect(result.current.rematchGameId).toBe(nextGame);
+        expect(result.current.pendingRematchRequest).toBeNull();
+        await act(async () => result.current.connectToGame('c'));
+        await act(async () => result.current.connectToGame('b'));
+        act(() => capturedHandlers?.onRematchRequested?.(request));
+        expect(result.current.pendingRematchRequest).toEqual(request);
+      });
+
+      it('handles a live offer and its rejoin copy as one request', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchRequested?.({ ...request });
+        });
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        expect(mockRespondToRematch).not.toHaveBeenCalled();
+        act(() => result.current.acceptRematch(request.id));
+        expect(mockRespondToRematch).toHaveBeenCalledTimes(1);
+        act(() => capturedHandlers?.onRematchResponse?.(accepted));
+        expect(result.current.rematchGameId).toBe(nextGame);
+        expect(result.current.pendingRematchRequest).toBeNull();
+      });
+
+      it.each([
+        { id: 7 },
+        { id: ' ' },
+        { requesterId: undefined },
+        { requesterId: ' ' },
+        { requesterId: {} },
+        { expiresAt: undefined },
+        { expiresAt: 3 },
+        { expiresAt: 'invalid' },
+        { id: request.id, expiresAt: 'invalid' },
+      ])('keeps the original offer answerable after a malformed update %#', async (invalid) => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchRequested?.({ ...newer, ...invalid } as typeof request);
+        });
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        act(() => result.current.acceptRematch(request.id));
+        expect(mockRespondToRematch).toHaveBeenCalledWith(request.id, true);
+        act(() => capturedHandlers?.onRematchResponse?.(accepted));
+        expect(result.current.rematchGameId).toBe(nextGame);
+      });
+
+      it('keeps the opponent fallback available when only the name is damaged', async () => {
+        const result = await changeRoom();
+        act(() =>
+          capturedHandlers?.onRematchRequested?.({ ...request, requesterUsername: {} as string })
+        );
+        expect(result.current.pendingRematchRequest).toEqual({ ...request, requesterUsername: '' });
+      });
+
+      it.each([{}, 3, ' ', '../lobby', nextGame + '?test=1', 'invalid'])(
+        'keeps the offer and accepts a later correction for destination %#',
+        async (invalid) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(request);
+            capturedHandlers?.onRematchResponse?.({ ...accepted, newGameId: invalid as string });
+          });
+          expect(result.current.rematchGameId).toBeNull();
+          expect(result.current.pendingRematchRequest).toEqual(request);
+          expect(mockToast.success).not.toHaveBeenCalled();
+          act(() => {
+            capturedHandlers?.onRematchResponse?.(accepted);
+            capturedHandlers?.onRematchResponse?.(accepted);
+          });
+          expect(result.current.rematchGameId).toBe(nextGame);
+          expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('ignores broken response IDs on reconnect and an acceptance targeting this same room', async () => {
+        const result = await changeRoom();
+        await act(async () => result.current.connectToGame(nextGame));
+        const reply = { ...accepted, gameId: nextGame };
+        act(() => {
+          capturedHandlers?.onRematchResponse?.({ ...reply, requestId: ' ', status: 'declined' });
+          capturedHandlers?.onRematchResponse?.(reply);
+        });
+        expect(result.current.rematchGameId).toBeNull();
+        expect(result.current.rematchLastStatus).toBeNull();
+        expect(mockToast).not.toHaveBeenCalled();
+        expect(mockToast.success).not.toHaveBeenCalled();
+        act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: nextGame }));
+        expect(result.current.pendingRematchRequest?.id).toBe(request.id);
+      });
+
+      it('does not consume the offer on a malformed acceptance or unknown response', async () => {
+        const result = await changeRoom();
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchResponse?.({ ...accepted, newGameId: '' });
+          capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: 'unobserved' });
+        });
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        expect(result.current.rematchGameId).toBeNull();
+        expect(mockToast.success).not.toHaveBeenCalled();
+      });
+    });
+
+    it('uses a neutral spectator rematch notice in the shared room', async () => {
+      await changeRoom();
+      act(() =>
+        capturedHandlers?.onRematchResponse?.({
+          gameId: 'b',
+          requestId: request.id,
+          status: 'accepted',
+          newGameId: nextGame,
+        })
+      );
+      expect(mockToast.success).toHaveBeenCalledWith('Rematch accepted!');
+    });
+
+    it('announces a decline in the current room without assigning it to a seat', async () => {
+      const result = await changeRoom();
+      act(() => {
+        capturedHandlers?.onRematchRequested?.(request);
+        capturedHandlers?.onRematchResponse?.({
+          gameId: 'b',
+          requestId: request.id,
+          status: 'declined',
+        });
+      });
+      expect(result.current.rematchLastStatus).toBe('declined');
+      expect(result.current.pendingRematchRequest).toBeNull();
+      expect(mockToast).toHaveBeenCalledWith('The rematch was declined');
+    });
+
+    it('offers only rematches from the requested game', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onRematchRequested?.({ ...request, gameId: 'a' }));
+      expect(result.current.pendingRematchRequest).toBeNull();
+      act(() => capturedHandlers?.onRematchRequested?.(request));
+      expect(result.current.pendingRematchRequest).toEqual(request);
+    });
+
+    it.each(['accepted', 'declined', 'expired'] as const)(
+      'ignores a foreign %s rematch response',
+      async (status) => {
+        const result = await changeRoom();
+        const response = {
+          requestId: request.id,
+          status,
+          ...(status === 'accepted' ? { newGameId: nextGame } : {}),
+        };
+        act(() => {
+          capturedHandlers?.onRematchRequested?.(request);
+          capturedHandlers?.onRematchResponse?.({ ...response, gameId: 'a' });
+        });
+        expect(result.current.rematchGameId).toBeNull();
+        expect(result.current.rematchLastStatus).toBeNull();
+        expect(result.current.pendingRematchRequest).toEqual(request);
+        expect(mockToast.success).not.toHaveBeenCalled();
+        expect(mockToast).not.toHaveBeenCalled();
+        act(() => capturedHandlers?.onRematchResponse?.({ ...response, gameId: 'b' }));
+        expect(result.current.rematchGameId).toBe(status === 'accepted' ? nextGame : null);
+        expect(result.current.rematchLastStatus).toBe(status);
+        expect(result.current.pendingRematchRequest).toBeNull();
+      }
+    );
+
+    it('shows a countdown only for this room', async () => {
+      const result = await changeRoom();
+      act(() =>
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+          ...warning,
+          data: { ...warning.data, gameId: 'a' },
+        })
+      );
+      expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      act(() => capturedHandlers?.onDecisionPhaseTimeoutWarning?.(warning));
+      expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
+    });
+
+    it('keeps the countdown when another room times out', async () => {
+      const result = await changeRoom();
+      const expire = (gameId: string) =>
+        capturedHandlers?.onDecisionPhaseTimedOut?.({
+          type: 'decision_phase_timed_out',
+          timestamp,
+          data: {
+            gameId,
+            playerNumber: 1,
+            phase: 'line_processing',
+            autoSelectedMoveId: '1',
+            reason: 'timeout',
+          },
+        });
+      act(() => {
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.(warning);
+        expire('a');
+      });
+      expect(result.current.decisionPhaseTimeoutWarning).toEqual(warning);
+      act(() => expire('b'));
+      expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+    });
+
+    it('ignores persisted chat from another game before remembering its ID', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onChatMessagePersisted?.(otherLine));
+      expect(result.current.chatMessages).toEqual([]);
+      act(() => capturedHandlers?.onChatMessagePersisted?.(line));
+      expect(result.current.chatMessages).toEqual([{ sender: 'P1', text: 'current' }]);
+    });
+
+    it('checks both the chat history room and each line before deduplication', async () => {
+      const result = await changeRoom();
+      act(() => capturedHandlers?.onChatHistory?.({ gameId: 'a', messages: [line] }));
+      expect(result.current.chatMessages).toEqual([]);
+      act(() =>
+        capturedHandlers?.onChatHistory?.({ gameId: 'b', messages: [otherLine, line, line] })
+      );
+      expect(result.current.chatMessages).toEqual([{ sender: 'P1', text: 'current' }]);
+    });
+
+    it('ignores delayed offers after leaving', async () => {
+      const result = await changeRoom();
+      act(() => result.current.disconnect());
+      act(() => capturedHandlers?.onRematchRequested?.(request));
+      expect(result.current.pendingRematchRequest).toBeNull();
+    });
+  });
+
+  describe('AI fallback offer', () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const offer = { playerNumber: 1, aiTier: 7, hostId: 'host', offerId: 'one', reason: 'timeout' };
+    const snapshot = (gameId: string, aiFallback?: typeof offer & { retryOnly?: boolean }) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: {
+          gameId,
+          gameState: createMockGameState({ id: gameId }),
+          validMoves: [],
+          meta: aiFallback ? { aiFallback } : {},
+        },
+      });
+    async function openOffer() {
+      const { result, unmount } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      mockConnectionStatus = 'connected';
+      act(() => snapshot('a', offer));
+      return { result, unmount, reply: result.current.respondToAIFallback };
+    }
+    afterEach(() => {
+      mockConnectionStatus = 'disconnected';
+    });
+
+    describe('fallback confirmation', () => {
+      beforeEach(() => {
+        jest.useFakeTimers();
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+      const advance = (ms: number) =>
+        act(() => {
+          jest.advanceTimersByTime(ms);
+        });
+      const reject = () =>
+        act(() =>
+          capturedHandlers?.onError({
+            type: 'error',
+            code: 'INTERNAL_ERROR',
+            event: 'ai_fallback_response',
+            message: 'unconfirmed',
+          })
+        );
+
+      it.each(['retry', 'local'] as const)(
+        'allows one manual retry after silence for %s',
+        async (action) => {
+          const { result, reply } = await openOffer();
+          act(() => reply('one', action));
+          advance(29_999);
+          act(() => snapshot('a', { ...offer }));
+          act(() => result.current.respondToAIFallback('one', 'local'));
+          expect(result.current.aiFallbackStatus).toBe('sending');
+          advance(1);
+          expect(result.current.aiFallbackStatus).toBe('failed');
+          expect(result.current.aiFallback).toEqual(offer);
+          expect(mockRespondToAIFallback.mock.calls).toEqual([['one', action]]);
+          reject();
+          expect(result.current.error).toBeNull();
+          act(() => {
+            result.current.respondToAIFallback('one', 'retry');
+            result.current.respondToAIFallback('one', 'local');
+          });
+          expect(mockRespondToAIFallback.mock.calls).toEqual([
+            ['one', action],
+            ['one', 'retry'],
+          ]);
+          advance(30_000);
+          expect(result.current.aiFallbackStatus).toBe('failed');
+          expect(mockRespondToAIFallback).toHaveBeenCalledTimes(2);
+        }
+      );
+
+      it.each(['withdraw', 'disconnect', 'room', 'unmount', 'error'])(
+        'retires the timer on %s',
+        async (event) => {
+          const { result, reply, unmount } = await openOffer();
+          // Async act schedules its own microtasks on each connection.
+          jest.runAllTicks();
+          const baseline = jest.getTimerCount();
+          expect(baseline).toBe(0);
+          act(() => reply('one', 'retry'));
+          expect(jest.getTimerCount()).toBe(baseline + 1);
+          switch (event) {
+            case 'withdraw':
+              act(() => snapshot('a'));
+              break;
+            case 'disconnect':
+              act(() => capturedHandlers?.onDisconnect('io client disconnect'));
+              break;
+            case 'room':
+              await act(async () => result.current.connectToGame('b'));
+              break;
+            case 'unmount':
+              unmount();
+              break;
+            case 'error':
+              reject();
+              break;
+          }
+          jest.runAllTicks();
+          expect(jest.getTimerCount()).toBe(baseline);
+          advance(30_000);
+          if (event !== 'unmount')
+            expect(result.current.aiFallbackStatus).toBe(event === 'error' ? 'failed' : 'idle');
+          expect(mockRespondToAIFallback).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('keeps a replacement on its own deadline and respects retry-only mode', async () => {
+        const { result, reply } = await openOffer();
+        act(() => reply('one', 'local'));
+        advance(20_000);
+        act(() => snapshot('a', { ...offer, offerId: 'two', retryOnly: true }));
+        reject();
+        expect(result.current.aiFallbackStatus).toBe('idle');
+        act(() => result.current.respondToAIFallback('two', 'retry'));
+        advance(10_000);
+        expect(result.current.aiFallbackStatus).toBe('sending');
+        advance(20_000);
+        expect(result.current.aiFallbackStatus).toBe('failed');
+        act(() => result.current.respondToAIFallback('two', 'local'));
+        expect(mockRespondToAIFallback.mock.calls).toEqual([
+          ['one', 'local'],
+          ['two', 'retry'],
+        ]);
+      });
+    });
+
+    it('keeps fallback feedback on the same offer and resets it on retry, replacement and withdrawal', async () => {
+      const { result, reply } = await openOffer();
+      act(() => reply('one', 'local'));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() => snapshot('a', { ...offer }));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() =>
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          event: 'ai_fallback_response',
+          message: 'failed',
+        })
+      );
+      expect(result.current.aiFallbackStatus).toBe('failed');
+      act(() => result.current.respondToAIFallback('one', 'retry'));
+      expect(result.current.aiFallbackStatus).toBe('sending');
+      act(() => snapshot('a', { ...offer, offerId: 'two' }));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+      act(() => result.current.respondToAIFallback('two', 'retry'));
+      act(() => snapshot('a'));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+    });
+
+    it('clears fallback feedback on disconnect and reports a synchronous failure', async () => {
+      const { result, reply } = await openOffer();
+      mockRespondToAIFallback.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      act(() => {
+        expect(() => reply('one', 'retry')).toThrow('send failed');
+      });
+      expect(result.current.aiFallbackStatus).toBe('failed');
+      act(() => capturedHandlers?.onDisconnect('io client disconnect'));
+      expect(result.current.aiFallbackStatus).toBe('idle');
+    });
+
+    it('sends only the first decision until the server replies', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        reply('one', 'retry');
+        reply('one', 'local');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'retry']]);
+      expect(result.current.aiFallback).toEqual(offer);
+      act(() => snapshot('a'));
+      expect(result.current.aiFallback).toBeNull();
+    });
+
+    it('keeps a response pending across a repeated snapshot but allows a fresh offer after reconnect', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        reply('one', 'local');
+        snapshot('a', { ...offer });
+      });
+      act(() => {
+        result.current.respondToAIFallback('one', 'retry');
+        capturedHandlers?.onDisconnect('io client disconnect');
+        result.current.respondToAIFallback('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'local']]);
+      act(() => snapshot('a', { ...offer }));
+      act(() => result.current.respondToAIFallback('one', 'retry'));
+      expect(mockRespondToAIFallback).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores fallback errors received after switching rooms', async () => {
+      const { result, reply } = await openOffer();
+      act(() => reply('one', 'retry'));
+      await act(async () => result.current.connectToGame('b'));
+      act(() => {
+        snapshot('b');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'ACCESS_DENIED',
+          message: 'expired',
+          event: 'ai_fallback_response',
+        });
+      });
+      expect(result.current.error).toBeNull();
+    });
+
+    it('retires the old offer before rendering its replacement', async () => {
+      const { result, reply } = await openOffer();
+      act(() => {
+        snapshot('a', { ...offer, offerId: 'two', retryOnly: true });
+        reply('one', 'local');
+      });
+      act(() => {
+        result.current.respondToAIFallback('one', 'retry');
+        result.current.respondToAIFallback('two', 'local');
+        result.current.respondToAIFallback('two', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['two', 'retry']]);
+    });
+
+    it('never forwards a previous room decision through a reused connection', async () => {
+      const { result, reply } = await openOffer();
+      await act(async () => result.current.connectToGame('b'));
+      act(() => snapshot('b', offer));
+      act(() => {
+        reply('one', 'local');
+        result.current.respondToAIFallback('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([['one', 'retry']]);
+    });
+
+    it.each(['withdrawal', 'game over', 'leave'])(
+      'rejects a queued reply after %s',
+      async (event) => {
+        const { result, reply } = await openOffer();
+        act(() => {
+          if (event === 'withdrawal') snapshot('a');
+          if (event === 'leave') result.current.disconnect();
+          if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a', gameStatus: 'completed' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          reply('one', 'retry');
+        });
+        expect(mockRespondToAIFallback).not.toHaveBeenCalled();
+        expect(result.current.aiFallback).toBeNull();
+      }
+    );
+
+    it('reopens a failed send without letting an unrelated error unlock another click', async () => {
+      const { reply } = await openOffer();
+      mockRespondToAIFallback.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      expect(() => reply('one', 'retry')).toThrow('send failed');
+      act(() => {
+        reply('one', 'local');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          message: 'other',
+          event: 'chat_message',
+        });
+        reply('one', 'retry');
+        capturedHandlers?.onError({
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          message: 'failed',
+          event: 'ai_fallback_response',
+        });
+        reply('one', 'retry');
+      });
+      expect(mockRespondToAIFallback.mock.calls).toEqual([
+        ['one', 'retry'],
+        ['one', 'local'],
+        ['one', 'retry'],
+      ]);
+    });
+  });
+
+  describe('reply lifecycle', () => {
+    const offer: PlayerChoice = {
+      gameId: 'a',
+      id: 'pick',
+      type: 'line_order',
+      playerNumber: 1,
+      prompt: 'Choose line',
+      options: [],
+      timeoutMs: 5000,
+    };
+    const selected = { moveId: 'line-1' };
+    const board = (gameId: string) =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp: '2026-01-01T00:00:00Z',
+        data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
+      });
+
+    async function openPrompt() {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => {
+        board('a');
+        capturedHandlers?.onChoiceRequired(offer);
+      });
+      const reply = result.current.respondToChoice;
+      return { result, reply };
+    }
+
+    it.each(['pick', 'replacement'])('keeps a reissued prompt with ID %s', async (id) => {
+      const { result, reply } = await openPrompt();
+      const next = { ...offer, id, timeoutMs: 2500 };
+      act(() => capturedHandlers?.onChoiceRequired(next));
+      const deadline = result.current.choiceDeadline;
+      act(() => reply(offer, selected));
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toBe(deadline);
+      act(() => result.current.respondToChoice(next, selected));
+      expect(mockRespondToChoice).toHaveBeenCalledWith(next, selected);
+      expect(result.current.pendingChoice).toBeNull();
+      expect(result.current.choiceDeadline).toBeNull();
+    });
+
+    describe('choice warning lifecycle', () => {
+      const warn = (choiceId?: string, playerNumber = 1) =>
+        capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+          type: 'decision_phase_timeout_warning',
+          timestamp: '2026-01-01T00:00:00Z',
+          data: {
+            gameId: offer.gameId,
+            playerNumber,
+            phase: 'line_processing',
+            remainingMs: 1000,
+            ...(choiceId && { choiceId }),
+          },
+        });
+
+      it.each(['cancel', 'answer', 'replace', 'reissue'] as const)(
+        'retires the matching banner on %s',
+        async (event) => {
+          const { result, reply } = await openPrompt();
+          act(() => warn(offer.id));
+          expect(result.current.decisionPhaseTimeoutWarning).not.toBeNull();
+          act(() => {
+            if (event === 'cancel') capturedHandlers?.onChoiceCanceled(offer.id);
+            if (event === 'answer') reply(offer, selected);
+            if (event === 'replace') capturedHandlers?.onChoiceRequired({ ...offer, id: 'other' });
+            if (event === 'reissue') capturedHandlers?.onChoiceRequired({ ...offer });
+          });
+          expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+        }
+      );
+
+      it('retires a player-wide warning received with the old prompt in the same batch', async () => {
+        const { result } = await openPrompt();
+        act(() => {
+          warn();
+          capturedHandlers?.onChoiceRequired({ ...offer, id: 'next' });
+        });
+        expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      });
+
+      it('keeps the new warning if the server replaces the prompt during a send', async () => {
+        const { result, reply } = await openPrompt();
+        act(() => warn());
+        mockRespondToChoice.mockImplementationOnce(() => {
+          capturedHandlers?.onChoiceRequired({ ...offer, id: 'next' });
+          warn('next');
+        });
+        act(() => reply(offer, selected));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe('next');
+      });
+
+      it('leaves a different cancellation and a failed send harmless', async () => {
+        const { result, reply } = await openPrompt();
+        act(() => warn(offer.id));
+        act(() => capturedHandlers?.onChoiceCanceled('other'));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe(offer.id);
+        mockRespondToChoice.mockImplementationOnce(() => {
+          throw new Error('offline');
+        });
+        expect(() => act(() => reply(offer, selected))).toThrow('offline');
+        expect(result.current.decisionPhaseTimeoutWarning?.data.choiceId).toBe(offer.id);
+      });
+
+      it('preserves a standalone player-wide warning and a different player warning', async () => {
+        const { result } = await openPrompt();
+        act(() => capturedHandlers?.onChoiceCanceled(offer.id));
+        act(() => warn(undefined, 2));
+        expect(result.current.decisionPhaseTimeoutWarning?.data.playerNumber).toBe(2);
+        act(() => {
+          capturedHandlers?.onChoiceRequired(offer);
+          capturedHandlers?.onChoiceCanceled(offer.id);
+        });
+        expect(result.current.decisionPhaseTimeoutWarning?.data.playerNumber).toBe(2);
+      });
+    });
+
+    describe('choice on connection loss', () => {
+      it.each(['transport', 'reconnecting', 'disconnected', 'manual retry'] as const)(
+        'blocks the stale click after %s and takes a reissued choice once',
+        async (event) => {
+          const { result, reply } = await openPrompt();
+          const previous = result.current.gameState;
+          if (event === 'manual retry') {
+            await act(async () => result.current.connectToGame('a'));
+            act(() => reply(offer, selected));
+          } else {
+            act(() => {
+              if (event === 'transport') capturedHandlers?.onDisconnect('transport close');
+              else capturedHandlers?.onConnectionStatusChange?.(event);
+              reply(offer, selected);
+            });
+          }
+          expect(mockRespondToChoice).not.toHaveBeenCalled();
+          expect(result.current.gameState).toBe(previous);
+          expect(result.current.pendingChoice).toBeNull();
+          expect(result.current.choiceDeadline).toBeNull();
+          const reissued = { ...offer, timeoutMs: 1500 };
+          act(() => {
+            capturedHandlers?.onConnectionStatusChange?.('connected');
+            reply(offer, selected);
+            board('a');
+            capturedHandlers?.onChoiceRequired(reissued);
+            reply(offer, selected);
+          });
+          expect(mockRespondToChoice).not.toHaveBeenCalled();
+          expect(result.current.pendingChoice).toBe(reissued);
+          expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+          act(() => {
+            result.current.respondToChoice(reissued, selected);
+            result.current.respondToChoice(reissued, selected);
+          });
+          expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+          expect(mockRespondToChoice).toHaveBeenCalledWith(reissued, selected);
+        }
+      );
+
+      it('closes the old prompt and warning even without a click', async () => {
+        const { result } = await openPrompt();
+        act(() =>
+          capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
+            type: 'decision_phase_timeout_warning',
+            timestamp: '2026-01-01T00:00:00Z',
+            data: { gameId: 'a', playerNumber: 1, phase: 'line_processing', remainingMs: 1000 },
+          })
+        );
+        expect(result.current.decisionPhaseTimeoutWarning).not.toBeNull();
+        act(() => capturedHandlers?.onDisconnect('transport close'));
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+        expect(result.current.decisionPhaseTimeoutWarning).toBeNull();
+      });
+    });
+
+    it('submits once for rapid duplicate selections before React renders', async () => {
+      const { result, reply } = await openPrompt();
+      act(() => {
+        reply(offer, selected);
+        reply(offer, selected);
+      });
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+      expect(result.current.pendingChoice).toBeNull();
+    });
+
+    it('does not send an old selection to the new room even with a reused ID', async () => {
+      const { result, reply } = await openPrompt();
+      await act(async () => result.current.connectToGame('b'));
+      const next = { ...offer, gameId: 'b' };
+      act(() => {
+        board('b');
+        capturedHandlers?.onChoiceRequired(next);
+        reply(offer, selected);
+      });
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+    });
+
+    it('preserves a new prompt delivered during a submission', async () => {
+      const { result, reply } = await openPrompt();
+      const next = { ...offer, id: 'next' };
+      mockRespondToChoice.mockImplementationOnce(() => capturedHandlers?.onChoiceRequired(next));
+      act(() => reply(offer, selected));
+      expect(result.current.pendingChoice).toBe(next);
+      expect(result.current.choiceDeadline).toEqual(expect.any(Number));
+    });
+
+    it.each(['cancel', 'snapshot', 'game over', 'leave'])(
+      'drops a reply after %s',
+      async (event) => {
+        const { result, reply } = await openPrompt();
+        act(() => {
+          if (event === 'cancel') capturedHandlers?.onChoiceCanceled(offer.id);
+          if (event === 'snapshot') board('a');
+          if (event === 'leave') result.current.disconnect();
+          if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp: '2026-01-01T00:00:00Z',
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          reply(offer, selected);
+        });
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        expect(result.current.pendingChoice).toBeNull();
+        expect(result.current.choiceDeadline).toBeNull();
+      }
+    );
+
+    it('keeps the offer usable after a synchronous send failure', async () => {
+      const { result, reply } = await openPrompt();
+      mockRespondToChoice.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+      expect(() => reply(offer, selected)).toThrow('send failed');
+      expect(result.current.pendingChoice).toBe(offer);
+      act(() => reply(offer, selected));
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
+      expect(result.current.pendingChoice).toBeNull();
     });
   });
 
@@ -912,6 +2487,15 @@ describe('GameContext', () => {
   });
 
   describe('Additional coverage - Rematch functionality', () => {
+    const receiveOffer = () =>
+      capturedHandlers?.onRematchRequested?.({
+        id: 'request-123',
+        gameId: 'game-123',
+        requesterId: 'user-1',
+        requesterUsername: 'Player1',
+        expiresAt: '2026-01-01T00:01:00Z',
+      });
+
     it('should request rematch', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <GameProvider>{children}</GameProvider>
@@ -954,6 +2538,7 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
+      act(receiveOffer);
       act(() => {
         result.current.acceptRematch('request-123');
       });
@@ -972,6 +2557,7 @@ describe('GameContext', () => {
         await result.current.connectToGame('game-123');
       });
 
+      act(receiveOffer);
       act(() => {
         result.current.declineRematch('request-123');
       });
@@ -1004,17 +2590,18 @@ describe('GameContext', () => {
       expect(result.current.pendingRematchRequest).toBeTruthy();
       expect(result.current.pendingRematchRequest?.id).toBe('rematch-1');
 
-      // Simulate rematch accepted
+      // Legacy games can use UUIDs.
+      const destination = 'a643e878-3050-4bc2-9b83-46af689ebc3d';
       act(() => {
         capturedHandlers?.onRematchResponse?.({
           requestId: 'rematch-1',
           gameId: 'game-123',
           status: 'accepted',
-          newGameId: 'game-456',
+          newGameId: destination,
         });
       });
 
-      expect(result.current.rematchGameId).toBe('game-456');
+      expect(result.current.rematchGameId).toBe(destination);
       expect(result.current.pendingRematchRequest).toBeNull();
     });
   });
@@ -1202,6 +2789,178 @@ describe('GameContext - Submit moves', () => {
     mockConnect.mockResolvedValue(undefined);
   });
 
+  describe('move recovery', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockConnectionStatus = 'disconnected';
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function snapshot() {
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp: '2026-01-01T00:00:00Z',
+        data: {
+          gameId: 'a',
+          gameState: createMockGameState({ id: 'a', currentPhase: 'movement' }),
+          validMoves: [
+            {
+              id: 'pass',
+              type: 'no_movement_action',
+              player: 1,
+              to: { x: 0, y: 0 },
+              moveNumber: 1,
+              timestamp: new Date(0),
+              thinkTime: 0,
+            },
+          ],
+        },
+      });
+    }
+
+    it.each(['disconnect', 'reconnecting', 'manual retry'])(
+      'keeps the board and delivers a pass on the same turn after %s',
+      async (cause) => {
+        const { result } = renderHook(
+          () => {
+            const game = useGame();
+            useAutoAdvancePhases(game.gameState, game.validMoves, true, game.submitMove);
+            return game;
+          },
+          { wrapper: GameProvider }
+        );
+        await act(async () => result.current.connectToGame('a'));
+        act(snapshot);
+        const previous = result.current.gameState;
+        expect(previous?.id).toBe('a');
+        act(() => {
+          jest.advanceTimersByTime(100);
+        });
+        if (cause === 'manual retry') await act(async () => result.current.connectToGame('a'));
+        else
+          act(() => {
+            if (cause === 'disconnect') capturedHandlers?.onDisconnect('io client disconnect');
+            else capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+          });
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        act(() => capturedHandlers?.onConnectionStatusChange?.('connected'));
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        expect(result.current.gameState).toBe(previous);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        const staleMoves = result.current.validMoves;
+        act(snapshot);
+        act(() => {
+          jest.advanceTimersByTime(150);
+        });
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'no_movement_action', player: 1 })
+        );
+        expect(staleMoves).toBeNull();
+        act(snapshot);
+        act(() => {
+          jest.advanceTimersByTime(300);
+        });
+        expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
+
+  describe('move ownership', () => {
+    const move = { type: 'place_ring', to: { x: 3, y: 4 }, player: 1, placementCount: 2 } as const;
+    const timestamp = '2026-01-01T00:00:00Z';
+    function board(gameId: string, patch: Partial<GameState> = {}) {
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: {
+          gameId,
+          gameState: createMockGameState({ id: gameId, ...patch }),
+          validMoves: [],
+        },
+      });
+    }
+    function send(ctx: ReturnType<typeof useGame>) {
+      ctx.submitMove(move);
+      ctx.submitMoveById('line');
+    }
+
+    it.each(['same room', 'different room'])(
+      'drops delayed clicks on a new board in the %s',
+      async (where) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => board('a'));
+        const old = result.current;
+        const next = where === 'same room' ? 'a' : 'b';
+        if (next === 'b') await act(async () => result.current.connectToGame(next));
+        act(() => {
+          board(next, { currentPhase: 'movement' });
+          send(old);
+        });
+        send(old);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        send(result.current);
+        expect(mockSubmitMove).toHaveBeenCalledWith(
+          expect.objectContaining({ ...move, moveNumber: 1 })
+        );
+        expect(mockSubmitMoveById).toHaveBeenCalledWith('line');
+      }
+    );
+
+    it.each(['leave', 'disconnect', 'game over', 'paused', 'completed'] as const)(
+      'retires move commands on %s',
+      async (event) => {
+        const { result } = renderHook(useGame, { wrapper: GameProvider });
+        await act(async () => result.current.connectToGame('a'));
+        act(() => board('a'));
+        const old = result.current;
+        act(() => {
+          if (event === 'leave') old.disconnect();
+          else if (event === 'disconnect') capturedHandlers?.onDisconnect('io client disconnect');
+          else if (event === 'game over')
+            capturedHandlers?.onGameOver({
+              type: 'game_over',
+              timestamp,
+              data: {
+                gameId: 'a',
+                gameState: createMockGameState({ id: 'a', gameStatus: 'completed' }),
+                gameResult: {
+                  reason: 'draw',
+                  finalScore: { ringsRemaining: {}, ringsEliminated: {}, territorySpaces: {} },
+                },
+              },
+            });
+          else board('a', { gameStatus: event });
+          send(old);
+        });
+        if (event !== 'leave') send(result.current);
+        expect(mockSubmitMove).not.toHaveBeenCalled();
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps current commands usable after a foreign snapshot and unrelated chat events', async () => {
+      const { result } = renderHook(useGame, { wrapper: GameProvider });
+      await act(async () => result.current.connectToGame('a'));
+      act(() => board('a'));
+      const current = result.current;
+      act(() => {
+        board('b');
+        capturedHandlers?.onChatMessage({ sender: 'player', text: 'hello', timestamp });
+      });
+      send(current);
+      expect(mockSubmitMove).toHaveBeenCalledTimes(1);
+      expect(mockSubmitMoveById).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Submit moves', () => {
     it('should submit moves through connection', async () => {
       const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -1220,10 +2979,7 @@ describe('GameContext - Submit moves', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: {
-              id: 'game-123',
-              moveHistory: [],
-            } as any,
+            gameState: createMockGameState(),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),
@@ -1263,7 +3019,7 @@ describe('GameContext - Submit moves', () => {
           type: 'game_update',
           data: {
             gameId: 'game-123',
-            gameState: { id: 'game-123', moveHistory: [] } as any,
+            gameState: createMockGameState(),
             validMoves: [],
           },
           timestamp: new Date().toISOString(),
@@ -1284,6 +3040,81 @@ describe('GameContext - Player disconnect/reconnect events', () => {
     jest.clearAllMocks();
     capturedHandlers = null;
     mockConnect.mockResolvedValue(undefined);
+  });
+
+  it('rebuilds three-seat presence after a reconnect without interrupting the active player', async () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <GameProvider>{children}</GameProvider>
+    );
+    const { result } = renderHook(() => useGame(), { wrapper });
+    const gameId = 'game-123';
+    const timestamp = new Date().toISOString();
+    const players = [1, 2, 3].map((playerNumber) => ({
+      id: 'user-' + playerNumber,
+      username: 'Seat ' + playerNumber,
+      playerNumber,
+      type: 'human' as const,
+      isReady: true,
+      timeRemaining: 60000,
+      ringsInHand: 18,
+      eliminatedRings: 0,
+      territorySpaces: 0,
+    }));
+    const gameState = createMockGameState({ players, maxPlayers: 3, currentPlayer: 2 });
+    const snapshot = () =>
+      capturedHandlers?.onGameState({
+        type: 'game_update',
+        timestamp,
+        data: { gameId, gameState, validMoves: [] },
+      });
+    const away = (seat: number, ms: number) =>
+      capturedHandlers?.onPlayerDisconnected?.({
+        type: 'player_disconnected',
+        timestamp,
+        data: {
+          gameId,
+          player: { id: 'user-' + seat, username: 'Seat ' + seat },
+          reconnectionWindowMs: ms,
+        },
+      });
+    await act(async () => {
+      await result.current.connectToGame(gameId);
+    });
+    act(() => {
+      snapshot();
+      away(2, 30000);
+    });
+    expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['user-2']);
+    act(() => {
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
+    // Seat two returned and seat three left while the viewer was offline.
+    act(() => {
+      snapshot();
+      away(3, 18000);
+    });
+    expect(result.current.disconnectedOpponents.map((p) => p.id)).toEqual(['user-3']);
+    expect(result.current.gameState?.currentPlayer).toBe(2);
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.stringContaining('18 seconds to return'),
+      expect.anything()
+    );
+    act(() => {
+      capturedHandlers?.onPlayerReconnected?.({
+        type: 'player_reconnected',
+        timestamp,
+        data: { gameId, player: { id: 'user-3', username: 'Seat 3' }, playerNumber: 3 },
+      });
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
+    expect(result.current.gameState?.currentPlayer).toBe(2);
+    act(() => {
+      away(3, 30000);
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+      snapshot();
+    });
+    expect(result.current.disconnectedOpponents).toEqual([]);
   });
 
   it('should track disconnected players on player_disconnected event', async () => {
@@ -1415,8 +3246,8 @@ describe('GameContext - Player disconnect/reconnect events', () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith(
-      'Player2 disconnected (30s to reconnect)',
-      expect.objectContaining({ icon: '⚠️', id: 'disconnect-user-2' })
+      'Player2 lost their connection. They have 30 seconds to return.',
+      expect.objectContaining({ id: 'disconnect-user-2' })
     );
   });
 
@@ -1566,7 +3397,7 @@ describe('GameContext - Reconnection toast behavior', () => {
     mockConnect.mockResolvedValue(undefined);
   });
 
-  it('should show reconnecting toast when status changes to reconnecting', async () => {
+  it('leaves a lost connection to the page instead of a toast', async () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <GameProvider>{children}</GameProvider>
     );
@@ -1585,12 +3416,13 @@ describe('GameContext - Reconnection toast behavior', () => {
     // Simulate reconnecting
     act(() => {
       capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+      capturedHandlers?.onError(new ServerUnreachableError(new Error('websocket error')));
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
     });
 
-    expect(mockToast).toHaveBeenCalledWith(
-      'Reconnecting...',
-      expect.objectContaining({ id: 'reconnecting' })
-    );
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(result.current.error).toMatch(/could not be reached/);
     expect(result.current.connectionStatus).toBe('reconnecting');
     expect(result.current.isConnecting).toBe(true);
   });

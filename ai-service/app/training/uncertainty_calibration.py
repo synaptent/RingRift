@@ -16,12 +16,16 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
+import os
 
 # Add parent to path for imports
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -66,6 +70,31 @@ class CalibrationMetrics:
     uncertainty_bins: list[tuple[float, float, float]]  # (bin_center, mean_variance, mean_error)
 
 
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write strict JSON (rejecting NaN/Inf) to ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(suffix=".json.tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, allow_nan=False)
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def _unique_timestamped_path(output_path: Path, prefix: str) -> Path:
+    """Return a collision-safe timestamped JSON path under ``output_path``."""
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = output_path / f"{prefix}_{ts}.json"
+    counter = 1
+    while candidate.exists():
+        candidate = output_path / f"{prefix}_{ts}_{counter}.json"
+        counter += 1
+    return candidate
+
+
 def collect_samples_from_game(
     gmo_ai: GMOAI,
     opponent_ai,
@@ -76,6 +105,9 @@ def collect_samples_from_game(
 
     Returns samples of (predicted_value, predicted_variance, actual_outcome).
     """
+    if isinstance(max_moves, bool) or not isinstance(max_moves, int) or max_moves < 1:
+        raise ValueError(f"max_moves must be a positive integer, got {max_moves!r}")
+
     samples = []
     state = create_initial_state(
         game_id=f"calibration_{game_id}",
@@ -108,17 +140,25 @@ def collect_samples_from_game(
             )
 
             # Record prediction for chosen move
-            best_idx = max(range(len(predictions)), key=lambda i: predictions[i][0])
-            best_value, best_variance = predictions[best_idx]
+            if predictions:
+                best_idx = max(
+                    range(len(predictions)),
+                    key=lambda i: (
+                        predictions[i][0]
+                        if math.isfinite(predictions[i][0])
+                        else float("-inf")
+                    ),
+                )
+                best_value, best_variance = predictions[best_idx]
 
-            # Store sample (outcome filled in later)
-            samples.append(CalibrationSample(
-                predicted_value=best_value,
-                predicted_variance=best_variance,
-                actual_outcome=0.0,  # Will be filled after game ends
-                move_idx=move_idx,
-                game_id=game_id
-            ))
+                # Store sample (outcome filled in later)
+                samples.append(CalibrationSample(
+                    predicted_value=best_value,
+                    predicted_variance=best_variance,
+                    actual_outcome=0.0,  # Will be filled after game ends
+                    move_idx=move_idx,
+                    game_id=game_id
+                ))
 
             # Make the move
             move = gmo_ai.select_move(state)
@@ -142,7 +182,7 @@ def collect_samples_from_game(
     if state.game_status.value != "active":
         if state.winner == gmo_player_num:
             outcome = 1.0
-        elif state.winner is None:
+        elif state.winner is None or state.winner == 0:
             outcome = 0.0  # Draw
         else:
             outcome = -1.0
@@ -161,9 +201,18 @@ def compute_calibration_metrics(samples: list[CalibrationSample]) -> Calibration
     if not samples:
         raise ValueError("No samples provided")
 
-    predictions = np.array([s.predicted_value for s in samples])
-    variances = np.array([s.predicted_variance for s in samples])
-    outcomes = np.array([s.actual_outcome for s in samples])
+    predictions = np.array([s.predicted_value for s in samples], dtype=np.float64)
+    variances = np.array([s.predicted_variance for s in samples], dtype=np.float64)
+    outcomes = np.array([s.actual_outcome for s in samples], dtype=np.float64)
+
+    if not (
+        np.all(np.isfinite(predictions))
+        and np.all(np.isfinite(variances))
+        and np.all(np.isfinite(outcomes))
+    ):
+        raise ValueError("Calibration samples must contain finite values")
+
+    clamped_variances = np.maximum(variances, 0.0)
 
     # Basic error metrics
     errors = predictions - outcomes
@@ -171,51 +220,49 @@ def compute_calibration_metrics(samples: list[CalibrationSample]) -> Calibration
     mse = np.mean(errors ** 2)
     rmse = np.sqrt(mse)
     mae = np.mean(abs_errors)
-    mean_var = np.mean(variances)
+    mean_var = np.mean(clamped_variances)
 
     # Spearman correlation between |error| and variance
-    from scipy.stats import spearmanr
-    correlation, _ = spearmanr(abs_errors, variances)
-    if np.isnan(correlation):
+    if len(samples) < 2 or np.ptp(abs_errors) == 0.0 or np.ptp(clamped_variances) == 0.0:
         correlation = 0.0
+    else:
+        from scipy.stats import spearmanr
+
+        correlation, _ = spearmanr(abs_errors, clamped_variances)
+        if np.isnan(correlation):
+            correlation = 0.0
 
     # Coverage metrics (what % of outcomes fall within confidence intervals)
-    std_devs = np.sqrt(np.maximum(variances, 1e-6))
+    std_devs = np.sqrt(np.maximum(clamped_variances, 1e-6))
     z_scores = np.abs(errors) / std_devs
     coverage_1_sigma = np.mean(z_scores <= 1.0)  # Should be ~68%
     coverage_2_sigma = np.mean(z_scores <= 2.0)  # Should be ~95%
 
-    # Calibration error (binned)
-    # Sort by variance and bin
-    n_bins = 10
-    sorted_indices = np.argsort(variances)
-    bin_size = len(samples) // n_bins
+    # Calibration error (binned): cap bin count to sample count so no bin is empty
+    n_bins = min(10, len(samples))
+    sorted_indices = np.argsort(clamped_variances)
 
     calibration_errors = []
     uncertainty_bins = []
 
-    for i in range(n_bins):
-        start = i * bin_size
-        end = start + bin_size if i < n_bins - 1 else len(samples)
-        bin_indices = sorted_indices[start:end]
+    for bin_indices in np.array_split(sorted_indices, n_bins):
+        bin_variance = float(np.mean(clamped_variances[bin_indices]))
+        bin_error = float(np.mean(abs_errors[bin_indices]))
+        bin_expected_error = math.sqrt(max(bin_variance, 0.0))
 
-        bin_variance = np.mean(variances[bin_indices])
-        bin_error = np.mean(abs_errors[bin_indices])
-        bin_expected_error = np.sqrt(bin_variance)  # Expected |error| ~ sqrt(variance)
-
-        calibration_errors.append(np.abs(bin_error - bin_expected_error))
+        calibration_errors.append(abs(bin_error - bin_expected_error))
         uncertainty_bins.append((
-            float(np.mean(np.sqrt(variances[bin_indices]))),  # bin center (std dev)
-            float(bin_variance),
-            float(bin_error)
+            float(np.mean(np.sqrt(clamped_variances[bin_indices]))),  # bin center (std dev)
+            bin_variance,
+            bin_error,
         ))
 
     calibration_error = np.mean(calibration_errors)
 
     # Brier score for win probability
-    # Convert predictions to win probabilities: p_win = (pred + 1) / 2
-    win_probs = (predictions + 1) / 2
-    actual_wins = (outcomes + 1) / 2
+    # Convert predictions to win probabilities: p_win = clip((pred + 1) / 2, 0, 1)
+    win_probs = np.clip((predictions + 1.0) / 2.0, 0.0, 1.0)
+    actual_wins = np.clip((outcomes + 1.0) / 2.0, 0.0, 1.0)
     brier_score = np.mean((win_probs - actual_wins) ** 2)
 
     return CalibrationMetrics(
@@ -247,6 +294,11 @@ def run_calibration_study(
         opponent_type: Type of opponent ("random" or "heuristic")
         output_dir: Directory to save results
     """
+    if isinstance(num_games, bool) or not isinstance(num_games, int) or num_games < 1:
+        raise ValueError(f"num_games must be a positive integer, got {num_games!r}")
+    if opponent_type not in {"random", "heuristic"}:
+        raise ValueError(f"Unknown opponent type: {opponent_type}")
+
     # Create output directory
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
@@ -384,9 +436,8 @@ def run_calibration_study(
         ]
     }
 
-    results_file = output_path / f"calibration_{opponent_type}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(results_file, "w") as f:
-        json.dump(results, f, indent=2)
+    results_file = _unique_timestamped_path(output_path, f"calibration_{opponent_type}")
+    _write_json_atomic(results_file, results)
     logger.info(f"\nResults saved to {results_file}")
 
     return metrics
@@ -408,34 +459,56 @@ def find_optimal_temperature(
     Returns:
         (optimal_temperature, best_coverage_error)
     """
+    if not samples:
+        raise ValueError("No samples provided")
+
     if temperatures is None:
         # Common range for overconfident models (T > 1)
         temperatures = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
 
-    predictions = np.array([s.predicted_value for s in samples])
-    variances = np.array([s.predicted_variance for s in samples])
-    outcomes = np.array([s.actual_outcome for s in samples])
+    if not temperatures or any(
+        isinstance(t, bool)
+        or not isinstance(t, (int, float))
+        or not math.isfinite(t)
+        or t <= 0
+        for t in temperatures
+    ):
+        raise ValueError(
+            "temperatures must be a non-empty sequence of finite positive numbers"
+        )
 
+    predictions = np.array([s.predicted_value for s in samples], dtype=np.float64)
+    variances = np.array([s.predicted_variance for s in samples], dtype=np.float64)
+    outcomes = np.array([s.actual_outcome for s in samples], dtype=np.float64)
+
+    if not (
+        np.all(np.isfinite(predictions))
+        and np.all(np.isfinite(variances))
+        and np.all(np.isfinite(outcomes))
+    ):
+        raise ValueError("Calibration samples must contain finite values")
+
+    clamped_variances = np.maximum(variances, 0.0)
     errors = np.abs(predictions - outcomes)
 
-    best_temp = 1.0
-    best_error = float('inf')
+    best_temp = float(temperatures[0])
+    best_error = float("inf")
 
     for temp in temperatures:
         # Apply temperature scaling
-        calibrated_variance = variances * temp
+        calibrated_variance = clamped_variances * temp
         calibrated_std = np.sqrt(np.maximum(calibrated_variance, 1e-6))
 
         # Compute coverage
         z_scores = errors / calibrated_std
-        coverage_1_sigma = np.mean(z_scores <= 1.0)
+        coverage_1_sigma = float(np.mean(z_scores <= 1.0))
 
         # Error from ideal 68% coverage
         coverage_error = abs(coverage_1_sigma - 0.68)
 
         if coverage_error < best_error:
             best_error = coverage_error
-            best_temp = temp
+            best_temp = float(temp)
 
     return best_temp, best_error
 
@@ -459,6 +532,11 @@ def run_temperature_calibration(
     Returns:
         Optimal calibration temperature
     """
+    if isinstance(num_games, bool) or not isinstance(num_games, int) or num_games < 1:
+        raise ValueError(f"num_games must be a positive integer, got {num_games!r}")
+    if opponent_type not in {"random", "heuristic"}:
+        raise ValueError(f"Unknown opponent type: {opponent_type}")
+
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
@@ -538,9 +616,8 @@ def run_temperature_calibration(
         "coverage_error": coverage_error,
     }
 
-    results_file = output_path / f"temperature_calibration_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(results_file, "w") as f:
-        json.dump(results, f, indent=2)
+    results_file = _unique_timestamped_path(output_path, "temperature_calibration")
+    _write_json_atomic(results_file, results)
     logger.info(f"\nResults saved to {results_file}")
 
     return optimal_temp

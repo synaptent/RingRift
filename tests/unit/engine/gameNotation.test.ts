@@ -7,13 +7,16 @@ import {
   parsePosition,
   replayGameNotation,
   serializeGameNotation,
+  serializeMoveToken,
 } from '../../../src/shared/engine/gameNotation';
+import * as initialState from '../../../src/shared/engine/initialState';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
 import { formatPosition } from '../../../src/shared/engine/notation';
 import {
   getValidMoves,
   processTurn,
 } from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import * as turns from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import {
   BOARD_CONFIGS,
   positionToString,
@@ -67,20 +70,13 @@ function assertStateParity(actual: GameState, expected: GameState): void {
   }
 }
 
-async function playRealGame(
-  boardType: BoardType,
-  numPlayers: number,
-  maxMoves: number,
-  seed = 7,
-  swapRuleEnabled = false
-) {
+async function playRealGame(boardType: BoardType, numPlayers: number, maxMoves: number, seed = 7) {
   const playerKinds = Array.from({ length: numPlayers }, () => 'human' as const);
   const engine = new ClientSandboxEngine({
     config: {
       boardType,
       numPlayers,
       playerKinds,
-      rulesOptions: swapRuleEnabled ? { swapRuleEnabled: true } : undefined,
     },
     interactionHandler: {
       requestChoice: async (c: {
@@ -127,6 +123,125 @@ async function playRealGame(
   return { finalState, states, moves: finalState.moveHistory };
 }
 
+describe('RGN outcome consistency', () => {
+  const start = '[Board "hex8"]\n[Players "2"]\n';
+  const resign = '1. P1:RESIGN';
+  it.each([
+    ['[Winner "1abc"]', 3],
+    ['[Winner "3"]', 3],
+    ['[Winner "0"]', 3],
+    ['[Result "P3"]', 3],
+    ['[Result "won"]', 3],
+    ['[Winner "1"]\n[Winner "2"]', 4],
+    ['[Result "0-1"]\n[Result "1-0"]', 4],
+    ['[Result "1-0"]\n[Winner "2"]', 4],
+    ['[Winner "2"]\n[Result "1/2-1/2"]', 4],
+    ['[Result "1-0"]\n1. P1:R b4x2 0-1', 4],
+    ['[Winner "1"]\n1/2-1/2', 4],
+    ['0-1\n1-0', 4],
+    ['0-1\n1. P1:R b4x2', 4],
+    ['1. P1:R b4x2 1-0 2. P1:M b4-b1', 3],
+  ] as const)('rejects inconsistent or malformed declarations in %s', (tail, line) => {
+    expect(() => parseGameNotation(start + tail)).toThrow(new RegExp('^Line ' + line + ':'));
+  });
+
+  it('checks parsed input and terminal outcome even when all declarations agree', () => {
+    const valid = start + '[Result "P2"]\n[Winner "2"]\n' + resign + ' 0-1';
+    expect(replayGameNotation(valid).finalState.winner).toBe(2);
+    const parsed = parseGameNotation(valid);
+    expect(() => replayGameNotation({ ...parsed, resultToken: 'P1' })).toThrow(NotationParseError);
+    expect(() =>
+      replayGameNotation(start + '[Result "P1"]\n[Winner "1"]\n' + resign + ' 1-0')
+    ).toThrow(NotationParseError);
+    expect(() => replayGameNotation(start + resign + ' 1/2-1/2')).toThrow(NotationParseError);
+  });
+
+  it('keeps unknown and missing results neutral and never ends a live game from a claim', () => {
+    const move = '1. P1:R b4x2';
+    const expected = replayGameNotation(start + move).finalState;
+    for (const text of [
+      '[Result "*"]\n' + move + ' *',
+      '[Winner "1"]\n' + move + ' 1-0',
+      '[Result "1/2-1/2"]\n' + move,
+    ]) {
+      const actual = replayGameNotation(start + text).finalState;
+      expect(actual.gameStatus).toBe('active');
+      expect(actual.winner).toBeUndefined();
+      assertStateParity(actual, expected);
+    }
+    expect(replayGameNotation(start + resign + ' *').finalState.winner).toBe(2);
+  });
+
+  it('treats a simulated terminal draw as conclusive', () => {
+    const replayTurn = turns.processTurn;
+    const draw = jest.spyOn(turns, 'processTurn').mockImplementation((...args) => {
+      const result = replayTurn(...args);
+      return {
+        ...result,
+        nextState: {
+          ...result.nextState,
+          winner: undefined,
+          currentPhase: 'game_over',
+          gameStatus: 'completed',
+        },
+      };
+    });
+    try {
+      const file = start + '1. P1:R b4x2 ';
+      expect(replayGameNotation(file + '1/2-1/2').finalState.gameStatus).toBe('completed');
+      expect(() => replayGameNotation(file + 'P2')).toThrow(/contradicts the replayed outcome/);
+    } finally {
+      draw.mockRestore();
+    }
+  });
+
+  it('keeps identical declarations, aliases and closing comments', () => {
+    const file = start + '[Result "P2"]\n[Result "P2"]\n[Winner "2"]\n' + resign + ' 0-1\n; end';
+    expect(replayGameNotation(file).finalState.winner).toBe(2);
+  });
+
+  it('rejects reversal of a naturally completed game', async () => {
+    const { moves, finalState } = await playRealGame('hex8', 2, 600, 110);
+    expect(finalState.winner).toBeDefined();
+    const file = serializeGameNotation({
+      boardType: 'hex8',
+      numPlayers: 2,
+      moves,
+      winner: finalState.winner === 2 ? 1 : 2,
+    });
+    expect(() => replayGameNotation(file)).toThrow(NotationParseError);
+  });
+
+  it('checks the final seat after swap, never the original name', () => {
+    const file =
+      start +
+      '[SwapRule "true"]\n[Player1 "Amber"]\n[Player2 "Blue"]\n' +
+      '1. P1:R b4x2\n2. P1:M b4-b1\n3. P1:NL\n4. P1:NT\n5. P2:SWAP\n6. P2:RESIGN';
+    const valid = replayGameNotation(file + ' P1').finalState;
+    expect(valid.players[0].username).toBe('Blue');
+    expect(valid.winner).toBe(1);
+    expect(() => replayGameNotation(file + ' P2')).toThrow(NotationParseError);
+  });
+
+  it.each([3, 4])(
+    'requires a specific seat for %i players and leaves departures unresolved',
+    (n) => {
+      const prefix = start.replace('"2"', '"' + n + '"');
+      const claim = '[Result "P' + n + '"]\n[Winner "' + n + '"]\n';
+      expect(parseGameNotation(prefix + claim).headers.winner).toBe(n);
+      expect(() => parseGameNotation(prefix + claim + 'P1')).toThrow(NotationParseError);
+      expect(() => parseGameNotation(prefix + '1-0')).toThrow(NotationParseError);
+      expect(() => parseGameNotation(prefix + '[Winner "' + (n + 1) + '"]')).toThrow(
+        NotationParseError
+      );
+      for (const departure of ['RESIGN', 'TIMEOUT']) {
+        const end = replayGameNotation(prefix + claim + '1. P1:' + departure).finalState;
+        expect(end.winner).toBeUndefined();
+      }
+    }
+  );
+});
+
 describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
   it.each<BoardType>(['hex8', 'square8', 'square19', 'hexagonal'])(
     'round-trips every valid coordinate on %s with squareRankFromBottom matching BoardView',
@@ -163,7 +278,7 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
         boardType,
         numPlayers,
         moves,
-        winner: finalState.winner,
+        ...(finalState.winner !== undefined && { winner: finalState.winner }),
         gameStatus: finalState.gameStatus,
         event: `RoundTrip ${boardType} ${numPlayers}p`,
       });
@@ -197,7 +312,7 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
         boardType: 'hex8',
         numPlayers: 2,
         moves,
-        winner: finalState.winner,
+        ...(finalState.winner !== undefined && { winner: finalState.winner }),
         gameStatus: finalState.gameStatus,
         playerNames: { 1: 'Alice', 2: 'Bob' },
       });
@@ -224,8 +339,116 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
     expect(completedCount).toBe(25);
     expect(totalMovesChecked).toBeGreaterThan(500);
     // Ensure recovery_slide serialization is exercised when reached, and never fails
-    expect(recoverySlideCount).toBeGreaterThanOrEqual(0);
+    expect(recoverySlideCount).toBeGreaterThan(0);
   }, 60_000);
+
+  describe('recovery choices in RGN', () => {
+    let prefix: string;
+    let before: GameState;
+    beforeAll(async () => {
+      const { moves, states } = await playRealGame('hex8', 2, 132, 207);
+      prefix = serializeGameNotation({
+        boardType: 'hex8',
+        numPlayers: 2,
+        moves: moves.slice(0, 132),
+      });
+      expect(prefix).toContain('132. P2:RV i8-i9[mode=stack_strike]@(h7)');
+      before = states[131];
+    });
+    const payment = (value: string) =>
+      prefix.replace('stack_strike]@(h7)', 'stack_strike]' + value);
+
+    it.each(['h7', 'f4', 'e8'])('pays from the named stack %s, including after export', (cell) => {
+      const input = payment(`@(${cell})`);
+      const key = positionToString(parsePosition(cell, 'hex8'));
+      const move = getValidMoves(before).find(
+        (m) =>
+          m.type === 'recovery_slide' &&
+          serializeMoveToken(m, 'hex8') === `P2:RV i8-i9[mode=stack_strike]@(${cell})`
+      );
+      if (!move) throw new Error('Expected a legal stack strike');
+      const result = replayGameNotation(input);
+      expect(result.moves[131].extractionStacks).toEqual([key]);
+      assertStateParity(
+        result.finalState,
+        processTurn(before, move, {
+          recordedReplay: true,
+          skipAutoLineProcessing: true,
+          skipSingleTerritoryAutoProcess: true,
+        }).nextState
+      );
+      const exported = serializeGameNotation({
+        boardType: 'hex8',
+        numPlayers: 2,
+        moves: result.moves,
+      });
+      expect(exported).toEqual(input);
+      assertStateParity(replayGameNotation(exported).finalState, result.finalState);
+    });
+
+    it.each(['', '@()', '@(e5)', '@(h7,h7)'])(
+      'rejects an ambiguous or invalid strike payment "%s" on its line',
+      (value) => {
+        const input = payment(value);
+        const line = input.split('\n').findIndex((text) => text.startsWith('132. ')) + 1;
+        expect(() => replayGameNotation(input)).toThrow(
+          new RegExp(`Line ${line}: ${value ? '' : 'Ambiguous recovery'}`)
+        );
+      }
+    );
+
+    // Put one marker just above the gap in a five-cell line. Either four-cell
+    // segment is free or the whole line can be collapsed by paying from h1.
+    function overlength(suffix: string) {
+      const game = replayGameNotation('[Board "square8"]\n[Players "2"]\n\n*').finalState;
+      game.currentPhase = 'movement';
+      game.players[0].ringsInHand = 0;
+      for (const [x, y] of [
+        [0, 3],
+        [1, 3],
+        [2, 2],
+        [3, 3],
+        [4, 3],
+      ]) {
+        game.board.markers.set(`${x},${y}`, { position: { x, y }, player: 1, type: 'regular' });
+      }
+      game.board.stacks.set('7,7', {
+        position: { x: 7, y: 7 },
+        rings: [2, 1],
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 2,
+      });
+      const opening = jest.spyOn(initialState, 'createInitialGameState').mockReturnValueOnce(game);
+      try {
+        return replayGameNotation(`[Board "square8"]\n[Players "2"]\n\n1. P1:RV c6-c5${suffix}\n*`);
+      } finally {
+        opening.mockRestore();
+      }
+    }
+
+    it.each(['', '[opt2][mode=line]', '[opt1][mode=line]@()'])(
+      'never guesses a payment or segment for c6-c5%s',
+      (suffix) => {
+        expect(() => overlength(suffix)).toThrow(/Line 4:/);
+      }
+    );
+
+    it('preserves a unique payment, a listed paid line and both explicit free segments', () => {
+      const paid = overlength('[opt1][mode=line]');
+      expect(paid.moves[0].extractionStacks).toEqual(['7,7']);
+      assertStateParity(
+        paid.finalState,
+        overlength('[opt1][mode=line]@(h1){a5,b5,c5,d5,e5}').finalState
+      );
+      for (const segment of ['a5,b5,c5,d5', 'b5,c5,d5,e5']) {
+        const suffix = `[opt2][mode=line]{${segment}}`;
+        const free = overlength(suffix);
+        expect(free.moves[0].extractionStacks).toEqual([]);
+        expect(serializeMoveToken(free.moves[0], 'square8')).toBe('P1:RV c6-c5' + suffix);
+      }
+    });
+  });
 
   it('strictly rejects illegal destination moves instead of falling back to another legal move', () => {
     // After 1. P1:R e5, P1 can move e5 to adjacent/ray hexes (e.g. e5-f5), NOT e5-f7 (illegal jump)
@@ -359,9 +582,9 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
       boardType: 'hex8',
       numPlayers: 2,
       moves,
-      rulesOptions: current.rulesOptions,
+      ...(current.rulesOptions && { rulesOptions: current.rulesOptions }),
       gameStatus: current.gameStatus,
-      winner: current.winner,
+      ...(current.winner !== undefined && { winner: current.winner }),
     });
 
     expect(rgn).toContain('[SwapRule "true"]');
@@ -429,5 +652,34 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
     expect(() =>
       replayGameNotation('[Format "RGN/1"]\n[Board "hex8"]\n[Players "2"]\n\n1. P2:M e5-f5\n')
     ).toThrow(/Line 5:.*Illegal move/);
+  });
+});
+
+describe('RGN departure export', () => {
+  it.each([
+    [3, 'RESIGN'],
+    [3, 'TIMEOUT'],
+    [4, 'RESIGN'],
+    [4, 'TIMEOUT'],
+  ] as const)('keeps %ip %s neutral until the outcome is known', (numPlayers, opcode) => {
+    const game = replayGameNotation(`[Board "hex8"]\n[Players "${numPlayers}"]\n1. P1:${opcode} *`);
+    expect(game.finalState.gameStatus).toBe('completed');
+    expect(game.finalState.winner).toBeUndefined();
+    const input = {
+      boardType: 'hex8',
+      numPlayers,
+      moves: game.moves,
+      gameStatus: game.finalState.gameStatus,
+    } as const;
+    const text = serializeGameNotation(input);
+    expect(parseGameNotation(text)).toMatchObject({ headers: { result: '*' }, resultToken: '*' });
+    expect(text).not.toContain('[Winner');
+    const replayed = replayGameNotation(text);
+    expect(replayed.finalState.winner).toBeUndefined();
+    expect(serializeGameNotation({ ...input, moves: replayed.moves })).toBe(text);
+    expect(parseGameNotation(serializeGameNotation({ ...input, winner: 2 }))).toMatchObject({
+      headers: { result: 'P2', winner: 2 },
+      resultToken: 'P2',
+    });
   });
 });

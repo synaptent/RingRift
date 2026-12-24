@@ -49,7 +49,7 @@ def manager_config():
 def manager(manager_config):
     """Create fresh DaemonManager for each test."""
     DaemonManager.reset_instance()
-    mgr = DaemonManager(manager_config)
+    mgr = DaemonManager.get_instance(manager_config)
     mgr._factories.clear()
     mgr._daemons.clear()
     yield mgr

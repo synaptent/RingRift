@@ -45,9 +45,12 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import re
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from app.core.event_bus import (
@@ -69,6 +72,27 @@ except ImportError:
         return None
 
 logger = logging.getLogger(__name__)
+
+
+def _wildcard_to_regex(pattern: str) -> str:
+    """Convert a glob-like topic pattern (with '*') into a safely anchored regex."""
+    return "^" + ".*".join(re.escape(part) for part in pattern.split("*")) + "$"
+
+
+def _safe_elo_delta(old_elo: float, new_elo: float) -> tuple[float, bool, bool]:
+    """Compute finite Elo delta and improvement/drop flags safely."""
+    if (
+        isinstance(old_elo, (int, float))
+        and not isinstance(old_elo, bool)
+        and isinstance(new_elo, (int, float))
+        and not isinstance(new_elo, bool)
+        and math.isfinite(old_elo)
+        and math.isfinite(new_elo)
+    ):
+        delta = float(new_elo) - float(old_elo)
+        if math.isfinite(delta):
+            return delta, delta > 0, delta < -10
+    return 0.0, False, False
 
 
 def _publish_sync_legacy_event(event: Event) -> int:
@@ -625,7 +649,7 @@ async def publish_elo_changed(
     job_id: str = "",
 ) -> int:
     """Publish Elo changed event."""
-    elo_delta = new_elo - old_elo
+    elo_delta, is_improvement, is_drop = _safe_elo_delta(old_elo, new_elo)
     event = EloChangedEvent(
         topic=TrainingTopics.ELO_CHANGED,
         config_key=config_key,
@@ -635,8 +659,8 @@ async def publish_elo_changed(
         old_elo=old_elo,
         new_elo=new_elo,
         elo_delta=elo_delta,
-        is_improvement=elo_delta > 0,
-        is_drop=elo_delta < -10,  # Significant drop
+        is_improvement=is_improvement,
+        is_drop=is_drop,
         source="evaluation",
     )
     return await publish(event)
@@ -780,7 +804,7 @@ async def publish_composite_elo_updated(
     num_players: int = 2,
 ) -> int:
     """Publish composite Elo updated event."""
-    elo_delta = new_elo - old_elo
+    elo_delta, is_improvement, _ = _safe_elo_delta(old_elo, new_elo)
     event = CompositeEloUpdatedEvent(
         topic=TrainingTopics.COMPOSITE_ELO_UPDATED,
         board_type=board_type,
@@ -793,7 +817,7 @@ async def publish_composite_elo_updated(
         new_elo=new_elo,
         elo_delta=elo_delta,
         games_played=games_played,
-        is_improvement=elo_delta > 0,
+        is_improvement=is_improvement,
         source="composite_elo",
     )
     return await publish(event)
@@ -914,7 +938,7 @@ def publish_composite_elo_updated_sync(
     num_players: int = 2,
 ) -> int:
     """Synchronously publish composite Elo updated event."""
-    elo_delta = new_elo - old_elo
+    elo_delta, is_improvement, _ = _safe_elo_delta(old_elo, new_elo)
     event = CompositeEloUpdatedEvent(
         topic=TrainingTopics.COMPOSITE_ELO_UPDATED,
         board_type=board_type,
@@ -927,7 +951,7 @@ def publish_composite_elo_updated_sync(
         new_elo=new_elo,
         elo_delta=elo_delta,
         games_played=games_played,
-        is_improvement=elo_delta > 0,
+        is_improvement=is_improvement,
         source="composite_elo",
     )
     return _publish_sync_legacy_event(event)
@@ -946,19 +970,24 @@ def publish_training_started_sync(
 
     Note: Also routes through unified event router for cross-system compatibility.
     """
+    extra = dict(kwargs)
+    source = extra.pop("source", "training")
+    event_kwargs = {
+        k: v for k, v in extra.items() if k in TrainingStartedEvent.__dataclass_fields__
+    }
     event = TrainingStartedEvent(
         topic=TrainingTopics.TRAINING_STARTED,
         config_key=config_key,
         job_id=job_id,
-        source="training",
-        **kwargs,
+        source=source,
+        **event_kwargs,
     )
 
     # Also route to unified system
     _route_to_unified_sync("training.started", {
         "config_key": config_key,
         "job_id": job_id,
-        **kwargs,
+        **extra,
     })
 
     return _publish_sync_legacy_event(event)
@@ -971,13 +1000,18 @@ def publish_step_completed_sync(
     **kwargs: Any,
 ) -> int:
     """Synchronously publish step completed event."""
+    extra = dict(kwargs)
+    source = extra.pop("source", "training")
+    event_kwargs = {
+        k: v for k, v in extra.items() if k in StepCompletedEvent.__dataclass_fields__
+    }
     event = StepCompletedEvent(
         topic=TrainingTopics.STEP_COMPLETED,
         config_key=config_key,
         step=step,
         loss=loss,
-        source="training",
-        **kwargs,
+        source=source,
+        **event_kwargs,
     )
     return _publish_sync_legacy_event(event)
 
@@ -989,13 +1023,18 @@ def publish_checkpoint_saved_sync(
     **kwargs: Any,
 ) -> int:
     """Synchronously publish checkpoint saved event."""
+    extra = dict(kwargs)
+    source = extra.pop("source", "checkpoint")
+    event_kwargs = {
+        k: v for k, v in extra.items() if k in CheckpointSavedEvent.__dataclass_fields__
+    }
     event = CheckpointSavedEvent(
         topic=TrainingTopics.CHECKPOINT_SAVED,
         config_key=config_key,
         checkpoint_path=checkpoint_path,
         step=step,
-        source="checkpoint",
-        **kwargs,
+        source=source,
+        **event_kwargs,
     )
     return _publish_sync_legacy_event(event)
 
@@ -1027,8 +1066,8 @@ def subscribe_to_training_events(
             logger.info(f"Training event: {event.topic}")
     """
     if "*" in topic_or_pattern:
-        # Pattern subscription
-        pattern = topic_or_pattern.replace(".", r"\.").replace("*", ".*")
+        # Pattern subscription (anchored & escaped)
+        pattern = _wildcard_to_regex(topic_or_pattern)
         event_filter = EventFilter(topic_pattern=pattern)
         return subscribe(event_filter, priority=priority)
     else:
@@ -1046,7 +1085,7 @@ def subscribe_to_evaluation_events(
         async def on_eval_event(event: EvaluationEvent):
             print(f"Eval event: {event.topic}, elo={event.elo}")
     """
-    pattern = TrainingTopics.ALL_EVAL.replace(".", r"\.").replace("*", ".*")
+    pattern = _wildcard_to_regex(TrainingTopics.ALL_EVAL)
     event_filter = EventFilter(topic_pattern=pattern)
     return subscribe(event_filter, priority=priority)
 
@@ -1066,7 +1105,7 @@ def subscribe_to_composite_events(
             # Handle with high priority
             pass
     """
-    pattern = TrainingTopics.ALL_COMPOSITE.replace(".", r"\.").replace("*", ".*")
+    pattern = _wildcard_to_regex(TrainingTopics.ALL_COMPOSITE)
     event_filter = EventFilter(topic_pattern=pattern)
     return subscribe(event_filter, priority=priority)
 
@@ -1089,6 +1128,9 @@ def wire_background_evaluator_events(evaluator: Any) -> None:
         wire_background_evaluator_events(evaluator)
         evaluator.start()
     """
+    if getattr(evaluator, "_events_wired", False) is True:
+        return
+
     original_process = evaluator._process_result
 
     def process_with_events(result):
@@ -1112,26 +1154,40 @@ def wire_background_evaluator_events(evaluator: Any) -> None:
         )
         bus.publish_sync(event)
 
-        # Also publish Elo changed event if significant
-        if hasattr(evaluator, '_last_published_elo'):
-            elo_delta = result.elo_estimate - evaluator._last_published_elo
-            if abs(elo_delta) > 5:  # Only publish significant changes
-                elo_event = EloChangedEvent(
-                    topic=TrainingTopics.ELO_CHANGED,
-                    config_key=getattr(evaluator, '_config_key', ''),
-                    old_elo=evaluator._last_published_elo,
-                    new_elo=result.elo_estimate,
-                    elo_delta=elo_delta,
-                    is_improvement=elo_delta > 0,
-                    is_drop=elo_delta < -10,
-                    source="background_eval",
-                )
-                bus.publish_sync(elo_event)
-                evaluator._last_published_elo = result.elo_estimate
-        else:
-            evaluator._last_published_elo = result.elo_estimate
+        # Also publish Elo changed event if finite and significant
+        elo_est = result.elo_estimate
+        if (
+            isinstance(elo_est, (int, float))
+            and not isinstance(elo_est, bool)
+            and math.isfinite(elo_est)
+        ):
+            prev_elo = getattr(evaluator, "_last_published_elo", None)
+            if (
+                isinstance(prev_elo, (int, float))
+                and not isinstance(prev_elo, bool)
+                and math.isfinite(prev_elo)
+            ):
+                elo_delta = float(elo_est) - float(prev_elo)
+                if abs(elo_delta) > 5:  # Only publish significant changes
+                    elo_event = EloChangedEvent(
+                        topic=TrainingTopics.ELO_CHANGED,
+                        config_key=getattr(evaluator, '_config_key', ''),
+                        eval_step=result.step,
+                        elo=float(elo_est),
+                        old_elo=float(prev_elo),
+                        new_elo=float(elo_est),
+                        elo_delta=elo_delta,
+                        is_improvement=elo_delta > 0,
+                        is_drop=elo_delta < -10,
+                        source="background_eval",
+                    )
+                    bus.publish_sync(elo_event)
+                    evaluator._last_published_elo = float(elo_est)
+            else:
+                evaluator._last_published_elo = float(elo_est)
 
     evaluator._process_result = process_with_events
+    evaluator._events_wired = True
     logger.info("[EventIntegration] Wired BackgroundEvaluator to event bus")
 
 
@@ -1142,15 +1198,24 @@ def wire_checkpoint_manager_events(manager: Any, config_key: str = "") -> None:
         manager: UnifiedCheckpointManager instance
         config_key: Configuration key for events
     """
+    if getattr(manager, "_events_wired", False) is True:
+        return
+
     original_save = manager.save_checkpoint
 
     def save_with_events(*args, **kwargs):
         result = original_save(*args, **kwargs)
 
         if result:
+            if hasattr(result, "path"):
+                ckpt_path = str(result.path)
+            elif isinstance(result, (str, Path)):
+                ckpt_path = str(result)
+            else:
+                ckpt_path = ""
             publish_checkpoint_saved_sync(
                 config_key=config_key,
-                checkpoint_path=str(result.path) if hasattr(result, 'path') else "",
+                checkpoint_path=ckpt_path,
                 step=result.step if hasattr(result, 'step') else 0,
                 is_best=getattr(result, 'is_best', False),
             )
@@ -1158,4 +1223,5 @@ def wire_checkpoint_manager_events(manager: Any, config_key: str = "") -> None:
         return result
 
     manager.save_checkpoint = save_with_events
+    manager._events_wired = True
     logger.info("[EventIntegration] Wired UnifiedCheckpointManager to event bus")

@@ -22,6 +22,7 @@ export interface GameState {
   readonly players: ReadonlyArray<Player>;
   readonly currentPhase: GamePhase;
   readonly mustMoveFromStackKey?: string | undefined;
+  readonly chainCapturePosition?: Position | undefined;
   readonly currentPlayer: number;
   readonly moveHistory: ReadonlyArray<Move>;
   readonly gameStatus: GameStatus;

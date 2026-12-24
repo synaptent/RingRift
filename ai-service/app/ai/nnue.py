@@ -20,14 +20,13 @@ instances and prevent memory leaks in long-running sessions.
 """
 from __future__ import annotations
 
-
 import contextlib
 import gc
 import logging
+import math
 import warnings
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import torch
@@ -240,7 +239,9 @@ class StochasticDepthLayer(nn.Module):
 
     def __init__(self, p: float = 0.1, mode: str = "batch"):
         super().__init__()
-        self.p = p
+        if isinstance(p, bool) or not math.isfinite(float(p)) or not (0.0 <= float(p) <= 1.0):
+            raise ValueError(f"Stochastic depth drop probability p must be in [0.0, 1.0], got {p!r}")
+        self.p = float(p)
         self.mode = mode
 
     def forward(self, x: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
@@ -256,6 +257,8 @@ class StochasticDepthLayer(nn.Module):
         if not self.training or self.p == 0.0:
             # During inference, apply with survival probability scaling
             return x + residual
+        if self.p >= 1.0:
+            return x
 
         survival_prob = 1.0 - self.p
 
@@ -359,16 +362,25 @@ class RingRiftNNUE(nn.Module):
             return layer
 
         # Multi-head feature projection
+        self._head_in_dims: tuple[int, ...] = ()
         if num_heads > 1:
-            # Split features into num_heads groups (e.g., by player)
-            # Each head projects its subset independently
-            head_dim = hidden_dim // num_heads
+            if num_heads > input_dim or num_heads > hidden_dim:
+                raise ValueError(
+                    f"num_heads ({num_heads}) must be <= input_dim ({input_dim}) and hidden_dim ({hidden_dim})"
+                )
+            # Partition input_dim and hidden_dim exactly so no features are dropped
+            # and concatenated head outputs always equal hidden_dim.
+            base_in, rem_in = divmod(input_dim, num_heads)
+            head_in_dims = [base_in + (1 if i < rem_in else 0) for i in range(num_heads)]
+            base_h, rem_h = divmod(hidden_dim, num_heads)
+            head_out_dims = [base_h + (1 if i < rem_h else 0) for i in range(num_heads)]
+            self._head_in_dims = tuple(head_in_dims)
             self.head_projections = nn.ModuleList([
-                maybe_spectral_norm(nn.Linear(input_dim // num_heads, head_dim, bias=True))
-                for _ in range(num_heads)
+                maybe_spectral_norm(nn.Linear(in_d, out_d, bias=True))
+                for in_d, out_d in zip(head_in_dims, head_out_dims, strict=True)
             ])
             self.accumulator = None  # Using head projections instead
-            acc_output_dim = hidden_dim
+            acc_output_dim = sum(head_out_dims)
         else:
             # Single accumulator (original behavior)
             self.accumulator = maybe_spectral_norm(nn.Linear(input_dim, hidden_dim, bias=True))
@@ -399,9 +411,21 @@ class RingRiftNNUE(nn.Module):
 
         # Legacy hidden attribute for backwards compatibility
         self.hidden = None  # Now using hidden_blocks
+        self._output_in_dim = current_dim
 
         # Output layer: single scalar value
-        self.output = maybe_spectral_norm(nn.Linear(32, 1))
+        self.output = maybe_spectral_norm(nn.Linear(current_dim, 1))
+
+    def _project_accumulator(self, features: torch.Tensor) -> torch.Tensor:
+        if self.head_projections is not None:
+            chunks = torch.split(features, self._head_in_dims, dim=-1)
+            head_outputs = [
+                proj(chunk)
+                for proj, chunk in zip(self.head_projections, chunks, strict=True)
+            ]
+            return torch.cat(head_outputs, dim=-1)
+        assert self.accumulator is not None
+        return self.accumulator(features)
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         """Forward pass.
@@ -412,18 +436,7 @@ class RingRiftNNUE(nn.Module):
         Returns:
             Shape (batch, 1) values in [-1, 1]
         """
-        # Multi-head or single accumulator projection
-        if self.head_projections is not None:
-            # Split features into chunks for each head
-            chunk_size = features.shape[-1] // self.num_heads
-            chunks = [features[..., i*chunk_size:(i+1)*chunk_size] for i in range(self.num_heads)]
-            # Project each chunk through its head
-            head_outputs = [proj(chunk) for proj, chunk in zip(self.head_projections, chunks, strict=False)]
-            # Concatenate head outputs
-            acc = torch.cat(head_outputs, dim=-1)
-        else:
-            # Single accumulator (original behavior)
-            acc = self.accumulator(features)
+        acc = self._project_accumulator(features)
 
         # Optional batch normalization before activation
         if self.acc_batch_norm is not None:
@@ -463,20 +476,7 @@ class RingRiftNNUE(nn.Module):
               - values: Shape (batch, 1) in [-1, 1]
               - hidden: Shape (batch, 32) last hidden layer features
         """
-        # Multi-head or single accumulator projection
-        if self.head_projections is not None:
-            chunk_size = features.shape[-1] // self.num_heads
-            chunks = [
-                features[..., i * chunk_size : (i + 1) * chunk_size]
-                for i in range(self.num_heads)
-            ]
-            head_outputs = [
-                proj(chunk)
-                for proj, chunk in zip(self.head_projections, chunks, strict=False)
-            ]
-            acc = torch.cat(head_outputs, dim=-1)
-        else:
-            acc = self.accumulator(features)
+        acc = self._project_accumulator(features)
 
         if self.acc_batch_norm is not None:
             acc = self.acc_batch_norm(acc)
@@ -511,13 +511,17 @@ class RingRiftNNUE(nn.Module):
                 x = x.float()
             acc = getattr(self, "accumulator", None)
             weight = getattr(acc, "weight", None)
-            device = weight.device if isinstance(weight, torch.Tensor) else next(self.parameters()).device
+            if isinstance(weight, torch.Tensor):
+                device = weight.device
+            else:
+                first_param = next(self.parameters(), None)
+                device = first_param.device if first_param is not None else torch.device("cpu")
             if x.device != device:
                 x = x.to(device)
             value = self.forward(x)
         return float(value.item() if value.device.type == "cpu" else value.cpu().item())
 
-    def quantize_dynamic(self) -> "RingRiftNNUE":
+    def quantize_dynamic(self) -> RingRiftNNUE:
         """Apply dynamic int8 quantization for faster CPU inference.
 
         Returns:
@@ -525,6 +529,18 @@ class RingRiftNNUE(nn.Module):
         """
         self.cpu()
         self.eval()
+
+        # On Apple Silicon (ARM macOS), PyTorch defaults quantized.engine to 'none'
+        # even when 'qnnpack' is compiled in; select a supported engine before quantizing.
+        if (
+            hasattr(torch.backends, "quantized")
+            and torch.backends.quantized.engine == "none"
+            and torch.backends.quantized.supported_engines
+        ):
+            for preferred in ("qnnpack", "fbgemm", "onednn"):
+                if preferred in torch.backends.quantized.supported_engines:
+                    torch.backends.quantized.engine = preferred
+                    break
 
         # PyTorch's eager quantization API is currently deprecated upstream, but
         # it is still the compatibility path available in this codebase until a
@@ -550,7 +566,7 @@ class RingRiftNNUE(nn.Module):
         cls,
         checkpoint_path: str,
         board_type: BoardType = BoardType.SQUARE8,
-    ) -> "RingRiftNNUE":
+    ) -> RingRiftNNUE:
         """Load a quantized model from checkpoint.
 
         Args:
@@ -571,12 +587,12 @@ class RingRiftNNUE(nn.Module):
             num_hidden_layers=num_hidden_layers,
         )
 
-        # Load state dict (may need to handle quantized format)
+        # Load state dict (quantize structure first when loading quantized_state_dict)
         if "quantized_state_dict" in checkpoint:
-            # Load quantized weights
+            model = model.quantize_dynamic()
             model.load_state_dict(checkpoint["quantized_state_dict"])
         else:
-            model.load_state_dict(checkpoint["model_state_dict"])
+            model.load_state_dict(checkpoint.get("model_state_dict", checkpoint))
 
         model.eval()
         return model
@@ -642,7 +658,7 @@ class MultiPlayerNNUE(RingRiftNNUE):
                 return nn.utils.spectral_norm(layer)
             return layer
 
-        self.output = maybe_spectral_norm(nn.Linear(32, num_players))
+        self.output = maybe_spectral_norm(nn.Linear(self._output_in_dim, num_players))
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         """Forward pass returning per-player scores.
@@ -653,40 +669,7 @@ class MultiPlayerNNUE(RingRiftNNUE):
         Returns:
             Shape (batch, num_players) scores, one per player
         """
-        # Multi-head or single accumulator projection
-        if self.head_projections is not None:
-            chunk_size = features.shape[-1] // self.num_heads
-            chunks = [
-                features[..., i * chunk_size : (i + 1) * chunk_size]
-                for i in range(self.num_heads)
-            ]
-            head_outputs = [
-                proj(chunk)
-                for proj, chunk in zip(self.head_projections, chunks, strict=False)
-            ]
-            acc = torch.cat(head_outputs, dim=-1)
-        else:
-            acc = self.accumulator(features)
-
-        # Optional batch normalization before activation
-        if self.acc_batch_norm is not None:
-            acc = self.acc_batch_norm(acc)
-
-        # ClippedReLU activation
-        acc = torch.clamp(acc, 0.0, 1.0)
-
-        # Concatenate perspectives
-        x = torch.cat([acc, acc], dim=-1)
-
-        # Hidden layers with residual blocks
-        if self.hidden_blocks:
-            for block in self.hidden_blocks:
-                x = block(x)
-        elif self.hidden is not None:
-            x = self.hidden(x)
-
-        # Output per-player scores (tanh for bounded [-1, 1] range)
-        return torch.tanh(self.output(x))
+        return super().forward(features)
 
     def forward_with_hidden(
         self, features: torch.Tensor
@@ -701,35 +684,7 @@ class MultiPlayerNNUE(RingRiftNNUE):
               - values: Shape (batch, num_players) per-player scores
               - hidden: Shape (batch, 32) last hidden layer features
         """
-        if self.head_projections is not None:
-            chunk_size = features.shape[-1] // self.num_heads
-            chunks = [
-                features[..., i * chunk_size : (i + 1) * chunk_size]
-                for i in range(self.num_heads)
-            ]
-            head_outputs = [
-                proj(chunk)
-                for proj, chunk in zip(self.head_projections, chunks, strict=False)
-            ]
-            acc = torch.cat(head_outputs, dim=-1)
-        else:
-            acc = self.accumulator(features)
-
-        if self.acc_batch_norm is not None:
-            acc = self.acc_batch_norm(acc)
-
-        acc = torch.clamp(acc, 0.0, 1.0)
-        x = torch.cat([acc, acc], dim=-1)
-
-        if self.hidden_blocks:
-            for block in self.hidden_blocks:
-                x = block(x)
-        elif self.hidden is not None:
-            x = self.hidden(x)
-
-        hidden = x
-        values = torch.tanh(self.output(x))
-        return values, hidden
+        return super().forward_with_hidden(features)
 
     def forward_single(self, features: np.ndarray) -> np.ndarray:
         """Convenience method for single-sample inference.
@@ -743,7 +698,8 @@ class MultiPlayerNNUE(RingRiftNNUE):
         self.eval()
         with torch.no_grad():
             x = torch.from_numpy(features[None, ...]).float()
-            device = next(self.parameters()).device
+            first_param = next(self.parameters(), None)
+            device = first_param.device if first_param is not None else torch.device("cpu")
             x = x.to(device)
             values = self.forward(x)
         return values.cpu().numpy()[0]
@@ -780,18 +736,25 @@ class MultiPlayerNNUE(RingRiftNNUE):
 
         if player_numbers is None:
             player_numbers = [1] * len(states)
+        elif len(player_numbers) != len(states):
+            raise ValueError(
+                f"player_numbers length ({len(player_numbers)}) must match states length ({len(states)})"
+            )
+
+        first_param = next(self.parameters(), None)
+        device = first_param.device if first_param is not None else torch.device("cpu")
+        if not states:
+            return torch.empty((0, self.num_players), dtype=torch.float32, device=device)
 
         features_list = [
             extract_features_from_gamestate(state, pn)
-            for state, pn in zip(states, player_numbers, strict=False)
+            for state, pn in zip(states, player_numbers, strict=True)
         ]
         features = np.stack(features_list, axis=0)
 
         self.eval()
         with torch.no_grad():
-            x = torch.from_numpy(features).float()
-            device = next(self.parameters()).device
-            x = x.to(device)
+            x = torch.from_numpy(features).float().to(device)
             return self.forward(x)
 
     @classmethod
@@ -800,7 +763,7 @@ class MultiPlayerNNUE(RingRiftNNUE):
         checkpoint_path: str,
         board_type: BoardType = BoardType.SQUARE8,
         num_players: int = 4,
-    ) -> "MultiPlayerNNUE":
+    ) -> MultiPlayerNNUE:
         """Load a multi-player NNUE model from checkpoint.
 
         Args:
@@ -1836,21 +1799,23 @@ class NNUEEvaluator:
 
 
 def extract_features_from_gpu_batch_vectorized(
-    stack_owner: "torch.Tensor",      # (batch, H, W)
-    stack_height: "torch.Tensor",     # (batch, H, W)
-    territory_owner: "torch.Tensor",  # (batch, H, W)
-    current_player: "torch.Tensor",   # (batch,)
+    stack_owner: torch.Tensor,      # (batch, H, W)
+    stack_height: torch.Tensor,     # (batch, H, W)
+    territory_owner: torch.Tensor,  # (batch, H, W)
+    current_player: torch.Tensor,   # (batch,)
     num_players: int = 2,
-) -> "torch.Tensor":
+) -> torch.Tensor:
     """Fully vectorized batch feature extraction from GPU tensors.
 
     Extracts NNUE features directly from GPU batch state tensors for
     efficient batch evaluation during NNUE-guided selfplay.
 
-    Feature planes (12 total) - PERSPECTIVE ROTATED:
+    Feature planes (26 spatial + 32 global = FEATURE_DIMS[board_type]) - PERSPECTIVE ROTATED:
     - Planes 0-3: Ring/stack presence (plane 0 = current player)
     - Planes 4-7: Stack height normalized (plane 4 = current player)
     - Planes 8-11: Territory ownership (plane 8 = current player)
+    - Global 4: Default phase indicator (1.0)
+    - Global 24: Board occupancy ratio
 
     Args:
         stack_owner: (batch, H, W) tensor of stack owners (0=empty, 1-4=player)
@@ -1860,54 +1825,51 @@ def extract_features_from_gpu_batch_vectorized(
         num_players: Number of players in the game
 
     Returns:
-        (batch, feature_dim) tensor of features
+        (batch, H * W * FEATURE_PLANES + GLOBAL_FEATURES) tensor of features
     """
     batch_size = stack_owner.shape[0]
     H, W = stack_owner.shape[1], stack_owner.shape[2]
     device = stack_owner.device
+    num_positions = H * W
 
-    # Initialize features: (batch, 12, H, W)
-    features = torch.zeros(batch_size, FEATURE_PLANES, H, W, device=device)
+    # Initialize spatial features: (batch, FEATURE_PLANES, H, W)
+    features = torch.zeros(batch_size, FEATURE_PLANES, H, W, dtype=torch.float32, device=device)
 
-    # Create player indices: (num_players,) = [1, 2, ..., num_players]
-    players = torch.arange(1, num_players + 1, device=device)
+    if batch_size > 0:
+        # Create player indices: (num_players,) = [1, 2, ..., num_players]
+        players = torch.arange(1, num_players + 1, dtype=torch.long, device=device)
 
-    # Current player expanded: (batch, 1)
-    cp = current_player.unsqueeze(1)
+        # Current player expanded: (batch, 1)
+        cp = current_player.to(torch.long).unsqueeze(1)
 
-    # Compute rotation for all players: (batch, num_players)
-    # For player p: rotated = 0 if p == cp, else ((p - cp) % num_players)
-    is_current = (players.unsqueeze(0) == cp)  # (batch, num_players)
-    rotation = torch.where(
-        is_current,
-        torch.zeros(batch_size, num_players, dtype=torch.long, device=device),
-        (players.unsqueeze(0) - cp) % num_players
-    )  # (batch, num_players)
+        # Compute rotation for all players: (batch, num_players)
+        rotation = (players.unsqueeze(0) - cp) % num_players  # (batch, num_players)
+        batch_idx = torch.arange(batch_size, dtype=torch.long, device=device)
 
-    # For each player, scatter their features to the rotated plane
-    for p_idx, p in enumerate(range(1, num_players + 1)):
-        # Masks for this player: (batch, H, W)
-        owner_mask = (stack_owner == p).float()
-        height_feature = torch.clamp((stack_height * owner_mask) / 5.0, 0, 1)
-        territory_mask = (territory_owner == p).float()
+        # For each player, scatter their features to the rotated plane
+        for p_idx, p in enumerate(range(1, num_players + 1)):
+            owner_mask = (stack_owner == p).float()
+            height_feature = torch.clamp((stack_height.float() * owner_mask) / 5.0, 0.0, 1.0)
+            territory_mask = (territory_owner == p).float()
 
-        # Get rotation for this player: (batch,)
-        rot = rotation[:, p_idx]
+            rot = rotation[:, p_idx]
 
-        # Scatter to appropriate planes using advanced indexing
-        batch_idx = torch.arange(batch_size, device=device)
+            # Planes 0-3: Ring presence
+            features[batch_idx, rot] = owner_mask
 
-        # Planes 0-3: Ring presence
-        features[batch_idx, rot] = owner_mask
+            # Planes 4-7: Stack height
+            features[batch_idx, 4 + rot] = height_feature
 
-        # Planes 4-7: Stack height
-        features[batch_idx, 4 + rot] = height_feature
+            # Planes 8-11: Territory
+            features[batch_idx, 8 + rot] = territory_mask
 
-        # Planes 8-11: Territory
-        features[batch_idx, 8 + rot] = territory_mask
+    # Append global features (32) so output matches FEATURE_DIMS[board_type]
+    global_features = torch.zeros(batch_size, GLOBAL_FEATURES, dtype=torch.float32, device=device)
+    if batch_size > 0 and num_positions > 0:
+        global_features[:, 4] = 1.0  # Default phase slot
+        global_features[:, 24] = (stack_owner > 0).float().sum(dim=(1, 2)) / float(num_positions)
 
-    # Flatten to (batch, feature_dim)
-    return features.view(batch_size, -1)
+    return torch.cat([features.view(batch_size, -1), global_features], dim=1)
 
 
 class BatchNNUEEvaluator:
@@ -1921,7 +1883,7 @@ class BatchNNUEEvaluator:
         board_type: BoardType,
         num_players: int = 2,
         model_path: str | None = None,
-        device: Optional["torch.device"] = None,
+        device: torch.device | None = None,
     ):
         self.board_type = board_type
         self.num_players = num_players
@@ -1946,11 +1908,11 @@ class BatchNNUEEvaluator:
 
     def evaluate_batch(
         self,
-        stack_owner: "torch.Tensor",
-        stack_height: "torch.Tensor",
-        territory_owner: "torch.Tensor",
-        current_player: "torch.Tensor",
-    ) -> "torch.Tensor":
+        stack_owner: torch.Tensor,
+        stack_height: torch.Tensor,
+        territory_owner: torch.Tensor,
+        current_player: torch.Tensor,
+    ) -> torch.Tensor:
         """Evaluate a batch of game states.
 
         Args:
@@ -1962,15 +1924,18 @@ class BatchNNUEEvaluator:
         Returns:
             (batch,) tensor of evaluation scores in centipawn-like range
         """
-        if not self.available or self.model is None:
-            # Return zeros if model not available
-            return torch.zeros(stack_owner.shape[0], device=self.device)
+        batch_size = stack_owner.shape[0]
+        if batch_size == 0 or not self.available or self.model is None:
+            # Return zeros if empty batch or model not available
+            return torch.zeros(batch_size, dtype=torch.float32, device=self.device)
 
         # Extract features
         features = extract_features_from_gpu_batch_vectorized(
             stack_owner, stack_height, territory_owner,
             current_player, self.num_players
         )
+        if features.device != self.device:
+            features = features.to(self.device)
 
         # Evaluate with model
         with torch.no_grad():

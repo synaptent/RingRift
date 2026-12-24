@@ -126,6 +126,7 @@ export function createMockSandboxContext(overrides: Partial<any> = {}): any {
     backendSandboxError: null,
     setBackendSandboxError: jest.fn(),
     sandboxEngine: null,
+    sandboxChoiceResolverRef: { current: null },
     sandboxPendingChoice: null,
     setSandboxPendingChoice: jest.fn(),
     sandboxCaptureChoice: null,

@@ -29,6 +29,7 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
+import { config } from '../config';
 import type { WebSocketServer } from '../websocket/server';
 
 // Module-level reference to the WebSocket server for session termination
@@ -43,6 +44,15 @@ export function setWebSocketServer(server: WebSocketServer | null): void {
 }
 
 const router = Router();
+
+/** Stored outcomes that always have a winner, so a null winnerId means an AI won. */
+const OUTCOMES_WITH_A_WINNER: ReadonlySet<string> = new Set([
+  'ring_elimination',
+  'territory_control',
+  'last_player_standing',
+  'timeout',
+  'resignation',
+]);
 
 /**
  * Field names or constraint name behind a Prisma P2002, as a string list.
@@ -274,6 +284,17 @@ router.put(
       }
     }
 
+    let emailChanged = false;
+    if (email) {
+      const currentResult = await withQueryTimeoutStrict(
+        prisma.user.findUnique({ where: { id: userId }, select: { email: true } })
+      );
+      if (!currentResult.success) {
+        throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
+      }
+      emailChanged = currentResult.data?.email !== email;
+    }
+
     let updateResult;
     try {
       updateResult = await withQueryTimeoutStrict(
@@ -282,6 +303,17 @@ router.put(
           data: {
             ...(username && { username }),
             ...(email && { email }),
+            // Links sent to the old address must not confirm the new one. The
+            // sent date is cleared too: nothing was sent to the new address, so
+            // the account must not be removed for staying unconfirmed.
+            ...(emailChanged && {
+              emailVerified: false,
+              verificationToken: null,
+              verificationTokenExpires: null,
+              verificationEmailSentAt: null,
+              passwordResetToken: null,
+              passwordResetExpires: null,
+            }),
             updatedAt: new Date(),
           },
           select: {
@@ -440,19 +472,34 @@ router.get(
 
     const recentGames = recentGamesResult.data;
 
-    // Calculate win rate
-    const winRate = user.gamesPlayed > 0 ? (user.gamesWon / user.gamesPlayed) * 100 : 0;
+    // Calculate win rate (clamped to [0, 100] and non-negative losses)
+    const winRate =
+      user.gamesPlayed > 0
+        ? Math.min(100, Math.max(0, (user.gamesWon / user.gamesPlayed) * 100))
+        : 0;
+    const gamesLost = Math.max(0, user.gamesPlayed - user.gamesWon);
 
-    // Get rating history from database (last 30 entries)
-    const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
-
-    // Map to expected format (date/rating for charting)
-    const ratingHistory = ratingHistoryData.map((entry) => ({
-      date: entry.timestamp,
-      rating: entry.newRating,
-      change: entry.change,
-      gameId: entry.gameId,
-    }));
+    // Get rating history from database (last 30 entries); non-critical on failure
+    let ratingHistory: Array<{
+      date: Date;
+      rating: number;
+      change: number;
+      gameId: string | null;
+    }> = [];
+    try {
+      const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
+      ratingHistory = ratingHistoryData.map((entry) => ({
+        date: entry.timestamp,
+        rating: entry.newRating,
+        change: entry.change,
+        gameId: entry.gameId,
+      }));
+    } catch (historyError) {
+      httpLogger.warn(req, 'Rating history unavailable for user stats', {
+        userId,
+        error: historyError instanceof Error ? historyError.message : String(historyError),
+      });
+    }
 
     // If no history yet, include current rating as starting point
     if (ratingHistory.length === 0) {
@@ -463,7 +510,7 @@ router.get(
       rating: user.rating,
       gamesPlayed: user.gamesPlayed,
       gamesWon: user.gamesWon,
-      gamesLost: user.gamesPlayed - user.gamesWon,
+      gamesLost,
       winRate: Math.round(winRate * 100) / 100,
       recentGames,
       ratingHistory,
@@ -1394,13 +1441,28 @@ router.delete(
     // the transaction ensures that even if this call fails, the user cannot
     // establish new connections.
     if (wsServer) {
-      const terminatedCount = wsServer.terminateUserSessions(userId, 'Account deleted');
-      httpLogger.info(req, 'WebSocket sessions terminated for deleted user', {
-        event: 'user_delete_ws_termination',
-        userId,
-        terminatedCount,
-      });
+      try {
+        const terminatedCount = wsServer.terminateUserSessions(userId, 'Account deleted');
+        httpLogger.info(req, 'WebSocket sessions terminated for deleted user', {
+          event: 'user_delete_ws_termination',
+          userId,
+          terminatedCount,
+        });
+      } catch (wsError) {
+        httpLogger.warn(req, 'Failed to terminate WebSocket sessions for deleted user', {
+          event: 'user_delete_ws_termination_failed',
+          userId,
+          error: wsError instanceof Error ? wsError.message : String(wsError),
+        });
+      }
     }
+
+    res.clearCookie('refreshToken', {
+      httpOnly: true,
+      secure: config.isProduction,
+      sameSite: config.isProduction ? 'strict' : 'lax',
+      path: '/api/auth',
+    });
 
     httpLogger.info(req, 'User account deleted (soft-delete)', {
       event: 'user_delete',
@@ -1620,6 +1682,7 @@ router.get(
           startedAt: true,
           endedAt: true,
           status: true,
+          outcome: true,
           winnerId: true,
           boardType: true,
           maxPlayers: true,
@@ -1656,17 +1719,46 @@ router.get(
     const games = gamesResult.data;
     const wasGamesTruncated = games.length >= MAX_EXPORT_GAMES;
 
+    // An AI winner has no account, so winnerId is null for its wins as well as
+    // for draws. The stored outcome settles most games. Read the much larger
+    // saved position only for the few where it does not.
+    const isUnclearResult = (game: (typeof games)[number]) =>
+      (game.status === 'completed' || game.status === 'finished') &&
+      game.winnerId == null &&
+      !(game.outcome != null && OUTCOMES_WITH_A_WINNER.has(game.outcome));
+    const unclearIds = games.filter(isUnclearResult).map((game) => game.id);
+    const gamesWonByAI = new Set<string>();
+    if (unclearIds.length > 0) {
+      const savedResult = await withQueryTimeoutStrict(
+        prisma.game.findMany({
+          where: { id: { in: unclearIds } },
+          select: { id: true, status: true, outcome: true, maxPlayers: true, gameState: true },
+        })
+      );
+      if (!savedResult.success) {
+        throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
+      }
+      for (const { id, ...saved } of savedResult.data) {
+        try {
+          const metadata = replayMetadata(saved);
+          if ('result' in metadata && metadata.result.winner != null) gamesWonByAI.add(id);
+        } catch {
+          httpLogger.warn(req, 'Exported game result unavailable', { gameId: id });
+        }
+      }
+    }
+
     // Transform games to user-friendly format
     const formattedGames = games.map((game) => {
       // Determine user's result in this game
       let result: 'win' | 'loss' | 'draw' | 'in_progress' | 'abandoned' = 'in_progress';
       if (game.status === 'completed' || game.status === 'finished') {
-        if (game.winnerId === null) {
-          result = 'draw';
-        } else if (game.winnerId === userId) {
+        if (game.winnerId === userId) {
           result = 'win';
-        } else {
+        } else if (game.winnerId != null || !isUnclearResult(game) || gamesWonByAI.has(game.id)) {
           result = 'loss';
+        } else {
+          result = 'draw';
         }
       } else if (game.status === 'abandoned' || game.status === 'cancelled') {
         result = 'abandoned';
@@ -1706,10 +1798,12 @@ router.get(
       };
     });
 
-    // Calculate statistics
-    const losses = user.gamesPlayed - user.gamesWon;
+    // Calculate statistics (clamped to valid bounds)
+    const losses = Math.max(0, user.gamesPlayed - user.gamesWon);
     const winRate =
-      user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0;
+      user.gamesPlayed > 0
+        ? Math.min(100, Math.max(0, Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100))
+        : 0;
 
     // Build export data structure
     const exportData = {
@@ -1744,11 +1838,12 @@ router.get(
       },
     };
 
-    // Set headers for file download
+    // Set headers for file download (sanitize userId to prevent header injection)
+    const safeFilenameId = userId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'user';
     res.setHeader('Content-Type', 'application/json');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="ringrift-data-export-${userId}.json"`
+      `attachment; filename="ringrift-data-export-${safeFilenameId}.json"`
     );
 
     httpLogger.info(req, 'User data exported', {

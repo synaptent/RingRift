@@ -373,6 +373,94 @@ describe('usePendingChoice', () => {
     expect(mockRespondToChoice).not.toHaveBeenCalled();
   });
 
+  describe('decision timer snapshot', () => {
+    const first: PlayerChoice = {
+      id: 'first',
+      gameId: 'game-123',
+      type: 'line_order',
+      playerNumber: 1,
+      prompt: 'Choose a line',
+      options: [],
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 100000 });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['new choice', 'reissued ID', 'revised deadline', 'cancel', 'untimed'] as const)(
+      'never exposes the old tick after %s',
+      (event) => {
+        const cancels = event === 'cancel' || event === 'untimed';
+        mockContextValue = createMockGameContext({
+          pendingChoice: first,
+          choiceDeadline: Date.now() + (cancels ? 8000 : 250),
+        });
+        const trace: ReturnType<typeof usePendingChoice>[] = [];
+        const { result, rerender, unmount } = renderHook(() => {
+          const pending = usePendingChoice();
+          trace.push(pending);
+          return pending;
+        });
+        act(() => jest.advanceTimersByTime(250));
+        expect(result.current.timeRemaining).toBe(cancels ? 7750 : 0);
+        expect(result.current.isExpiredClientSide).toBe(!cancels);
+        trace.length = 0;
+        const choice =
+          event === 'cancel'
+            ? null
+            : event === 'revised deadline'
+              ? first
+              : { ...first, id: event === 'new choice' ? 'next' : first.id };
+        const deadline = cancels ? null : Date.now() + 9000;
+        mockContextValue = createMockGameContext({
+          pendingChoice: choice,
+          choiceDeadline: deadline,
+        });
+        rerender();
+
+        expect(result.current.timeRemaining).toBe(cancels ? null : 9000);
+        expect(trace.length).toBeGreaterThan(0);
+        for (const frame of trace) {
+          expect(frame.choice).toBe(choice);
+          expect(frame.deadline).toBe(deadline);
+          expect(frame.isExpiredClientSide).toBe(false);
+          expect(frame.timeRemaining).not.toBe(cancels ? 7750 : 0);
+          if (frame.view) {
+            expect(frame.view.timeRemainingMs).toBe(frame.timeRemaining);
+            expect(frame.view.isExpiredClientSide).toBe(false);
+          }
+        }
+        act(() => jest.advanceTimersByTime(250));
+        expect(result.current.timeRemaining).toBe(cancels ? null : 8750);
+        unmount();
+        expect(jest.getTimerCount()).toBe(0);
+      }
+    );
+
+    it('starts a fresh timer from idle and leaves server expiry to the host', () => {
+      const { result, rerender, unmount } = renderHook(usePendingChoice);
+      expect(result.current.timeRemaining).toBeNull();
+      mockContextValue = createMockGameContext({
+        pendingChoice: first,
+        choiceDeadline: Date.now() + 500,
+      });
+      rerender();
+      expect(result.current.timeRemaining).toBe(500);
+      act(() => jest.advanceTimersByTime(249));
+      expect(result.current.timeRemaining).toBe(500);
+      act(() => jest.advanceTimersByTime(1));
+      expect(result.current.timeRemaining).toBe(250);
+      act(() => jest.advanceTimersByTime(500));
+      expect(result.current.view?.isExpiredClientSide).toBe(true);
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      unmount();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it('timeRemaining returns null when no deadline', () => {
     mockContextValue = createMockGameContext({ choiceDeadline: null });
 

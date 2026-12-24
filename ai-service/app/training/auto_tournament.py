@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -78,9 +80,12 @@ class RegisteredModel:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RegisteredModel":
-        """Create from dictionary."""
-        data["metadata"] = ModelMetadata.from_dict(data["metadata"])
-        return cls(**data)
+        """Create from dictionary without mutating caller input."""
+        copied = dict(data)
+        raw_meta = copied.get("metadata")
+        if isinstance(raw_meta, dict):
+            copied["metadata"] = ModelMetadata.from_dict(raw_meta)
+        return cls(**copied)
 
     @property
     def win_rate(self) -> float:
@@ -184,22 +189,38 @@ def calculate_binomial_p_value(
     Returns:
         One-tailed p-value for successes >= observed.
     """
-    if trials == 0:
+    if trials <= 0:
+        return 1.0
+    if not math.isfinite(null_probability) or not (0.0 <= null_probability <= 1.0):
+        raise ValueError(
+            f"null_probability must be in [0.0, 1.0], got {null_probability}"
+        )
+    if successes <= 0:
+        return 1.0
+    if successes > trials:
+        return 0.0
+    if null_probability == 0.0:
+        return 0.0
+    if null_probability == 1.0:
         return 1.0
 
-    # Calculate probability of getting >= successes wins by chance
-    # Using exact binomial calculation
+    # Log-space exact binomial tail prevents OverflowError for large trial counts (n >= 1030).
+    log_p = math.log(null_probability)
+    log_q = math.log(1.0 - null_probability)
+    log_n_fact = math.lgamma(trials + 1)
+
     p_value = 0.0
-
     for k in range(successes, trials + 1):
-        # Binomial coefficient: C(n, k) = n! / (k! * (n-k)!)
-        coeff = _binomial_coefficient(trials, k)
-        p_k = null_probability ** k
-        p_nk = (1 - null_probability) ** (trials - k)
-        prob = coeff * p_k * p_nk
-        p_value += prob
+        log_prob = (
+            log_n_fact
+            - math.lgamma(k + 1)
+            - math.lgamma(trials - k + 1)
+            + k * log_p
+            + (trials - k) * log_q
+        )
+        p_value += math.exp(log_prob)
 
-    return p_value
+    return min(1.0, max(0.0, p_value))
 
 
 def _binomial_coefficient(n: int, k: int) -> int:
@@ -231,21 +252,22 @@ def calculate_elo_change(
     Returns:
         Tuple of (new_rating_a, new_rating_b).
     """
-    # Expected score for A
-    expected_a = 1.0 / (1.0 + 10 ** ((rating_b - rating_a) / 400.0))
-    expected_b = 1.0 - expected_a
+    # Expected score for A (clamped exponent prevents OverflowError on extreme rating diffs)
+    exp_a = expected_score(rating_a, rating_b)
+    exp_b = 1.0 - exp_a
 
     score_b = 1.0 - score_a
 
-    new_rating_a = rating_a + k_factor * (score_a - expected_a)
-    new_rating_b = rating_b + k_factor * (score_b - expected_b)
+    new_rating_a = rating_a + k_factor * (score_a - exp_a)
+    new_rating_b = rating_b + k_factor * (score_b - exp_b)
 
     return new_rating_a, new_rating_b
 
 
 def expected_score(rating_a: float, rating_b: float) -> float:
     """Calculate expected score for player A against player B."""
-    return 1.0 / (1.0 + 10 ** ((rating_b - rating_a) / 400.0))
+    exponent = max(-300.0, min(300.0, (rating_b - rating_a) / 400.0))
+    return 1.0 / (1.0 + 10.0 ** exponent)
 
 
 # =============================================================================
@@ -355,8 +377,24 @@ class AutoTournamentPipeline:
                 logger.warning(f"Failed to load registry: {e}")
                 self._models = {}
 
+    @staticmethod
+    def _atomic_write_json(path: str, payload: dict[str, Any]) -> None:
+        """Atomically write strict JSON (rejecting NaN/Inf) to disk."""
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, allow_nan=False)
+            os.replace(tmp_path, path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+
     def _save_registry(self) -> None:
-        """Save model registry to disk."""
+        """Save model registry to disk atomically."""
         data = {
             "models": {
                 model_id: model.to_dict()
@@ -365,8 +403,7 @@ class AutoTournamentPipeline:
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
-        with open(self.registry_file, "w") as f:
-            json.dump(data, f, indent=2)
+        self._atomic_write_json(self.registry_file, data)
 
         logger.info(f"Saved registry with {len(self._models)} models")
 
@@ -413,21 +450,26 @@ class AutoTournamentPipeline:
         model_name = os.path.splitext(os.path.basename(full_path))[0]
         model_id = f"{model_name}_{uuid.uuid4().hex[:8]}"
 
-        # Check if this exact checkpoint is already registered (by checksum)
-        for existing in self._models.values():
-            if existing.metadata.checksum == metadata.checksum:
-                logger.info(
-                    f"Model with checksum {metadata.checksum[:16]}... "
-                    f"already registered as {existing.model_id}"
-                )
-                return existing.model_id
+        # Check if this exact checkpoint is already registered (only when checksum is non-empty)
+        if metadata.checksum:
+            for existing in self._models.values():
+                if existing.metadata.checksum == metadata.checksum:
+                    logger.info(
+                        f"Model with checksum {metadata.checksum[:16]}... "
+                        f"already registered as {existing.model_id}"
+                    )
+                    return existing.model_id
+
+        elo_value = self.DEFAULT_ELO if initial_elo is None else float(initial_elo)
+        if not math.isfinite(elo_value):
+            raise ValueError(f"initial_elo must be finite, got {initial_elo}")
 
         # Create registered model
         registered = RegisteredModel(
             model_id=model_id,
             model_path=full_path,
             metadata=metadata,
-            elo_rating=initial_elo or self.DEFAULT_ELO,
+            elo_rating=elo_value,
             is_champion=len(self._models) == 0,  # First model is champion
         )
 
@@ -482,11 +524,16 @@ class AutoTournamentPipeline:
         Raises:
             ValueError: If fewer than 2 participants are available.
         """
-        # Get participants
+        if games_per_match < 1:
+            raise ValueError(f"games_per_match must be >= 1, got {games_per_match}")
+
+        # Get unique participants preserving caller order
         if participants is None:
             participant_ids = list(self._models.keys())
         else:
-            participant_ids = [p for p in participants if p in self._models]
+            participant_ids = list(
+                dict.fromkeys(p for p in participants if p in self._models)
+            )
 
         if len(participant_ids) < 2:
             raise ValueError(
@@ -576,9 +623,10 @@ class AutoTournamentPipeline:
                 model_a.elo_rating = tournament.ratings["A"]
                 model_b.elo_rating = tournament.ratings["B"]
 
-                # Update statistics
-                model_a.games_played += games_per_match
-                model_b.games_played += games_per_match
+                # Update statistics using actual games played
+                actual_games = results["A"] + results["B"] + results["Draw"]
+                model_a.games_played += actual_games
+                model_b.games_played += actual_games
                 model_a.wins += results["A"]
                 model_b.wins += results["B"]
                 model_a.losses += results["B"]
@@ -618,12 +666,11 @@ class AutoTournamentPipeline:
         return result
 
     def _save_tournament_result(self, result: TournamentResult) -> None:
-        """Save tournament result to disk."""
+        """Save tournament result to disk atomically."""
         result_path = os.path.join(
             self.results_dir, f"{result.tournament_id}.json"
         )
-        with open(result_path, "w") as f:
-            json.dump(result.to_dict(), f, indent=2)
+        self._atomic_write_json(result_path, result.to_dict())
         logger.info(f"Saved tournament result to {result_path}")
 
     def evaluate_challenger(
@@ -713,9 +760,10 @@ class AutoTournamentPipeline:
         challenger.elo_rating = tournament.ratings["A"]
         champion.elo_rating = tournament.ratings["B"]
 
-        # Update statistics
-        challenger.games_played += games
-        champion.games_played += games
+        # Update statistics using actual games played
+        actual_games = challenger_wins + champion_wins + draws
+        challenger.games_played += actual_games
+        champion.games_played += actual_games
         challenger.wins += challenger_wins
         challenger.losses += champion_wins
         challenger.draws += draws
@@ -737,7 +785,7 @@ class AutoTournamentPipeline:
             challenger_wins=challenger_wins,
             champion_wins=champion_wins,
             draws=draws,
-            total_games=games,
+            total_games=actual_games,
             challenger_win_rate=challenger_win_rate,
             champion_win_rate=champion_win_rate,
             statistical_p_value=p_value,
@@ -751,12 +799,11 @@ class AutoTournamentPipeline:
         # Save registry with updated stats
         self._save_registry()
 
-        # Save evaluation result
+        # Save evaluation result atomically
         ts = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
         result_filename = f"challenge_{challenger_id}_{ts}.json"
         result_path = os.path.join(self.results_dir, result_filename)
-        with open(result_path, "w") as f:
-            json.dump(result.to_dict(), f, indent=2)
+        self._atomic_write_json(result_path, result.to_dict())
 
         sig_str = 'significant' if is_significant else 'not significant'
         logger.info(

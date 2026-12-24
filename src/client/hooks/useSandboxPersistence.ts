@@ -27,7 +27,14 @@ import type { GameState } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { getReplayService } from '../services/ReplayService';
-import { storeGameLocally, getPendingCount } from '../services/LocalGameStorage';
+import {
+  storeGameLocally,
+  getPendingCount,
+  deleteGame,
+  withInitialUpload,
+  acknowledgeAccountUpload,
+  deferAccountRemoval,
+} from '../services/LocalGameStorage';
 import { GameSyncService, type SyncState } from '../services/GameSyncService';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -65,6 +72,8 @@ export interface SandboxPersistenceOptions {
   stateVersion?: number;
   /** Whether autosave should write to the replay service instead of local-only storage. */
   serverPersistenceEnabled?: boolean;
+  /** Browser-only owner of a recoverable account recording. */
+  accountId?: string;
 }
 
 /**
@@ -108,6 +117,49 @@ function cloneSnapshot(value: unknown): unknown {
   return value;
 }
 
+// The engine outlives the sandbox route. Remember a recording opt-out for
+// that board without retaining the game or overriding a disabled default.
+const recordingDisabled = new WeakSet<ClientSandboxEngine>();
+
+interface Recording {
+  opening: GameState;
+  status: GameSaveStatus;
+  localOnly: boolean | null;
+  accountId?: string;
+  discard?: () => void;
+  listeners: Set<(status: GameSaveStatus) => void>;
+}
+
+// Keep guest openings and any started save with the retained engine.
+// Without an account identity, never resume an unstarted server write.
+const recordings = new WeakMap<ClientSandboxEngine, Recording>();
+
+/**
+ * Keep recording a game that went on from an earlier move on a new engine. A
+ * game that had already ended keeps its own copy, so the new one has its own id.
+ */
+export function continueRecording(
+  from: ClientSandboxEngine,
+  to: ClientSandboxEngine,
+  gameId: string
+) {
+  const recording = recordings.get(from);
+  if (!recording) return;
+  const { opening, localOnly, accountId } = recording;
+  recordings.set(to, {
+    opening: { ...opening, id: gameId },
+    status: 'idle',
+    localOnly,
+    ...(accountId !== undefined && { accountId }),
+    listeners: new Set(),
+  });
+}
+
+function setRecordingStatus(recording: Recording, status: GameSaveStatus) {
+  recording.status = status;
+  for (const listener of recording.listeners) listener(status);
+}
+
 /**
  * Hook for managing sandbox game persistence and sync.
  */
@@ -119,25 +171,41 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     defaultAutoSave = true,
     stateVersion = 0,
     serverPersistenceEnabled = true,
+    accountId,
   } = options;
 
   // Derive victory result from engine
   const victoryResult = engine?.getVictoryResult() ?? null;
 
   // State
-  const [autoSaveGames, setAutoSaveGames] = useState(defaultAutoSave);
+  const [autoSaveGames, setAutoSaveGames] = useState(
+    () => defaultAutoSave && (!engine || !recordingDisabled.has(engine))
+  );
+  useEffect(() => {
+    if (!engine) return;
+    const recording = recordings.get(engine);
+    if (autoSaveGames) {
+      // Retry only on an explicit transition. A failed opt-out cleanup
+      // must stay visible even when the victory object is recreated.
+      if (recordingDisabled.delete(engine) && recording?.status === 'error') {
+        setRecordingStatus(recording, 'idle');
+      }
+    } else {
+      recordingDisabled.add(engine);
+      recording?.discard?.();
+    }
+  }, [autoSaveGames, engine]);
+
   const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
   const [pendingLocalGames, setPendingLocalGames] = useState(0);
   const [syncState, setSyncState] = useState<SyncState | null>(null);
+  // A pending count can outlive a sign-out and even the next sign-in.
+  const syncSessionRef = useRef<symbol | null>(null);
 
   // Refs for tracking saves
   const initialGameStateRef = useRef<GameState | null>(null);
   const gameSavedRef = useRef(false);
-  const recordingRef = useRef<{
-    engine: ClientSandboxEngine | null;
-    saving: boolean;
-    failed: boolean;
-  }>({ engine: null, saving: false, failed: false });
+  const recordingRef = useRef<Recording | null>(null);
 
   // Clone initial game state utility - Safari-safe deep clone
   const cloneInitialGameState = useCallback((state: GameState): GameState => {
@@ -150,14 +218,33 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
 
   // Capture initial game state when engine is created for game storage
   useEffect(() => {
-    if (recordingRef.current.engine === engine) return;
-    // A direct rematch can replace the engine without a null render in between.
-    recordingRef.current = { engine, saving: false, failed: false };
-    const opening = engine?.getGameState();
-    initialGameStateRef.current =
-      opening?.moveHistory.length === 0 ? cloneInitialGameState(opening) : null;
-    gameSavedRef.current = false;
-    setGameSaveStatus('idle');
+    let recording = engine && recordings.get(engine);
+    if (engine && !recording) {
+      const opening = engine.getGameState();
+      if (
+        opening.moveHistory.length === 0 &&
+        !['completed', 'finished', 'abandoned'].includes(opening.gameStatus)
+      ) {
+        recording = {
+          opening: cloneInitialGameState(opening),
+          status: 'idle',
+          localOnly: null,
+          listeners: new Set(),
+        };
+      }
+    }
+    recordingRef.current = recording ?? null;
+    initialGameStateRef.current = recording?.opening ?? null;
+    const reflect = (status: GameSaveStatus) => {
+      gameSavedRef.current = status === 'saved' || status === 'saved-local';
+      setGameSaveStatus(status);
+    };
+    reflect(recording?.status ?? 'idle');
+    recording?.listeners.add(reflect);
+    return () => {
+      recording?.listeners.delete(reflect);
+      recordingRef.current = null;
+    };
   }, [engine, cloneInitialGameState]);
 
   // Start game sync service and subscribe to state updates
@@ -168,39 +255,40 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       return;
     }
 
-    GameSyncService.start();
+    syncSessionRef.current = Symbol();
+    GameSyncService.start(accountId);
     const unsubscribe = GameSyncService.subscribe((state) => {
       setSyncState(state);
       setPendingLocalGames(state.pendingCount);
     });
     return () => {
+      syncSessionRef.current = null;
       unsubscribe();
       GameSyncService.stop();
     };
-  }, []);
+  }, [serverPersistenceEnabled, accountId]);
 
   // Auto-save completed games to replay database when victory is detected
   useEffect(() => {
     const recording = recordingRef.current;
-    if (!autoSaveGames) {
-      // Turning auto-save back on explicitly retries a failed recording.
-      recording.failed = false;
-      return;
+    if (!engine || !recording) return;
+    // Bind the original guest choice before any moves, even while recording
+    // is off. Signing in later must not turn a guest game into an upload.
+    if (recording.localOnly === null) {
+      recording.localOnly = !serverPersistenceEnabled;
+      if (serverPersistenceEnabled) recording.accountId = accountId;
+      if (recording.localOnly) recordings.set(engine, recording);
     }
-    if (!victoryResult || gameSavedRef.current || recording.saving || recording.failed) return;
+    if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
 
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.
     const isCurrent = () => recordingRef.current === recording;
+    const syncSession = syncSessionRef.current;
 
     const saveCompletedGame = async () => {
-      const finalState = engine?.getGameState();
-      const initialState = initialGameStateRef.current;
-
-      if (!finalState || !initialState) {
-        console.warn('[useSandboxPersistence] Cannot save game: missing state');
-        return;
-      }
+      const finalState = cloneInitialGameState(engine.getGameState());
+      const initialState = recording.opening;
 
       const seats = finalState.players
         .map((player, i) => player.type ?? playerTypes[i])
@@ -219,95 +307,172 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         winnerPlayerNumber: victoryResult.winner,
       };
 
-      const saveLocally = async (localOnly: boolean): Promise<void> => {
-        // Fallback to IndexedDB local storage
+      const owner = recording.accountId;
+      const showLocalSave = async (localOnly: boolean) => {
+        if (!isCurrent()) return;
+        if (!localOnly) {
+          if (syncSession !== syncSessionRef.current) return;
+          const newCount = await getPendingCount(owner).catch(() => null);
+          if (!isCurrent() || syncSession !== syncSessionRef.current) return;
+          if (newCount !== null) setPendingLocalGames(newCount);
+        }
+        toast.success(
+          localOnly
+            ? 'Game saved on this device'
+            : 'Game saved on this device. It joins your account when the connection is back.'
+        );
+      };
+
+      const saveGuestGame = async () => {
         try {
-          const localResult = await storeGameLocally(
+          const result = await storeGameLocally(
             initialState,
             finalState,
             finalState.moveHistory as unknown[],
-            !localOnly
-              ? metadata
-              : {
-                  ...metadata,
-                  localOnly: true,
-                  skipServerSync: true,
-                  syncPolicy: 'local_only',
-                }
+            {
+              ...metadata,
+              localOnly: true,
+              skipServerSync: true,
+              syncPolicy: 'local_only',
+            }
           );
-
-          if (!isCurrent()) return;
-          if (localResult.success) {
-            gameSavedRef.current = true;
-            setGameSaveStatus('saved-local');
-            const newCount = await getPendingCount().catch(() => null);
-            if (!isCurrent()) return;
-            if (newCount !== null) setPendingLocalGames(newCount);
-            toast.success(
-              !localOnly
-                ? 'Game saved locally (will sync when server available)'
-                : 'Game saved locally',
-              {
-                icon: '💾',
-              }
-            );
+          if (result.success) {
+            setRecordingStatus(recording, 'saved-local');
+            await showLocalSave(true);
           } else {
-            recording.failed = true;
-            setGameSaveStatus('error');
-            toast.error('Failed to save game');
+            setRecordingStatus(recording, 'error');
+            if (isCurrent()) toast.error('Failed to save game');
           }
         } catch (localError) {
+          setRecordingStatus(recording, 'error');
           if (!isCurrent()) return;
-          recording.failed = true;
           console.error('[useSandboxPersistence] Local storage also failed:', localError);
-          setGameSaveStatus('error');
           toast.error('Failed to save game (storage unavailable)');
         }
       };
 
-      setGameSaveStatus('saving');
+      // A later retry must never promote a guest recording to a server upload.
+      // Signing out must not expose an account game in guest history.
+      recording.localOnly ||= !serverPersistenceEnabled && !owner;
+      recordings.set(engine, recording);
+      setRecordingStatus(recording, 'saving');
 
-      if (!serverPersistenceEnabled) {
-        await saveLocally(true);
+      if (recording.localOnly) {
+        await saveGuestGame();
         return;
       }
 
-      try {
-        const replayService = getReplayService();
-        const result = await replayService.storeGame({
-          gameId: finalState.id,
-          initialState,
-          finalState,
-          moves: finalState.moveHistory as unknown as Record<string, unknown>[],
-          metadata,
-        });
+      const ownerActive = () =>
+        !owner || (!!syncSession && owner === accountId && syncSession === syncSessionRef.current);
 
-        if (result.success) {
-          if (!isCurrent()) return;
-          gameSavedRef.current = true;
-          setGameSaveStatus('saved');
-          toast.success(`Game saved (${result.totalMoves ?? 0} moves)`);
-        } else {
-          // Server not configured or unavailable - use local fallback
-          // This is expected in production when RINGRIFT_AI_SERVICE_URL is not set
-          throw new Error(result.message || 'Server storage unavailable');
+      let notifyLocal = false;
+      const upload = async (id?: string) => {
+        const disabled = () => recordingDisabled.has(engine);
+        if (disabled()) {
+          setRecordingStatus(recording, 'idle');
+          return;
         }
-      } catch (error) {
-        // Note: This is expected in production when AI service URL is not configured.
-        // Games are saved to IndexedDB and can sync later if server becomes available.
-        console.debug(
-          '[useSandboxPersistence] Server storage unavailable, using local storage:',
-          error
-        );
 
-        await saveLocally(false);
-      }
+        const writeCopy = async () => {
+          try {
+            return await storeGameLocally(
+              initialState,
+              finalState,
+              finalState.moveHistory,
+              metadata,
+              ...(owner ? [{ id, accountId: owner }] : [])
+            );
+          } catch {
+            return undefined;
+          }
+        };
+        // An interrupted tab releases the Web Lock. Without a lock, wait
+        // until the original request fails before creating a retry record.
+        let copy = owner && id ? await writeCopy() : undefined;
+        let removing: Promise<void> | undefined;
+        const discard = () => {
+          if (!copy?.success || removing) return;
+          removing = deleteGame(copy.id, owner).then((deleted) => {
+            if (deleted) copy = undefined;
+            removing = undefined;
+          });
+        };
+
+        // Opting out while the request is outstanding removes the copy
+        // immediately. Even after re-enabling, that deletion must finish
+        // before deciding whether the upload still has a durable fallback.
+        let receipt;
+        if (!disabled() && ownerActive()) {
+          recording.discard = discard;
+          try {
+            receipt = await getReplayService().storeGame({
+              gameId: finalState.id,
+              initialState,
+              finalState,
+              moves: finalState.moveHistory as unknown as Record<string, unknown>[],
+              metadata,
+            });
+          } catch {
+            // The server may have committed even if the response was lost.
+          } finally {
+            delete recording.discard;
+          }
+          if (removing) await removing;
+        }
+
+        if (receipt?.success) {
+          if (owner && copy?.success) await acknowledgeAccountUpload(copy.id, owner);
+          setRecordingStatus(recording, 'saved');
+          if (isCurrent()) toast.success(`Game saved (${receipt.totalMoves ?? 0} moves)`);
+          return;
+        }
+
+        // Consent can change during either IndexedDB transaction. Reconcile
+        // only local storage here, never repeat the network request.
+        for (;;) {
+          if (disabled()) {
+            if (copy?.success) {
+              discard();
+              await removing;
+              if (!disabled()) continue;
+              if (copy?.success) {
+                if (owner) deferAccountRemoval(copy.id, owner);
+                setRecordingStatus(recording, 'error');
+                if (isCurrent())
+                  toast.error(
+                    'Could not remove the local recording. It may still sync after reload.'
+                  );
+                return;
+              }
+            }
+            setRecordingStatus(recording, 'idle');
+            return;
+          }
+
+          if (!copy?.success) {
+            copy = await writeCopy();
+            if (disabled()) continue;
+            if (!copy?.success) {
+              setRecordingStatus(recording, 'error');
+              if (isCurrent()) toast.error('Failed to save game');
+              return;
+            }
+          }
+
+          // Publish the status while holding the lock. Count the queued
+          // copy only after releasing it so the count includes this game.
+          setRecordingStatus(recording, 'saved-local');
+          notifyLocal = true;
+          return;
+        }
+      };
+
+      if (owner && navigator.locks) await withInitialUpload(upload);
+      else await upload();
+      if (notifyLocal) await showLocalSave(false);
     };
 
-    recording.saving = true;
-    void saveCompletedGame().finally(() => {
-      recording.saving = false;
-    });
+    void saveCompletedGame();
   }, [
     autoSaveGames,
     victoryResult,
@@ -316,14 +481,17 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     numPlayers,
     stateVersion,
     serverPersistenceEnabled,
+    accountId,
+    cloneInitialGameState,
   ]);
 
   return {
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
-    pendingLocalGames,
-    syncState,
+    // Hide account controls on the first guest render, before effect cleanup.
+    pendingLocalGames: serverPersistenceEnabled ? pendingLocalGames : 0,
+    syncState: serverPersistenceEnabled ? syncState : null,
     initialGameStateRef,
     gameSavedRef,
     cloneInitialGameState,

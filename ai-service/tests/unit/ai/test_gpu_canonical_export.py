@@ -251,6 +251,35 @@ class TestConvertGpuMoveToCanonical(unittest.TestCase):
 
         self.assertNotIn("captureTarget", result)
 
+    def test_last_columns_by_move_type(self):
+        """Test what the last two history columns become for each kind of move."""
+        cases = [
+            (MoveType.RECOVERY_SLIDE, "square8", (3, 2), {"extractionStacks": ["2,3"]}),
+            (MoveType.RECOVERY_SLIDE, "hex8", (3, 5), {"extractionStacks": ["1,-1,0"]}),
+            (MoveType.LINE_FORMATION, "square8", (3, 2), {"lineEnd": {"x": 2, "y": 3}}),
+            (MoveType.CHOOSE_LINE_OPTION, "hex8", (3, 5), {"lineEnd": {"x": 1, "y": -1, "z": 0}}),
+            (MoveType.CHOOSE_TERRITORY_OPTION, "square8", (2, -1), {"regionBorder": 2}),
+            (MoveType.CHOOSE_TERRITORY_OPTION, "square8", (0, -1), {"regionBorder": 0}),
+            (MoveType.CHOOSE_TERRITORY_OPTION, "square8", (-1, -1), {}),
+            (MoveType.CHOOSE_LINE_OPTION, "square8", (-1, -1), {}),
+        ]
+        details = ("captureTarget", "extractionStacks", "lineEnd", "regionBorder")
+        for move_type, board_type, (first, second), expected in cases:
+            with self.subTest(move_type=move_type, board_type=board_type, first=first):
+                result = convert_gpu_move_to_canonical(
+                    move_type=move_type,
+                    player=1,
+                    from_y=-1,
+                    from_x=-1,
+                    to_y=4,
+                    to_x=4,
+                    phase=GamePhase.MOVEMENT,
+                    board_type=board_type,
+                    capture_target_y=first,
+                    capture_target_x=second,
+                )
+                self.assertEqual({key: result[key] for key in details if key in result}, expected)
+
     def test_hex_board_coordinate_conversion(self):
         """Test hex board converts to cube coordinates."""
         # Place at hex8 center

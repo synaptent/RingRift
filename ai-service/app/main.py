@@ -15,6 +15,7 @@ import secrets
 import zlib
 import threading
 import time
+from functools import partial
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -68,6 +69,7 @@ except ImportError:  # pragma: no cover
     HAS_MODEL_CACHE = False
     _clear_model_cache = None  # type: ignore[assignment]
 
+from .ai import turn_guard
 from .ai.descent_ai import DescentAI
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
@@ -473,6 +475,7 @@ def _ai_cache_key(
             str(bool(config.use_neural_net) if config.use_neural_net is not None else ""),
             str(bool(config.use_incremental_search)),
             str(config.gpu_tree_eval_mode),
+            str(bool(config.gumbel_network_tree)),
             str(config.gumbel_simulation_budget or ""),
         ]
     )
@@ -1751,6 +1754,11 @@ async def _get_ai_move(
         # D10 uses full neural leaf evaluation by default; lower tiers keep
         # hybrid rollouts for latency. The env var is a production rollback knob.
         gumbel_budget: int | None = None
+        gumbel_network_tree = bool(
+            ai_type == AIType.GUMBEL_MCTS
+            and ladder_config is not None
+            and ladder_config.gumbel_network_tree
+        )
         eval_mode_override = os.getenv("RINGRIFT_GUMBEL_TREE_EVAL_MODE", "").strip().lower()
         eval_mode = eval_mode_override or "hybrid"
         if ai_type == AIType.GUMBEL_MCTS:
@@ -1762,7 +1770,9 @@ async def _get_ai_move(
                 gumbel_budget = 200
             else:
                 gumbel_budget = 400
-            if not eval_mode_override and request.difficulty >= 10:
+            if not eval_mode_override and (
+                request.difficulty >= 10 or gumbel_network_tree
+            ):
                 eval_mode = "nn"
 
         config = AIConfig(
@@ -1775,10 +1785,16 @@ async def _get_ai_move(
             use_neural_net=use_neural_net,
             use_gpu_tree=use_gpu_tree,
             gpu_tree_eval_mode=eval_mode,
+            gumbel_network_tree=gumbel_network_tree,
             num_players=len(request.game_state.players),
             turn_tactics=(
                 True
                 if ladder_config is not None and ladder_config.turn_tactics
+                else None
+            ),
+            turn_guard=(
+                ladder_config.turn_guard
+                if ladder_config is not None and turn_guard.enabled()
                 else None
             ),
             **({"gumbel_simulation_budget": gumbel_budget} if gumbel_budget is not None else {}),
@@ -1824,12 +1840,13 @@ async def _get_ai_move(
             ensemble_size = vote.ensemble_size
         else:
             ai = await _move_ai(request, slot, ai_type, config, digest)
+            choose = partial(turn_guard.select_move, ai) if config.turn_guard else ai.select_move
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
                 with selection_deadline(think_time_ms):
                     move = await asyncio.wait_for(
-                        slot.run(ai.select_move, request.game_state),
+                        slot.run(choose, request.game_state),
                         timeout=selection_timeout,
                     )
             except asyncio.TimeoutError:
@@ -1929,7 +1946,11 @@ async def _get_ai_move(
             effective_use_neural_net = False
         model_id = (nn_checkpoint or nnue_checkpoint) if effective_use_neural_net else None
         if use_neural_net and not model_id:
-            fallback_reason = fallback_reason or "requested_neural_net_unavailable"
+            # A win, a random or an only move needs no network. That is this
+            # level's own move unless its network is known to be missing.
+            missing = (ai_type == base_ai_type and not digest) or (ai_type != AIType.MINIMAX and neural_net is None)
+            if missing or not evidence.no_search:
+                fallback_reason = fallback_reason or "requested_neural_net_unavailable"
         elif ladder_config is None and request.difficulty > 1 and not request.ai_type:
             fallback_reason = "unconfigured_tier"
 
@@ -2009,7 +2030,7 @@ async def _get_ai_move(
                 "AI move: type=%s, difficulty=%d, time=%dms, eval=%s, "
                 "model_id=%s, model_version=%s, eval_mode=%s, "
                 "simulation_budget=%s, actual_simulations=%s, device=%s, "
-                "fallback_reason=%s, persona=%s"
+                "fallback_reason=%s, no_search=%s, persona=%s"
             ),
             ai_type.value,
             request.difficulty,
@@ -2022,6 +2043,7 @@ async def _get_ai_move(
             actual_simulations,
             device,
             fallback_reason,
+            evidence.no_search,
             request.persona_id if persona_applied else None,
         )
 
@@ -3066,10 +3088,10 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
     from .training.initial_state import create_initial_state
 
     mode = os.getenv("RINGRIFT_GUMBEL_TREE_EVAL_MODE", "").strip().lower() or (
-        "nn" if tier.difficulty >= 10 else "hybrid"
+        "nn" if tier.difficulty >= 10 or tier.gumbel_network_tree else "hybrid"
     )
     key = (tier.board_type, tier.num_players, tier.difficulty, tier.ai_type, tier.model_id,
-           path, digest, tier.heuristic_profile_id, mode)
+           path, digest, tier.heuristic_profile_id, mode, tier.gumbel_network_tree)
     with _probe_lock:
         previous = _probe_cache.get(key)
         if previous and time.monotonic() - previous[0] < (600 if previous[1] else 30):
@@ -3084,6 +3106,7 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
                 use_neural_net=True, allow_fresh_weights=False, num_players=tier.num_players,
                 use_gpu_tree=tier.ai_type == AIType.GUMBEL_MCTS,
                 gpu_tree_eval_mode=mode, gumbel_simulation_budget=16,
+                gumbel_network_tree=tier.gumbel_network_tree,
             )
             ai = _create_ai_instance(tier.ai_type, 1, config, board_type=tier.board_type)
             state = create_initial_state(board_type=tier.board_type, num_players=tier.num_players)

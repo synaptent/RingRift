@@ -131,6 +131,14 @@ export function createIdleState(): ConnectionIdleState {
   return { kind: 'idle' };
 }
 
+function resolveTimestamp(nowMs?: number): number {
+  return typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+}
+
+function normalizeAttemptCount(attemptCount: number): number {
+  return Number.isFinite(attemptCount) && attemptCount >= 1 ? Math.floor(attemptCount) : 1;
+}
+
 /**
  * Create connecting state.
  */
@@ -138,7 +146,7 @@ export function createConnectingState(gameId: string, nowMs?: number): Connectio
   return {
     kind: 'connecting',
     gameId,
-    startedAt: nowMs ?? Date.now(),
+    startedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -146,7 +154,7 @@ export function createConnectingState(gameId: string, nowMs?: number): Connectio
  * Create connected state.
  */
 export function createConnectedState(gameId: string, nowMs?: number): ConnectionConnectedState {
-  const now = nowMs ?? Date.now();
+  const now = resolveTimestamp(nowMs);
   return {
     kind: 'connected',
     gameId,
@@ -167,9 +175,10 @@ export function createReconnectingState(
   return {
     kind: 'reconnecting',
     gameId,
-    reconnectStartedAt: nowMs ?? Date.now(),
-    attemptCount,
-    lastHeartbeatAt,
+    reconnectStartedAt: resolveTimestamp(nowMs),
+    attemptCount: normalizeAttemptCount(attemptCount),
+    lastHeartbeatAt:
+      lastHeartbeatAt !== null && Number.isFinite(lastHeartbeatAt) ? lastHeartbeatAt : null,
   };
 }
 
@@ -185,7 +194,7 @@ export function createDisconnectedState(
     kind: 'disconnected',
     reason,
     ...(previousGameId !== undefined ? { previousGameId } : {}),
-    disconnectedAt: nowMs ?? Date.now(),
+    disconnectedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -206,7 +215,7 @@ export function createErrorState(
     message,
     ...(options.code ? { code: options.code } : {}),
     ...(options.gameId ? { gameId: options.gameId } : {}),
-    errorAt: options.nowMs ?? Date.now(),
+    errorAt: resolveTimestamp(options.nowMs),
     canRetry: options.canRetry ?? true,
   };
 }
@@ -254,6 +263,9 @@ export function updateHeartbeat(
   state: ConnectionConnectedState,
   nowMs?: number
 ): ConnectionConnectedState {
+  if (nowMs !== undefined && !Number.isFinite(nowMs)) {
+    return state;
+  }
   return {
     ...state,
     lastHeartbeatAt: nowMs ?? Date.now(),
@@ -283,8 +295,8 @@ export function incrementReconnectAttempt(
 ): ConnectionReconnectingState {
   return {
     ...state,
-    attemptCount: state.attemptCount + 1,
-    reconnectStartedAt: nowMs ?? Date.now(),
+    attemptCount: normalizeAttemptCount(state.attemptCount) + 1,
+    reconnectStartedAt: resolveTimestamp(nowMs),
   };
 }
 
@@ -381,14 +393,23 @@ export function getConnectionGameId(state: ConnectionState): string | null {
  * Get time since last heartbeat (if connected/reconnecting).
  */
 export function getTimeSinceHeartbeat(state: ConnectionState, nowMs?: number): number | null {
+  if (nowMs !== undefined && !Number.isFinite(nowMs)) {
+    return null;
+  }
   const now = nowMs ?? Date.now();
 
   if (state.kind === 'connected') {
-    return now - state.lastHeartbeatAt;
+    if (!Number.isFinite(state.lastHeartbeatAt)) {
+      return null;
+    }
+    return Math.max(0, now - state.lastHeartbeatAt);
   }
 
   if (state.kind === 'reconnecting' && state.lastHeartbeatAt !== null) {
-    return now - state.lastHeartbeatAt;
+    if (!Number.isFinite(state.lastHeartbeatAt)) {
+      return null;
+    }
+    return Math.max(0, now - state.lastHeartbeatAt);
   }
 
   return null;
@@ -402,6 +423,9 @@ export function isHeartbeatStale(
   thresholdMs: number,
   nowMs?: number
 ): boolean {
+  if (!Number.isFinite(thresholdMs) || thresholdMs < 0) {
+    return false;
+  }
   const timeSince = getTimeSinceHeartbeat(state, nowMs);
   return timeSince !== null && timeSince > thresholdMs;
 }

@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { QUICK_START_PRESETS } from '../../../src/client/components/SandboxGameConfig';
+import { QUICK_START_PRESETS } from '../../../src/client/config/quickStartPresets';
 import {
   useSandboxGameLifecycle,
   type GameLifecycleDeps,
@@ -16,7 +16,7 @@ jest.mock('../../../src/client/utils/aiOpponent', () => ({
 
 const checked = checkOpponents as jest.Mock;
 
-async function start(presetId: string) {
+async function start(presetId: string, hasBoard: boolean) {
   const initLocalSandboxEngine = jest.fn();
   const setConfig = jest.fn();
   const base = {
@@ -24,6 +24,7 @@ async function start(presetId: string) {
       run: (task: (signal: AbortSignal) => Promise<void>) => task(new AbortController().signal),
       submitting: jest.fn(),
     },
+    hasBoard,
     clockEnabled: false,
     timeControl: { initialTimeMs: 600000, incrementMs: 0 },
     config: {
@@ -48,11 +49,11 @@ async function start(presetId: string) {
   return { board: preset.config.boardType, initLocalSandboxEngine, setConfig };
 }
 
-describe('quick-start computer levels', () => {
+describe.each([false, true])('quick-start computer levels (existing board %s)', (hasBoard) => {
   beforeEach(() => checked.mockClear());
 
   it.each(['learn-basics', 'learn-basics-hex8'])('%s starts at level 2', async (id) => {
-    const { board, initLocalSandboxEngine, setConfig } = await start(id);
+    const { board, initLocalSandboxEngine, setConfig } = await start(id, hasBoard);
     expect(checked).toHaveBeenCalledWith(board, 2, [2], false, expect.anything());
     expect(initLocalSandboxEngine).toHaveBeenCalledWith(
       expect.objectContaining({ boardType: board, aiDifficulties: [2, 2] })
@@ -63,7 +64,10 @@ describe('quick-start computer levels', () => {
   });
 
   it('other presets keep the level the player chose', async () => {
-    await start('hex8-1h-1ai');
+    const { initLocalSandboxEngine } = await start('hex8-1h-1ai', hasBoard);
+    expect(initLocalSandboxEngine).toHaveBeenCalledWith(
+      expect.objectContaining({ aiDifficulties: [4, 6] })
+    );
     expect(checked).toHaveBeenCalledWith('hex8', 2, [6], false, expect.anything());
   });
 });

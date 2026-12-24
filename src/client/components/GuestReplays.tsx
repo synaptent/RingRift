@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BOARD_CONFIGS } from '../../shared/types/game';
 import { listGuestGames, type GuestGameSummary } from '../services/LocalGameStorage';
 import { loadGuestReview } from '../services/gameReview';
+import { BOARD_CHOICES } from './BoardPicker';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
@@ -21,16 +22,19 @@ function SaveSummary({ game }: { game: GuestGameSummary }) {
     Number.isSafeInteger(totalMoves) &&
     totalMoves >= 0;
   const date = typeof createdAt === 'string' ? new Date(createdAt) : null;
+  const board = BOARD_CHOICES.find(({ value }) => value === boardType)?.name;
+  const when =
+    date && Number.isFinite(date.getTime())
+      ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      : 'Date not known';
   return (
     <>
-      <span className="text-sm font-semibold">
-        {details
-          ? `Review ${boardType} · ${numPlayers} players`
-          : 'Review saved game · details unavailable'}
+      <span className="font-display font-bold">
+        {details ? `${board ?? boardType}, ${numPlayers} players` : 'Saved game'}
       </span>
-      <span className="text-xs text-slate-300">
-        {date && Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Date unavailable'}
-        {details && ` · ${totalMoves} ${totalMoves === 1 ? 'action' : 'actions'}`}
+      <span className="text-soft">
+        {when}
+        {details && `, ${totalMoves} ${totalMoves === 1 ? 'move' : 'moves'}`}
       </span>
     </>
   );
@@ -50,7 +54,12 @@ export function GuestReplays() {
     setFailed(false);
   }, []);
   const back = useCallback(() => setSelected(null), []);
-  const load = useCallback(() => loadGuestReview(selected!), [selected]);
+  const load = useCallback(() => {
+    if (!selected) {
+      return Promise.reject(new Error('No saved game selected.'));
+    }
+    return loadGuestReview(selected);
+  }, [selected]);
 
   useEffect(() => {
     if (!open) return;
@@ -75,7 +84,7 @@ export function GuestReplays() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="mt-2 text-sm text-emerald-300 underline underline-offset-4 hover:text-emerald-100"
+        className="mt-2 text-base font-bold text-ink underline underline-offset-4"
       >
         Saved on this device
       </button>
@@ -87,40 +96,47 @@ export function GuestReplays() {
           onClose={close}
           labelledBy="guest-saves-title"
           initialFocusRef={title}
-          className="mx-3 max-h-[90dvh] w-full max-w-md overflow-auto rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-xl"
+          className="mx-3 max-h-[90dvh] w-full max-w-md overflow-auto rounded-2xl bg-ground text-ink shadow-xl"
         >
           <div className="p-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 id="guest-saves-title" ref={title} tabIndex={-1} className="font-semibold">
+              <h2
+                id="guest-saves-title"
+                ref={title}
+                tabIndex={-1}
+                className="text-2xl focus:outline-none"
+              >
                 Saved on this device
               </h2>
               <Button size="sm" variant="secondary" onClick={close}>
                 Close
               </Button>
             </div>
-            <p className="my-3 text-sm text-slate-300">
-              Guest games stay in this browser. Anyone using this browser profile can review them.
-              Clearing site data removes them.
+            <p className="my-3 text-soft">
+              These games are kept in this browser only. Anyone who uses it can open them, and
+              clearing its site data deletes them.
             </p>
             {failed ? (
               <p role="alert">This browser could not open the saved games.</p>
             ) : !games ? (
               <p role="status">Finding saved games…</p>
             ) : games.length === 0 ? (
-              <p role="status">No guest games saved here yet.</p>
+              <p role="status">
+                No saved games yet. Finish a game with saving on and it will be here.
+              </p>
             ) : (
               <ul className="space-y-2">
                 {games.slice(0, PAGE).map((game, index) =>
                   typeof game?.id !== 'string' || !game.id.trim() ? (
-                    <li key={`invalid-${index}`} className="p-3 text-sm text-slate-400">
-                      Save unavailable
+                    <li key={`invalid-${index}`} className="p-3 text-soft">
+                      This save cannot be opened.
                     </li>
                   ) : (
                     <li key={`game-${game.id}`}>
                       <button
                         type="button"
                         onClick={() => setSelected(game.id)}
-                        className="flex w-full flex-col items-start rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-left hover:border-emerald-400"
+                        className="flex w-full flex-col items-start rounded-xl bg-raised px-4 py-2.5 text-left hover:bg-line"
                       >
                         <SaveSummary game={game} />
                       </button>
@@ -132,9 +148,10 @@ export function GuestReplays() {
             {(page > 0 || (games?.length ?? 0) > PAGE) && (
               <div className="mt-3 flex justify-between">
                 <Button
+                  type="button"
                   size="sm"
                   variant="secondary"
-                  onClick={() => setPage((n) => n - 1)}
+                  onClick={() => setPage((n) => Math.max(0, n - 1))}
                   disabled={!page}
                 >
                   Newer

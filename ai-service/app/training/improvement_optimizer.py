@@ -33,6 +33,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -46,6 +49,15 @@ from app.coordination.singleton_mixin import SingletonMixin
 
 logger = logging.getLogger(__name__)
 OPTIMIZER_STATE_PATH = AI_SERVICE_ROOT / "logs" / "improvement_optimizer_state.json"
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 class ImprovementSignal(str, Enum):
@@ -66,6 +78,7 @@ class ImprovementSignal(str, Enum):
     UNDERUTILIZED_CAPACITY = "underutilized_capacity"  # Cluster has headroom
     DATA_QUALITY_HIGH = "data_quality_high"      # Parity validation passing
     LOW_QUEUE_DEPTH = "low_queue_depth"          # Not backlogged
+    OPPORTUNITY_AVAILABLE = "opportunity_available"  # General acceleration opportunity
 
     # Warning signals (slow down pipeline)
     REGRESSION_DETECTED = "regression_detected"  # Model performance regressing
@@ -184,25 +197,48 @@ class ImprovementOptimizer(SingletonMixin):
         """Load state from disk."""
         try:
             if self._state_path.exists():
-                with open(self._state_path) as f:
+                with open(self._state_path, encoding="utf-8") as f:
                     data = json.load(f)
-                    # Update state with loaded values
-                    for key, value in data.items():
-                        if hasattr(self._state, key):
-                            setattr(self._state, key, value)
+                if not isinstance(data, dict):
+                    logger.warning(
+                        f"[ImprovementOptimizer] Ignoring non-dict state in {self._state_path}"
+                    )
+                    return
+                # Update state with loaded values (dataclass fields only)
+                valid_fields = self._state.__dataclass_fields__
+                for key, value in data.items():
+                    if key in valid_fields:
+                        setattr(self._state, key, value)
                 logger.info(f"[ImprovementOptimizer] Loaded state from {self._state_path}")
         except Exception as e:
             logger.warning(f"[ImprovementOptimizer] Failed to load state: {e}")
 
     def _save_state(self) -> None:
-        """Save state to disk."""
+        """Save state to disk atomically with strict JSON."""
+        tmp_path: str | None = None
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             self._state.updated_at = time.time()
-            with open(self._state_path, "w") as f:
-                json.dump(asdict(self._state), f, indent=2)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(self._state_path.parent),
+                prefix=f".{self._state_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                json.dump(asdict(self._state), f, indent=2, allow_nan=False)
+            os.replace(tmp_path, str(self._state_path))
+            tmp_path = None
         except Exception as e:
             logger.warning(f"[ImprovementOptimizer] Failed to save state: {e}")
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def _cleanup_old_times(self) -> None:
         """Remove timestamps older than 24 hours."""
@@ -230,20 +266,24 @@ class ImprovementOptimizer(SingletonMixin):
         now = time.time()
         self._cleanup_old_times()
 
+        safe_elo_gain = float(elo_gain) if _is_finite_number(elo_gain) else 0.0
+
         # Update streak
         self._state.consecutive_promotions += 1
+        self._state.consecutive_failures = 0
         self._state.last_promotion_time = now
         self._state.promotion_times.append(now)
         self._state.total_promotions_24h = len(self._state.promotion_times)
 
-        # Track Elo gains
-        self._state.elo_gains.append(elo_gain)
-        if len(self._state.elo_gains) > 50:
-            self._state.elo_gains = self._state.elo_gains[-50:]
-        self._state.avg_elo_gain_per_promotion = sum(self._state.elo_gains) / len(self._state.elo_gains)
+        # Track Elo gains (only record finite gains)
+        if _is_finite_number(elo_gain):
+            self._state.elo_gains.append(safe_elo_gain)
+            if len(self._state.elo_gains) > 50:
+                self._state.elo_gains = self._state.elo_gains[-50:]
+            self._state.avg_elo_gain_per_promotion = sum(self._state.elo_gains) / len(self._state.elo_gains)
 
-        if elo_gain > self._state.best_elo_gain:
-            self._state.best_elo_gain = elo_gain
+            if safe_elo_gain > self._state.best_elo_gain:
+                self._state.best_elo_gain = safe_elo_gain
 
         # Calculate acceleration
         acceleration = 0.0
@@ -258,10 +298,10 @@ class ImprovementOptimizer(SingletonMixin):
             reason_parts.append(f"{self._state.consecutive_promotions} consecutive promotions")
 
         # Elo breakthrough bonus
-        if elo_gain >= self.ELO_BREAKTHROUGH_THRESHOLD:
+        if safe_elo_gain >= self.ELO_BREAKTHROUGH_THRESHOLD:
             acceleration += self.ELO_BREAKTHROUGH_BONUS
             signal = ImprovementSignal.ELO_BREAKTHROUGH
-            reason_parts.append(f"Large Elo gain: +{elo_gain:.0f}")
+            reason_parts.append(f"Large Elo gain: +{safe_elo_gain:.0f}")
 
         # Apply acceleration to threshold multiplier
         self._state.threshold_multiplier = max(
@@ -278,7 +318,7 @@ class ImprovementOptimizer(SingletonMixin):
 
         self._save_state()
 
-        reason = f"Promotion succeeded (+{elo_gain:.0f} Elo). " + ", ".join(reason_parts) if reason_parts else f"Promotion succeeded (+{elo_gain:.0f} Elo)"
+        reason = f"Promotion succeeded (+{safe_elo_gain:.0f} Elo). " + ", ".join(reason_parts) if reason_parts else f"Promotion succeeded (+{safe_elo_gain:.0f} Elo)"
 
         rec = OptimizationRecommendation(
             signal=signal,
@@ -288,7 +328,7 @@ class ImprovementOptimizer(SingletonMixin):
             reason=reason,
             confidence=min(1.0, 0.5 + acceleration),
             metadata={
-                "elo_gain": elo_gain,
+                "elo_gain": safe_elo_gain,
                 "consecutive_promotions": self._state.consecutive_promotions,
                 "model_id": model_id,
             },
@@ -303,6 +343,7 @@ class ImprovementOptimizer(SingletonMixin):
         Resets the promotion streak but doesn't dramatically slow down.
         """
         self._state.consecutive_promotions = 0
+        self._state.consecutive_failures += 1
 
         # Slight slowdown on failure
         self._state.threshold_multiplier = min(
@@ -342,16 +383,20 @@ class ImprovementOptimizer(SingletonMixin):
         Returns:
             OptimizationRecommendation with adjusted thresholds
         """
-        # Reset promotion streak on regression
+        # Reset promotion streak and track failure streak on regression
         self._state.consecutive_promotions = 0
+        self._state.consecutive_failures += 1
 
-        # Calculate slowdown based on severity
+        # Calculate slowdown based on severity (case-insensitive)
         severity_multipliers = {
             "mild": 1.10,      # 10% slower
             "moderate": 1.25,  # 25% slower
             "severe": 1.50,    # 50% slower
         }
-        slowdown = severity_multipliers.get(severity, 1.25)
+        severity_key = severity.strip().lower() if isinstance(severity, str) else "moderate"
+        slowdown = severity_multipliers.get(severity_key, 1.25)
+        safe_elo_drop = float(elo_drop) if _is_finite_number(elo_drop) else 0.0
+        safe_win_rate = float(win_rate) if _is_finite_number(win_rate) else 0.0
 
         # Apply slowdown to threshold multiplier
         self._state.threshold_multiplier = min(
@@ -374,10 +419,10 @@ class ImprovementOptimizer(SingletonMixin):
         reason_parts = [
             f"Regression detected: {regression_type} ({severity})",
         ]
-        if elo_drop > 0:
-            reason_parts.append(f"Elo drop: {elo_drop:.1f}")
-        if win_rate > 0:
-            reason_parts.append(f"Win rate: {win_rate:.1%}")
+        if safe_elo_drop > 0:
+            reason_parts.append(f"Elo drop: {safe_elo_drop:.1f}")
+        if safe_win_rate > 0:
+            reason_parts.append(f"Win rate: {safe_win_rate:.1%}")
 
         rec = OptimizationRecommendation(
             signal=ImprovementSignal.REGRESSION_DETECTED,
@@ -389,8 +434,8 @@ class ImprovementOptimizer(SingletonMixin):
             metadata={
                 "regression_type": regression_type,
                 "severity": severity,
-                "elo_drop": elo_drop,
-                "win_rate": win_rate,
+                "elo_drop": safe_elo_drop,
+                "win_rate": safe_win_rate,
                 "slowdown_applied": slowdown,
             },
         )
@@ -419,22 +464,31 @@ class ImprovementOptimizer(SingletonMixin):
         self._state.training_times.append(now)
         self._state.training_runs_24h = len(self._state.training_times)
 
-        # Update average duration
-        self._state.avg_training_duration_seconds = (
-            self._state.avg_training_duration_seconds * 0.9 + duration_seconds * 0.1
+        # Update average duration (guard non-finite / negative values)
+        safe_duration = (
+            max(0.0, float(duration_seconds))
+            if _is_finite_number(duration_seconds)
+            else 0.0
         )
+        safe_val_loss = float(val_loss) if _is_finite_number(val_loss) else 0.0
+        if _is_finite_number(duration_seconds) and duration_seconds >= 0:
+            self._state.avg_training_duration_seconds = (
+                self._state.avg_training_duration_seconds * 0.9 + safe_duration * 0.1
+            )
 
-        # Track calibration if provided
+        # Track calibration if provided and finite
         signal = ImprovementSignal.HEALTHY_PIPELINE
         acceleration = 0.0
-        reason_parts = [f"Training completed in {duration_seconds/60:.1f}min"]
+        reason_parts = [f"Training completed in {safe_duration/60:.1f}min"]
 
-        if calibration_ece is not None:
-            self._state.calibration_ece = calibration_ece
-            if calibration_ece < self.CALIBRATION_EXCELLENT_THRESHOLD:
+        safe_ece: float | None = None
+        if calibration_ece is not None and _is_finite_number(calibration_ece) and calibration_ece >= 0:
+            safe_ece = float(calibration_ece)
+            self._state.calibration_ece = safe_ece
+            if safe_ece < self.CALIBRATION_EXCELLENT_THRESHOLD:
                 signal = ImprovementSignal.CALIBRATION_EXCELLENT
                 acceleration += 0.05
-                reason_parts.append(f"Excellent calibration (ECE={calibration_ece:.3f})")
+                reason_parts.append(f"Excellent calibration (ECE={safe_ece:.3f})")
 
         # Apply any acceleration
         if acceleration > 0:
@@ -453,9 +507,9 @@ class ImprovementOptimizer(SingletonMixin):
             reason=". ".join(reason_parts),
             confidence=0.7,
             metadata={
-                "duration_seconds": duration_seconds,
-                "val_loss": val_loss,
-                "calibration_ece": calibration_ece,
+                "duration_seconds": safe_duration,
+                "val_loss": safe_val_loss,
+                "calibration_ece": safe_ece,
             },
         )
 
@@ -471,21 +525,28 @@ class ImprovementOptimizer(SingletonMixin):
 
         High-quality data enables faster training cycles.
         """
-        self._state.parity_success_rate = parity_success_rate
-        self._state.data_quality_score = data_quality_score
+        parity_valid = _is_finite_number(parity_success_rate)
+        quality_valid = _is_finite_number(data_quality_score)
+        safe_parity = float(parity_success_rate) if parity_valid else self._state.parity_success_rate
+        safe_quality = float(data_quality_score) if quality_valid else self._state.data_quality_score
+
+        if parity_valid:
+            self._state.parity_success_rate = safe_parity
+        if quality_valid:
+            self._state.data_quality_score = safe_quality
 
         signal = ImprovementSignal.HEALTHY_PIPELINE
         acceleration = 0.0
         reason_parts = []
 
-        if parity_success_rate >= self.QUALITY_DATA_THRESHOLD:
+        if parity_valid and safe_parity >= self.QUALITY_DATA_THRESHOLD:
             signal = ImprovementSignal.QUALITY_DATA_SURGE
             acceleration += self.QUALITY_DATA_BONUS
-            reason_parts.append(f"High parity success: {parity_success_rate:.1%}")
+            reason_parts.append(f"High parity success: {safe_parity:.1%}")
 
-        if data_quality_score >= 0.95:
+        if quality_valid and safe_quality >= 0.95:
             acceleration += 0.05
-            reason_parts.append(f"Excellent data quality: {data_quality_score:.1%}")
+            reason_parts.append(f"Excellent data quality: {safe_quality:.1%}")
 
         if acceleration > 0:
             self._state.threshold_multiplier = max(
@@ -503,8 +564,8 @@ class ImprovementOptimizer(SingletonMixin):
             reason=". ".join(reason_parts) if reason_parts else "Data quality acceptable",
             confidence=0.8 if acceleration > 0 else 0.5,
             metadata={
-                "parity_success_rate": parity_success_rate,
-                "data_quality_score": data_quality_score,
+                "parity_success_rate": safe_parity,
+                "data_quality_score": safe_quality,
             },
         )
 
@@ -524,24 +585,30 @@ class ImprovementOptimizer(SingletonMixin):
         acceleration = 0.0
         reason_parts = []
 
-        # Check if in optimal range
-        cpu_optimal = 60 <= cpu_utilization <= 80
-        gpu_optimal = gpu_utilization == 0 or 60 <= gpu_utilization <= 80
+        cpu_valid = _is_finite_number(cpu_utilization)
+        gpu_valid = _is_finite_number(gpu_utilization)
+        safe_cpu = float(cpu_utilization) if cpu_valid else 0.0
+        safe_gpu = float(gpu_utilization) if gpu_valid else 0.0
 
-        if cpu_optimal and gpu_optimal:
-            signal = ImprovementSignal.EFFICIENCY_OPTIMAL
-            reason_parts.append(f"Optimal utilization (CPU={cpu_utilization:.0f}%, GPU={gpu_utilization:.0f}%)")
-        elif cpu_utilization < 50 or (gpu_utilization > 0 and gpu_utilization < 50):
-            # Underutilized - accelerate!
-            signal = ImprovementSignal.UNDERUTILIZED_CAPACITY
-            acceleration = 0.1
-            reason_parts.append(f"Underutilized (CPU={cpu_utilization:.0f}%, GPU={gpu_utilization:.0f}%)")
+        # Check if in optimal range (skip acceleration when metrics are non-finite)
+        if cpu_valid and gpu_valid:
+            cpu_optimal = 60 <= safe_cpu <= 80
+            gpu_optimal = safe_gpu == 0 or 60 <= safe_gpu <= 80
 
-            # Also speed up evaluations
-            self._state.evaluation_frequency_multiplier = max(
-                self.MIN_EVAL_MULTIPLIER,
-                self._state.evaluation_frequency_multiplier * 0.9
-            )
+            if cpu_optimal and gpu_optimal:
+                signal = ImprovementSignal.EFFICIENCY_OPTIMAL
+                reason_parts.append(f"Optimal utilization (CPU={safe_cpu:.0f}%, GPU={safe_gpu:.0f}%)")
+            elif safe_cpu < 50 or (safe_gpu > 0 and safe_gpu < 50):
+                # Underutilized - accelerate!
+                signal = ImprovementSignal.UNDERUTILIZED_CAPACITY
+                acceleration = 0.1
+                reason_parts.append(f"Underutilized (CPU={safe_cpu:.0f}%, GPU={safe_gpu:.0f}%)")
+
+                # Also speed up evaluations
+                self._state.evaluation_frequency_multiplier = max(
+                    self.MIN_EVAL_MULTIPLIER,
+                    self._state.evaluation_frequency_multiplier * 0.9
+                )
 
         if acceleration > 0:
             self._state.threshold_multiplier = max(
@@ -556,11 +623,11 @@ class ImprovementOptimizer(SingletonMixin):
             config_key="global",
             threshold_adjustment=self._state.threshold_multiplier,
             evaluation_adjustment=self._state.evaluation_frequency_multiplier,
-            reason=". ".join(reason_parts) if reason_parts else f"Utilization: CPU={cpu_utilization:.0f}%, GPU={gpu_utilization:.0f}%",
+            reason=". ".join(reason_parts) if reason_parts else f"Utilization: CPU={safe_cpu:.0f}%, GPU={safe_gpu:.0f}%",
             confidence=0.9,
             metadata={
-                "cpu_utilization": cpu_utilization,
-                "gpu_utilization": gpu_utilization,
+                "cpu_utilization": safe_cpu,
+                "gpu_utilization": safe_gpu,
             },
         )
 
@@ -611,7 +678,12 @@ class ImprovementOptimizer(SingletonMixin):
 
         # December 29, 2025 (Phase 5): Apply board complexity factor
         # Extract board_type from config_key (e.g., "hex8_2p" -> "hex8")
-        board_type = config_key.split("_")[0] if "_" in config_key else config_key
+        cleaned_key = config_key.strip()
+        board_type = (
+            cleaned_key.split("_")[0].lower()
+            if "_" in cleaned_key
+            else cleaned_key.lower()
+        )
         complexity_factor = self.BOARD_COMPLEXITY_FACTORS.get(board_type, 1.0)
         threshold *= complexity_factor
 
@@ -646,6 +718,9 @@ class ImprovementOptimizer(SingletonMixin):
 
         Lower intervals = more frequent evaluation = faster promotion.
         """
+        if base_interval <= 0:
+            return 0
+
         interval = base_interval * self._state.evaluation_frequency_multiplier
 
         return max(
@@ -870,10 +945,6 @@ class ImprovementOptimizer(SingletonMixin):
                 callback(rec)
             except Exception as e:
                 logger.warning(f"[ImprovementOptimizer] Callback error: {e}")
-
-
-# Add missing signal
-ImprovementSignal.OPPORTUNITY_AVAILABLE = "opportunity_available"
 
 
 # =============================================================================

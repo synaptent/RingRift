@@ -1,6 +1,14 @@
 import type { Socket } from 'socket.io-client';
 import { refreshAccessToken } from './api';
 
+/** The server could not be reached, as opposed to it refusing the connection. */
+export class ServerUnreachableError extends Error {
+  constructor(readonly original: Error) {
+    super('The game server could not be reached. Check your internet connection and try again.');
+    this.name = 'ServerUnreachableError';
+  }
+}
+
 /** The Manager reconnects the transport. Only Socket.connect confirms
  * namespace authentication. A middleware rejection needs an explicit retry.
  */

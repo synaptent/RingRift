@@ -25,6 +25,7 @@ from app.training.gpu_mcts_selfplay import (
     GPUMCTSSelfplayRunner,
     run_gpu_mcts_selfplay,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 # =============================================================================
@@ -436,20 +437,10 @@ class TestGPUMCTSSelfplayRunnerValueAssignment:
             )
         game = GameRecord(game_id="test", samples=samples)
 
-        # Player 3 wins
-        final_state = MagicMock()
-        final_state.game_status = GameStatus.COMPLETED
-        final_state.winner = 3
-
-        # Rankings: P3=1st, P1=2nd, P4=3rd, P2=4th
-        players = []
-        for pn, territory, rings in [(1, 15, 0), (2, 5, 3), (3, 0, 0), (4, 10, 1)]:
-            p = MagicMock()
-            p.player_number = pn
-            p.territory_spaces = territory
-            p.eliminated_rings = rings
-            players.append(p)
-        final_state.players = players
+        # Player 3 wins. Rankings: P3=1st, P1=2nd, P4=3rd, P2=4th. P4 and P2 have
+        # the same territory, and more eliminated rings rank higher.
+        final_state = build_position(3, [(15, 0), (5, 1), (0, 0), (5, 3)])
+        assert final_state.game_status == GameStatus.COMPLETED
 
         runner._assign_values(game, final_state)
 

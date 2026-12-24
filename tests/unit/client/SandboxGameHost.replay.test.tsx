@@ -32,6 +32,7 @@ const mockStoreGame = jest.fn().mockResolvedValue({ success: true, totalMoves: 1
 const mockStoreGameLocally = jest.fn();
 const mockGetPendingCount = jest.fn();
 const mockGameSyncTriggerSync = jest.fn();
+let mockIsReplayConfigured = false;
 let mockGameSyncSubscribeCallback: ((state: any) => void) | null = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -131,7 +132,10 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
 
 jest.mock('../../../src/client/services/ReplayService', () => ({
   __esModule: true,
-  getReplayService: () => ({ storeGame: mockStoreGame, isConfigured: () => false }),
+  getReplayService: () => ({
+    storeGame: mockStoreGame,
+    isConfigured: () => mockIsReplayConfigured,
+  }),
 }));
 
 jest.mock('../../../src/client/contexts/SandboxContext', () => ({
@@ -203,17 +207,9 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
-}));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
@@ -244,6 +240,7 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       },
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: () => mockMaybeRunSandboxAiIfNeeded(),
       clearSelection: () => {
         options.setSelected(undefined);
@@ -348,10 +345,6 @@ jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
 }));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
-}));
 jest.mock('../../../src/client/contexts/SoundContext', () => ({
   __esModule: true,
   useSoundOptional: () => null,
@@ -413,6 +406,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     mockStoreGameLocally.mockReset();
     mockGetPendingCount.mockReset();
     mockGameSyncTriggerSync.mockReset();
+    mockIsReplayConfigured = false;
     replayPanelProps = null;
     mockGameSyncSubscribeCallback = null;
   });
@@ -481,22 +475,21 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       replayPanelProps.onReplayModeChange(true);
     });
 
-    expect(screen.getByText(/Viewing replay - board is read-only/i)).toBeInTheDocument();
+    expect(screen.getByText('Watching a replay')).toBeInTheDocument();
 
     const sourceCell = getSquareCell(0, 0);
     fireEvent.click(sourceCell);
 
-    const panel = screen.getByTestId('sandbox-touch-controls');
-    expect(panel).toHaveTextContent('Selection');
-    expect(panel).not.toHaveTextContent('(0, 0)');
+    const board = screen.getByTestId('board-view');
+    expect(board.querySelector('[aria-pressed="true"]')).toBeNull();
 
     act(() => {
       replayPanelProps.onReplayModeChange(false);
       replayPanelProps.onStateChange(null);
     });
 
-    fireEvent.click(sourceCell);
-    expect(panel).toHaveTextContent('(0, 0)');
+    fireEvent.click(getSquareCell(0, 0));
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move');
   });
 
   it('uses the replay state board type when in replay mode', () => {
@@ -611,7 +604,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       replayPanelProps.onReplayModeChange(true);
     });
 
-    expect(screen.getByText(/Viewing replay - board is read-only/i)).toBeInTheDocument();
+    expect(screen.getByText('Watching a replay')).toBeInTheDocument();
 
     // Forking now waits for the opponent readiness check before it builds the engine.
     await act(async () => {
@@ -629,11 +622,16 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       })
     );
 
-    expect(screen.queryByText(/Viewing replay - board is read-only/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Watching a replay')).not.toBeInTheDocument();
   });
 
   it('handles autosave failures from ReplayService.storeGame without breaking sandbox UI', async () => {
     const players = createPlayers();
+    const activeState = createSandboxGameState({
+      players,
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
     const completedState = createSandboxGameState({
       players,
       currentPhase: 'movement',
@@ -652,9 +650,10 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       },
     };
 
+    let completed = false;
     const engine = {
-      getGameState: jest.fn(() => completedState),
-      getVictoryResult: jest.fn(() => victoryResult),
+      getGameState: jest.fn(() => (completed ? completedState : activeState)),
+      getVictoryResult: jest.fn(() => (completed ? victoryResult : null)),
       getGameEndExplanation: jest.fn(() => null),
     };
 
@@ -665,7 +664,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       sandboxEngine: engine,
     });
 
-    render(
+    const { rerender } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    completed = true;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(
       <MemoryRouter>
         <SandboxGameHost />
       </MemoryRouter>
@@ -673,7 +680,7 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
     await waitFor(() => {
       expect(mockStoreGame).toHaveBeenCalled();
-      expect(screen.getByText('Error')).toBeInTheDocument();
+      expect(screen.getByText('This game could not be saved.')).toBeInTheDocument();
     });
 
     expect(screen.getByText('Return to Lobby')).toBeInTheDocument();
@@ -681,6 +688,11 @@ describe('SandboxGameHost - Replay & Autosave', () => {
 
   it('falls back to local storage on autosave failure and surfaces saved-local + pending sync UI', async () => {
     const players = createPlayers();
+    const activeState = createSandboxGameState({
+      players,
+      currentPhase: 'movement',
+      gameStatus: 'active',
+    });
     const completedState = createSandboxGameState({
       players,
       currentPhase: 'movement',
@@ -699,13 +711,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       },
     };
 
+    let completed = false;
     const engine = {
-      getGameState: jest.fn(() => completedState),
-      getVictoryResult: jest.fn(() => victoryResult),
+      getGameState: jest.fn(() => (completed ? completedState : activeState)),
+      getVictoryResult: jest.fn(() => (completed ? victoryResult : null)),
       getGameEndExplanation: jest.fn(() => null),
     };
 
     mockStoreGame.mockRejectedValueOnce(new Error('service down'));
+    mockIsReplayConfigured = true;
     mockStoreGameLocally.mockResolvedValueOnce({ success: true, id: 'local-123' });
     mockGetPendingCount.mockResolvedValueOnce(1);
 
@@ -714,7 +728,15 @@ describe('SandboxGameHost - Replay & Autosave', () => {
       sandboxEngine: engine,
     });
 
-    render(
+    const { rerender } = render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    completed = true;
+    mockSandboxValue = { ...mockSandboxValue, sandboxStateVersion: 1 };
+    rerender(
       <MemoryRouter>
         <SandboxGameHost />
       </MemoryRouter>

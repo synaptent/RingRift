@@ -21,7 +21,8 @@ Channel configurations:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -66,7 +67,8 @@ class EncoderConfig:
 # Import policy sizes lazily to avoid circular imports
 def _get_policy_sizes() -> dict[str, int]:
     """Get policy sizes from neural_net module."""
-    from app.ai.neural_net import P_HEX, POLICY_SIZE_8x8, POLICY_SIZE_HEX8
+    from app.ai.neural_net import P_HEX, POLICY_SIZE_HEX8, POLICY_SIZE_8x8
+
     return {
         "P_HEX": P_HEX,
         "POLICY_SIZE_HEX8": POLICY_SIZE_HEX8,
@@ -257,7 +259,7 @@ def _build_registry():
 
 
 def get_encoder_config(
-    board_type: "BoardType | str",
+    board_type: BoardType | str,
     model_version: str = "v2",
     history_length: int = 3,
 ) -> EncoderConfig:
@@ -274,20 +276,30 @@ def get_encoder_config(
     Raises:
         ValueError: If no encoder config exists for the given combination
     """
+    if (
+        isinstance(history_length, bool)
+        or not isinstance(history_length, int)
+        or history_length < 0
+    ):
+        raise ValueError(
+            f"history_length must be a non-negative integer, got {history_length!r}"
+        )
+
     _build_registry()
 
     # Convert BoardType enum to string if needed
     if hasattr(board_type, "name"):
-        board_type_name = board_type.name
+        board_type_name = str(board_type.name).strip().upper()
     else:
-        board_type_name = str(board_type).upper()
+        board_type_name = str(board_type).strip().upper()
 
-    key = (board_type_name, model_version)
+    normalized_version = str(model_version).strip().lower()
+    key = (board_type_name, normalized_version)
     config = _ENCODER_REGISTRY.get(key)
 
     if config is None:
-        available = sorted(set(k[0] for k in _ENCODER_REGISTRY.keys()))
-        versions = sorted(set(k[1] for k in _ENCODER_REGISTRY.keys()))
+        available = sorted({k[0] for k in _ENCODER_REGISTRY})
+        versions = sorted({k[1] for k in _ENCODER_REGISTRY})
         raise ValueError(
             f"No encoder configuration for board_type={board_type_name}, "
             f"model_version={model_version}.\n"
@@ -295,25 +307,21 @@ def get_encoder_config(
             f"Available versions: {versions}"
         )
 
-    # Adjust in_channels if history_length differs from default
+    # Adjust in_channels if history_length differs from default (preserving all metadata)
     if history_length != config.history_length:
         frames = history_length + 1
-        return EncoderConfig(
-            encoder_type=config.encoder_type,
-            encoder_class_name=config.encoder_class_name,
-            base_channels=config.base_channels,
+        return replace(
+            config,
             history_length=history_length,
             in_channels=config.base_channels * frames,
-            spatial_size=config.spatial_size,
-            policy_size=config.policy_size,
-            board_types=config.board_types,
+            board_types=list(config.board_types),
         )
 
-    return config
+    return replace(config, board_types=list(config.board_types))
 
 
 def get_expected_channels(
-    board_type: "BoardType | str",
+    board_type: BoardType | str,
     model_version: str = "v2",
     history_length: int = 3,
 ) -> int:
@@ -335,7 +343,7 @@ def get_expected_channels(
 
 def validate_dataset_model_compatibility(
     dataset_in_channels: int,
-    board_type: "BoardType | str",
+    board_type: BoardType | str,
     model_version: str = "v2",
     history_length: int = 3,
 ) -> None:
@@ -449,7 +457,7 @@ def detect_model_version_from_channels(
     if board_type is not None:
         normalized_board_type = getattr(board_type, "value", board_type)
         if isinstance(normalized_board_type, str):
-            normalized_board_type = normalized_board_type.lower()
+            normalized_board_type = normalized_board_type.strip().lower()
 
     if in_channels == 40:
         # Only hex v2 uses 40 channels (10 base x 4 frames)
@@ -462,7 +470,7 @@ def detect_model_version_from_channels(
         # Default: v3/v4 (the overwhelmingly common case)
         return "v4"
     elif in_channels == 56:
-        # Canonical square checkpoints still use the v2 encoder family.
+        # Square boards: canonical v2, as documented in app/training/config.py.
         if normalized_board_type in {"square8", "square19"}:
             return "v2"
         return None
@@ -477,8 +485,8 @@ class EncoderVersionError(ValueError):
 
 
 def get_encoder_for_model(
-    checkpoint_path: "str | Path",
-    board_type: "BoardType | str | None" = None,
+    checkpoint_path: str | Path,
+    board_type: BoardType | str | None = None,
 ) -> Any:
     """Get the correct encoder for a model based on its stored metadata.
 
@@ -507,23 +515,32 @@ def get_encoder_for_model(
         >>> features = encoder.encode_state(game_state)
     """
     import torch
-    from pathlib import Path
 
     # Lazy imports to avoid circular dependencies
-    from app.training.encoding import get_encoder_for_board_type
     from app.models import BoardType
+    from app.training.encoding import get_encoder_for_board_type
 
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if not isinstance(checkpoint, dict):
+        raise EncoderVersionError(
+            f"Checkpoint at {checkpoint_path} must be a mapping/dict, got {type(checkpoint).__name__}"
+        )
 
     # Extract metadata
-    metadata = checkpoint.get("_versioning_metadata", {})
-    config = metadata.get("config", {})
+    raw_metadata = checkpoint.get("_versioning_metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_config = metadata.get("config")
+    config = raw_config if isinstance(raw_config, dict) else {}
 
     # Determine board type
     resolved_board_type: BoardType
     if board_type is None:
-        board_type_str = config.get("board_type") or metadata.get("board_type", "")
+        raw_board_type = config.get("board_type") or metadata.get("board_type", "")
+        if hasattr(raw_board_type, "value"):
+            board_type_str = str(raw_board_type.value).strip().lower()
+        else:
+            board_type_str = str(raw_board_type).strip().lower()
         if not board_type_str:
             # Try to infer from checkpoint path
             path_lower = str(checkpoint_path).lower()
@@ -537,25 +554,55 @@ def get_encoder_for_model(
                 board_type_str = "square19"
             else:
                 board_type_str = "hex8"  # Default fallback
-        resolved_board_type = BoardType(board_type_str)
+        try:
+            resolved_board_type = BoardType(board_type_str)
+        except ValueError as exc:
+            raise EncoderVersionError(
+                f"Invalid board_type {board_type_str!r} in checkpoint {checkpoint_path}"
+            ) from exc
     elif isinstance(board_type, str):
-        resolved_board_type = BoardType(board_type)
+        normalized_bt = board_type.strip().lower()
+        try:
+            resolved_board_type = BoardType(normalized_bt)
+        except ValueError as exc:
+            raise EncoderVersionError(
+                f"Invalid board_type override {board_type!r}"
+            ) from exc
     else:
         resolved_board_type = board_type
 
     # Determine encoder version from channel count
     in_channels = config.get("in_channels") or config.get("total_in_channels")
     feature_version = config.get("feature_version", 1)
+    has_heuristic_metadata = bool(
+        config.get("requires_heuristics")
+        or config.get("num_heuristic_features")
+        or metadata.get("num_heuristic_features")
+    )
 
     # Infer version from channels if available
     if in_channels:
-        version = detect_model_version_from_channels(in_channels) or "v2"
+        version = (
+            detect_model_version_from_channels(
+                in_channels,
+                board_type=resolved_board_type.value,
+                has_heuristic_metadata=has_heuristic_metadata,
+            )
+            or "v2"
+        )
     else:
         # Fallback: check conv1 weight shape
         state_dict = checkpoint.get("model_state_dict", checkpoint)
-        if "conv1.weight" in state_dict:
+        if isinstance(state_dict, dict) and "conv1.weight" in state_dict:
             in_channels = state_dict["conv1.weight"].shape[1]
-            version = detect_model_version_from_channels(in_channels) or "v2"
+            version = (
+                detect_model_version_from_channels(
+                    in_channels,
+                    board_type=resolved_board_type.value,
+                    has_heuristic_metadata=has_heuristic_metadata,
+                )
+                or "v2"
+            )
         else:
             version = "v2"  # Default
 

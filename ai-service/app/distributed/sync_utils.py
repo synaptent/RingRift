@@ -34,10 +34,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,6 +54,59 @@ QUARANTINE_DIR = Path("data/quarantine")
 
 # Maximum age for quarantined files before cleanup (30 days)
 QUARANTINE_MAX_AGE_DAYS = 30
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SAFE_REASON_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _validate_timeout(timeout: int | float, name: str = "timeout") -> None:
+    if isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError(f"{name} must be > 0, got {timeout}")
+
+
+def _normalize_checksum(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    return cleaned if cleaned else None
+
+
+def _snapshot_dir_files(local_dir: Path) -> dict[Path, tuple[int, int]]:
+    """Snapshot file (mtime_ns, size) under local_dir to detect both new & updated files."""
+    if not local_dir.exists():
+        return {}
+    snap: dict[Path, tuple[int, int]] = {}
+    for p in local_dir.rglob("*"):
+        try:
+            if p.is_file():
+                st = p.stat()
+                snap[p] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return snap
+
+
+def _compute_transferred_bytes(
+    before: dict[Path, tuple[int, int]],
+    after: dict[Path, tuple[int, int]],
+) -> tuple[int, int]:
+    """Return (changed_file_count, total_bytes) for new or modified files."""
+    count = 0
+    total_bytes = 0
+    for path, meta in after.items():
+        if before.get(path) != meta:
+            count += 1
+            total_bytes += meta[1]
+    return count, total_bytes
+
+
+async def _reap_subprocess(proc: asyncio.subprocess.Process) -> None:
+    """Ensure an async subprocess is killed and reaped."""
+    if not isinstance(proc.returncode, int):
+        with suppress(ProcessLookupError):
+            proc.kill()
+    with suppress(OSError):
+        await proc.wait()
 
 
 @dataclass
@@ -86,12 +142,12 @@ def _compute_checksum(path: Path, algorithm: str = "sha256") -> str:
             chunk_size=LARGE_CHUNK_SIZE,  # 64KB for large files
             return_empty_for_missing=True,
         )
-    except Exception as e:
+    except (ImportError, OSError, ValueError, RuntimeError) as e:
         logger.error(f"Failed to compute checksum for {path}: {e}")
         return ""
 
 
-def _quarantine_file(path: Path, reason: str = "checksum_mismatch") -> Path | None:
+def _quarantine_file(path: Path | str, reason: str = "checksum_mismatch") -> Path | None:
     """Move a corrupted file to quarantine directory.
 
     Args:
@@ -101,22 +157,28 @@ def _quarantine_file(path: Path, reason: str = "checksum_mismatch") -> Path | No
     Returns:
         Path to quarantined file, or None if quarantine failed
     """
+    path = Path(path)
     if not path.exists():
         return None
 
     try:
         QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Create unique quarantine filename with timestamp
+        # Sanitize reason against path separators / traversal and avoid same-second collisions
+        safe_reason = _SAFE_REASON_RE.sub("_", str(reason)).strip("._") or "corrupted"
         timestamp = int(time.time())
-        quarantine_name = f"{path.name}.{reason}.{timestamp}"
-        quarantine_path = QUARANTINE_DIR / quarantine_name
+        base_name = f"{path.name}.{safe_reason}.{timestamp}"
+        quarantine_path = QUARANTINE_DIR / base_name
+        suffix = 1
+        while quarantine_path.exists():
+            quarantine_path = QUARANTINE_DIR / f"{base_name}.{suffix}"
+            suffix += 1
 
         shutil.move(str(path), str(quarantine_path))
         logger.warning(f"Quarantined corrupted file: {path} -> {quarantine_path}")
 
         return quarantine_path
-    except Exception as e:
+    except OSError as e:
         logger.error(f"Failed to quarantine {path}: {e}")
         # If quarantine fails, delete the corrupted file
         try:
@@ -136,6 +198,9 @@ def cleanup_quarantine(max_age_days: int = QUARANTINE_MAX_AGE_DAYS) -> int:
     Returns:
         Number of files removed
     """
+    if isinstance(max_age_days, bool) or max_age_days < 0:
+        raise ValueError(f"max_age_days must be >= 0, got {max_age_days}")
+
     if not QUARANTINE_DIR.exists():
         return 0
 
@@ -143,12 +208,14 @@ def cleanup_quarantine(max_age_days: int = QUARANTINE_MAX_AGE_DAYS) -> int:
     removed = 0
 
     for path in QUARANTINE_DIR.iterdir():
-        if path.is_file() and path.stat().st_mtime < cutoff:
-            try:
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
                 path.unlink()
                 removed += 1
-            except Exception as e:
-                logger.warning(f"Failed to clean up quarantine file {path}: {e}")
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            logger.warning(f"Failed to clean up quarantine file {path}: {e}")
 
     if removed > 0:
         logger.info(f"Cleaned up {removed} old files from quarantine")
@@ -157,7 +224,7 @@ def cleanup_quarantine(max_age_days: int = QUARANTINE_MAX_AGE_DAYS) -> int:
 
 
 def _fetch_remote_checksum(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
     timeout: int = 30,
 ) -> str | None:
@@ -171,6 +238,7 @@ def _fetch_remote_checksum(
     Returns:
         SHA256 checksum or None if failed
     """
+    _validate_timeout(timeout)
     try:
         ssh_parts = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes"]
 
@@ -182,7 +250,8 @@ def _fetch_remote_checksum(
             ssh_parts.extend(["-p", str(host.ssh_port)])
 
         ssh_parts.append(host.ssh_target)
-        ssh_parts.append(f"sha256sum '{remote_path}' 2>/dev/null | cut -d' ' -f1")
+        quoted_path = shlex.quote(remote_path)
+        ssh_parts.append(f"sha256sum {quoted_path} 2>/dev/null | cut -d' ' -f1")
 
         result = subprocess.run(
             ssh_parts,
@@ -193,17 +262,17 @@ def _fetch_remote_checksum(
 
         if result.returncode == 0 and result.stdout.strip():
             checksum = result.stdout.strip()
-            if len(checksum) == 64:  # Valid SHA256 length
-                return checksum
+            if _SHA256_HEX_RE.match(checksum):
+                return checksum.lower()
 
         return None
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.debug(f"Failed to fetch remote checksum for {host.name}:{remote_path}: {e}")
         return None
 
 
 async def _fetch_remote_checksum_async(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
     timeout: int = 30,
 ) -> str | None:
@@ -217,6 +286,8 @@ async def _fetch_remote_checksum_async(
     Returns:
         SHA256 checksum or None if failed
     """
+    _validate_timeout(timeout)
+    proc: asyncio.subprocess.Process | None = None
     try:
         ssh_parts = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes"]
 
@@ -228,7 +299,8 @@ async def _fetch_remote_checksum_async(
             ssh_parts.extend(["-p", str(host.ssh_port)])
 
         ssh_parts.append(host.ssh_target)
-        ssh_parts.append(f"sha256sum '{remote_path}' 2>/dev/null | cut -d' ' -f1")
+        quoted_path = shlex.quote(remote_path)
+        ssh_parts.append(f"sha256sum {quoted_path} 2>/dev/null | cut -d' ' -f1")
 
         proc = await asyncio.create_subprocess_exec(
             *ssh_parts,
@@ -237,27 +309,29 @@ async def _fetch_remote_checksum_async(
         )
 
         try:
-            stdout, stderr = await asyncio.wait_for(
+            stdout, _stderr = await asyncio.wait_for(
                 proc.communicate(),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             return None
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         if proc.returncode == 0 and stdout:
-            checksum = stdout.decode("utf-8").strip()
-            if len(checksum) == 64:  # Valid SHA256 length
-                return checksum
+            checksum = stdout.decode("utf-8", errors="replace").strip()
+            if _SHA256_HEX_RE.match(checksum):
+                return checksum.lower()
 
         return None
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         logger.debug(f"Failed to fetch remote checksum for {host.name}:{remote_path}: {e}")
         return None
 
 
-def build_ssh_command_for_rsync(host: "HostConfig") -> str:
+def build_ssh_command_for_rsync(host: HostConfig) -> str:
     """Build SSH command string for use with rsync -e option.
 
     Uses HostConfig properties to build a consistent SSH command string.
@@ -278,13 +352,13 @@ def build_ssh_command_for_rsync(host: "HostConfig") -> str:
     if host.ssh_port != 22:
         parts.extend(["-p", str(host.ssh_port)])
 
-    return " ".join(parts)
+    return shlex.join(parts)
 
 
 def rsync_file(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
-    local_path: Path,
+    local_path: Path | str,
     timeout: int = 120,
 ) -> bool:
     """Rsync a single file from a remote host.
@@ -298,6 +372,8 @@ def rsync_file(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     try:
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -319,15 +395,15 @@ def rsync_file(
     except subprocess.TimeoutExpired:
         logger.warning(f"Rsync timed out for {host.name}:{remote_path}")
         return False
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync failed for {host.name}:{remote_path}: {e}")
         return False
 
 
 async def rsync_file_async(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
-    local_path: Path,
+    local_path: Path | str,
     timeout: int = 120,
 ) -> bool:
     """Rsync a single file from a remote host (async version).
@@ -341,6 +417,8 @@ async def rsync_file_async(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     try:
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -365,21 +443,23 @@ async def rsync_file_async(
                 timeout=timeout + 30,  # Extra buffer for rsync
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             logger.warning(f"Rsync timed out for {host.name}:{remote_path}")
             return False
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         return proc.returncode == 0
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync failed for {host.name}:{remote_path}: {e}")
         return False
 
 
 def rsync_directory(
-    host: "HostConfig",
+    host: HostConfig,
     remote_dir: str,
-    local_dir: Path,
+    local_dir: Path | str,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
     timeout: int = 300,
@@ -399,6 +479,8 @@ def rsync_directory(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_dir = Path(local_dir)
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
@@ -436,15 +518,15 @@ def rsync_directory(
     except subprocess.TimeoutExpired:
         logger.warning(f"Rsync directory timed out for {host.name}:{remote_dir}")
         return False
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync directory failed for {host.name}:{remote_dir}: {e}")
         return False
 
 
 async def rsync_directory_async(
-    host: "HostConfig",
+    host: HostConfig,
     remote_dir: str,
-    local_dir: Path,
+    local_dir: Path | str,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
     timeout: int = 300,
@@ -464,6 +546,8 @@ async def rsync_directory_async(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_dir = Path(local_dir)
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
@@ -504,20 +588,22 @@ async def rsync_directory_async(
                 timeout=timeout + 30,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             logger.warning(f"Rsync directory timed out for {host.name}:{remote_dir}")
             return False
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         return proc.returncode == 0
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync directory failed for {host.name}:{remote_dir}: {e}")
         return False
 
 
 def rsync_push_file(
-    host: "HostConfig",
-    local_path: Path,
+    host: HostConfig,
+    local_path: Path | str,
     remote_path: str,
     timeout: int = 120,
 ) -> bool:
@@ -532,6 +618,8 @@ def rsync_push_file(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     try:
         if not local_path.exists():
             logger.warning(f"Local file not found: {local_path}")
@@ -555,14 +643,14 @@ def rsync_push_file(
     except subprocess.TimeoutExpired:
         logger.warning(f"Rsync push timed out for {host.name}:{remote_path}")
         return False
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync push failed for {host.name}:{remote_path}: {e}")
         return False
 
 
 async def rsync_push_file_async(
-    host: "HostConfig",
-    local_path: Path,
+    host: HostConfig,
+    local_path: Path | str,
     remote_path: str,
     timeout: int = 120,
 ) -> bool:
@@ -577,6 +665,8 @@ async def rsync_push_file_async(
     Returns:
         True if rsync succeeded, False otherwise
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     try:
         if not local_path.exists():
             logger.warning(f"Local file not found: {local_path}")
@@ -603,13 +693,15 @@ async def rsync_push_file_async(
                 timeout=timeout + 30,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             logger.warning(f"Rsync push timed out for {host.name}:{remote_path}")
             return False
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         return proc.returncode == 0
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         logger.warning(f"Rsync push failed for {host.name}:{remote_path}: {e}")
         return False
 
@@ -624,9 +716,9 @@ async def rsync_push_file_async(
 
 
 def rsync_file_verified(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
-    local_path: Path,
+    local_path: Path | str,
     expected_checksum: str | None = None,
     timeout: int = 120,
 ) -> TransferVerificationResult:
@@ -649,12 +741,17 @@ def rsync_file_verified(
     Returns:
         TransferVerificationResult with success/verification status
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     result = TransferVerificationResult(success=False)
 
     try:
-        # 1. Get expected checksum if not provided
+        # 1. Normalize or fetch expected checksum
+        expected_checksum = _normalize_checksum(expected_checksum)
         if not expected_checksum:
-            expected_checksum = _fetch_remote_checksum(host, remote_path, timeout=30)
+            expected_checksum = _normalize_checksum(
+                _fetch_remote_checksum(host, remote_path, timeout=30)
+            )
             if not expected_checksum:
                 logger.warning(
                     f"Could not fetch remote checksum for {host.name}:{remote_path}, "
@@ -689,9 +786,9 @@ def rsync_file_verified(
 
         result.bytes_transferred = local_path.stat().st_size
 
-        # 5. Post-transfer checksum verification
+        # 5. Post-transfer checksum verification (case-insensitive)
         if expected_checksum:
-            actual_checksum = _compute_checksum(local_path)
+            actual_checksum = _normalize_checksum(_compute_checksum(local_path)) or ""
             if actual_checksum == expected_checksum:
                 result.checksum_matched = True
                 result.verified = True
@@ -729,16 +826,16 @@ def rsync_file_verified(
         result.error = f"Rsync timed out after {timeout}s"
         logger.warning(f"Rsync timed out for {host.name}:{remote_path}")
         return result
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync failed for {host.name}:{remote_path}: {e}")
         return result
 
 
 async def rsync_file_verified_async(
-    host: "HostConfig",
+    host: HostConfig,
     remote_path: str,
-    local_path: Path,
+    local_path: Path | str,
     expected_checksum: str | None = None,
     timeout: int = 120,
 ) -> TransferVerificationResult:
@@ -761,13 +858,16 @@ async def rsync_file_verified_async(
     Returns:
         TransferVerificationResult with success/verification status
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     result = TransferVerificationResult(success=False)
 
     try:
-        # 1. Get expected checksum if not provided
+        # 1. Normalize or fetch expected checksum
+        expected_checksum = _normalize_checksum(expected_checksum)
         if not expected_checksum:
-            expected_checksum = await _fetch_remote_checksum_async(
-                host, remote_path, timeout=30
+            expected_checksum = _normalize_checksum(
+                await _fetch_remote_checksum_async(host, remote_path, timeout=30)
             )
             if not expected_checksum:
                 logger.warning(
@@ -792,16 +892,18 @@ async def rsync_file_verified_async(
         )
 
         try:
-            stdout, stderr = await asyncio.wait_for(
+            _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
                 timeout=timeout + 30,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             result.error = f"Rsync timed out after {timeout}s"
             logger.warning(f"Rsync timed out for {host.name}:{remote_path}")
             return result
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         if proc.returncode != 0:
             stderr_str = stderr.decode("utf-8", errors="replace") if stderr else ""
@@ -815,9 +917,9 @@ async def rsync_file_verified_async(
 
         result.bytes_transferred = local_path.stat().st_size
 
-        # 5. Post-transfer checksum verification
+        # 5. Post-transfer checksum verification (case-insensitive)
         if expected_checksum:
-            actual_checksum = _compute_checksum(local_path)
+            actual_checksum = _normalize_checksum(_compute_checksum(local_path)) or ""
             if actual_checksum == expected_checksum:
                 result.checksum_matched = True
                 result.verified = True
@@ -851,15 +953,15 @@ async def rsync_file_verified_async(
 
         return result
 
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync failed for {host.name}:{remote_path}: {e}")
         return result
 
 
 def rsync_push_file_verified(
-    host: "HostConfig",
-    local_path: Path,
+    host: HostConfig,
+    local_path: Path | str,
     remote_path: str,
     timeout: int = 120,
 ) -> TransferVerificationResult:
@@ -880,6 +982,8 @@ def rsync_push_file_verified(
     Returns:
         TransferVerificationResult with success/verification status
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     result = TransferVerificationResult(success=False)
 
     try:
@@ -888,7 +992,7 @@ def rsync_push_file_verified(
             return result
 
         # 1. Compute local checksum before transfer
-        local_checksum = _compute_checksum(local_path)
+        local_checksum = _normalize_checksum(_compute_checksum(local_path))
         if not local_checksum:
             result.error = "Failed to compute local checksum"
             return result
@@ -913,8 +1017,10 @@ def rsync_push_file_verified(
             result.error = f"rsync push failed: {stderr[:200]}"
             return result
 
-        # 3. Verify remote checksum matches local
-        remote_checksum = _fetch_remote_checksum(host, remote_path, timeout=30)
+        # 3. Verify remote checksum matches local (case-insensitive)
+        remote_checksum = _normalize_checksum(
+            _fetch_remote_checksum(host, remote_path, timeout=30)
+        )
         if remote_checksum:
             if remote_checksum == local_checksum:
                 result.checksum_matched = True
@@ -948,15 +1054,15 @@ def rsync_push_file_verified(
         result.error = f"Rsync push timed out after {timeout}s"
         logger.warning(f"Rsync push timed out for {host.name}:{remote_path}")
         return result
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync push failed for {host.name}:{remote_path}: {e}")
         return result
 
 
 async def rsync_push_file_verified_async(
-    host: "HostConfig",
-    local_path: Path,
+    host: HostConfig,
+    local_path: Path | str,
     remote_path: str,
     timeout: int = 120,
 ) -> TransferVerificationResult:
@@ -977,6 +1083,8 @@ async def rsync_push_file_verified_async(
     Returns:
         TransferVerificationResult with success/verification status
     """
+    _validate_timeout(timeout)
+    local_path = Path(local_path)
     result = TransferVerificationResult(success=False)
 
     try:
@@ -985,7 +1093,7 @@ async def rsync_push_file_verified_async(
             return result
 
         # 1. Compute local checksum before transfer
-        local_checksum = _compute_checksum(local_path)
+        local_checksum = _normalize_checksum(_compute_checksum(local_path))
         if not local_checksum:
             result.error = "Failed to compute local checksum"
             return result
@@ -1006,25 +1114,27 @@ async def rsync_push_file_verified_async(
         )
 
         try:
-            stdout, stderr = await asyncio.wait_for(
+            _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
                 timeout=timeout + 30,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             result.error = f"Rsync push timed out after {timeout}s"
             logger.warning(f"Rsync push timed out for {host.name}:{remote_path}")
             return result
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         if proc.returncode != 0:
             stderr_str = stderr.decode("utf-8", errors="replace") if stderr else ""
             result.error = f"rsync push failed: {stderr_str[:200]}"
             return result
 
-        # 3. Verify remote checksum matches local
-        remote_checksum = await _fetch_remote_checksum_async(
-            host, remote_path, timeout=30
+        # 3. Verify remote checksum matches local (case-insensitive)
+        remote_checksum = _normalize_checksum(
+            await _fetch_remote_checksum_async(host, remote_path, timeout=30)
         )
         if remote_checksum:
             if remote_checksum == local_checksum:
@@ -1055,16 +1165,16 @@ async def rsync_push_file_verified_async(
 
         return result
 
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync push failed for {host.name}:{remote_path}: {e}")
         return result
 
 
 def rsync_directory_verified(
-    host: "HostConfig",
+    host: HostConfig,
     remote_dir: str,
-    local_dir: Path,
+    local_dir: Path | str,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
     timeout: int = 300,
@@ -1088,13 +1198,15 @@ def rsync_directory_verified(
     Returns:
         TransferVerificationResult with aggregated success/verification status
     """
+    _validate_timeout(timeout)
+    local_dir = Path(local_dir)
     result = TransferVerificationResult(success=False)
 
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        # Track files before sync for comparison
-        files_before = set(local_dir.rglob("*")) if local_dir.exists() else set()
+        # Snapshot files before sync (detects both new and modified files)
+        files_before = _snapshot_dir_files(local_dir)
 
         rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
 
@@ -1126,12 +1238,10 @@ def rsync_directory_verified(
             result.error = f"rsync directory failed: {stderr[:200]}"
             return result
 
-        # Find new/modified files
-        files_after = set(local_dir.rglob("*"))
-        new_files = [f for f in files_after - files_before if f.is_file()]
-
-        # Calculate total bytes transferred
-        result.bytes_transferred = sum(f.stat().st_size for f in new_files)
+        # Find new or modified files
+        files_after = _snapshot_dir_files(local_dir)
+        changed_count, total_bytes = _compute_transferred_bytes(files_before, files_after)
+        result.bytes_transferred = total_bytes
 
         # For directory sync, we mark as success if rsync succeeded
         # Full verification of each file would require remote checksums
@@ -1140,7 +1250,7 @@ def rsync_directory_verified(
 
         logger.info(
             f"Directory sync completed: {host.name}:{remote_dir} -> {local_dir} "
-            f"({len(new_files)} files, {result.bytes_transferred} bytes)"
+            f"({changed_count} files, {result.bytes_transferred} bytes)"
         )
 
         return result
@@ -1149,16 +1259,16 @@ def rsync_directory_verified(
         result.error = f"Rsync directory timed out after {timeout}s"
         logger.warning(f"Rsync directory timed out for {host.name}:{remote_dir}")
         return result
-    except Exception as e:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync directory failed for {host.name}:{remote_dir}: {e}")
         return result
 
 
 async def rsync_directory_verified_async(
-    host: "HostConfig",
+    host: HostConfig,
     remote_dir: str,
-    local_dir: Path,
+    local_dir: Path | str,
     include_patterns: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
     timeout: int = 300,
@@ -1182,13 +1292,15 @@ async def rsync_directory_verified_async(
     Returns:
         TransferVerificationResult with aggregated success/verification status
     """
+    _validate_timeout(timeout)
+    local_dir = Path(local_dir)
     result = TransferVerificationResult(success=False)
 
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        # Track files before sync for comparison
-        files_before = set(local_dir.rglob("*")) if local_dir.exists() else set()
+        # Snapshot files before sync (detects both new and modified files)
+        files_before = _snapshot_dir_files(local_dir)
 
         rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
 
@@ -1216,28 +1328,28 @@ async def rsync_directory_verified_async(
         )
 
         try:
-            stdout, stderr = await asyncio.wait_for(
+            _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
                 timeout=timeout + 30,
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap_subprocess(proc)
             result.error = f"Rsync directory timed out after {timeout}s"
             logger.warning(f"Rsync directory timed out for {host.name}:{remote_dir}")
             return result
+        except BaseException:
+            await _reap_subprocess(proc)
+            raise
 
         if proc.returncode != 0:
             stderr_str = stderr.decode("utf-8", errors="replace") if stderr else ""
             result.error = f"rsync directory failed: {stderr_str[:200]}"
             return result
 
-        # Find new/modified files
-        files_after = set(local_dir.rglob("*"))
-        new_files = [f for f in files_after - files_before if f.is_file()]
-
-        # Calculate total bytes transferred
-        result.bytes_transferred = sum(f.stat().st_size for f in new_files)
+        # Find new or modified files
+        files_after = _snapshot_dir_files(local_dir)
+        changed_count, total_bytes = _compute_transferred_bytes(files_before, files_after)
+        result.bytes_transferred = total_bytes
 
         # For directory sync, we mark as success if rsync succeeded
         # Full verification of each file would require remote checksums
@@ -1246,12 +1358,12 @@ async def rsync_directory_verified_async(
 
         logger.info(
             f"Directory sync completed: {host.name}:{remote_dir} -> {local_dir} "
-            f"({len(new_files)} files, {result.bytes_transferred} bytes)"
+            f"({changed_count} files, {result.bytes_transferred} bytes)"
         )
 
         return result
 
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError) as e:
         result.error = str(e)
         logger.warning(f"Rsync directory failed for {host.name}:{remote_dir}: {e}")
         return result

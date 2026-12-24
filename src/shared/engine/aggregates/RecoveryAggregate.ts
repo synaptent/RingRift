@@ -30,6 +30,8 @@
  * - Overlength lines: Player chooses:
  *   - Option 1: Collapse all markers, cost = 1 buried ring
  *   - Option 2: Collapse exactly lineLength consecutive markers, cost = 0 (free)
+ * - Two or more lines completed at once: the player chooses which one to
+ *   collapse, and collapsePositions records the choice for both options.
  *
  * Design principles:
  * - Pure functions: No side effects, return new state
@@ -93,6 +95,8 @@ export interface RecoverySlideMove extends Move {
   /**
    * For Option 2: which consecutive markers to collapse (exactly lineLength positions).
    * Must include the destination position. Required when option = 2.
+   * For Option 1: the whole chosen line, when the slide completes two or more
+   * (RR-CANON-R112/R115). Omitted when there is only one line.
    */
   collapsePositions?: Position[];
   /**
@@ -107,6 +111,7 @@ export interface RecoverySlideMove extends Move {
 
 /**
  * A potential recovery slide target (before option and extraction stacks are chosen).
+ * A slide that completes several lines at once has one target per line.
  */
 export interface RecoverySlideTarget {
   /** Source marker position */
@@ -217,29 +222,22 @@ export function enumerateRecoverySlideTargets(
       if (getMarker(toPos, state.board) !== undefined) continue;
       if (isCollapsedSpace(toPos, state.board)) continue;
 
-      // Would this slide complete a line of at least lineLength?
-      const lineInfo = getFormedLineInfo(state.board, fromPos, toPos, playerNumber);
-      const formedLineLength = lineInfo.length;
-
-      if (formedLineLength >= lineLength) {
-        const isOverlength = formedLineLength > lineLength;
+      // R112(a): one target per line of at least lineLength this slide completes.
+      for (const line of getCompletedLines(state.board, toPos, playerNumber, lineLength, fromPos)) {
+        const isOverlength = line.length > lineLength;
 
         // For exact-length: need 1 buried ring (Option 1 only)
         // For overlength: Option 2 is free, so always legal
-        const canUseOption1 = buriedRingCount >= 1;
-        const canUseOption2 = isOverlength; // Option 2 is free but only available for overlength
-
-        // At least one option must be available
-        if (canUseOption1 || canUseOption2) {
+        if (buriedRingCount >= 1 || isOverlength) {
           targets.push({
             from: fromPos,
             to: toPos,
-            formedLineLength,
+            formedLineLength: line.length,
             isOverlength,
             option1Cost: 1,
             option2Available: isOverlength,
             option2Cost: 0,
-            linePositions: lineInfo.positions,
+            linePositions: line.positions,
           });
         }
       }
@@ -379,10 +377,7 @@ export function hasAnyRecoveryMove(state: GameState, playerNumber: number): bool
       }
       if (getMarker(toPos, state.board) !== undefined) continue;
 
-      const lineInfo = getFormedLineInfo(state.board, fromPos, toPos, playerNumber);
-      const formedLineLength = lineInfo.length;
-
-      if (formedLineLength >= lineLength) {
+      if (getCompletedLines(state.board, toPos, playerNumber, lineLength, fromPos).length > 0) {
         // Line recovery found
         return true;
       }
@@ -504,10 +499,8 @@ export function validateRecoverySlide(
     };
   }
 
-  // Check from position has player's marker
-  const fromKey = positionToString(from);
-  const marker = state.board.markers.get(fromKey);
-  if (!marker || marker.player !== player) {
+  // Check from position has player's marker (supports both 2D and 3D hex keys)
+  if (getMarker(from, state.board) !== player) {
     return {
       valid: false,
       reason: 'No marker at source position',
@@ -640,10 +633,9 @@ export function validateRecoverySlide(
 
   // Line mode: Check line formation (RR-CANON-R112(a))
   const lineLength = getEffectiveLineLengthThreshold(state.board.type, state.players.length);
-  const lineInfo = getFormedLineInfo(state.board, from, to, player);
-  const formedLineLength = lineInfo.length;
+  const lines = getCompletedLines(state.board, to, player, lineLength, from);
 
-  if (formedLineLength < lineLength) {
+  if (lines.length === 0) {
     return {
       valid: false,
       reason: `Slide does not form a line of at least ${lineLength} markers`,
@@ -651,7 +643,15 @@ export function validateRecoverySlide(
     };
   }
 
-  const isOverlength = formedLineLength > lineLength;
+  const chosenLine = chooseRecoveryLine(lines, lineLength, option, collapsePositions);
+  if (!chosenLine) {
+    return {
+      valid: false,
+      reason: 'Collapse positions do not name one of the lines this slide completes',
+      code: 'RECOVERY_INVALID_LINE_CHOICE',
+    };
+  }
+  const isOverlength = chosenLine.length > lineLength;
 
   // Determine effective option
   // For exact-length lines, option is ignored (always Option 1)
@@ -689,7 +689,7 @@ export function validateRecoverySlide(
     // Verify collapsePositions are consecutive and part of the formed line
     const validationResult = validateCollapsePositions(
       collapsePositions,
-      lineInfo.positions,
+      chosenLine.positions,
       to,
       state.board.type
     );
@@ -751,10 +751,14 @@ function validateCollapsePositions(
   destinationPos: Position,
   boardType: string
 ): RecoveryValidationResult {
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const canonKey = (p: Position) =>
+    isHex ? `${p.x},${p.y},${p.z ?? (-p.x - p.y || 0)}` : positionToString(p);
+
   // All collapse positions must be in the formed line
-  const lineKeys = new Set(linePositions.map(positionToString));
+  const lineKeys = new Set(linePositions.map(canonKey));
   for (const pos of collapsePositions) {
-    const key = positionToString(pos);
+    const key = canonKey(pos);
     if (!lineKeys.has(key)) {
       return {
         valid: false,
@@ -765,8 +769,8 @@ function validateCollapsePositions(
   }
 
   // Destination must be included in collapse positions
-  const destKey = positionToString(destinationPos);
-  if (!collapsePositions.some((p) => positionToString(p) === destKey)) {
+  const destKey = canonKey(destinationPos);
+  if (!collapsePositions.some((p) => canonKey(p) === destKey)) {
     return {
       valid: false,
       reason: 'Collapse positions must include the destination position',
@@ -830,8 +834,16 @@ export function applyRecoverySlide(
   const nextState = cloneGameState(state);
   const board = nextState.board;
 
-  const fromKey = positionToString(from);
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const toKey = positionToString(to);
+  const toAltKey = isHex ? getHexAltKey(to) : undefined;
+
+  const deleteMarkerAt = (pos: Position): void => {
+    board.markers.delete(positionToString(pos));
+    if (isHex) {
+      board.markers.delete(getHexAltKey(pos));
+    }
+  };
 
   const playerState = nextState.players.find((p) => p.playerNumber === player);
 
@@ -872,10 +884,15 @@ export function applyRecoverySlide(
     }
 
     // 1. Remove the marker (sacrificed).
-    board.markers.delete(fromKey);
+    deleteMarkerAt(from);
 
     // 2. Eliminate top ring of the attacked stack and credit to recovering player.
-    const attackedStack = board.stacks.get(toKey);
+    const attackedStackKey = board.stacks.has(toKey)
+      ? toKey
+      : toAltKey !== undefined && board.stacks.has(toAltKey)
+        ? toAltKey
+        : toKey;
+    const attackedStack = board.stacks.get(attackedStackKey);
     if (!attackedStack || attackedStack.rings.length === 0) {
       throw new Error('Stack-strike recovery requires a destination stack');
     }
@@ -886,7 +903,7 @@ export function applyRecoverySlide(
     creditElimination();
 
     if (attackedStack.rings.length === 0) {
-      board.stacks.delete(toKey);
+      board.stacks.delete(attackedStackKey);
     } else {
       attackedStack.controllingPlayer = attackedStack.rings[0];
       attackedStack.capHeight = calculateCapHeight(attackedStack.rings);
@@ -904,8 +921,8 @@ export function applyRecoverySlide(
     };
   }
 
-  // 1. Move the marker from -> to
-  board.markers.delete(fromKey);
+  // 1. Move the marker from -> to (clearing both 2D/3D hex keys at `from`)
+  deleteMarkerAt(from);
   board.markers.set(toKey, {
     player,
     position: to,
@@ -927,8 +944,13 @@ export function applyRecoverySlide(
 
   // Line mode: detect and collapse the formed line
   const lineLength = getEffectiveLineLengthThreshold(board.type, nextState.players.length);
-  const formedLine = detectFormedLine(board, to, player, lineLength);
-  if (!formedLine || formedLine.length < lineLength) {
+  const formedLine = chooseRecoveryLine(
+    getCompletedLines(board, to, player, lineLength),
+    lineLength,
+    option,
+    collapsePositions
+  );
+  if (!formedLine) {
     throw new Error('Recovery slide did not form a valid line');
   }
 
@@ -954,15 +976,32 @@ export function applyRecoverySlide(
   }
 
   // 3. Collapse markers - selected markers become collapsed spaces (territory)
+  const collapsedKeys = new Set<string>();
+  let newlyCollapsedCount = 0;
   for (const pos of positionsToCollapse) {
     const posKey = positionToString(pos);
-    board.markers.delete(posKey);
+    const posAltKey = isHex ? getHexAltKey(pos) : undefined;
+    if (collapsedKeys.has(posKey) || (posAltKey !== undefined && collapsedKeys.has(posAltKey))) {
+      continue;
+    }
+    collapsedKeys.add(posKey);
+    if (posAltKey !== undefined) {
+      collapsedKeys.add(posAltKey);
+    }
+
+    deleteMarkerAt(pos);
+    const wasCollapsed =
+      board.collapsedSpaces.has(posKey) ||
+      (posAltKey !== undefined && board.collapsedSpaces.has(posAltKey));
     board.collapsedSpaces.set(posKey, player);
+    if (!wasCollapsed) {
+      newlyCollapsedCount++;
+    }
   }
 
   // Update player's territory count
-  if (playerState) {
-    playerState.territorySpaces += positionsToCollapse.length;
+  if (playerState && newlyCollapsedCount > 0) {
+    playerState.territorySpaces += newlyCollapsedCount;
   }
 
   const extractionCount = effectiveOption === 1 ? payRecoveryCost() : 0;
@@ -973,8 +1012,14 @@ export function applyRecoverySlide(
     collapsedPositions: positionsToCollapse,
     optionUsed: effectiveOption,
     extractionCount,
-    territoryGained: positionsToCollapse.length,
+    territoryGained: newlyCollapsedCount,
   };
+}
+
+function getHexAltKey(pos: Position): string {
+  return typeof pos.z === 'number'
+    ? `${pos.x},${pos.y}`
+    : `${pos.x},${pos.y},${-pos.x - pos.y || 0}`;
 }
 
 // ===============================================================================
@@ -1018,11 +1063,10 @@ function getAdjacencyDirections(boardType: string): Position[] {
 function isAdjacent(from: Position, to: Position, boardType: string): boolean {
   const directions = getAdjacencyDirections(boardType);
   const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const fromZ = isHex ? (from.z ?? (-from.x - from.y || 0)) : 0;
+  const toZ = isHex ? (to.z ?? (-to.x - to.y || 0)) : 0;
   return directions.some(
-    (d) =>
-      from.x + d.x === to.x &&
-      from.y + d.y === to.y &&
-      (!isHex || (from.z || 0) + (d.z || 0) === (to.z || 0))
+    (d) => from.x + d.x === to.x && from.y + d.y === to.y && (!isHex || fromZ + (d.z ?? 0) === toZ)
   );
 }
 
@@ -1051,7 +1095,7 @@ function isValidPosition(position: Position, board: BoardState): boolean {
     const radius = (size - 1) / 2;
     const q = position.x;
     const r = position.y;
-    const s = position.z || -q - r;
+    const s = position.z ?? (-q - r || 0);
     return (
       Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius && q + r + s === 0
     );
@@ -1145,68 +1189,63 @@ function isCollapsedSpace(position: Position, board: BoardState): boolean {
 }
 
 /**
- * Result of line formation detection.
+ * Every line of at least minLength that a marker of `player` at `to` completes,
+ * in getLineDirections order. Pass `from` to test a slide that has not been
+ * made yet: that marker is treated as already moved to `to`.
  */
-interface FormedLineInfo {
-  /** Length of the longest line formed */
-  length: number;
-  /** Positions of all markers in the longest line */
-  positions: Position[];
-  /** Direction of the line */
-  direction: Position;
+function getCompletedLines(
+  board: BoardState,
+  to: Position,
+  player: number,
+  minLength: number,
+  from?: Position
+): LineInfo[] {
+  let view = board;
+  if (from) {
+    const markers = new Map(board.markers);
+    markers.delete(positionToString(from));
+    if (board.type === 'hexagonal' || board.type === 'hex8') {
+      markers.delete(getHexAltKey(from));
+    }
+    view = { ...board, markers };
+  }
+
+  return getLineDirections(board.type)
+    .map((direction) => {
+      const positions = collectLinePositionsInDirection(to, direction, player, view);
+      return { positions, player, length: positions.length, direction };
+    })
+    .filter((line) => line.length >= minLength);
 }
 
 /**
- * Get information about the line that would be formed by sliding
- * a marker from `from` to `to`.
+ * The completed line a recovery move collapses (RR-CANON-R112/R115).
  *
- * Simulates the marker move and detects lines containing the new position.
- * Returns the longest line found with its positions.
+ * With one line there is nothing to choose. With several, collapsePositions
+ * names the choice: the whole line for Option 1, a segment of an overlength
+ * line for Option 2. Returns undefined when it names none of them.
+ *
+ * Records made before the choice existed have no collapsePositions on
+ * Option 1. They collapsed the first line in getLineDirections order, so
+ * replay keeps doing that. Live play always names the line, because both
+ * hosts apply a move taken from enumerateRecoveryMoves.
  */
-function getFormedLineInfo(
-  board: BoardState,
-  from: Position,
-  to: Position,
-  player: number
-): FormedLineInfo {
-  // Simulate the marker move on a temporary copy
-  const tempMarkers = new Map(board.markers);
-  const fromKey = positionToString(from);
-  const toKey = positionToString(to);
+function chooseRecoveryLine(
+  lines: LineInfo[],
+  lineLength: number,
+  option: RecoveryOption | undefined,
+  collapsePositions: Position[] | undefined
+): LineInfo | undefined {
+  if (lines.length <= 1 || !collapsePositions) return lines[0];
 
-  tempMarkers.delete(fromKey);
-  tempMarkers.set(toKey, {
-    player,
-    position: to,
-    type: 'regular' as const,
+  // x and y identify a cell on every board; hex records may omit z.
+  const cell = (p: Position) => `${p.x},${p.y}`;
+  const chosen = new Set(collapsePositions.map(cell));
+  return lines.find((line) => {
+    if (option === 2 ? line.length <= lineLength : line.length !== chosen.size) return false;
+    const cells = new Set(line.positions.map(cell));
+    return [...chosen].every((key) => cells.has(key));
   });
-
-  // Create temporary board view
-  const tempBoard: BoardState = {
-    ...board,
-    markers: tempMarkers,
-  };
-
-  // Find lines containing the new position
-  const directions = getLineDirections(board.type);
-  let bestLine: FormedLineInfo = {
-    length: 0,
-    positions: [],
-    direction: { x: 0, y: 0 },
-  };
-
-  for (const direction of directions) {
-    const positions = collectLinePositionsInDirection(to, direction, player, tempBoard);
-    if (positions.length > bestLine.length) {
-      bestLine = {
-        length: positions.length,
-        positions,
-        direction,
-      };
-    }
-  }
-
-  return bestLine;
 }
 
 /**
@@ -1277,78 +1316,6 @@ function getLineDirections(boardType: string): Position[] {
 }
 
 /**
- * Detect the formed line at a position after marker placement.
- */
-function detectFormedLine(
-  board: BoardState,
-  position: Position,
-  player: number,
-  minLength: number
-): LineInfo | null {
-  // minLength is the effective threshold (3 on square8/hex8 with 3-4 players).
-  // Using BOARD_CONFIGS' base length here rejected recovery slides that
-  // enumerateRecoverySlideTargets had offered ("did not form a valid line").
-  const directions = getLineDirections(board.type);
-
-  for (const direction of directions) {
-    const positions = collectLinePositions(position, direction, player, board);
-    if (positions.length >= minLength) {
-      return {
-        positions,
-        player,
-        length: positions.length,
-        direction,
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Collect all positions in a line from a starting point.
- */
-function collectLinePositions(
-  start: Position,
-  direction: Position,
-  player: number,
-  board: BoardState
-): Position[] {
-  const positions: Position[] = [start];
-
-  // Forward
-  let current = start;
-  while (true) {
-    const next = addPositions(current, direction);
-    if (!isValidPosition(next, board)) break;
-    if (getMarker(next, board) !== player) break;
-    if (isCollapsedSpace(next, board) || getStack(next, board)) break;
-    positions.push(next);
-    current = next;
-  }
-
-  // Backward
-  const reverseDir: Position = {
-    x: -direction.x,
-    y: -direction.y,
-  };
-  if (direction.z !== undefined) {
-    reverseDir.z = -direction.z;
-  }
-  current = start;
-  while (true) {
-    const prev = addPositions(current, reverseDir);
-    if (!isValidPosition(prev, board)) break;
-    if (getMarker(prev, board) !== player) break;
-    if (isCollapsedSpace(prev, board) || getStack(prev, board)) break;
-    positions.unshift(prev);
-    current = prev;
-  }
-
-  return positions;
-}
-
-/**
  * Deep clone a game state for mutation.
  */
 function cloneGameState(state: GameState): GameState {
@@ -1382,7 +1349,12 @@ export function enumerateRecoveryMoves(state: GameState, player: number): Move[]
     const payments = enumerateEligibleExtractionStacks(state.board, player);
     for (const target of recoveryTargets) {
       const { from, to, recoveryMode, linePositions } = target;
-      const id = `recovery-${recoveryMode}-${positionToString(from)}-${positionToString(to)}-${moveNumber}`;
+      // R112/R115: a slide can complete several lines. Each is its own choice.
+      const sameSlide = recoveryTargets.filter((t) => t.from === from && t.to === to);
+      const severalLines = sameSlide.length > 1;
+      const id =
+        `recovery-${recoveryMode}-${positionToString(from)}-${positionToString(to)}-${moveNumber}` +
+        (severalLines ? `-line-${sameSlide.indexOf(target) + 1}` : '');
       const base = {
         type: 'recovery_slide' as const,
         player,
@@ -1417,6 +1389,7 @@ export function enumerateRecoveryMoves(state: GameState, player: number): Move[]
           ...base,
           id: `${id}-pay-${positionKey}`,
           ...(recoveryMode === 'line' && { recoveryOption: 1 as const }),
+          ...(severalLines && { collapsePositions: linePositions }),
           extractionStacks: [positionKey],
         });
       }

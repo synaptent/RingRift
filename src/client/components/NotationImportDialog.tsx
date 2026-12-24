@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MAX_RGN_IMPORT_BYTES,
   NotationParseError,
@@ -41,55 +41,79 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
   const [reviewing, setReviewing] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
+  // Ignore events already queued when a file is superseded or the dialog closes.
+  const pendingRead = useRef<FileReader | null>(null);
+  const cancelRead = useCallback(() => {
+    const reader = pendingRead.current;
+    pendingRead.current = null;
+    if (reader && reader.readyState === FileReader.LOADING) reader.abort();
+  }, []);
+  useEffect(() => cancelRead, [cancelRead]);
+
   const reset = useCallback(() => {
+    cancelRead();
     setError('');
     setReplayed(null);
     setReviewing(false);
-  }, []);
+  }, [cancelRead]);
 
   const close = useCallback(() => {
     setOpen(false);
     reset();
   }, [reset]);
 
-  const validateAndPreview = useCallback((sourceText: string) => {
-    setError('');
-    setReplayed(null);
-    try {
-      const result = replayGameNotation(sourceText);
-      setReplayed(result);
-    } catch (err) {
-      if (err instanceof NotationParseError) {
-        setError(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to parse game notation.');
+  const validateAndPreview = useCallback(
+    (sourceText: string) => {
+      reset();
+      try {
+        const result = replayGameNotation(sourceText);
+        setReplayed(result);
+      } catch (err) {
+        if (err instanceof NotationParseError) {
+          setError(err.message);
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to parse game notation.');
+        }
       }
-    }
-  }, []);
+    },
+    [reset]
+  );
 
   const handleFileUpload = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       if (!file) return;
+      event.currentTarget.value = '';
+      reset();
       if (file.size > MAX_RGN_IMPORT_BYTES) {
-        setReplayed(null);
         setError(
           `File is too large (${Math.ceil(file.size / 1024)} KB). Maximum supported RGN size is 1 MB.`
         );
         return;
       }
       const reader = new FileReader();
+      pendingRead.current = reader;
       reader.onload = () => {
+        if (pendingRead.current !== reader) return;
+        pendingRead.current = null;
         const content = typeof reader.result === 'string' ? reader.result : '';
         setText(content);
         validateAndPreview(content);
       };
-      reader.onerror = () => {
+      const failRead = () => {
+        if (pendingRead.current !== reader) return;
+        pendingRead.current = null;
         setError('Could not read the selected file.');
       };
-      reader.readAsText(file);
+      reader.onerror = failRead;
+      reader.onabort = failRead;
+      try {
+        reader.readAsText(file);
+      } catch {
+        failRead();
+      }
     },
-    [validateAndPreview]
+    [reset, validateAndPreview]
   );
 
   const reviewLoader = useCallback(async (): Promise<GameReview> => {
@@ -101,8 +125,14 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
     };
   }, [replayed]);
 
+  // Ordinary teaching scenarios can restart a completed position as active.
+  // A recording must keep its ending, including departures without a known winner.
+  const canResume =
+    replayed?.finalState.gameStatus === 'active' &&
+    replayed.finalState.currentPhase !== 'game_over';
+
   const handleLoadIntoSandbox = useCallback(() => {
-    if (!replayed || !onImportScenario) return;
+    if (!replayed || !canResume || !onImportScenario) return;
     const scenario: LoadableScenario = {
       id: `rgn-import-${Date.now()}`,
       name:
@@ -120,7 +150,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
     setOpen(false);
     reset();
     onImportScenario(scenario);
-  }, [onImportScenario, replayed, reset]);
+  }, [canResume, onImportScenario, replayed, reset]);
 
   const summaryText = useMemo(() => {
     if (!replayed) return '';
@@ -205,8 +235,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
-                if (error) setError('');
-                if (replayed) setReplayed(null);
+                reset();
               }}
               placeholder={'[Format "RGN/1"]\n[Board "hex8"]\n[Players "2"]\n\n1. P1:R e5\n...'}
               className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
@@ -230,6 +259,11 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
               >
                 <div className="font-semibold">Valid notation — replayed cleanly</div>
                 <div>{summaryText}</div>
+                {onImportScenario && !canResume && (
+                  <p>
+                    Only active games can continue in the Sandbox. You can still review the moves.
+                  </p>
+                )}
               </div>
             )}
 
@@ -247,7 +281,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
                   Review game
                 </Button>
               )}
-              {replayed && onImportScenario && (
+              {canResume && onImportScenario && (
                 <Button size="sm" onClick={handleLoadIntoSandbox}>
                   Load into Sandbox
                 </Button>

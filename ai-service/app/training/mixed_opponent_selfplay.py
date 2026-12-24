@@ -37,6 +37,7 @@ Or via scripts/selfplay.py:
 from __future__ import annotations
 
 import logging
+import math
 import random
 import time
 import uuid
@@ -46,7 +47,7 @@ from .selfplay_config import EngineMode, SelfplayConfig
 from .selfplay_runner import GameResult, SelfplayRunner
 
 if TYPE_CHECKING:
-    from ..models import BoardType, GameState, Move
+    from ..models import GameState, Move
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         # Jan 27, 2026: 3-player games need special diversity to break RPS dynamics
         if num_players == 3:
             return cls.OPPONENT_MIX_3P.copy()
-        return cls.BOARD_SPECIFIC_MIX.get(board_type, cls.DEFAULT_MIX).copy()
+        board_key = getattr(board_type, "value", str(board_type)).strip().lower()
+        return cls.BOARD_SPECIFIC_MIX.get(board_key, cls.DEFAULT_MIX).copy()
 
     # Opponent types and their player count restrictions
     # Dec 31, 2025: All search algorithms now support 2-4 players
@@ -169,6 +171,10 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         config.engine_mode = EngineMode.MIXED
         super().__init__(config)
 
+        # Instance-local RNG for deterministic opponent sampling when seeded
+        seed = getattr(config, "seed", None)
+        self._rng = random.Random(seed) if seed is not None else random.Random()
+
         # Select default mix based on board type and player count (Jan 14, 2026)
         # Square8 uses reduced heuristic (30% vs 50%) due to stronger heuristic AI
         # Jan 27, 2026: 3-player games use OPPONENT_MIX_3P to break RPS dynamics
@@ -177,21 +183,30 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 config.board_type, config.num_players
             )
 
-        # Filter out opponents incompatible with this player count
+        # Validate & filter out opponents incompatible with this player count
         self.opponent_mix = self._filter_compatible_opponents(opponent_mix, config.num_players)
+        if not self.opponent_mix:
+            raise ValueError(
+                f"Opponent mix must contain at least one compatible opponent with "
+                f"positive probability for {config.num_players} players"
+            )
 
-        # Validate mix sums to ~1.0
+        # Validate mix sums to ~1.0 and normalize
         total = sum(self.opponent_mix.values())
+        if not math.isfinite(total) or total <= 0.0:
+            raise ValueError(
+                f"Opponent mix probabilities must sum to a positive finite value, got {total!r}"
+            )
         if abs(total - 1.0) > 0.01:
             logger.warning(
                 f"Opponent mix probabilities sum to {total:.3f}, not 1.0. "
                 "Normalizing to ensure valid distribution."
             )
-            # Normalize to ensure valid probability distribution
+        if abs(total - 1.0) > 1e-12:
             self.opponent_mix = {k: v / total for k, v in self.opponent_mix.items()}
 
         # Track opponent usage for reporting
-        self._opponent_counts = {k: 0 for k in self.opponent_mix.keys()}
+        self._opponent_counts = dict.fromkeys(self.opponent_mix, 0)
 
         # AI engines - initialized in setup()
         self._player1_mcts = None  # Jan 14, 2026: Always use MCTS for player 1 move_probs
@@ -217,14 +232,30 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         Returns:
             Filtered mix with only compatible opponent types
         """
-        filtered = {}
+        filtered: dict[str, float] = {}
         for opponent_type, prob in mix.items():
-            if prob <= 0:
+            if opponent_type not in self.OPPONENT_PLAYER_RESTRICTIONS:
+                raise ValueError(
+                    f"Unknown opponent type: {opponent_type!r}. "
+                    f"Valid types: {sorted(self.OPPONENT_PLAYER_RESTRICTIONS)}"
+                )
+            if (
+                isinstance(prob, bool)
+                or not isinstance(prob, (int, float))
+                or not math.isfinite(prob)
+            ):
+                raise ValueError(
+                    f"Opponent probability for {opponent_type!r} must be finite, got {prob!r}"
+                )
+            if prob < 0.0:
+                raise ValueError(
+                    f"Opponent probability for {opponent_type!r} must be >= 0, got {prob!r}"
+                )
+            if prob == 0.0:
                 continue
-            restrictions = self.OPPONENT_PLAYER_RESTRICTIONS.get(opponent_type, (2, 4))
-            min_players, max_players = restrictions
+            min_players, max_players = self.OPPONENT_PLAYER_RESTRICTIONS[opponent_type]
             if min_players <= num_players <= max_players:
-                filtered[opponent_type] = prob
+                filtered[opponent_type] = float(prob)
             else:
                 logger.debug(
                     f"Excluding {opponent_type} (requires {min_players}-{max_players}p) "
@@ -236,11 +267,11 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         """Initialize AI engines for each opponent type."""
         super().setup()
 
-        from ..game_engine import GameEngine
         from ..ai.factory import AIFactory, create_mcts
-        from ..models import AIConfig, AIType, BoardType
         from ..ai.gumbel_common import GUMBEL_BUDGET_QUALITY, GUMBEL_BUDGET_STANDARD
-        from ..ai.harness import create_harness, HarnessType
+        from ..ai.harness import HarnessType, create_harness
+        from ..game_engine import GameEngine
+        from ..models import AIConfig, AIType, BoardType
 
         self._engine = GameEngine
         board_type = BoardType(self.config.board_type)
@@ -249,6 +280,11 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
 
         # Get model path for neural network-based opponents
         model_path = self._get_model_path()
+
+        # Respect explicit device, otherwise honor use_gpu flag (auto vs cpu)
+        device = self.config.device or (
+            "auto" if getattr(self.config, "use_gpu", True) else "cpu"
+        )
 
         # Jan 14, 2026: CRITICAL FIX - Always initialize MCTS for player 1
         # This ensures we capture move_probs (policy targets) for ALL games, not just
@@ -262,7 +298,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             player_number=1,  # Critical: player 1's perspective
             mode="standard",
             simulation_budget=budget,
-            device=self.config.device or "cuda",
+            device=device,
         )
         logger.info(f"  Initialized Player 1 MCTS (budget={budget}) for move_probs generation")
 
@@ -273,7 +309,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 num_players=self.config.num_players,
                 difficulty=1,  # Minimum difficulty for random
             )
-            # Random AI is just player 0 (will be used for any player)
+            # Random AI player_number is synchronized per turn in _get_move_for_opponent
             self._random_ai = AIFactory.create(
                 AIType.RANDOM,
                 player_number=1,
@@ -296,14 +332,15 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
 
         # Initialize MCTS AI (if needed)
         if self.opponent_mix.get("mcts", 0) > 0:
-            # Use quality budget for MCTS (800 simulations for 2000+ Elo quality)
             self._mcts_ai = create_mcts(
                 board_type=board_type.value,
                 num_players=self.config.num_players,
                 mode="standard",
-                simulation_budget=GUMBEL_BUDGET_QUALITY,
-                device=self.config.device or "cuda",
+                simulation_budget=budget,
+                device=device,
             )
+
+        harness_errors = (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError)
 
         # Initialize Minimax AI (2-4 players via Paranoid algorithm)
         if self.opponent_mix.get("minimax", 0) > 0:
@@ -320,7 +357,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 )
                 algo = "alpha-beta" if self.config.num_players == 2 else "Paranoid"
                 logger.info(f"  Initialized Minimax opponent ({algo})")
-            except Exception as e:
+            except harness_errors as e:
                 logger.warning(f"  Failed to initialize Minimax: {e}")
                 self._minimax_ai = None
 
@@ -338,7 +375,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                     difficulty=5,
                 )
                 logger.info("  Initialized MaxN opponent")
-            except Exception as e:
+            except harness_errors as e:
                 logger.warning(f"  Failed to initialize MaxN: {e}")
                 self._maxn_ai = None
 
@@ -354,7 +391,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                     difficulty=5,
                 )
                 logger.info("  Initialized BRS opponent")
-            except Exception as e:
+            except harness_errors as e:
                 logger.warning(f"  Failed to initialize BRS: {e}")
                 self._brs_ai = None
 
@@ -369,7 +406,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                     difficulty=5,
                 )
                 logger.info("  Initialized PolicyOnly opponent")
-            except Exception as e:
+            except harness_errors as e:
                 logger.warning(f"  Failed to initialize PolicyOnly: {e}")
                 self._policy_only_ai = None
 
@@ -385,7 +422,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                     difficulty=5,
                 )
                 logger.info("  Initialized Descent opponent")
-            except Exception as e:
+            except harness_errors as e:
                 logger.warning(f"  Failed to initialize Descent: {e}")
                 self._descent_ai = None
 
@@ -424,11 +461,11 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         Returns:
             Opponent type: "random", "heuristic", or "mcts"
         """
-        # Sample from weighted distribution
+        # Sample from weighted distribution using instance-local RNG
         opponent_types = list(self.opponent_mix.keys())
         weights = [self.opponent_mix[t] for t in opponent_types]
 
-        selected = random.choices(opponent_types, weights=weights, k=1)[0]
+        selected = self._rng.choices(opponent_types, weights=weights, k=1)[0]
         self._opponent_counts[selected] += 1
 
         return selected
@@ -442,8 +479,9 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         Returns:
             GameResult with game metadata including opponent type
         """
-        from ..training.initial_state import create_initial_state
         from ..models import BoardType, GameStatus
+        from ..rules.core import host_move_cap
+        from ..training.initial_state import create_initial_state
 
         start_time = time.time()
         game_id = str(uuid.uuid4())
@@ -461,7 +499,12 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         move_objects = []
         move_probs_list = []  # Jan 2026: Capture MCTS policy distributions for training
 
-        max_moves = getattr(self.config, 'max_moves', 500)
+        max_moves = host_move_cap(
+            self.config.max_moves,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
 
         while state.game_status != GameStatus.COMPLETED and len(moves) < max_moves:
             current_player = state.current_player
@@ -472,19 +515,29 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             move_probs = None
             if current_player == 1:
                 # Player 1: Use dedicated MCTS to generate move and capture policy
-                try:
-                    move = self._player1_mcts.select_move(state)
-                    if move:
-                        # Extract visit distribution for policy training targets
-                        try:
-                            moves_list, probs_list = self._player1_mcts.get_visit_distribution()
-                            if moves_list and probs_list:
-                                from app.training.mcts_labeling import build_move_key
-                                move_probs = {build_move_key(m): float(p) for m, p in zip(moves_list, probs_list)}
-                        except (AttributeError, TypeError, ValueError) as e:
-                            logger.debug(f"Could not extract move_probs: {e}")
-                except Exception as e:
-                    logger.debug(f"Player 1 MCTS failed, falling back to heuristic: {e}")
+                if self._player1_mcts is not None:
+                    try:
+                        move = self._player1_mcts.select_move(state)
+                        if move:
+                            # Extract visit distribution for policy training targets
+                            try:
+                                moves_list, probs_list = self._player1_mcts.get_visit_distribution()
+                                if moves_list and probs_list:
+                                    from app.training.mcts_labeling import build_move_key
+                                    filtered_probs = {
+                                        build_move_key(m): float(p)
+                                        for m, p in zip(moves_list, probs_list, strict=False)
+                                        if isinstance(p, (int, float))
+                                        and not isinstance(p, bool)
+                                        and math.isfinite(p)
+                                    }
+                                    move_probs = filtered_probs or None
+                            except (AttributeError, TypeError, ValueError) as e:
+                                logger.debug(f"Could not extract move_probs: {e}")
+                    except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
+                        logger.debug(f"Player 1 MCTS failed, falling back to heuristic: {e}")
+                        move = self._get_move_for_opponent("heuristic", state, current_player)
+                else:
                     move = self._get_move_for_opponent("heuristic", state, current_player)
             else:
                 # Opponents (players 2+): Use mixed strategy for diverse training
@@ -499,13 +552,13 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             moves.append({"player": current_player, "move": str(move)})
             move_objects.append(move)
 
-        duration_ms = (time.time() - start_time) * 1000
+        duration_ms = max(0.0, (time.time() - start_time) * 1000)
         winner = getattr(state, "winner", None)
 
-        # Record PFSP result (Phase 7 - December 2025)
+        # Record PFSP result (RingRift players are 1-indexed; current model is Player 1)
         if pfsp_opponent is not None:
-            current_model_won = winner == 0
-            is_draw = winner is None or winner < 0
+            current_model_won = winner == 1
+            is_draw = winner is None or winner <= 0
             self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
 
         return GameResult(
@@ -530,8 +583,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         )
 
     def _get_move_for_opponent(
-        self, opponent_type: str, state: "GameState", current_player: int
-    ) -> "Move | None":
+        self, opponent_type: str, state: GameState, current_player: int
+    ) -> Move | None:
         """Get move from the appropriate AI based on opponent type.
 
         Args:
@@ -544,62 +597,44 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         """
         # Standard AI types using direct select_move
         if opponent_type == "random":
-            if self._random_ai:
+            if self._random_ai is not None:
+                self._random_ai.player_number = current_player
                 return self._random_ai.select_move(state)
         elif opponent_type == "heuristic":
             ai = self._heuristic_ais.get(current_player)
-            if ai:
+            if ai is not None:
                 return ai.select_move(state)
         elif opponent_type == "mcts":
-            if self._mcts_ai:
+            if self._mcts_ai is not None:
+                self._mcts_ai.player_number = current_player
                 return self._mcts_ai.select_move(state)
-
-        # Harness-based AI types using evaluate() interface
-        elif opponent_type == "minimax":
-            if self._minimax_ai:
+        else:
+            # Harness-based AI types using evaluate() interface
+            harness_map = {
+                "minimax": self._minimax_ai,
+                "maxn": self._maxn_ai,
+                "brs": self._brs_ai,
+                "policy_only": self._policy_only_ai,
+                "descent": self._descent_ai,
+            }
+            harness = harness_map.get(opponent_type)
+            if harness is not None:
                 try:
-                    move, _ = self._minimax_ai.evaluate(state, current_player)
+                    move, _ = harness.evaluate(state, current_player)
                     return move
-                except Exception as e:
-                    logger.debug(f"Minimax error: {e}")
-        elif opponent_type == "maxn":
-            if self._maxn_ai:
-                try:
-                    move, _ = self._maxn_ai.evaluate(state, current_player)
-                    return move
-                except Exception as e:
-                    logger.debug(f"MaxN error: {e}")
-        elif opponent_type == "brs":
-            if self._brs_ai:
-                try:
-                    move, _ = self._brs_ai.evaluate(state, current_player)
-                    return move
-                except Exception as e:
-                    logger.debug(f"BRS error: {e}")
-        elif opponent_type == "policy_only":
-            if self._policy_only_ai:
-                try:
-                    move, _ = self._policy_only_ai.evaluate(state, current_player)
-                    return move
-                except Exception as e:
-                    logger.debug(f"PolicyOnly error: {e}")
-        elif opponent_type == "descent":
-            if self._descent_ai:
-                try:
-                    move, _ = self._descent_ai.evaluate(state, current_player)
-                    return move
-                except Exception as e:
-                    logger.debug(f"Descent error: {e}")
+                except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
+                    logger.debug(f"{opponent_type} error: {e}")
 
         # Fallback to heuristic if the selected opponent is unavailable
         fallback_ai = self._heuristic_ais.get(current_player)
-        if fallback_ai:
+        if fallback_ai is not None:
             logger.debug(f"Falling back to heuristic for {opponent_type}")
             return fallback_ai.select_move(state)
 
         # Last resort: random AI
-        if self._random_ai:
+        if self._random_ai is not None:
             logger.debug(f"Falling back to random for {opponent_type}")
+            self._random_ai.player_number = current_player
             return self._random_ai.select_move(state)
 
         return None

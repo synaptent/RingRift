@@ -4,7 +4,10 @@ import { GameReviewDialog } from '../../../src/client/components/GameReviewDialo
 import type { GameReview } from '../../../src/client/services/gameReview';
 import { createTestBoard, createTestMove } from '../../utils/fixtures';
 
-jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+jest.mock('../../../src/client/components/BoardView', () => ({
+  BoardView: (props: { decisionHighlights?: { highlights: { positionKey: string }[] } }) =>
+    `Marked: ${props.decisionHighlights?.highlights.map((h) => h.positionKey).join(' ') ?? 'none'}`,
+}));
 
 describe('recording review recovery', () => {
   const board = createTestBoard('square8');
@@ -35,9 +38,25 @@ describe('recording review recovery', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     });
-    expect(screen.getByText('Starting position')).toBeVisible();
+    expect(screen.getByText('The board before the first move.')).toBeVisible();
     expect(back).not.toHaveBeenCalled();
   }
+
+  it('marks where a step happened, but nothing when a player left', async () => {
+    const step = (type: 'place_ring' | 'timeout', x: number) => ({
+      ...createTestMove(1, { id: type, to: { x, y: x } }),
+      type,
+    });
+    const load = async () => ({ ...review, moves: [step('place_ring', 3), step('timeout', 0)] });
+    await act(async () => {
+      render(<GameReviewDialog load={load} onBack={back} />);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Marked: 3,3');
+    fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+    expect(screen.getByText('Player 1 ran out of time.')).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Marked: none');
+  });
 
   it.each([true, false])(
     'recovers from a synchronous loader error, offline=%s',
@@ -52,7 +71,7 @@ describe('recording review recovery', () => {
         render(<GameReviewDialog load={load} onBack={back} offline={offline} />);
       });
       expect(screen.getByRole('alert')).toHaveTextContent(
-        offline ? /original is unchanged/i : /check your connection/i
+        offline ? /save itself has not changed/i : /check your connection/i
       );
       expect(screen.queryByText(/private detail/)).toBeNull();
       await retry();
@@ -69,7 +88,7 @@ describe('recording review recovery', () => {
       act(() => {
         jest.advanceTimersByTime(29999);
       });
-      expect(screen.getByText(/Checking the recorded game/)).toBeVisible();
+      expect(screen.getByText(/Opening the game/)).toBeVisible();
       await act(async () => {
         jest.advanceTimersByTime(1);
       });
@@ -84,7 +103,7 @@ describe('recording review recovery', () => {
       });
       expect(staleBoard).not.toHaveBeenCalled();
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByText('Starting position')).toBeVisible();
+      expect(screen.getByText('The board before the first move.')).toBeVisible();
       expect(load).toHaveBeenCalledTimes(2);
     }
   );
@@ -123,7 +142,7 @@ describe('recording review recovery', () => {
         page.rerender(<GameReviewDialog load={async () => review} onBack={back} />);
       });
       expect(load.mock.calls[0][0]?.aborted).toBe(true);
-      expect(screen.getByText('Starting position')).toBeVisible();
+      expect(screen.getByText('The board before the first move.')).toBeVisible();
     });
   });
 
@@ -153,7 +172,7 @@ describe('recording review recovery', () => {
       old.resolve(review);
       jest.advanceTimersByTime(2000);
     });
-    expect(screen.getByText(/Checking the recorded game/)).toBeVisible();
+    expect(screen.getByText(/Opening the game/)).toBeVisible();
     await act(async () => {
       next.reject(new Error('Cannot replay move 2.'));
     });

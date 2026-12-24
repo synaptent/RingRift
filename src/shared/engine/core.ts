@@ -10,6 +10,7 @@ import {
   type GamePhase,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
+import { isDeparture, playsOnAfterDeparture } from './departures';
 
 /**
  * Shared, browser-safe core helpers for RingRift engine logic.
@@ -805,6 +806,10 @@ export function legacyFingerprintGameState(state: GameState): string {
           .map((m) => m.player + '-' + m.type)
           .join(',');
     }
+  } else if (playsOnAfterDeparture(state)) {
+    // Who left decides who can still win, and nothing on the board shows it.
+    const left = state.moveHistory.filter((m) => isDeparture(m.type));
+    if (left.length) meta += ':left:' + left.map((m) => m.player + '-' + m.type).join(',');
   }
 
   return [

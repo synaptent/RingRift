@@ -68,9 +68,15 @@ def test_public_ladder_has_exactly_one_row_per_seat_count_board_and_level() -> N
                     assert row["availability"] != "available"
     assert all(tier["availability"] != "unconfigured" for tier in rows)
     assert index["hex8", 3, 4]["use_neural_net"] is False
-    assert index["hex8", 3, 8]["model_id"] == "canonical_hex8_3p"
+    assert index["hex8", 3, 6]["model_id"] == "canonical_hex8_3p"
+    # Levels 8-10 follow level 7, which has no network on hex8 3p.
+    assert index["hex8", 3, 8]["model_id"] is None
     assert index["hex8", 2, 5]["ai_type"] == "minimax"
-    assert index["hex8", 2, 8]["ai_type"] == "gumbel_mcts"
+    assert index["hex8", 2, 8]["ai_type"] == "mcts"
+    # Levels 9-10 are Gumbel on two-player hex8 only.
+    for level in (9, 10):
+        gumbel = {k for k, row in index.items() if k[2] == level and row["ai_type"] == "gumbel_mcts"}
+        assert gumbel == {("hex8", 2, level)}
     assert index["square8", 2, 5]["ai_type"] == "minimax"
 
 

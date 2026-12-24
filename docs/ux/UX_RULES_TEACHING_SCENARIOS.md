@@ -2,7 +2,7 @@
 
 > **Doc Status (2025-12-05): Draft – W‑UX‑3**
 >
-> **Role:** Define a scenario‑driven teaching blueprint for complex RingRift mechanics (ANM/FE, structural stalemate, mini‑regions, chain captures, line vs territory ordering, landing on own markers), to be used by TeachingOverlay, Sandbox presets, and any tutorial carousel.
+> **Role:** Define a scenario‑driven teaching blueprint for complex RingRift mechanics (ANM/FE, structural stalemate, mini‑regions, chain captures, line vs territory ordering, landing on markers), to be used by TeachingOverlay, Sandbox presets, and any tutorial carousel.
 >
 > **Inputs:**
 >
@@ -70,14 +70,14 @@ Based on audits in [`docs/supplementary/RULES_DOCS_UX_AUDIT.md`](../supplementar
    - Optional start, mandatory continuation, freedom of direction (FAQ Q15, RR‑CANON‑R103).
    - 180° reversal and cyclic capture scenarios in FAQ tests (not listed here but referenced in [`archive/RULES_DYNAMIC_VERIFICATION.md`](../../archive/RULES_DYNAMIC_VERIFICATION.md)).
 
-6. **Landing on own marker and self‑elimination**
-   - Movement / capture that lands on a marker of your colour and immediately eliminates your top ring (`RR‑CANON‑R092`](../../RULES_CANONICAL_SPEC.md)).
+6. **Landing on a marker and self‑elimination**
+   - Movement / capture that lands on a marker of any colour and immediately eliminates your top ring (`RR‑CANON‑R092`](../../RULES_CANONICAL_SPEC.md)).
 
 7. **Structural stalemate and tiebreak ladder**
    - Global stalemate, tie‑break by territory → eliminated rings (including rings in hand) → markers → last actor (`RR‑CANON‑R173`](../../RULES_CANONICAL_SPEC.md)).
 
 8. **Last‑Player‑Standing (LPS) vs “just keep playing”**
-   - Clarifying that LPS is a distinct rule; implementation currently treats it as a compromise (CCE‑006 in [`RULES_CONSISTENCY_EDGE_CASES.md`](../supplementary/RULES_CONSISTENCY_EDGE_CASES.md)).
+   - Clarifying that LPS is a distinct rule; both engines implement it (CCE‑006 in [`RULES_CONSISTENCY_EDGE_CASES.md`](../supplementary/RULES_CONSISTENCY_EDGE_CASES.md)).
    - ANM‑SCEN‑07 in [`ACTIVE_NO_MOVES_BEHAVIOUR.md`](../rules/ACTIVE_NO_MOVES_BEHAVIOUR.md).
 
 Each scenario flow defined below targets at least one of these concepts and, where appropriate, is linked to a **weird‑state reason code** from [`UX_RULES_WEIRD_STATES_SPEC.md`](UX_RULES_WEIRD_STATES_SPEC.md).
@@ -239,7 +239,7 @@ Each subsection describes one scenario family (flow), its id, and its steps.
      Overlay explains:
      - Physical disconnection.
      - Colour representation criterion.
-     - Which player is allowed to process the region.
+     - Which player is allowed to process the region (the player whose turn it is, whatever the border colour).
    - **Metadata:**
      - `rulesDocAnchor` → [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) FAQ Q23; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) R141–R143.
 
@@ -263,10 +263,10 @@ Each subsection describes one scenario family (flow), its id, and its steps.
    - **Learning objective:**  
      `"Apply the mandatory self‑elimination cost correctly from stacks outside the region."`
    - **Board description:**  
-     Extend step 2 by including one outside stack for the acting player; after region processing, the player must choose a ring/cap to eliminate from that stack.
+     Extend step 2 by including one outside stack for the acting player; after region processing, the player must eliminate the entire cap of that stack.
    - **Expected outcome:**  
      Player sees:
-     - That at least one ring/cap outside the region must exist for processing.
+     - That at least one controlled stack outside the region must exist for processing.
      - How that self‑elimination contributes to elimination totals.
 
 ---
@@ -402,7 +402,7 @@ Each subsection describes one scenario family (flow), its id, and its steps.
 
 ---
 
-### 3.6 Flow: Landing on Own Marker – `landing_on_own_marker_intro`
+### 3.6 Flow: Landing on a Marker – `landing_on_own_marker_intro`
 
 - **Flow id:** `landing_on_own_marker_intro`
 - **Primary concept:** `landing_on_own_marker`
@@ -486,7 +486,7 @@ Each subsection describes one scenario family (flow), its id, and its steps.
    - **Index:** 1
    - **Kind:** `guided`
    - **Learning objective:**  
-     `"Distinguish real actions (placements, moves, captures) from forced elimination and automatic processing."`
+     `"Distinguish real actions (placements, moves, captures) from forced elimination, recovery and automatic processing."`
    - **Board description:**  
      Example where some players have only FE or no moves, while one player can still move.
    - **Expected outcome:**  
@@ -499,7 +499,7 @@ Each subsection describes one scenario family (flow), its id, and its steps.
    - **Index:** 2
    - **Kind:** `guided`
    - **Learning objective:**  
-     `"See how a full round with only one player having real moves yields LPS victory."`
+     `"See how three full rounds in a row with only one player having real moves yield an LPS victory at the start of that player's next turn."`
    - **Board description:**  
      Narrative / pseudo‑turn walkthrough; no actual moves from the user.
    - **Expected outcome:**  
@@ -507,13 +507,13 @@ Each subsection describes one scenario family (flow), its id, and its steps.
 
 3. **Step id:** `teaching.lps.step_3`
    - **Index:** 3
-   - **Kind:** `interactive` (optional; can be deferred until engines explicitly support early LPS).
+   - **Kind:** `interactive` (optional).
    - **Learning objective:**  
      `"Play from a position where you are about to become Last Player Standing."`
    - **Board description:**  
      Setup where one move by the player can leave others without real actions.
    - **Expected outcome:**  
-     Once implemented, the scenario should end by LPS.
+     The scenario should end by LPS.
 
 ---
 

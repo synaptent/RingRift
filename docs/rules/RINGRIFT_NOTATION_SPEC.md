@@ -22,6 +22,10 @@ An `.rgn` document (maximum import size: **1 MB**) consists of:
 
 ### Optional Header Tags
 
+The `Result` and `Winner` tags and any trailing result must agree. Use `1-0` or `0-1` for two players only. `P1` through `P4` name a seat present in the game. A draw is `1/2-1/2`. An omitted result or `*` makes no claim. At most one trailing result can appear, after the last move and before any closing comments.
+
+Import checks a declared outcome against the final position when the moves establish a result. A claim alone cannot end play or select a winner. A partial recording or multiplayer departure with no resolved winner leaves the outcome unverified.
+
 | Tag                    | Example                                      | Description                                   |
 | :--------------------- | :------------------------------------------- | :-------------------------------------------- |
 | `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled |
@@ -30,6 +34,8 @@ An `.rgn` document (maximum import size: **1 MB**) consists of:
 | `Event`                | `"Hex8 Invited Test"`                        | Event or match label                          |
 | `Date`                 | `"2026-12-22"`                               | ISO date                                      |
 | `Player1` .. `Player4` | `"Alice"`                                    | Player display names                          |
+
+`PlayerN` identifies the person in seat N at the start of the recording. If the moves include `SWAP`, replay exchanges those identities. `Winner` identifies the winning seat at the end.
 
 ## 2. Coordinates
 
@@ -83,6 +89,8 @@ Each move entry has the form:
 ## 4. Strict Lossless Round-Trip Contract
 
 All exported `.rgn` files use the **canonical form**, emitting every explicit move (including bookkeeping actions `NP`/`NM`/`NL`/`NT`, `extractionStacks` on recovery slides, and `[SwapRule "true"]` when pie-rule is active). During import (`parseGameNotation` + `replayGameNotation`), every move must match a legal canonical action exactly — mismatched coordinates or illegal destinations are strictly rejected with a line-numbered `NotationParseError`.
+
+An abbreviated `RV` must identify exactly one legal recovery. If several payments are possible, give the paying stack, for example `@(h7)`. An empty `@()` cannot pay for a move. When several free segments are possible, include `[opt2]` and the chosen cells in braces.
 
 ## 5. Examples
 

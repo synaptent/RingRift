@@ -190,24 +190,76 @@ const api = axios.create({
   withCredentials: true,
 });
 
+function safeGetToken(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetToken(token: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('token', token);
+    }
+  } catch {
+    // Storage unavailable (private browsing / sandboxed iframe / SSR)
+  }
+}
+
+function safeRemoveToken(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('token');
+    }
+  } catch {
+    // Storage unavailable
+  }
+}
+
+// A request may outlive logout or another sign-in. Store only a generation
+// on the Axios config, so even a queued retry can check its original owner.
+let session = { id: 0, token: null as string | null };
+
+function readSession() {
+  const token = safeGetToken();
+  if (session.token !== token) session = { id: session.id + 1, token };
+  return session;
+}
+
+function checkOwner(owner: number | undefined) {
+  const active = readSession();
+  if (owner !== undefined && owner !== active.id) {
+    // A stale 401 must not tell callers to sign the new user out.
+    throw new axios.CanceledError('Session changed');
+  }
+  return active;
+}
+
 // The refresh cookie rotates. Share a single request across the HTTP client
 // and all open sockets. A late response must never restore a signed-out user.
+let refreshOwner: number | undefined;
 let pendingRefresh: Promise<string | null> | undefined;
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
-    const previous = localStorage.getItem('token');
+    const owner = readSession();
+    refreshOwner = owner.id;
     pendingRefresh = axios
       .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 10000 })
       .then((response) => {
         const next = response.data?.data?.accessToken;
-        if (typeof next !== 'string' || !next || localStorage.getItem('token') !== previous)
-          return null;
-        localStorage.setItem('token', next);
+        if (typeof next !== 'string' || !next || readSession() !== owner) return null;
+        safeSetToken(next);
+        if (safeGetToken() !== next) return null;
+        // Only our own successful refresh preserves the request's owner.
+        owner.token = next;
         return next;
       })
       .catch(() => null)
       .finally(() => {
         pendingRefresh = undefined;
+        refreshOwner = undefined;
       });
   }
   return pendingRefresh;
@@ -215,8 +267,11 @@ export function refreshAccessToken(): Promise<string | null> {
 
 // Add auth token to requests
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
+  const request = config as typeof config & { _sessionId?: number };
+  const { id, token } = checkOwner(request._sessionId);
+  request._sessionId = id;
   if (token) {
+    config.headers = config.headers ?? ({} as typeof config.headers);
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -226,27 +281,37 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error?.config;
     const url: string = originalRequest?.url || '';
 
     // Don't try to refresh for auth endpoints (login, register, refresh itself)
     const isAuthEndpoint = url.startsWith('/auth');
 
-    if (error.response?.status === 401 && !isAuthEndpoint && !originalRequest._retry) {
-      originalRequest._retry = true;
-      const previous = localStorage.getItem('token');
-      const next = await refreshAccessToken();
-      if (next && localStorage.getItem('token') === next) {
-        originalRequest.headers.Authorization = `Bearer ${next}`;
-        return api(originalRequest);
+    if (error?.response?.status === 401 && originalRequest) {
+      const owner = checkOwner(originalRequest._sessionId);
+      const rotated =
+        originalRequest._sessionId !== undefined &&
+        owner.token &&
+        originalRequest.headers?.Authorization !== `Bearer ${owner.token}`;
+      if (rotated && (originalRequest._retry || isAuthEndpoint)) {
+        throw new axios.CanceledError('Credentials already refreshed');
       }
-      // Do not clear the credentials of a user who has since signed in.
-      if (localStorage.getItem('token') !== previous) return Promise.reject(error);
+      if (!isAuthEndpoint && !originalRequest._retry) {
+        originalRequest._retry = true;
+        // A simultaneous request may already have refreshed this session.
+        // Never join another session's refresh or consume its failure.
+        if (refreshOwner !== undefined && refreshOwner !== owner.id) {
+          throw new axios.CanceledError('Refresh belongs to another session');
+        }
+        const next = rotated ? owner.token : await refreshAccessToken();
+        const current = checkOwner(owner.id);
+        if (next && current.token === next) return api(originalRequest);
+      }
     }
 
     // If we get here with a 401, refresh failed or wasn't attempted
-    if (error.response?.status === 401) {
-      localStorage.removeItem('token');
+    if (error?.response?.status === 401) {
+      safeRemoveToken();
 
       // For most 401s (profile, protected game APIs, etc.) we redirect back
       // to /login so that expired/invalid tokens bounce the user cleanly
@@ -263,10 +328,14 @@ api.interceptors.response.use(
       //   flow when no user is logged in): callers fall back to a pure
       //   local sandbox rather than being forced to /login.
       const isGameEndpoint = url.startsWith('/games');
-      const isAuthEndpoint = url.startsWith('/auth');
       const isRulesUxTelemetryEndpoint = url.startsWith('/telemetry/rules-ux');
 
-      if (!isGameEndpoint && !isAuthEndpoint && !isRulesUxTelemetryEndpoint) {
+      if (
+        !isGameEndpoint &&
+        !isAuthEndpoint &&
+        !isRulesUxTelemetryEndpoint &&
+        typeof window !== 'undefined'
+      ) {
         try {
           window.dispatchEvent(
             new CustomEvent(AUTH_UNAUTHORIZED_EVENT, {
@@ -379,7 +448,7 @@ export const gameApi = {
   },
 
   async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
-    const url = `/games/${gameId}`;
+    const url = `/games/${encodeURIComponent(gameId)}`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data?.game ?? response.data;
   },
@@ -400,11 +469,14 @@ export const gameApi = {
     const list = response.data.data;
     if (!list?.pagination) return response.data;
     const { offset, total, limit } = list.pagination;
+    const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+    const hasValidLimit = Number.isFinite(limit) && limit > 0;
     return {
       games: list.games,
-      total,
-      page: Math.floor(offset / limit) + 1,
-      totalPages: Math.ceil(total / limit),
+      total: safeTotal,
+      page: hasValidLimit ? Math.floor(safeOffset / limit) + 1 : 1,
+      totalPages: hasValidLimit ? Math.ceil(safeTotal / limit) : safeTotal > 0 ? 1 : 0,
     };
   },
 
@@ -425,7 +497,7 @@ export const gameApi = {
   },
 
   async joinGame(gameId: string): Promise<Game> {
-    const { data: body } = await api.post(`/games/${gameId}/join`);
+    const { data: body } = await api.post(`/games/${encodeURIComponent(gameId)}/join`);
     const message = 'Could not confirm your seat. Check your games in the lobby.';
     // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
     const envelope =
@@ -436,7 +508,7 @@ export const gameApi = {
   },
 
   async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
-    const url = `/games/invite/${inviteCode}`;
+    const url = `/games/invite/${encodeURIComponent(inviteCode)}`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return confirmedGame<InvitedGame>(
       response.data,
@@ -445,7 +517,7 @@ export const gameApi = {
   },
 
   async joinByInvite(inviteCode: string, signal?: AbortSignal): Promise<{ id: string }> {
-    const url = `/games/invite/${inviteCode}/join`;
+    const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
     const response = signal ? await api.post(url, undefined, { signal }) : await api.post(url);
     return confirmedGame(
       response.data,
@@ -454,7 +526,7 @@ export const gameApi = {
   },
 
   async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
-    const url = `/games/${gameId}/leave`;
+    const url = `/games/${encodeURIComponent(gameId)}/leave`;
     const response =
       expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
     // Legacy departures have no response body. A reported failure still matters on HTTP 200.
@@ -465,7 +537,7 @@ export const gameApi = {
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
-    await api.post(`/games/${gameId}/moves`, { move });
+    await api.post(`/games/${encodeURIComponent(gameId)}/moves`, { move });
   },
 
   /**
@@ -474,7 +546,7 @@ export const gameApi = {
    * @returns GameHistoryResponse with all moves
    */
   async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
-    const url = `/games/${gameId}/history`;
+    const url = `/games/${encodeURIComponent(gameId)}/history`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data as GameHistoryResponse;
   },
@@ -485,7 +557,7 @@ export const gameApi = {
    * @returns GameDetailsResponse with full game details
    */
   async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
-    const url = `/games/${gameId}`;
+    const url = `/games/${encodeURIComponent(gameId)}`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     const game = response.data.data.game;
 
@@ -531,7 +603,7 @@ export const gameApi = {
     if (options?.offset) params.set('offset', options.offset.toString());
     if (options?.status) params.set('status', options.status);
 
-    const url = `/games/user/${userId}${params.toString() ? `?${params.toString()}` : ''}`;
+    const url = `/games/user/${encodeURIComponent(userId)}${params.toString() ? `?${params.toString()}` : ''}`;
     const response = options?.signal
       ? await api.get(url, { signal: options.signal })
       : await api.get(url);
@@ -668,7 +740,7 @@ export const userApi = {
       change: number;
     }>;
   }> {
-    const url = `/users/${userId}/public-profile`;
+    const url = `/users/${encodeURIComponent(userId)}/public-profile`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data;
   },

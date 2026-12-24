@@ -34,22 +34,27 @@ Usage:
 
     # Check sync status across cluster:
     python elo_db_sync.py --mode status
+
+The coordinator listens on loopback and Tailscale only. Everything except
+GET /health needs the cluster token, which the other modes send; see
+docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md for where to put it.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
-import http.server
 import json
 import os
 import shutil
-import socketserver
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -60,19 +65,17 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Jan 13, 2026: Import harness extraction for preserving harness_type in sync
-try:
-    from app.training.composite_participant import extract_harness_type
-except ImportError:
-    # Fallback if import fails (e.g., on minimal nodes)
-    def extract_harness_type(participant_id: str) -> str | None:
-        """Extract harness type from composite participant ID (model:harness:config)."""
-        if not participant_id or ":" not in participant_id:
-            return None
-        parts = participant_id.split(":")
-        if len(parts) >= 2:
-            return parts[1]
-        return None
+from app.config.cluster_auth import load_cluster_auth_token
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
+from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING, get_pinned_baseline_rating
+from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
+from app.training.elo_algorithms import compute_elo_update, pairwise_base_k, pairwise_results
+from app.training.elo_match_layout import (
+    insert_new_matches,
+    iso_timestamp,
+    normalize_match,
+    table_columns,
+)
 
 DEFAULT_DB_PATH = ROOT / "data" / "unified_elo.db"
 SYNC_STATE_FILE = ROOT / "data" / "elo_sync_state.json"
@@ -86,6 +89,10 @@ DEFAULT_PORT = 8766
 TAILSCALE_TIMEOUT = 10
 HTTP_TIMEOUT = 30
 ARIA2_TIMEOUT = 120
+
+# A match is stamped a little before it is saved, so each push looks back this
+# far past the previous one. Matches sent twice are dropped by their id.
+SYNC_OVERLAP_SEC = 60
 
 
 # ============================================
@@ -316,11 +323,26 @@ def get_all_sync_targets() -> list[dict[str, Any]]:
     return targets
 
 
+def cluster_request(url: str, matches: list[dict] | None = None) -> urllib.request.Request:
+    """Build a request that carries the cluster token, or a POST if there are matches to send.
+
+    The token stays behind if the server redirects elsewhere, and is left out
+    altogether if the address is not a private one.
+    """
+    request = urllib.request.Request(url)
+    if matches is not None:
+        request.data = json.dumps(matches).encode()
+        request.add_header('Content-Type', 'application/json')
+    for name, value in data_server_headers(url).items():
+        request.add_unredirected_header(name, value)
+    return request
+
+
 def check_node_reachable(ip: str, port: int = DEFAULT_PORT, timeout: int = 5) -> bool:
     """Check if a node's sync endpoint is reachable."""
     try:
-        url = f"http://{ip}:{port}/status"
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = cluster_request(f"http://{ip}:{port}/status")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status == 200
     except (ConnectionError, TimeoutError, urllib.error.URLError, OSError):
         return False
@@ -346,22 +368,26 @@ def pull_with_aria2(sources: list[str], output_path: Path, timeout: int = ARIA2_
 
     cmd = [
         "aria2c",
-        "--max-connection-per-server", "16",
-        "--split", "4",
-        "--min-split-size", "1M",
-        "--timeout", str(timeout),
-        "--connect-timeout", "10",
-        "--max-tries", "3",
-        "--auto-file-renaming", "false",
-        "--allow-overwrite", "true",
-        "--dir", str(temp_dir),
-        "--out", "unified_elo.db",
-        "--quiet", "true",
+        "--max-connection-per-server=16",
+        "--split=4",
+        "--min-split-size=1M",
+        f"--timeout={timeout}",
+        "--connect-timeout=10",
+        "--max-tries=3",
+        "--auto-file-renaming=false",
+        "--allow-overwrite=true",
+        "--quiet=true",
+        # The token goes through standard input, not the process list
+        "--input-file=-",
     ]
-    cmd.extend(sources)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30)
+        entry = aria2_input_entry(
+            sources, temp_file.name, directory=temp_dir, headers=data_server_headers(*sources)
+        )
+        result = subprocess.run(
+            cmd, input=entry, capture_output=True, text=True, timeout=timeout + 30
+        )
 
         if result.returncode == 0 and temp_file.exists():
             # Verify the database
@@ -426,16 +452,17 @@ def get_db_hash(db_path: Path) -> str:
 
 
 def get_new_matches(db_path: Path, since_timestamp: float) -> list[dict]:
-    """Get matches added since a timestamp."""
+    """Get matches added since a timestamp, in the form that normalize_match() returns."""
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
+    # SQLite sorts all text after all numbers, so compare like with like
     cursor.execute("""
         SELECT * FROM match_history
-        WHERE timestamp > ?
+        WHERE CASE typeof(timestamp) WHEN 'text' THEN timestamp > ? ELSE timestamp > ? END
         ORDER BY timestamp
-    """, (since_timestamp,))
-    matches = [dict(row) for row in cursor.fetchall()]
+    """, (iso_timestamp(since_timestamp), since_timestamp))
+    matches = [normalize_match(dict(row)) for row in cursor.fetchall()]
     conn.close()
     return matches
 
@@ -457,23 +484,72 @@ def save_sync_timestamp(ts: float):
         json.dump(state, f)
 
 
-def calculate_elo(winner_elo: float, loser_elo: float, k: float = 32, draw: bool = False) -> tuple[float, float]:
-    """Calculate new Elo ratings after a match."""
-    expected_winner = 1 / (1 + 10 ** ((loser_elo - winner_elo) / 400))
-    expected_loser = 1 - expected_winner
+def get_pairings(match: dict[str, Any]) -> list[tuple[str, str, str | None]]:
+    """Get the (player, player, winner) results to rate for a normalized match.
 
-    if draw:
-        score_winner, score_loser = 0.5, 0.5
-    else:
-        score_winner, score_loser = 1.0, 0.0
+    EloService only stores pairs. A match of 3 or 4 that EloDatabase stored whole
+    is split by its rankings, as EloServiceFacade does before it saves one.
+    """
+    names, winner = json.loads(match['participant_ids']), match['winner']
+    if len(names) == 2:
+        return [(match['participant_a'], match['participant_b'], winner)]
+    rankings = match.get('rankings')
+    if isinstance(rankings, str):
+        rankings = json.loads(rankings)
+    if rankings:
+        return pairwise_results(names, rankings)
+    if winner in names:
+        # The others lost to the winner, but nothing says how they did against each other
+        return [(winner, name, winner) for name in names if name != winner]
+    return pairwise_results(names, [0] * len(names))
 
-    new_winner = winner_elo + k * (score_winner - expected_winner)
-    new_loser = loser_elo + k * (score_loser - expected_loser)
-    return new_winner, new_loser
+
+def resolve_alias(cursor: sqlite3.Cursor, participant_id: str) -> str:
+    """Follow EloService's participant_aliases to the primary id of the same model."""
+    seen = {participant_id}
+    while True:
+        row = cursor.execute(
+            "SELECT primary_participant_id FROM participant_aliases"
+            " WHERE alias_participant_id = ? LIMIT 1", (participant_id,)
+        ).fetchone()
+        if not row or row[0] in seen:
+            return participant_id
+        participant_id = row[0]
+        seen.add(participant_id)
+
+
+def start_rating(
+    cursor: sqlite3.Cursor, participant_id: str, board_type: str, num_players: int, has_aliases: bool
+) -> tuple[float, int]:
+    """Get the rating and game count a player starts a match with, as EloService.get_rating() does.
+
+    Adds the player to elo_ratings if needed.
+    """
+    pinned = get_pinned_baseline_rating(participant_id)
+    source = participant_id
+    if has_aliases and pinned is None:
+        source = resolve_alias(cursor, participant_id)
+    stats = cursor.execute("""
+        SELECT rating, games_played, wins, losses, draws FROM elo_ratings
+        WHERE participant_id = ? AND board_type = ? AND num_players = ?
+    """, (source, board_type, num_players)).fetchone() or (INITIAL_ELO_RATING, 0, 0, 0, 0)
+    rating = stats[0] if pinned is None else float(pinned)
+    cursor.execute("""
+        INSERT OR IGNORE INTO elo_ratings
+        (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (participant_id, board_type, num_players, rating, *stats[1:]))
+    return rating, stats[1]
 
 
 def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
-    """Merge new matches into database and recalculate Elo.
+    """Merge new matches into database and update Elo ratings.
+
+    The ratings come out as if EloService had recorded the same matches in the
+    same order. Ratings that no new match touches stay as they are.
+
+    The matches and the database can each have either match_history layout.
+    Matches that the database already has are skipped.
 
     Uses explicit transaction to ensure atomicity - if anything fails,
     the entire batch is rolled back to prevent database corruption.
@@ -489,88 +565,47 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     try:
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
-        # Get existing game_ids to avoid duplicates
-        cursor.execute("SELECT game_id FROM match_history WHERE game_id IS NOT NULL")
-        existing_game_ids = {row[0] for row in cursor.fetchall()}
+        rating_columns = table_columns(cursor, 'elo_ratings')
+        has_aliases = bool(table_columns(cursor, 'participant_aliases'))
 
-        for match in new_matches:
-            game_id = match.get('game_id')
-            if game_id and game_id in existing_game_ids:
-                continue
-
-            # Jan 13, 2026: Extract harness_type from participant_id or use provided value
-            harness_type = match.get('harness_type')
-            if not harness_type:
-                harness_type = extract_harness_type(match.get('participant_a', ''))
-
-            cursor.execute("""
-                INSERT INTO match_history
-                (participant_a, participant_b, board_type, num_players, winner,
-                 game_length, duration_sec, timestamp, tournament_id, game_id, metadata, worker, harness_type)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                match['participant_a'], match['participant_b'], match['board_type'],
-                match['num_players'], match.get('winner'), match.get('game_length'),
-                match.get('duration_sec'), match['timestamp'], match.get('tournament_id'),
-                match.get('game_id'), match.get('metadata'), match.get('worker'), harness_type
-            ))
-
-            # Update Elo ratings
-            p_a, p_b = match['participant_a'], match['participant_b']
-            winner = match.get('winner')
+        for match in insert_new_matches(cursor, new_matches):
+            # Update Elo ratings with the same arithmetic as EloService.record_match()
             board_type = match['board_type']
             num_players = match['num_players']
-
-            # Get current ratings
-            cursor.execute("""
-                SELECT rating FROM elo_ratings
-                WHERE participant_id = ? AND board_type = ? AND num_players = ?
-            """, (p_a, board_type, num_players))
-            row = cursor.fetchone()
-            elo_a = row[0] if row else 1500.0
-
-            cursor.execute("""
-                SELECT rating FROM elo_ratings
-                WHERE participant_id = ? AND board_type = ? AND num_players = ?
-            """, (p_b, board_type, num_players))
-            row = cursor.fetchone()
-            elo_b = row[0] if row else 1500.0
-
-            # Calculate new ratings
-            if winner == p_a:
-                new_a, new_b = calculate_elo(elo_a, elo_b)
-                win_a, loss_a, draw_a = 1, 0, 0
-                win_b, loss_b, draw_b = 0, 1, 0
-            elif winner == p_b:
-                new_b, new_a = calculate_elo(elo_b, elo_a)
-                win_a, loss_a, draw_a = 0, 1, 0
-                win_b, loss_b, draw_b = 1, 0, 0
-            else:
-                new_a, new_b = calculate_elo(elo_a, elo_b, draw=True)
-                win_a, loss_a, draw_a = 0, 0, 1
-                win_b, loss_b, draw_b = 0, 0, 1
-
-            # Update ratings
-            now = time.time()
-            for pid, new_elo, wins, losses, draws in [(p_a, new_a, win_a, loss_a, draw_a),
-                                                       (p_b, new_b, win_b, loss_b, draw_b)]:
-                cursor.execute("""
-                    INSERT INTO elo_ratings
-                    (participant_id, board_type, num_players, rating, games_played, wins, losses, draws, last_update)
-                    VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
-                    ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
-                        rating = ?,
-                        games_played = games_played + 1,
-                        wins = wins + ?,
-                        losses = losses + ?,
-                        draws = draws + ?,
-                        last_update = ?
-                """, (pid, board_type, num_players, new_elo, wins, losses, draws, now,
-                      new_elo, wins, losses, draws, now))
+            for p_a, p_b, winner in get_pairings(match):
+                rating_a, games_a = start_rating(cursor, p_a, board_type, num_players, has_aliases)
+                rating_b, games_b = start_rating(cursor, p_b, board_type, num_players, has_aliases)
+                update = compute_elo_update(
+                    participant_a=p_a,
+                    participant_b=p_b,
+                    winner=winner,
+                    rating_a=rating_a,
+                    rating_b=rating_b,
+                    games_a=games_a,
+                    games_b=games_b,
+                    base_k=pairwise_base_k(float(ELO_K_FACTOR), num_players),
+                    get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
+                )
+                for pid, new_elo, score in [(p_a, update.new_rating_a, update.score_a),
+                                            (p_b, update.new_rating_b, update.score_b)]:
+                    key = (pid, board_type, num_players)
+                    cursor.execute("""
+                        UPDATE elo_ratings SET
+                            rating = ?,
+                            games_played = games_played + 1,
+                            wins = wins + ?,
+                            losses = losses + ?,
+                            draws = draws + ?,
+                            last_update = ?
+                        WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                    """, (new_elo, score == 1.0, score == 0.0, score == 0.5, time.time(), *key))
+                    if 'peak_rating' in rating_columns:
+                        cursor.execute("""
+                            UPDATE elo_ratings SET peak_rating = MAX(COALESCE(peak_rating, rating), rating)
+                            WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                        """, key)
 
             inserted += 1
-            if game_id:
-                existing_game_ids.add(game_id)
 
         cursor.execute("COMMIT")
     except Exception as e:
@@ -585,6 +620,7 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
 
 def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
     """Push new matches to coordinator."""
+    started = time.time()
     last_sync = get_last_sync_timestamp()
     new_matches = get_new_matches(db_path, last_sync)
 
@@ -595,17 +631,13 @@ def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
     print(f"Pushing {len(new_matches)} new matches to {coordinator}")
 
     # Send matches via HTTP POST
-    url = f"http://{coordinator}:{port}/sync"
-    data = json.dumps(new_matches).encode()
-
-    req = urllib.request.Request(url, data=data, method='POST')
-    req.add_header('Content-Type', 'application/json')
+    req = cluster_request(f"http://{coordinator}:{port}/sync", new_matches)
 
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read().decode())
             print(f"Coordinator accepted {result.get('inserted', 0)} matches")
-            save_sync_timestamp(time.time())
+            save_sync_timestamp(started - SYNC_OVERLAP_SEC)
     except Exception as e:
         print(f"Push failed: {e}")
 
@@ -648,7 +680,7 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
     url = f"http://{coordinator}:{port}/db"
 
     try:
-        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT) as response:
+        with urllib.request.urlopen(cluster_request(url), timeout=HTTP_TIMEOUT) as response:
             with tempfile.NamedTemporaryFile(delete=False, suffix='.db') as f:
                 f.write(response.read())
                 temp_path = f.name
@@ -670,10 +702,15 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
         print(f"Pull failed: {e}")
 
 
-class SyncHandler(http.server.BaseHTTPRequestHandler):
-    """HTTP handler for coordinator sync endpoint."""
+class SyncHandler(ClusterTokenHandler):
+    """HTTP handler for coordinator sync endpoint.
+
+    Everything except a plain ``GET /health`` needs the cluster token.
+    """
 
     db_path = DEFAULT_DB_PATH
+    # Requests run in threads: one merge at a time, and none while the file is read
+    db_lock = threading.Lock()
     # Metrics counters
     sync_requests_total = 0
     sync_matches_total = 0
@@ -687,10 +724,11 @@ class SyncHandler(http.server.BaseHTTPRequestHandler):
             matches = json.loads(data.decode())
 
             try:
-                inserted = merge_matches_into_db(self.db_path, matches)
-                SyncHandler.sync_requests_total += 1
-                SyncHandler.sync_matches_total += inserted
-                SyncHandler.last_sync_timestamp = time.time()
+                with self.db_lock:
+                    inserted = merge_matches_into_db(self.db_path, matches)
+                    SyncHandler.sync_requests_total += 1
+                    SyncHandler.sync_matches_total += inserted
+                    SyncHandler.last_sync_timestamp = time.time()
 
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -710,16 +748,17 @@ class SyncHandler(http.server.BaseHTTPRequestHandler):
         if self.path == '/db':
             # Checkpoint WAL before serving to ensure consistent snapshot
             # This flushes pending writes from WAL to main database file
-            try:
-                checkpoint_conn = sqlite3.connect(self.db_path)
-                checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                checkpoint_conn.close()
-            except Exception as e:
-                print(f"Warning: WAL checkpoint failed: {e}")
+            with self.db_lock:
+                try:
+                    checkpoint_conn = sqlite3.connect(self.db_path)
+                    checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    checkpoint_conn.close()
+                except Exception as e:
+                    print(f"Warning: WAL checkpoint failed: {e}")
 
-            # Serve the database file
-            with open(self.db_path, 'rb') as f:
-                data = f.read()
+                # Serve the database file
+                with open(self.db_path, 'rb') as f:
+                    data = f.read()
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', len(data))
@@ -765,8 +804,10 @@ class SyncHandler(http.server.BaseHTTPRequestHandler):
         match_count = cursor.fetchone()[0]
         cursor.execute("SELECT COUNT(*) FROM elo_ratings")
         model_count = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
-        active_models = cursor.fetchone()[0]
+        active_models = model_count
+        if 'archived_at' in table_columns(cursor, 'elo_ratings'):  # Added once models are culled
+            cursor.execute("SELECT COUNT(*) FROM elo_ratings WHERE archived_at IS NULL OR archived_at = 0")
+            active_models = cursor.fetchone()[0]
         conn.close()
 
         db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
@@ -814,19 +855,23 @@ ringrift_elo_last_sync_timestamp {SyncHandler.last_sync_timestamp}
 
 
 def run_coordinator(port: int, db_path: Path):
-    """Run the sync coordinator server."""
+    """Run the sync coordinator server on loopback and this node's Tailscale addresses."""
     SyncHandler.db_path = db_path
 
-    with socketserver.TCPServer(("", port), SyncHandler) as httpd:
-        print(f"Elo Sync Coordinator running on port {port}")
+    def report(hosts: list[str]) -> None:
+        print(f"Elo Sync Coordinator running on port {port} of {', '.join(hosts)}")
         print(f"Database: {db_path}")
         print("Endpoints:")
         print("  POST /sync - Submit new matches")
         print("  GET /db - Download full database")
         print("  GET /status - Get sync status")
         print("  GET /metrics - Prometheus metrics")
-        print("  GET /health - Health check")
-        httpd.serve_forever()
+        print("  GET /health - Health check (the only one open without the cluster token)")
+
+    try:
+        asyncio.run(serve_private_http("Elo sync coordinator", port, SyncHandler, report))
+    except KeyboardInterrupt:
+        print("Coordinator stopped")
 
 
 def run_worker(coordinator: str, interval: int, db_path: Path, port: int = DEFAULT_PORT):
@@ -865,8 +910,8 @@ def get_node_status(target: dict[str, Any], timeout: int = 5) -> dict[str, Any]:
     }
 
     try:
-        url = f"http://{ip}:{port}/status"
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = cluster_request(f"http://{ip}:{port}/status")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             data = json.loads(response.read().decode())
             result['reachable'] = True
             result['matches'] = data.get('matches', 0)
@@ -963,6 +1008,7 @@ def print_cluster_status(status: dict[str, Any]):
 def cluster_sync_push(db_path: Path):
     """Push database to all reachable nodes in the cluster."""
     targets = get_all_sync_targets()
+    started = time.time()
     last_sync = get_last_sync_timestamp()
     new_matches = get_new_matches(db_path, last_sync)
 
@@ -978,11 +1024,7 @@ def cluster_sync_push(db_path: Path):
         name = target['name']
 
         try:
-            url = f"http://{ip}:{port}/sync"
-            data = json.dumps(new_matches).encode()
-            req = urllib.request.Request(url, data=data, method='POST')
-            req.add_header('Content-Type', 'application/json')
-
+            req = cluster_request(f"http://{ip}:{port}/sync", new_matches)
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as response:
                 result = json.loads(response.read().decode())
                 return name, True, result.get('inserted', 0)
@@ -1005,7 +1047,7 @@ def cluster_sync_push(db_path: Path):
 
     print(f"\nSynced to {success_count}/{len(targets)} nodes")
     if success_count > 0:
-        save_sync_timestamp(time.time())
+        save_sync_timestamp(started - SYNC_OVERLAP_SEC)
 
 
 def main():
@@ -1044,6 +1086,9 @@ Examples:
     parser.add_argument('--no-aria2', action='store_true', help='Disable aria2 for pull operations')
 
     args = parser.parse_args()
+
+    if args.mode != 'coordinator' and not load_cluster_auth_token():
+        print("Warning: no cluster auth token configured, so other nodes will refuse requests")
 
     # Auto-discover coordinator if not specified
     coordinator = args.coordinator

@@ -31,7 +31,7 @@
 - **Option 1:** Collapse all markers in the line to territory. Cost: 1 buried ring extraction.
 - **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice. Cost: 0 (no extraction required).
 
-This mirrors normal line reward semantics (RR-CANON-R130–R134).
+This mirrors normal line reward semantics (RR-CANON-R120–R123).
 
 **Effect:**
 
@@ -80,7 +80,7 @@ This creates strategic tension: recovery can keep a player "alive" in turn rotat
 ```
 Turn 100: A has 5 stacks, B has 0 stacks, 0 rings in hand
           B has 3 markers and 2 buried rings in A's stacks
-          A: Takes real action → LPS round 1 begins (B has no real actions; may still have recovery)
+          A: Has a real action available → LPS round 1 begins (B has no real actions; may still have recovery)
 
 Question: Does B have a valid recovery slide?
 - If YES: B still has **no real actions** (recovery ≠ real), but B is not ANM and is not skipped (recovery provides a global legal action); LPS can still proceed.
@@ -104,7 +104,7 @@ Question: Does B have a valid recovery slide?
 | **Cost Source** | Cap elimination (top rings of your stacks) | Buried ring extraction (rings inside opponent stacks) |
 | **Result**      | Stack height decreases, may lose control   | Buried ring exhumed → eliminated (credited to you)    |
 | **LPS Status**  | NOT a real action                          | NOT a real action                                     |
-| **Mandatory?**  | Yes, when triggered                        | Yes, if it's your only legal action                   |
+| **Mandatory?**  | Yes, when triggered                        | No: `skip_recovery` is allowed                        |
 
 **State Transition:**
 
@@ -132,7 +132,7 @@ Global Legal Actions = {
   movements,
   captures,
   forced_elimination (if has stacks, no other moves),
-  recovery_slides / skip_recovery (if recovery-eligible and in movement),
+  recovery_slides / skip_recovery (if recovery-eligible, in movement, and at least one legal slide exists),
   line_decisions,
   territory_decisions
 }
@@ -168,8 +168,8 @@ function shouldSkipPlayer(state: GameState, playerNumber: number): boolean {
 
 **Implications:**
 
-- Turn rotation must enumerate recovery moves to determine if player is skipped
-- Player's "alive" status depends on board geometry (can they form line or fallback slide?) AND buried ring count for line cost
+- Turn rotation never depends on recovery moves; only players with no rings anywhere are skipped
+- A slide's legality depends on board geometry; its cost depends on the buried ring count
 - Multi-player games: "eliminated" players may remain active via recovery
 
 ---
@@ -178,11 +178,11 @@ function shouldSkipPlayer(state: GameState, playerNumber: number): boolean {
 
 **Line Length Requirements:**
 
-| Line Type                    | Normal Line Processing                  | Recovery Slide                                   |
-| ---------------------------- | --------------------------------------- | ------------------------------------------------ |
-| Exactly `lineLength`         | Collapse all, pay 1 ring from any stack | **LEGAL** (1 buried ring)                        |
-| Overlength (> `lineLength`)  | Option 1 or Option 2                    | **LEGAL** (Option 1: 1 buried ring; Option 2: 0) |
-| Underlength (< `lineLength`) | No collapse                             | **ILLEGAL**                                      |
+| Line Type                    | Normal Line Processing                                                    | Recovery Slide                                   |
+| ---------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------ |
+| Exactly `lineLength`         | Collapse all, pay the top ring of any controlled stack (waived with none) | **LEGAL** (1 buried ring)                        |
+| Overlength (> `lineLength`)  | Option 1 or Option 2                                                      | **LEGAL** (Option 1: 1 buried ring; Option 2: 0) |
+| Underlength (< `lineLength`) | No collapse                                                               | **ILLEGAL**                                      |
 
 **Line Elimination Cost (Normal Play):** Eliminate ONE ring from the top of any controlled stack (including standalone rings). Any controlled stack is an eligible target.
 
@@ -365,7 +365,7 @@ def get_legal_moves(state: GameState, player: int) -> List[Move]:
 | Recovery extracts ring, emptying stack                         | Stack removed; may create new disconnected regions                                                 |
 | Player has markers but no valid line-forming or fallback slide | No recovery move available; player remains in rotation unless permanently eliminated               |
 | Recovery during line processing phase                          | **Illegal** - recovery only during movement phase                                                  |
-| Multiple buried rings in same stack                            | Can extract from any; bottommost ring of player's colour extracted                                 |
+| Multiple buried rings in same stack                            | Can extract from any; the bottommost ring of the player's colour in that stack is extracted        |
 | Recovery + territory cascade exhausts all buried rings         | Recovery completes; further claims impossible                                                      |
 | Overlength line recovery                                       | Legal; Option 1 costs 1 buried ring extraction, Option 2 costs 0                                   |
 

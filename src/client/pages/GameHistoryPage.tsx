@@ -134,7 +134,7 @@ const BOARD_LABELS: Record<string, string> = {
   hexagonal: 'Hex Large',
 };
 
-type ResultFilter = 'all' | 'wins' | 'losses' | 'draws';
+type ResultFilter = 'all' | 'wins' | 'losses' | 'draws' | 'abandoned';
 
 const VICTORY_REASONS = new Set<GameResult['reason']>([
   'ring_elimination',
@@ -219,6 +219,7 @@ function AccountHistory({ userId }: { userId: string }) {
       const result = historyResult(g, userId);
       if (resultFilter === 'wins') return result === 'Win';
       if (resultFilter === 'losses') return result === 'Loss';
+      if (resultFilter === 'abandoned') return result === 'Abandoned';
       return result === 'Draw';
     }
     return true;
@@ -234,7 +235,7 @@ function AccountHistory({ userId }: { userId: string }) {
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 className="text-2xl font-bold text-white">Game History</h1>
+        <h1 className="text-2xl font-bold text-ink">Game History</h1>
         <div className="flex items-center gap-3">
           {!error && filtered.length > 0 && (
             <HistoryDownloads
@@ -277,6 +278,7 @@ function AccountHistory({ userId }: { userId: string }) {
           <option value="wins">Wins</option>
           <option value="losses">Losses</option>
           <option value="draws">Draws</option>
+          <option value="abandoned">Abandoned</option>
         </select>
 
         {!error && (
@@ -319,11 +321,11 @@ function AccountHistory({ userId }: { userId: string }) {
             {filtered.map((game) => {
               const result = historyResult(game, userId);
               const isWin = result === 'Win';
-              const isDraw = result === 'Draw';
+              const isLoss = result === 'Loss';
               const reason = recordedReason(game);
               // Draw is already a result, never an explanation for a win or loss.
               const reasonLabel =
-                reason && reason !== 'draw'
+                reason && reason !== 'draw' && result !== 'Abandoned'
                   ? isVictoryReason(reason)
                     ? formatVictoryReason(reason)
                     : reason
@@ -338,10 +340,10 @@ function AccountHistory({ userId }: { userId: string }) {
                     <div className="flex items-center gap-2 mb-1 flex-wrap">
                       <span
                         className={`text-sm font-bold ${
-                          isWin ? 'text-emerald-400' : isDraw ? 'text-slate-400' : 'text-red-400'
+                          isWin ? 'text-emerald-400' : isLoss ? 'text-red-400' : 'text-slate-400'
                         }`}
                       >
-                        {isWin ? 'Victory' : isDraw ? 'Draw' : 'Defeat'}
+                        {isWin ? 'Victory' : isLoss ? 'Defeat' : result}
                       </span>
                       <span className="text-slate-500 text-xs">|</span>
                       <span className="text-slate-300 text-sm">
@@ -368,7 +370,7 @@ function AccountHistory({ userId }: { userId: string }) {
                   </div>
                   <Link
                     to={`/game/${game.id}`}
-                    className="ml-3 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium rounded transition-colors flex-shrink-0"
+                    className="ml-3 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors flex-shrink-0"
                   >
                     View
                   </Link>

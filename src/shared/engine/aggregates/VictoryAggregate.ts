@@ -66,6 +66,8 @@ import type { GameState, BoardState, BoardType, Position, Player } from '../../t
 import { positionToString, BOARD_CONFIGS } from '../../types/game';
 import type { MovementBoardView } from '../core';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, computeTerritoryVictoryMinimum } from '../core';
+import { departedSeats } from '../departures';
+import { rankPlayers } from '../rankPlayers';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Helper Functions
@@ -174,6 +176,26 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
 
   const board = state.board;
   const boardType: BoardType = board.type;
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const hexAltKey = (p: Position): string =>
+    typeof p.z === 'number' ? `${p.x},${p.y}` : `${p.x},${p.y},${-p.x - p.y || 0}`;
+  const isCollapsedAt = (p: Position): boolean => {
+    const k = positionToString(p);
+    return board.collapsedSpaces.has(k) || (isHex && board.collapsedSpaces.has(hexAltKey(p)));
+  };
+  const hasMarkerAt = (p: Position): boolean => {
+    const k = positionToString(p);
+    return board.markers.has(k) || (isHex && board.markers.has(hexAltKey(p)));
+  };
+  const getMarkerOwnerAt = (p: Position): number | undefined => {
+    const k = positionToString(p);
+    const m = board.markers.get(k) ?? (isHex ? board.markers.get(hexAltKey(p)) : undefined);
+    return m?.player;
+  };
+  const getStackRecordAt = (p: Position) => {
+    const k = positionToString(p);
+    return board.stacks.get(k) ?? (isHex ? board.stacks.get(hexAltKey(p)) : undefined);
+  };
 
   // Precondition: callers only invoke this when there are no stacks on the
   // board. Defensively handle unexpected stacks by delegating to the shared
@@ -186,16 +208,14 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
       return;
     }
 
-    const key = positionToString(pos);
-
     // Do not allow placement on collapsed territory or markers; stacks and
     // markers are mutually exclusive with territory under the board
     // invariants.
-    if (board.collapsedSpaces.has(key)) {
+    if (isCollapsedAt(pos)) {
       return;
     }
 
-    if (board.markers.has(key)) {
+    if (hasMarkerAt(pos)) {
       return;
     }
 
@@ -203,17 +223,18 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
     // a single new stack at `pos` for the given player. When the board
     // unexpectedly contains stacks, we also expose them to the view so
     // no-dead-placement remains conservative.
-    const hypotheticalKey = key;
+    const hypotheticalKey = positionToString(pos);
+    const hypotheticalAltKey = isHex ? hexAltKey(pos) : undefined;
 
     const view: MovementBoardView = {
       isValidPosition: (p) => isValidBoardPosition(boardType, board.size, p),
-      isCollapsedSpace: (p) => {
-        const k = positionToString(p);
-        return board.collapsedSpaces.has(k);
-      },
+      isCollapsedSpace: isCollapsedAt,
       getStackAt: (p) => {
         const k = positionToString(p);
-        if (k === hypotheticalKey) {
+        if (
+          k === hypotheticalKey ||
+          (hypotheticalAltKey !== undefined && k === hypotheticalAltKey)
+        ) {
           return {
             controllingPlayer: playerNumber,
             capHeight: 1,
@@ -223,7 +244,7 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
         if (!hasStacks) {
           return undefined;
         }
-        const existing = board.stacks.get(k);
+        const existing = getStackRecordAt(p);
         if (!existing) {
           return undefined;
         }
@@ -233,11 +254,7 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
           stackHeight: existing.stackHeight,
         };
       },
-      getMarkerOwner: (p) => {
-        const k = positionToString(p);
-        const marker = board.markers.get(k);
-        return marker?.player;
-      },
+      getMarkerOwner: getMarkerOwnerAt,
     };
 
     if (hasAnyLegalMoveOrCaptureFromOnBoard(boardType, pos, playerNumber, view)) {
@@ -261,7 +278,7 @@ function forEachBoardPosition(board: BoardState, fn: (pos: Position) => void): v
       const r1 = Math.max(-radius, -q - radius);
       const r2 = Math.min(radius, -q + radius);
       for (let r = r1; r <= r2; r++) {
-        const s = -q - r;
+        const s = -q - r || 0;
         fn({ x: q, y: r, z: s });
       }
     }
@@ -342,17 +359,8 @@ function countTerritoryByPlayer(state: GameState): Map<number, number> {
 function eligiblePlayers(state: GameState): Player[] {
   // R185 keeps all territory and original thresholds but never awards
   // a threshold or stalemate victory to a player who left.
-  const departed =
-    state.rulesOptions?.departureProtocol === 'r185-v1'
-      ? new Set(
-          state.moveHistory
-            .filter((m) => m.type === 'resign' || m.type === 'timeout')
-            .map((m) => m.player)
-        )
-      : undefined;
-  return departed?.size
-    ? state.players.filter((p) => !departed.has(p.playerNumber))
-    : state.players;
+  const left = departedSeats(state);
+  return left.length ? state.players.filter((p) => !left.includes(p.playerNumber)) : state.players;
 }
 
 /**
@@ -449,30 +457,25 @@ export function evaluateVictory(state: GameState): VictoryResult {
     }
   }
 
-  // 3) Early Last-Player-Standing (R172): if exactly one player has stacks
-  // on the board AND all other players have NO RINGS TOTAL (board + hand),
-  // that player wins immediately. This matches Python's Early LPS check.
-  // Note: We only trigger this when there ARE stacks on board. If no stacks
-  // exist, we fall through to the bare-board stalemate logic which handles
-  // global structural terminality.
-  //
-  // IMPORTANT: A player's rings on board include ALL their rings, even if
-  // buried in stacks controlled by other players. This is consistent with
-  // Python's _is_player_eliminated which calls _count_rings_for_player.
+  // 3) The last player with rings still needs three rounds (R172), which the
+  // hosts count (lpsTracking.ts). Only the optional explicit-v2 recording rules
+  // end the game at once. A player's rings include those buried in stacks that
+  // other players control.
   const playersWithStacks = new Set<number>();
   for (const stack of state.board.stacks.values()) {
     playersWithStacks.add(stack.controllingPlayer);
   }
 
-  // Only consider Early LPS when exactly one player has stacks
-  if (playersWithStacks.size === 1) {
+  // The stack owner must be eligible (R185)
+  if (state.rulesOptions?.turnProtocol === 'explicit-v2' && playersWithStacks.size === 1) {
     const stackOwner = Array.from(playersWithStacks)[0];
+    const ownerIsEligible = players.some((p) => p.playerNumber === stackOwner);
     // Check if ALL other players have no material (total rings = 0)
     // This includes rings in hand AND rings on board (even if buried in opponent stacks)
     const othersHaveMaterial = players.some(
       (p) => p.playerNumber !== stackOwner && countTotalRingsForPlayer(state, p.playerNumber) > 0
     );
-    if (!othersHaveMaterial) {
+    if (ownerIsEligible && !othersHaveMaterial) {
       return {
         isGameOver: true,
         winner: stackOwner,
@@ -484,8 +487,8 @@ export function evaluateVictory(state: GameState): VictoryResult {
 
   // 4) Bare-board structural terminality & global stalemate.
   //
-  // At this point no primary thresholds (rings/territory) or early-LPS
-  // conditions have fired. Python's GameEngine._check_victory only applies
+  // At this point no primary thresholds (rings/territory) or
+  // last-player conditions have fired. Python's GameEngine._check_victory only applies
   // structural stalemate once there are **no stacks on the board**; trapped
   // positions with stacks are resolved canonically via ANM + forced
   // elimination (R200–R205), not by declaring an immediate stalemate.
@@ -868,29 +871,40 @@ export function evaluateVictoryDetailed(
     };
   }
 
-  // Build standings (sorted by victory criteria)
-  const standings = [...players].sort((a, b) => {
-    // First by territory
-    const aTerritory = territoryCounts.get(a.playerNumber) ?? 0;
-    const bTerritory = territoryCounts.get(b.playerNumber) ?? 0;
-    if (aTerritory !== bTerritory) {
-      return bTerritory - aTerritory;
-    }
-    // Then by eliminated rings
-    if (a.eliminatedRings !== b.eliminatedRings) {
-      return b.eliminatedRings - a.eliminatedRings;
-    }
-    // Then by marker count
-    const aMarkers = markerCounts.get(a.playerNumber) ?? 0;
-    const bMarkers = markerCounts.get(b.playerNumber) ?? 0;
-    return bMarkers - aMarkers;
-  });
+  // Standings follow the final-ranking cascade (RR-CANON-R177). Elimination
+  // turns need the move list (see finalRanking.ts), so players level on the
+  // first three steps stay together here in seat order.
+  const handCounts = !!baseResult.handCountsAsEliminated;
+  const { ranks } = rankPlayers(
+    baseResult.winner,
+    players.map((p) => ({
+      playerNumber: p.playerNumber,
+      territorySpaces: territoryCounts.get(p.playerNumber) ?? 0,
+      eliminatedRings: p.eliminatedRings + (handCounts ? p.ringsInHand : 0),
+      markersOnBoard: markerCounts.get(p.playerNumber) ?? 0,
+      eliminationTurn: undefined,
+    }))
+  );
+  const standings = [...players].sort((a, b) => ranks[a.playerNumber] - ranks[b.playerNumber]);
 
   return {
     ...baseResult,
     standings,
     scores,
   };
+}
+
+/**
+ * True when a finished position is a global stalemate that turns rings in hand
+ * into eliminated rings (RR-CANON-R173). The state itself keeps them in hand,
+ * so anything that reads final scores has to ask.
+ */
+export function handRingsCountAsEliminated(state: GameState): boolean {
+  if (state.board.stacks.size > 0 || !state.players.some((p) => p.ringsInHand > 0)) return false;
+  if (checkScoreThreshold(state)) return false;
+  return !eligiblePlayers(state).some(
+    (p) => p.ringsInHand > 0 && hasAnyLegalPlacementOnBareBoard(state, p.playerNumber)
+  );
 }
 
 /**

@@ -506,6 +506,29 @@ describe('Game HTTP routes', () => {
       expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])(
+      'answers that the others play on (watchable: %s)',
+      async (allowSpectators) => {
+        const { app, ws } = lobby();
+        Object.assign(ws, { handlePlayerResignFromHttp: jest.fn().mockResolvedValue(true) });
+        mockGameFindUnique
+          .mockResolvedValueOnce({
+            ...game,
+            status: 'active',
+            maxPlayers: 3,
+            player2Id: mockAuthUser.id,
+            allowSpectators,
+          })
+          .mockResolvedValueOnce({ winnerId: null, status: 'active' });
+        const res = await request(app)
+          .post('/api/games/' + id + '/leave')
+          .expect(200);
+        expect(res.body.data).toEqual({ winnerId: null, playsOn: true });
+        // The game stays in the list of games to watch.
+        expect(ws.broadcastLobbyEvent).not.toHaveBeenCalled();
+      }
+    );
+
     it('keeps a private resignation out of the lobby', async () => {
       const { app, ws } = lobby();
       Object.assign(ws, { handlePlayerResignFromHttp: jest.fn().mockResolvedValue(true) });

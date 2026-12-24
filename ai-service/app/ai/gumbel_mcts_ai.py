@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
-from .inference_evidence import checked_values, record_fallback
+from .inference_evidence import checked_values, record_fallback, record_no_search
 from .legal_priors import project_policy
 from ..errors import ModelVersioningError
 from ..models import AIConfig, BoardType, GameState, Move
@@ -838,11 +838,19 @@ class GumbelMCTSAI(BaseAI):
 
         return value
 
-    def select_move(self, game_state: GameState) -> Move | None:
+    def select_move(
+        self,
+        game_state: GameState,
+        temperature: float | None = None,
+    ) -> Move | None:
         """Select best move using Gumbel MCTS with Sequential Halving.
 
         Args:
             game_state: Current game state.
+            temperature: Optional visit-count sampling temperature. ``None``
+                (default) preserves exact Sequential Halving selection; ``0.0``
+                selects greedily; ``> 0`` samples proportionally to
+                ``visit_count ** (1 / temperature)``.
 
         Returns:
             Selected move or None if no valid moves.
@@ -857,6 +865,7 @@ class GumbelMCTSAI(BaseAI):
             return None
 
         if len(valid_moves) == 1:
+            record_no_search("only move")
             self.move_count += 1
             return valid_moves[0]
 
@@ -905,8 +914,83 @@ class GumbelMCTSAI(BaseAI):
             sims_this_move = self._last_search_stats.get("total_simulations")
         self._record_time_per_sim(key, time.perf_counter() - t0, sims_this_move)
 
+        if (
+            temperature is not None
+            and temperature > 0.0
+            and self._last_search_actions
+        ):
+            visited = [a for a in self._last_search_actions if a.visit_count > 0]
+            if len(visited) > 1:
+                inv_temp = 1.0 / float(temperature)
+                weights = [float(a.visit_count) ** inv_temp for a in visited]
+                total_w = sum(weights)
+                if total_w > 0.0:
+                    r = self.rng.random() * total_w
+                    acc = 0.0
+                    for action, w in zip(visited, weights, strict=False):
+                        acc += w
+                        if r <= acc:
+                            best_move = action.move
+                            break
+
         self.move_count += 1
         return best_move
+
+    @staticmethod
+    def _format_detail_move_key(move: Move) -> str:
+        """Format a stable string key for move details/policy dictionaries."""
+        mv_type = move.type.value if hasattr(move.type, "value") else str(move.type)
+        from_pos = getattr(move, "from_pos", None)
+        to_pos = getattr(move, "to", None)
+        from_str = from_pos.to_key() if from_pos is not None and hasattr(from_pos, "to_key") else ""
+        to_str = to_pos.to_key() if to_pos is not None and hasattr(to_pos, "to_key") else ""
+        if from_str and to_str:
+            return f"{mv_type}:{from_str}->{to_str}"
+        if to_str:
+            return f"{mv_type}:{to_str}"
+        return getattr(move, "id", None) or mv_type
+
+    def select_move_with_details(
+        self,
+        game_state: GameState,
+        temperature: float | None = None,
+    ) -> tuple[Move | None, dict[str, Any]]:
+        """Select a move and return visit counts, root value estimate, and policy."""
+        move = self.select_move(game_state, temperature=temperature)
+
+        visit_counts: dict[str, int] = {}
+        policy: dict[str, float] = {}
+        value = 0.0
+
+        if self._last_search_actions:
+            visited = [a for a in self._last_search_actions if a.visit_count > 0]
+            total_visits = sum(a.visit_count for a in visited)
+            if total_visits > 0:
+                weighted_value = 0.0
+                for action in visited:
+                    key = self._format_detail_move_key(action.move)
+                    visit_counts[key] = visit_counts.get(key, 0) + action.visit_count
+                    weighted_value += action.mean_value * action.visit_count
+                policy = {k: v / total_visits for k, v in visit_counts.items()}
+                value = weighted_value / total_visits
+        elif self._last_search_stats:
+            raw_visits = self._last_search_stats.get("visit_counts") or {}
+            visit_counts = {str(k): int(v) for k, v in raw_visits.items() if int(v) > 0}
+            total_visits = sum(visit_counts.values())
+            if total_visits > 0:
+                policy = {k: v / total_visits for k, v in visit_counts.items()}
+            value = float(self._last_search_stats.get("root_value", 0.0))
+
+        if not visit_counts and move is not None:
+            key = self._format_detail_move_key(move)
+            visit_counts = {key: 1}
+            policy = {key: 1.0}
+
+        return move, {
+            "visit_counts": visit_counts,
+            "value": value,
+            "policy": policy,
+        }
 
     # Seconds per simulation, shared by all instances in the process, keyed by
     # board, player count and search mode (AIs are often built per request).
@@ -936,17 +1020,32 @@ class GumbelMCTSAI(BaseAI):
         # the root width, which can differ per instance (the per-instance
         # overrides) within one process; keep their estimates apart.
         env = os.environ.get
+        network_tree = self._network_tree_enabled()
         return (
             getattr(board_type, "value", board_type),
             len(getattr(game_state, "players", []) or []),
             bool(self._use_gpu_tree),
             getattr(self.config, "gpu_tree_eval_mode", None),
             self.neural_net is not None,
-            str(
+            "tree" if network_tree else str(
                 getattr(self, "_gpu_tree_search_mode", None)
                 or env("RINGRIFT_GUMBEL_TREE_SEARCH", "reply")
             ).strip().lower(),
-            env("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower(),
+            "budget" if network_tree
+            else env("RINGRIFT_GUMBEL_ROOT_WIDTH", "fixed").strip().lower(),
+        )
+
+    # The per-simulation estimate leans high, so a plan for one think time ends
+    # near half of it. AIConfig.gumbel_network_tree plans for twice the think
+    # time; the caller's selection_deadline still stops the search on time.
+    _NETWORK_TREE_PLAN_FACTOR: ClassVar[float] = 2.0
+
+    def _network_tree_enabled(self) -> bool:
+        """AIConfig.gumbel_network_tree, which needs the tree and a network."""
+        return bool(
+            getattr(self.config, "gumbel_network_tree", False)
+            and self._use_gpu_tree
+            and self.neural_net is not None
         )
 
     def _time_filled_budget(self, key: tuple, configured_budget: int) -> int:
@@ -965,6 +1064,8 @@ class GumbelMCTSAI(BaseAI):
             cap = int(os.environ.get("RINGRIFT_GUMBEL_MAX_SIMS", "16384"))
         except ValueError:
             cap = 16384
+        if self._network_tree_enabled():
+            think_ms *= self._NETWORK_TREE_PLAN_FACTOR
         target = int(0.8 * (think_ms / 1000.0) / per_sim)
         return max(configured_budget, min(target, max(cap, configured_budget)))
 
@@ -1091,6 +1192,12 @@ class GumbelMCTSAI(BaseAI):
             prior_mode = getattr(self, "_gpu_tree_prior_mode", None)
             if prior_mode:
                 gpu_config.prior_mode = str(prior_mode)
+            if self._network_tree_enabled():
+                gpu_config.search_mode = "tree"
+                gpu_config.prior_mode = "heuristic"
+                gpu_config.root_width = "budget"
+                gpu_config.sigma_mode = "minmax"
+                gpu_config.rank_noise = False
             if self.self_play:
                 # Self-play keeps the Gumbel noise in the ranks: its policy
                 # targets rely on it (RINGRIFT_GUMBEL_RANK_NOISE is for play).

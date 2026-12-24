@@ -51,6 +51,7 @@
  */
 
 import type { GameState, GamePhase, GameResult } from '../types/game';
+import { departedSeats } from './departures';
 
 /**
  * Phases where LPS tracking is active (interactive phases only).
@@ -58,12 +59,33 @@ import type { GameState, GamePhase, GameResult } from '../types/game';
 const LPS_ACTIVE_PHASES: GamePhase[] = ['ring_placement', 'movement', 'capture', 'chain_capture'];
 
 /**
+ * The rounds that start at one seat (RR-CANON-R172).
+ */
+export interface LpsCount {
+  /** Player -> had a real action, for each turn of the open round. Empty once the seat is out. */
+  turns: Map<number, boolean>;
+  /** Completed rounds in a row in which only `player` had a real action. */
+  rounds: number;
+  player: number | null;
+  /** The seat is out, and its completed rounds have had their one turn of `player` to win. */
+  spent: boolean;
+}
+
+/**
  * Internal state for tracking last-player-standing rounds.
+ *
+ * A full round is any contiguous cycle in which each player still in rotation
+ * takes one turn, whichever seat it starts at. So one count runs from each
+ * starting seat. The single-value fields report one of them: the one that can
+ * win on this turn, or else the longest.
  *
  * This is kept separate from GameState so it can be managed internally by
  * host engines without affecting wire formats or snapshots.
  */
 export interface LpsTrackingState {
+  /** One count of rounds per starting seat. */
+  counts: Map<number, LpsCount>;
+
   /**
    * Current round index. Incremented when a new round begins.
    */
@@ -105,6 +127,7 @@ export interface LpsTrackingState {
  */
 export function createLpsTrackingState(): LpsTrackingState {
   return {
+    counts: new Map(),
     roundIndex: 0,
     currentRoundActorMask: new Map(),
     currentRoundFirstPlayer: null,
@@ -118,6 +141,7 @@ export function createLpsTrackingState(): LpsTrackingState {
  * Reset LPS tracking state (e.g., after game ends).
  */
 export function resetLpsTrackingState(state: LpsTrackingState): void {
+  state.counts.clear();
   state.roundIndex = 0;
   state.currentRoundActorMask.clear();
   state.currentRoundFirstPlayer = null;
@@ -154,10 +178,9 @@ export interface LpsUpdateOptions {
  * This should be called at the start of each interactive turn (after the
  * shared turn engine has selected the next active player and phase).
  *
- * The function handles:
- * - Starting new rounds when the first player changes or cycles back
- * - Recording whether the current player has real actions
- * - Finalizing completed rounds to detect exclusive players
+ * The turn completes the round that started at the current player's previous
+ * turn, starts a new one there, and joins the open round of every other seat.
+ * Mirrored in Python by `ai-service/app/rules/lps_counts.py`.
  *
  * @param lps - Current LPS tracking state (mutated in place)
  * @param options - Update options including current player and action availability
@@ -182,57 +205,71 @@ export function updateLpsTracking(lps: LpsTrackingState, options: LpsUpdateOptio
     return;
   }
 
-  const activeSet = new Set(activePlayers);
-  if (!activeSet.has(currentPlayer)) {
+  const active = new Set(activePlayers);
+  if (!active.has(currentPlayer)) {
     // Current player has no material; they're not part of LPS tracking
     return;
   }
 
-  const first = lps.currentRoundFirstPlayer;
-  const startingNewCycle = first === null || !activeSet.has(first);
-
-  if (startingNewCycle) {
-    // Either first round or previous round leader dropped out
-    lps.roundIndex += 1;
-    lps.currentRoundFirstPlayer = currentPlayer;
-    lps.currentRoundActorMask.clear();
-    lps.exclusivePlayerForCompletedRound = null;
-    // Only reset consecutive tracking if the exclusive player also dropped out.
-    // If the exclusive player is still active, they should continue counting
-    // toward LPS victory even though the round structure changed (e.g., opponent
-    // lost all material).
-    const excl = lps.consecutiveExclusivePlayer;
-    if (excl === null || !activeSet.has(excl)) {
-      lps.consecutiveExclusiveRounds = 0;
-      lps.consecutiveExclusivePlayer = null;
+  for (const [seat, count] of lps.counts) {
+    if (count.spent) {
+      lps.counts.delete(seat);
+      continue;
     }
-  } else if (currentPlayer === first && lps.currentRoundActorMask.size > 0) {
-    // Cycled back to first player - finalize previous round
-    const exclusivePlayer = finalizeCompletedLpsRound(activePlayers, lps.currentRoundActorMask);
-    lps.exclusivePlayerForCompletedRound = exclusivePlayer;
-
-    // Track consecutive exclusive rounds for the same player
-    if (exclusivePlayer !== null) {
-      if (exclusivePlayer === lps.consecutiveExclusivePlayer) {
-        // Same player remains exclusive - increment count
-        lps.consecutiveExclusiveRounds += 1;
-      } else {
-        // Different player is now exclusive - reset and start counting
-        lps.consecutiveExclusivePlayer = exclusivePlayer;
-        lps.consecutiveExclusiveRounds = 1;
+    if (seat === currentPlayer) {
+      const sole = finalizeCompletedLpsRound([...count.turns.keys()], count.turns);
+      count.rounds = sole === null ? 0 : sole === count.player ? count.rounds + 1 : 1;
+      count.player = sole;
+      count.turns = new Map();
+    }
+    if (!active.has(seat)) {
+      // The next seat's count covers later turns. Rounds this seat has completed
+      // still count at the start of `player`'s next turn.
+      if (count.player === null || !active.has(count.player) || count.turns.has(count.player)) {
+        lps.counts.delete(seat);
+        continue;
       }
-    } else {
-      // No exclusive player this round - reset consecutive tracking
-      lps.consecutiveExclusiveRounds = 0;
-      lps.consecutiveExclusivePlayer = null;
+      count.turns = new Map();
+      count.spent = count.player === currentPlayer;
+      continue;
     }
-
-    lps.roundIndex += 1;
-    lps.currentRoundActorMask.clear();
-    lps.currentRoundFirstPlayer = currentPlayer;
+    if (count.player !== null && !active.has(count.player)) {
+      count.rounds = 0;
+      count.player = null;
+    }
+    count.turns.set(currentPlayer, hasRealAction);
+  }
+  if (!lps.counts.has(currentPlayer)) {
+    lps.counts.set(currentPlayer, {
+      turns: new Map([[currentPlayer, hasRealAction]]),
+      rounds: 0,
+      player: null,
+      spent: false,
+    });
   }
 
-  lps.currentRoundActorMask.set(currentPlayer, hasRealAction);
+  reportLpsCount(lps, currentPlayer);
+}
+
+/**
+ * Report one count in the single-value fields: one for the player to move,
+ * else the longest, else the seat reported before.
+ */
+function reportLpsCount(lps: LpsTrackingState, currentPlayer: number): void {
+  const previous = lps.currentRoundFirstPlayer;
+  const [seat, count] = [...lps.counts].reduce((best, next) => {
+    const order =
+      Number(next[1].player === currentPlayer) - Number(best[1].player === currentPlayer) ||
+      next[1].rounds - best[1].rounds ||
+      Number(next[0] === previous) - Number(best[0] === previous);
+    return order > 0 ? next : best;
+  });
+  if (seat !== previous || seat === currentPlayer) lps.roundIndex += 1;
+  lps.currentRoundFirstPlayer = seat;
+  lps.currentRoundActorMask = new Map(count.turns);
+  lps.exclusivePlayerForCompletedRound = count.player;
+  lps.consecutiveExclusiveRounds = count.rounds;
+  lps.consecutiveExclusivePlayer = count.player;
 }
 
 /**
@@ -246,15 +283,21 @@ export function finalizeCompletedLpsRound(
   activePlayers: number[],
   actorMask: Map<number, boolean>
 ): number | null {
-  const truePlayers: number[] = [];
+  let exclusivePlayer: number | null = null;
+  const seen = new Set<number>();
 
   for (const pid of activePlayers) {
+    if (seen.has(pid)) continue;
+    seen.add(pid);
     if (actorMask.get(pid)) {
-      truePlayers.push(pid);
+      if (exclusivePlayer !== null) {
+        return null;
+      }
+      exclusivePlayer = pid;
     }
   }
 
-  return truePlayers.length === 1 ? truePlayers[0] : null;
+  return exclusivePlayer;
 }
 
 /**
@@ -369,6 +412,11 @@ export function evaluateLpsVictory(options: LpsEvaluationOptions): LpsEvaluation
   const candidate = lps.consecutiveExclusivePlayer;
   if (candidate === null || candidate === undefined) {
     return { isVictory: false, reason: 'no_exclusive_candidate' };
+  }
+
+  // R185: never award LPS victory to a player who resigned or timed out
+  if (departedSeats(gameState).includes(candidate)) {
+    return { isVictory: false, reason: 'candidate_departed' };
   }
 
   // Must be the candidate's turn (start of the round after the 2 qualifying rounds)

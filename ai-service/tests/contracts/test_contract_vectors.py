@@ -795,7 +795,8 @@ def test_blocked_seats_pay_only_on_their_recorded_forced_action():
         assert step.input_move.type == actions[index % 4]
         state = GameEngine.apply_move(state, step.input_move)
         assert state.total_rings_eliminated == 40 + 8 * ((index + 1) // 4)
-        assert state.winner == (4 if index == 11 else None)
+        # Seat 4 ends up the last with rings, and still needs three rounds (R172).
+        assert state.winner is None
 
 
 @pytest.mark.parametrize(

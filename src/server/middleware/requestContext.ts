@@ -46,10 +46,18 @@ declare global {
  * request ID, even deeply nested async operations, without explicitly
  * passing the request object.
  */
+const MAX_REQUEST_ID_LENGTH = 128;
+const SAFE_REQUEST_ID_PATTERN = /^[a-zA-Z0-9._:@/-]+$/;
+
 export const requestContext = (req: RequestWithId, res: Response, next: NextFunction): void => {
   const headerId = (req.header('x-request-id') || req.header('X-Request-Id') || '').trim();
 
-  const requestId = headerId.length > 0 ? headerId : randomUUID();
+  const requestId =
+    headerId.length > 0 &&
+    headerId.length <= MAX_REQUEST_ID_LENGTH &&
+    SAFE_REQUEST_ID_PATTERN.test(headerId)
+      ? headerId
+      : randomUUID();
 
   req.requestId = requestId;
   (res.locals as Record<string, unknown>).requestId = requestId;

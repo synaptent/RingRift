@@ -35,6 +35,7 @@ test('a corrupt recording leaves setup intact, then a complete hex8 recording sc
     return route.abort();
   });
   await page.goto('/sandbox');
+  await page.getByText('More options').click();
   const browse = page.getByRole('button', { name: 'Browse Self-Play Games' });
   const load = async () => {
     await browse.click();

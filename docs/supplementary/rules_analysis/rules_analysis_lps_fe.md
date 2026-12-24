@@ -16,7 +16,7 @@ A "real action" for LPS purposes means any legal:
 
 - Ring placement (RR-CANON-R080–R082)
 - Non-capture movement (RR-CANON-R090–R092)
-- Overtaking capture segment or chain (RR-CANON-R100–R103)
+- Overtaking capture segment or chain (RR-CANON-R101–R103)
 
 **Forced Elimination explicitly does NOT count** (RR-CANON-R205, R207):
 
@@ -26,9 +26,8 @@ A "real action" for LPS purposes means any legal:
 
 Player P wins by LPS if:
 
-1. **First round:** P takes at least one real action; all other players have NO real actions available.
-2. **Second round:** P remains the only player who has taken any real action and takes at least one real action.
-3. **Victory declared:** After the second round completes (after all required no-action/FE moves are recorded), P wins by LPS.
+1. **Three rounds:** For three consecutive full rounds, P has at least one real action available on each of its turns, and no other player has any. P does not have to take it.
+2. **Victory declared:** At the start of P's next turn, if P is still the only player with a real action available, P wins by LPS.
 
 ### Forced Elimination Mechanic (RR-CANON-R100)
 
@@ -60,22 +59,22 @@ This is crucial: FE removes **all consecutive top rings of your color** from a c
 
 The fact that FE removes the **entire cap** (not just one ring) has important implications:
 
-| Aspect                               | Impact                                                                                         |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| **Speed of resolution**              | FE-only positions resolve quickly; 3 tall stacks can be eliminated in 3 turns                  |
-| **Cap management becomes strategic** | Tall caps = powerful for captures BUT vulnerable to FE; Split stacks = FE-resilient BUT weaker |
-| **FE is punishing**                  | Losing an entire cap per turn creates urgent pressure to escape                                |
-| **Games don't stall**                | The "attrition" concern is mitigated—FE-only positions don't drag on indefinitely              |
+| Aspect                               | Impact                                                                                              |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| **Speed of resolution**              | FE-only positions resolve quickly; 3 tall stacks can be eliminated in 3 turns                       |
+| **Cap management becomes strategic** | Tall caps = powerful for captures BUT vulnerable to FE; Many small stacks = FE-resilient BUT weaker |
+| **FE is punishing**                  | Losing an entire cap per turn creates urgent pressure to escape                                     |
+| **Games don't stall**                | The "attrition" concern is mitigated—FE-only positions don't drag on indefinitely                   |
 
 ### Strategic Cap Trade-off (Current Rule Creates)
 
 ```
 Building tall caps:
   + Powerful for captures (higher capHeight dominates)
-  + Required for chain captures
+  + Can capture taller caps
   - Vulnerable to FE (lose more rings per forced elimination)
 
-Splitting into small caps:
+Keeping several small stacks (stacks never split, R023):
   + Resilient to FE (lose fewer rings if trapped)
   + More mobility options
   - Weaker capture potential
@@ -135,7 +134,7 @@ Imagine Player A has trapped Player B's large stack (capHeight 5) in a corner. P
 
 1. **Turn 1:** B performs FE, loses entire cap (5 rings). Stack may now be height 0-N depending on buried rings.
 2. **Turn 2:** If still blocked, B performs another FE (if stacks remain). A has completed round 1 as only player with real actions.
-3. **Turn 3+:** If B remains blocked through rounds 2 and 3, A wins by LPS after the third consecutive round.
+3. **Turn 3+:** If B remains blocked through rounds 2 and 3, A wins by LPS at the start of A's next turn after the third round.
 
 **Result:** Strategic victory for A's positioning. Game ends decisively after ~3 rounds (per RR-CANON-R172).
 

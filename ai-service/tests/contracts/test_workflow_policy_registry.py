@@ -48,6 +48,57 @@ def test_required_supported_path_runs_for_every_main_pull_request() -> None:
     assert any(job.get("name") == "Supported path smoke + core gates" for job in workflow["jobs"].values())
 
 
+def _workflow(name: str) -> dict[str, Any]:
+    # Keep the Actions key "on" a string under YAML 1.1.
+    return yaml.load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def test_all_checks_job_waits_for_every_other_ci_job() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    gate = jobs["all-checks"]
+    assert set(gate["needs"]) == set(jobs) - {"all-checks"}
+    # Without always(), a failed job would skip this one instead of failing it.
+    assert gate["if"] == "always()"
+    assert '.result == "success"' in gate["steps"][0]["run"]
+
+
+def test_browser_test_parts_cover_the_whole_suite() -> None:
+    entries = _workflow("ci.yml")["jobs"]["e2e-tests"]["strategy"]["matrix"]["include"]
+    shards = [entry["args"] for entry in entries if "--shard=" in entry["args"]]
+    count = len(shards)
+    assert [args.rsplit("--shard=", 1)[1] for args in shards] == [f"{n}/{count}" for n in range(1, count + 1)]
+    # The parts must select the same tests, or some would fall between them.
+    assert len({args.rsplit(" --shard=", 1)[0] for args in shards}) == 1
+    latency = [entry["args"] for entry in entries if "--shard=" not in entry["args"]]
+    assert latency == ["tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3"]
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "supported-path.yml", "parity-ci.yml"])
+def test_only_pull_request_runs_can_be_cancelled(name: str) -> None:
+    workflow = _workflow(name)
+    concurrency = workflow["concurrency"]
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert concurrency["group"].endswith(
+        "-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"
+    )
+    assert "merge_group" in workflow["on"]
+
+
+def test_engine_parity_reports_on_every_pull_request() -> None:
+    # GitHub blocks a pull request until each required check reports a result,
+    # so a paths filter here would block every pull request it leaves out.
+    triggers = _workflow("parity-ci.yml")["on"]
+    assert triggers["pull_request"] == {"branches": ["main", "develop"]}
+    jobs = _workflow("parity-ci.yml")["jobs"]
+    for job in ("replay-parity-check", "replay-parity-check-3p", "replay-parity-check-4p"):
+        assert "if" not in jobs[job]
+        assert "continue-on-error" not in jobs[job]
+
+
+def test_config_validation_runs_in_a_merge_queue() -> None:
+    assert "merge_group" in _workflow("validate-config.yml")["on"]
+
+
 def test_checked_in_workflow_policy_passes_checker() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER_PATH)],

@@ -7,7 +7,7 @@
 // Type-safe process.env access that works in both Node and browser contexts
 type ProcessEnv = Record<string, string | undefined>;
 function getProcessEnv(): ProcessEnv | undefined {
-  if (typeof process !== 'undefined' && typeof process.env === 'object') {
+  if (typeof process !== 'undefined' && process.env !== null && typeof process.env === 'object') {
     return process.env as ProcessEnv;
   }
   return undefined;
@@ -46,7 +46,7 @@ export function isJestRuntime(): boolean {
 }
 
 export function flagEnabled(name: string): boolean {
-  const raw = readEnv(name);
+  const raw = readEnv(name)?.trim();
   if (!raw) return false;
   return raw === '1' || raw === 'true' || raw === 'TRUE';
 }
@@ -59,7 +59,7 @@ export function flagEnabled(name: string): boolean {
  * Set RINGRIFT_RECOVERY_STACK_STRIKE_V1=0 to disable.
  */
 export function isRecoveryStackStrikeV1Enabled(): boolean {
-  const raw = readEnv('RINGRIFT_RECOVERY_STACK_STRIKE_V1');
+  const raw = readEnv('RINGRIFT_RECOVERY_STACK_STRIKE_V1')?.trim();
   // Default to enabled (v1 rules)
   if (!raw) return true;
   return raw === '1' || raw === 'true' || raw === 'TRUE';
@@ -136,7 +136,7 @@ export type RulesMode = 'ts' | 'python';
  * Defaults to 'ts' when unset or invalid.
  */
 export function getRulesMode(): RulesMode {
-  const raw = readEnv('RINGRIFT_RULES_MODE');
+  const raw = readEnv('RINGRIFT_RULES_MODE')?.trim().toLowerCase();
   if (raw === 'python') {
     return raw;
   }
@@ -166,7 +166,7 @@ export type FSMValidationMode = 'off' | 'active';
  * Defaults to 'active' (FSM is canonical).
  */
 export function getFSMValidationMode(): FSMValidationMode {
-  const modeRaw = readEnv('RINGRIFT_FSM_VALIDATION_MODE');
+  const modeRaw = readEnv('RINGRIFT_FSM_VALIDATION_MODE')?.trim().toLowerCase();
   if (modeRaw === 'off') {
     return 'off';
   }

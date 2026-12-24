@@ -414,7 +414,11 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
         resultToken = `P${input.winner}`;
       }
     } else if (input.gameStatus === 'completed' || input.gameStatus === 'finished') {
-      resultToken = '1/2-1/2';
+      // A multiplayer departure can end the replay without establishing a draw.
+      const last = input.moves[input.moves.length - 1];
+      const unresolvedDeparture =
+        input.numPlayers > 2 && (last?.type === 'resign' || last?.type === 'timeout');
+      resultToken = unresolvedDeparture ? '*' : '1/2-1/2';
     } else {
       resultToken = '*';
     }
@@ -653,6 +657,44 @@ function stripMovetextBraceComments(movetext: string, startLine: number): string
 
 const RESULT_TOKEN_RE = /^(?:1-0|0-1|1\/2-1\/2|P[1-4]|\*)$/;
 
+function declaredOutcome(
+  headers: NotationHeaders,
+  trailer?: string,
+  lines?: Record<'result' | 'winner' | 'trailer', number | undefined>
+): number | 'draw' | undefined {
+  let claim: number | 'draw' | undefined;
+  function agree(value: number | 'draw', line: number) {
+    if (value !== 'draw' && (!Number.isInteger(value) || value < 1 || value > headers.numPlayers)) {
+      throw new NotationParseError('Winner must identify a seat in this game', line);
+    }
+    if (claim !== undefined && claim !== value) {
+      throw new NotationParseError('Result, Winner and trailing result must agree', line);
+    }
+    claim = value;
+  }
+  function checkToken(token: string | undefined, line: number) {
+    if (token === undefined || token === '*') return;
+    if (typeof token !== 'string' || !RESULT_TOKEN_RE.test(token)) {
+      throw new NotationParseError('Invalid result token', line);
+    }
+    if (token === '1-0' || token === '0-1') {
+      if (headers.numPlayers !== 2) {
+        throw new NotationParseError('Use a seat such as P1 for a multiplayer result', line);
+      }
+      agree(token === '1-0' ? 1 : 2, line);
+    } else {
+      agree(token === '1/2-1/2' ? 'draw' : Number(token.slice(1)), line);
+    }
+  }
+
+  // Report the later of two conflicting headers, in either file order.
+  const headerLine = Math.max(lines?.result ?? 1, lines?.winner ?? 1);
+  checkToken(headers.result, lines?.result ?? 1);
+  if (headers.winner !== undefined) agree(headers.winner, headerLine);
+  checkToken(trailer, lines?.trailer ?? 1);
+  return claim;
+}
+
 /**
  * Parse RingRift Game Notation (RGN v1) text into structured headers & moves.
  * Enforces the 1 MB import size cap and supports PGN `{comments}` and `; line comments`.
@@ -679,7 +721,14 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       if (!hm) {
         throw new NotationParseError(`Malformed header tag "${rawLine}"`, lineNum);
       }
-      headerMap.set(hm[1], { value: unescapeHeaderValue(hm[2]), line: lineNum });
+      const value = unescapeHeaderValue(hm[2]);
+      if ((hm[1] === 'Result' || hm[1] === 'Winner') && headerMap.has(hm[1])) {
+        if (headerMap.get(hm[1])?.value !== value) {
+          throw new NotationParseError(`Conflicting ${hm[1]} headers`, lineNum);
+        }
+        continue;
+      }
+      headerMap.set(hm[1], { value, line: lineNum });
       continue;
     }
     movetextStartIdx = i;
@@ -714,6 +763,7 @@ export function parseGameNotation(text: string): ParsedGameNotation {
 
   const moveEntries: { text: string; line: number }[] = [];
   let resultToken: string | undefined;
+  let trailerLine: number | undefined;
 
   if (movetextStartIdx < rawLines.length) {
     const rawMovetext = rawLines.slice(movetextStartIdx).join('\n');
@@ -725,20 +775,20 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       const withoutComment = moveLines[offset].replace(/;.*$/, '').trim();
       if (!withoutComment) continue;
 
-      if (RESULT_TOKEN_RE.test(withoutComment)) {
-        resultToken = withoutComment;
-        continue;
-      }
-
       const segments = withoutComment.split(/(?=\b\d+\.\s+P\d+:)/);
       for (const seg of segments) {
         const cleanSeg = seg.trim();
         if (!cleanSeg) continue;
         const parts = cleanSeg.split(/\s+/);
         const last = parts[parts.length - 1];
-        if (parts.length >= 2 && RESULT_TOKEN_RE.test(last)) {
+        if (resultToken !== undefined) {
+          throw new NotationParseError('Unexpected text after the trailing result', lineNum);
+        }
+        if (RESULT_TOKEN_RE.test(last)) {
           resultToken = last;
-          moveEntries.push({ text: parts.slice(0, -1).join(' '), line: lineNum });
+          trailerLine = lineNum;
+          if (parts.length > 1)
+            moveEntries.push({ text: parts.slice(0, -1).join(' '), line: lineNum });
         } else {
           moveEntries.push({ text: cleanSeg, line: lineNum });
         }
@@ -760,8 +810,10 @@ export function parseGameNotation(text: string): ParsedGameNotation {
   }
 
   const swapRaw = headerMap.get('SwapRule')?.value;
-  const winnerRaw = headerMap.get('Winner')?.value;
-  const parsedWinner = winnerRaw !== undefined ? Number.parseInt(winnerRaw, 10) : undefined;
+  const winner = headerMap.get('Winner');
+  if (winner && !/^[1-4]$/.test(winner.value)) {
+    throw new NotationParseError('Winner must be a single seat number', winner.line);
+  }
 
   const headers: NotationHeaders = {
     format: fmtEntry?.value ?? RGN_FORMAT_VERSION,
@@ -769,15 +821,18 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     numPlayers,
     ...(swapRaw !== undefined ? { swapRuleEnabled: swapRaw === 'true' } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
-    ...(parsedWinner !== undefined && Number.isInteger(parsedWinner)
-      ? { winner: parsedWinner }
-      : {}),
+    ...(winner ? { winner: Number(winner.value) } : {}),
     ...(headerMap.get('Event') ? { event: headerMap.get('Event')!.value } : {}),
     ...(headerMap.get('Date') ? { date: headerMap.get('Date')!.value } : {}),
     ...(Object.keys(playerNames).length > 0 ? { playerNames } : {}),
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
   };
 
+  declaredOutcome(headers, resultToken, {
+    result: headerMap.get('Result')?.line,
+    winner: winner?.line,
+    trailer: trailerLine,
+  });
   const moves = moveEntries.map((entry, idx) =>
     parseSingleMoveEntry(entry.text, boardType, numPlayers, idx + 1, entry.line)
   );
@@ -789,7 +844,11 @@ export function parseGameNotation(text: string): ParsedGameNotation {
  * Strictly match a parsed RGN move against the legal move set.
  * NEVER falls back to an unrelated candidate when coordinates, counts, or options disagree.
  */
-function matchLegalMove(legalMoves: readonly Move[], parsed: ParsedNotationMove): Move | null {
+function matchLegalMove(
+  legalMoves: readonly Move[],
+  parsed: ParsedNotationMove,
+  boardType: BoardType
+): Move | null {
   const candidates = legalMoves.filter((m) => {
     const norm = normalizeLegacyMoveType(m.type);
     if (norm !== parsed.type || m.player !== parsed.player) return false;
@@ -842,11 +901,13 @@ function matchLegalMove(legalMoves: readonly Move[], parsed: ParsedNotationMove)
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
 
-  // If multiple candidates match identical coordinates (e.g., recovery_slide where extractionStacks
-  // was not specified in older hand-written notation), prefer empty extractionStacks / option 1
-  if (parsed.type === 'recovery_slide' && parsed.extractionStacks === undefined) {
-    const noExt = candidates.find((m) => !m.extractionStacks || m.extractionStacks.length === 0);
-    if (noExt) return noExt;
+  // Paying from different stacks or collapsing different segments changes the board.
+  if (parsed.type === 'recovery_slide') {
+    const examples = candidates.slice(0, 3).map((move) => serializeMoveToken(move, boardType));
+    throw new NotationParseError(
+      `Ambiguous recovery. Specify the payment, option or segment. Examples: ${examples.join(' or ')}.`,
+      parsed.line
+    );
   }
 
   return candidates[0];
@@ -888,6 +949,7 @@ function buildExplicitMoveFromParsed(
 export function replayGameNotation(input: string | ParsedGameNotation): ReplayedNotationGame {
   const parsed = typeof input === 'string' ? parseGameNotation(input) : input;
   const { headers } = parsed;
+  const declared = declaredOutcome(headers, parsed.resultToken);
 
   const players: Player[] = Array.from({ length: headers.numPlayers }, (_, idx) => {
     const pn = idx + 1;
@@ -935,7 +997,7 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
     }
 
     const legal = getValidMoves(current);
-    let moveToApply = matchLegalMove(legal, pm);
+    let moveToApply = matchLegalMove(legal, pm, headers.boardType);
 
     if (!moveToApply) {
       if (
@@ -948,29 +1010,23 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
         pm.type === 'timeout'
       ) {
         moveToApply = buildExplicitMoveFromParsed(pm, i + 1, headers.boardType);
-      } else if (pm.type === 'recovery_slide' && pm.extractionStacks !== undefined) {
-        // getValidMoves may enumerate recovery_slide with a single default extractionStack while
-        // the player legitimately chose another buried stack; let canonical processTurn validate it.
-        const baseMatch = legal.find(
-          (m) =>
-            normalizeLegacyMoveType(m.type) === 'recovery_slide' &&
-            m.player === pm.player &&
-            samePos(m.from, pm.from) &&
-            samePos(m.to, pm.to) &&
-            (pm.recoveryOption === undefined || m.recoveryOption === pm.recoveryOption) &&
-            (pm.recoveryMode === undefined || m.recoveryMode === pm.recoveryMode)
-        );
-        if (!baseMatch) {
+      } else if (
+        pm.type === 'recovery_slide' &&
+        pm.extractionStacks?.length === 1 &&
+        pm.collapsedMarkers
+      ) {
+        // A paid line may also list its cells. The legal move omits that redundant
+        // list, but must still match the payment. Never pass an empty payment to
+        // processTurn, which can select a buried ring on the player's behalf.
+        const { collapsedMarkers, ...paid } = pm;
+        const line = matchLegalMove(legal, paid, headers.boardType);
+        if (line?.recoveryMode !== 'line' || line.recoveryOption !== 1) {
           throw new NotationParseError(
             `Illegal move "${pm.rawToken}" in phase "${current.currentPhase}" for Player ${current.currentPlayer}`,
             pm.line
           );
         }
-        moveToApply = {
-          ...baseMatch,
-          extractionStacks: pm.extractionStacks,
-          ...(pm.collapsedMarkers ? { collapsePositions: pm.collapsedMarkers } : {}),
-        };
+        moveToApply = { ...line, collapsePositions: collapsedMarkers };
       } else {
         throw new NotationParseError(
           `Illegal move "${pm.rawToken}" in phase "${current.currentPhase}" for Player ${current.currentPlayer}`,
@@ -1017,6 +1073,24 @@ export function replayGameNotation(input: string | ParsedGameNotation): Replayed
     current = nextState;
   }
 
+  // Declarations can describe an external ending. Only compare a proven
+  // result, and never write the file's claim into the replayed position.
+  if (
+    declared !== undefined &&
+    (current.gameStatus === 'completed' || current.gameStatus === 'finished')
+  ) {
+    const last = parsed.moves[parsed.moves.length - 1];
+    const unresolvedDeparture =
+      headers.numPlayers > 2 &&
+      current.winner == null &&
+      (last?.type === 'resign' || last?.type === 'timeout');
+    if (!unresolvedDeparture && declared !== (current.winner ?? 'draw')) {
+      throw new NotationParseError(
+        'Declared result contradicts the replayed outcome',
+        last?.line ?? 1
+      );
+    }
+  }
   return {
     headers,
     initialState,

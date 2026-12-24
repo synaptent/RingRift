@@ -1387,15 +1387,17 @@ class TestVictoryDetection:
 
         assert not mutable.is_game_over()
 
-    def test_is_game_over_one_player_remaining(self):
-        """Test game over when only one player has rings."""
+    def test_is_not_game_over_with_one_player_remaining(self):
+        """R172 also asks the last player with rings for three rounds."""
         state = create_minimal_game_state()
         mutable = MutableGameState.from_immutable(state)
 
-        # Eliminate player 2
         mutable._players[2].rings_in_hand = 0
+        mutable._stacks["3,3"] = MutableStack(
+            position=Position(x=3, y=3), rings=[1], stack_height=1, cap_height=1, controlling_player=1
+        )
 
-        assert mutable.is_game_over()
+        assert not mutable.is_game_over()
 
     def test_is_game_over_status_completed(self):
         """Test game over when status is COMPLETED."""
@@ -1413,16 +1415,17 @@ class TestVictoryDetection:
 
         assert mutable.get_winner() is None
 
-    def test_get_winner_last_player_standing(self):
-        """Test winner is the last player with rings."""
+    def test_get_winner_waits_for_the_last_player_with_rings(self):
+        """R172 also asks the last player with rings for three rounds."""
         state = create_minimal_game_state()
         mutable = MutableGameState.from_immutable(state)
 
-        # Eliminate player 2
         mutable._players[2].rings_in_hand = 0
+        mutable._stacks["3,3"] = MutableStack(
+            position=Position(x=3, y=3), rings=[1], stack_height=1, cap_height=1, controlling_player=1
+        )
 
-        winner = mutable.get_winner()
-        assert winner == 1
+        assert mutable.get_winner() is None
 
     def test_single_remaining_player_with_legal_bare_board_placement_is_not_terminal(self):
         """Bare-board re-entry must not be mistaken for immediate LPS."""
@@ -1482,8 +1485,8 @@ class TestVictoryDetection:
 
         assert mutable.get_winner() == 1
 
-    def test_victory_triggers_on_elimination(self):
-        """Test that eliminating all opponent rings triggers victory."""
+    def test_last_player_with_rings_has_not_won_yet(self):
+        """Eliminating the last opposing ring is not a win: R172 asks for three rounds."""
         state = create_game_state_with_stacks()
         mutable = MutableGameState.from_immutable(state)
 
@@ -1503,17 +1506,17 @@ class TestVictoryDetection:
         move = create_eliminate_move(player=1, to_pos=p2_pos)
         _ = mutable.make_move(move)
 
-        # Check victory
-        assert mutable.is_game_over()
-        assert mutable.get_winner() == 1
-        assert mutable._game_status == GameStatus.COMPLETED
+        assert not mutable.is_game_over()
+        assert mutable.get_winner() is None
+        assert mutable._game_status == GameStatus.ACTIVE
 
     def test_victory_restored_after_unmake(self):
         """Test that victory state is properly restored after unmake."""
         state = create_game_state_with_stacks()
         mutable = MutableGameState.from_immutable(state)
 
-        # Set player 2 to have only 1 ring
+        # The eliminated ring takes player 1 over the threshold
+        mutable._victory_threshold = mutable._players[1].eliminated_rings + 1
         mutable._players[2].rings_in_hand = 0
         p2_pos = Position(x=5, y=5)
         mutable._stacks[p2_pos.to_key()] = MutableStack(
@@ -1555,8 +1558,8 @@ class TestVictoryDetection:
         mutable.unmake_move(undo)
         assert mutable._move_history == []
 
-    def test_stalemate_tiebreak_uses_last_actor_before_lowest_player(self):
-        """Canonical stalemate ladder should honor last actor when earlier rungs tie."""
+    def test_stalemate_tiebreak_uses_last_turn_actor(self):
+        """The last turn action decides when the earlier steps tie."""
         state = create_minimal_game_state()
         state.board.stacks.clear()
         state.board.markers.clear()
@@ -1596,10 +1599,9 @@ class TestPlayerSkipping:
         )
         _ = mutable.make_move(move)
 
-        # Since player 2 is eliminated and only player 1 remains,
-        # the game should be over
-        assert mutable.is_game_over()
-        assert mutable.get_winner() == 1
+        # Player 1 is next again, and still needs three rounds (R172)
+        assert mutable.current_player == 1
+        assert not mutable.is_game_over()
 
 
 def test_move_undo_uses_slots_and_defers_uncommon_collections():

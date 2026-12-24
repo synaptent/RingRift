@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -166,8 +167,19 @@ class AIDecisionLog:
         return data
 
     def to_json(self) -> str:
-        """Convert to JSON string."""
-        return json.dumps(self.to_dict())
+        """Convert to strict RFC-compliant JSON string (sanitizing NaN/Inf to null)."""
+        def _sanitize(obj: Any) -> Any:
+            if isinstance(obj, float):
+                return obj if math.isfinite(obj) else None
+            if isinstance(obj, dict):
+                return {k: _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_sanitize(v) for v in obj]
+            if isinstance(obj, tuple):
+                return [_sanitize(v) for v in obj]
+            return obj
+
+        return json.dumps(_sanitize(self.to_dict()), allow_nan=False)
 
     def to_structured_log(self) -> dict[str, Any]:
         """Convert to structured log format for logging frameworks."""
@@ -179,15 +191,17 @@ class AIDecisionLog:
 
     def summary(self) -> str:
         """Human-readable summary."""
+        score = 0.0 if self.move_score is None else self.move_score
+        time_ms = 0.0 if self.time_ms is None else self.time_ms
         parts = [
             f"[{self.engine_type}]",
             f"move={self.chosen_move}",
-            f"score={self.move_score:.3f}",
-            f"time={self.time_ms:.1f}ms",
+            f"score={score:.3f}",
+            f"time={time_ms:.1f}ms",
         ]
-        if self.simulations > 0:
+        if self.simulations and self.simulations > 0:
             parts.append(f"sims={self.simulations}")
-        if self.search_depth > 0:
+        if self.search_depth and self.search_depth > 0:
             parts.append(f"depth={self.search_depth}")
         if self.cache_hit:
             parts.append(f"cache={self.cache_type}")
@@ -297,7 +311,10 @@ class AIDecisionContext:
 
         if self.auto_log:
             log_level = logging.ERROR if self.decision.error else logging.INFO
-            log_ai_decision(self.decision, log_level)
+            try:
+                log_ai_decision(self.decision, log_level)
+            except Exception:
+                logger.debug("Failed to log AI decision on context exit", exc_info=True)
 
         return False  # Don't suppress exceptions
 
@@ -432,16 +449,22 @@ def create_decision_log_from_stats(
     Returns:
         AIDecisionLog instance
     """
+    def _pick(primary: str, fallback: str | None, default: Any) -> Any:
+        val = stats.get(primary)
+        if val is None and fallback is not None:
+            val = stats.get(fallback)
+        return default if val is None else val
+
     return AIDecisionLog(
         game_id=game_id,
         difficulty=difficulty,
-        engine_type=stats.get('engine_type', stats.get('type', '')),
+        engine_type=_pick('engine_type', 'type', ''),
         chosen_move=str(move) if move else "",
-        move_score=stats.get('score', stats.get('value', 0.0)),
-        time_ms=stats.get('time_ms', stats.get('elapsed_ms', 0.0)),
-        search_depth=stats.get('depth', 0),
-        simulations=stats.get('simulations', stats.get('sims', 0)),
-        nodes_evaluated=stats.get('nodes', stats.get('nodes_evaluated', 0)),
-        cache_hit=stats.get('cache_hit', False),
-        model_version=stats.get('model_version', stats.get('model', '')),
+        move_score=_pick('score', 'value', 0.0),
+        time_ms=_pick('time_ms', 'elapsed_ms', 0.0),
+        search_depth=_pick('depth', None, 0),
+        simulations=_pick('simulations', 'sims', 0),
+        nodes_evaluated=_pick('nodes', 'nodes_evaluated', 0),
+        cache_hit=bool(_pick('cache_hit', None, False)),
+        model_version=_pick('model_version', 'model', ''),
     )

@@ -21,7 +21,7 @@ export const DEFAULT_PLAYER_THEME: PlayerTheme = {
 /**
  * Player color palettes optimized for different color vision deficiencies.
  *
- * Normal: Standard emerald/sky/amber/fuchsia palette
+ * Normal: the player colours of the current look
  * Deuteranopia/Protanopia: Blue/orange high-contrast palette (avoids red-green confusion)
  * Tritanopia: Magenta/cyan palette (avoids blue-yellow confusion)
  */
@@ -29,7 +29,7 @@ export const PLAYER_COLOR_PALETTES: Record<
   ColorVisionMode,
   readonly [string, string, string, string]
 > = {
-  normal: ['#10b981', '#0ea5e9', '#f59e0b', '#d946ef'], // emerald-500, sky-500, amber-500, fuchsia-500
+  normal: ['#f0603a', '#2fa7a0', '#f5cd45', '#5a4fb0'], // coral, teal, gold, violet: see styles/looks.css
   deuteranopia: ['#2563eb', '#ea580c', '#0891b2', '#7c3aed'], // blue-600, orange-600, cyan-600, violet-600
   protanopia: ['#2563eb', '#ea580c', '#0891b2', '#7c3aed'], // Same as deuteranopia
   tritanopia: ['#db2777', '#06b6d4', '#84cc16', '#f97316'], // pink-600, cyan-500, lime-500, orange-500
@@ -45,10 +45,10 @@ export const PLAYER_COLOR_CLASSES: Record<
   }
 > = {
   normal: {
-    bg: ['bg-emerald-500', 'bg-sky-500', 'bg-amber-500', 'bg-fuchsia-500'],
-    text: ['text-emerald-500', 'text-sky-500', 'text-amber-500', 'text-fuchsia-500'],
-    border: ['border-emerald-500', 'border-sky-500', 'border-amber-500', 'border-fuchsia-500'],
-    ring: ['ring-emerald-500', 'ring-sky-500', 'ring-amber-500', 'ring-fuchsia-500'],
+    bg: ['bg-p1', 'bg-p2', 'bg-p3', 'bg-p4'],
+    text: ['text-p1', 'text-p2', 'text-p3', 'text-p4'],
+    border: ['border-p1', 'border-p2', 'border-p3', 'border-p4'],
+    ring: ['ring-p1', 'ring-p2', 'ring-p3', 'ring-p4'],
   },
   deuteranopia: {
     bg: ['bg-blue-600', 'bg-orange-600', 'bg-cyan-600', 'bg-violet-600'],
@@ -73,35 +73,35 @@ export const PLAYER_COLOR_CLASSES: Record<
 export const PLAYER_THEMES: Record<ColorVisionMode, Record<number, PlayerTheme>> = {
   normal: {
     1: {
-      ring: 'bg-emerald-400',
-      ringBorder: 'border-emerald-200',
-      marker: 'border-emerald-400',
-      territory: 'bg-emerald-700/85',
-      card: 'bg-emerald-500',
+      ring: 'bg-p1',
+      ringBorder: 'border-p1-shine',
+      marker: 'border-p1',
+      territory: 'bg-p1',
+      card: 'bg-p1',
       hex: PLAYER_COLOR_PALETTES.normal[0],
     },
     2: {
-      ring: 'bg-sky-600',
-      ringBorder: 'border-sky-300',
-      marker: 'border-sky-500',
-      territory: 'bg-sky-700/85',
-      card: 'bg-sky-500',
+      ring: 'bg-p2',
+      ringBorder: 'border-p2-shine',
+      marker: 'border-p2',
+      territory: 'bg-p2',
+      card: 'bg-p2',
       hex: PLAYER_COLOR_PALETTES.normal[1],
     },
     3: {
-      ring: 'bg-amber-400',
-      ringBorder: 'border-amber-200',
-      marker: 'border-amber-400',
-      territory: 'bg-amber-600/85',
-      card: 'bg-amber-500',
+      ring: 'bg-p3',
+      ringBorder: 'border-p3-shine',
+      marker: 'border-p3',
+      territory: 'bg-p3',
+      card: 'bg-p3',
       hex: PLAYER_COLOR_PALETTES.normal[2],
     },
     4: {
-      ring: 'bg-fuchsia-400',
-      ringBorder: 'border-fuchsia-200',
-      marker: 'border-fuchsia-400',
-      territory: 'bg-fuchsia-700/85',
-      card: 'bg-fuchsia-500',
+      ring: 'bg-p4',
+      ringBorder: 'border-p4-shine',
+      marker: 'border-p4',
+      territory: 'bg-p4',
+      card: 'bg-p4',
       hex: PLAYER_COLOR_PALETTES.normal[3],
     },
   },
@@ -217,8 +217,15 @@ function clampPlayerIndex(playerIndex: number): 0 | 1 | 2 | 3 {
   return index as 0 | 1 | 2 | 3;
 }
 
+function resolveColorVisionMode(mode: ColorVisionMode): ColorVisionMode {
+  return typeof mode === 'string' &&
+    Object.prototype.hasOwnProperty.call(PLAYER_COLOR_PALETTES, mode)
+    ? mode
+    : 'normal';
+}
+
 export function getPlayerColorHex(playerIndex: number, mode: ColorVisionMode): string {
-  const palette = PLAYER_COLOR_PALETTES[mode] ?? PLAYER_COLOR_PALETTES.normal;
+  const palette = PLAYER_COLOR_PALETTES[resolveColorVisionMode(mode)];
   return palette[clampPlayerIndex(playerIndex)];
 }
 
@@ -227,7 +234,7 @@ export function getPlayerColorClass(
   mode: ColorVisionMode,
   type: keyof (typeof PLAYER_COLOR_CLASSES)['normal']
 ): string {
-  const palette = PLAYER_COLOR_CLASSES[mode] ?? PLAYER_COLOR_CLASSES.normal;
+  const palette = PLAYER_COLOR_CLASSES[resolveColorVisionMode(mode)];
   return palette[type][clampPlayerIndex(playerIndex)];
 }
 
@@ -242,8 +249,9 @@ export function getPlayerTheme(
   if (safePlayer < 1 || safePlayer > 4) {
     return DEFAULT_PLAYER_THEME;
   }
+  const safeMode = resolveColorVisionMode(mode);
   return (
-    PLAYER_THEMES[mode]?.[safePlayer] ?? PLAYER_THEMES.normal[safePlayer] ?? DEFAULT_PLAYER_THEME
+    PLAYER_THEMES[safeMode][safePlayer] ?? PLAYER_THEMES.normal[safePlayer] ?? DEFAULT_PLAYER_THEME
   );
 }
 

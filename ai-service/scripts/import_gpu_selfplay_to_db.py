@@ -25,9 +25,12 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from pydantic import Field
+
+from app.board_manager import BoardManager
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine, PhaseRequirementType
-from app.models import BoardType, GameState, Move, MoveType, Position
+from app.models import BoardState, BoardType, GameState, Move, MoveType, Position
 from app.training.initial_state import create_initial_state
 
 # Import canonical export module for GPU->canonical translation (December 2025)
@@ -82,6 +85,18 @@ def parse_position(pos_dict: dict[str, Any], board_type: BoardType = None) -> Po
         z = -x - y
 
     return Position(x=x, y=y, z=z)
+
+
+class RecordedMove(Move):
+    """A simulator record, with what tells its line or region from others at the same cell.
+
+    Both fields are None in older files. They only help find the engine's move, and are
+    left out when a move is stored.
+    """
+
+    line_end: Position | None = Field(default=None, exclude=True)
+    # Color of the markers around the region, 0 if collapsed spaces and edges close it off
+    region_border: int | None = Field(default=None, exclude=True)
 
 
 def parse_move(
@@ -189,7 +204,13 @@ def parse_move(
     # Parse placement_count for place_ring moves
     placement_count = move_dict.get("placement_count")
 
-    return Move(
+    # The stack that paid for a recovery; files from before 23 Dec 2026 do not have it
+    extraction_stacks = move_dict.get("extractionStacks")
+    paying_stack = parse_pos_flexible(move_dict.get("extraction_stack"), effective_board_type)
+    if not extraction_stacks and paying_stack is not None:
+        extraction_stacks = (paying_stack.to_key(),)
+
+    return RecordedMove(
         id=f"move-{move_number}",
         type=move_type,
         player=move_dict.get("player", 1),
@@ -197,6 +218,9 @@ def parse_move(
         to=to_pos,
         capture_target=capture_target,
         placement_count=placement_count,
+        extraction_stacks=tuple(extraction_stacks) if extraction_stacks else None,
+        line_end=parse_pos_flexible(move_dict.get("lineEnd") or move_dict.get("line_end"), effective_board_type),
+        region_border=move_dict.get("regionBorder", move_dict.get("region_border")),
         timestamp=timestamp,
         thinkTime=move_dict.get("think_time_ms", 0),
         moveNumber=move_number,
@@ -232,8 +256,6 @@ def _fix_capture_target_from_board(move: Move, state: GameState) -> Move:
     Returns:
         Move with corrected capture_target, or original move if no fix needed
     """
-    from app.board_manager import BoardManager
-
     if not move.from_pos or not move.to:
         return move
 
@@ -263,6 +285,26 @@ def _fix_capture_target_from_board(move: Move, state: GameState) -> Move:
     return move
 
 
+def _keep_recorded_choice(candidates: list[Move], recorded: Move, board: BoardState) -> list[Move]:
+    """Drop the lines and regions that the record rules out, when it says which one was meant."""
+    if not isinstance(recorded, RecordedMove) or recorded.to is None:
+        return candidates
+    start = recorded.to.to_key()
+
+    def is_recorded(candidate: Move) -> bool:
+        if candidate.formed_lines and recorded.line_end is not None:
+            cells = candidate.formed_lines[0].positions
+            return {cells[0].to_key(), cells[-1].to_key()} == {start, recorded.line_end.to_key()}
+        if candidate.disconnected_regions and recorded.region_border is not None:
+            cells = candidate.disconnected_regions[0].spaces
+            around = BoardManager.get_border_marker_positions(cells, board)
+            border = board.markers[around[0].to_key()].player if around else 0
+            return border == recorded.region_border and any(cell.to_key() == start for cell in cells)
+        return True
+
+    return [candidate for candidate in candidates if is_recorded(candidate)]
+
+
 def _find_matching_candidate_move(
     candidates: list[Move],
     *,
@@ -270,8 +312,9 @@ def _find_matching_candidate_move(
     from_pos: Position | None,
     to_pos: Position | None,
     must_move_from_key: str | None = None,
+    extraction_stacks: tuple[str, ...] | None = None,
 ) -> Move | None:
-    from_key = from_pos.to_key() if from_pos else None
+    from_key =from_pos.to_key() if from_pos else None
     to_key = to_pos.to_key() if to_pos else None
     if to_key is None and desired_type == MoveType.SKIP_CAPTURE:
         # Canonical skip_capture moves use a placeholder `to` position.
@@ -297,7 +340,18 @@ def _find_matching_candidate_move(
 
         if cand_to != to_key:
             continue
+        # The engine offers one recovery per stack that could pay for it
+        if extraction_stacks and tuple(candidate.extraction_stacks or ()) != extraction_stacks:
+            continue
         return candidate
+
+    # The simulator may name a territory region by any of its cells.
+    if desired_type == MoveType.CHOOSE_TERRITORY_OPTION and to_key is not None:
+        for candidate in candidates:
+            if candidate.type == desired_type and any(
+                cell.to_key() == to_key for region in candidate.disconnected_regions or () for cell in region.spaces
+            ):
+                return candidate
 
     return None
 
@@ -347,7 +401,8 @@ def expand_gpu_jsonl_moves_to_canonical(
         if line_moves:
             choose_moves = [m for m in line_moves if m.type == MoveType.CHOOSE_LINE_OPTION]
             process_moves = [m for m in line_moves if m.type == MoveType.PROCESS_LINE]
-            picked = choose_moves[0] if choose_moves else process_moves[0]
+            # With neither on offer, the only moves left are ring payments for a line.
+            picked = (choose_moves or process_moves or line_moves)[0]
             apply(picked, ts)
             return
         apply(
@@ -401,6 +456,11 @@ def expand_gpu_jsonl_moves_to_canonical(
         }:
             continue
 
+        # The simulator records an empty territory phase before every forced elimination.
+        # The engine goes straight there from the line phase, so there is nothing to apply.
+        if gpu_move.type == MoveType.NO_TERRITORY_ACTION and state.current_phase == GamePhase.FORCED_ELIMINATION:
+            continue
+
         # Advance through any implied phases until the GPU move becomes applicable.
         safety = 0
         while state.game_status.value == "active" and safety < 500:
@@ -412,6 +472,8 @@ def expand_gpu_jsonl_moves_to_canonical(
             if phase == GamePhase.LINE_PROCESSING:
                 if gpu_move.type in {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION, MoveType.NO_LINE_ACTION}:
                     break  # Let the main matching logic handle it (including explicit NO_LINE_ACTION from new GPU format)
+                if gpu_move.type == MoveType.ELIMINATE_RINGS_FROM_STACK and state.pending_line_reward_elimination:
+                    break  # The recorded ring payment for the line just processed
                 auto_line(ts)
                 continue
             # TERRITORY_PROCESSING: Use GPU move if it's a territory move, otherwise auto-generate
@@ -444,7 +506,10 @@ def expand_gpu_jsonl_moves_to_canonical(
                 )
                 continue
 
-            if phase == GamePhase.RING_PLACEMENT and gpu_move.type != MoveType.PLACE_RING:
+            if phase == GamePhase.RING_PLACEMENT and gpu_move.type not in {
+                MoveType.PLACE_RING,
+                MoveType.NO_PLACEMENT_ACTION,
+            }:
                 # Prefer skip_placement or no_placement_action when available to advance to movement.
                 # This handles recovery-eligible players who have no rings to place.
                 candidates = GameEngine.get_valid_moves(state, player)
@@ -475,6 +540,8 @@ def expand_gpu_jsonl_moves_to_canonical(
             requirement = GameEngine.get_phase_requirement(state, player)
             if requirement is not None:
                 synthesized = GameEngine.synthesize_bookkeeping_move(requirement, state)
+                if synthesized.type == gpu_move.type:
+                    break  # Recorded explicitly, so the matching logic below applies it once
                 apply(synthesized, ts)
                 continue
 
@@ -500,13 +567,24 @@ def expand_gpu_jsonl_moves_to_canonical(
                 matched = None
         else:
             candidates = GameEngine.get_valid_moves(state, state.current_player)
+            candidates = _keep_recorded_choice(candidates, gpu_move, state.board)
             matched = _find_matching_candidate_move(
                 candidates,
                 desired_type=desired_type,
                 from_pos=gpu_move.from_pos,
                 to_pos=gpu_move.to,
                 must_move_from_key=state.must_move_from_stack_key,
+                extraction_stacks=gpu_move.extraction_stacks,
             )
+            if matched is None and desired_type == MoveType.CHOOSE_LINE_OPTION:
+                # Files from before 23 Dec 2026 also use this name for exact-length lines,
+                # which the engine offers only as process_line.
+                matched = _find_matching_candidate_move(
+                    candidates,
+                    desired_type=MoveType.PROCESS_LINE,
+                    from_pos=gpu_move.from_pos,
+                    to_pos=gpu_move.to,
+                )
         if matched is None:
             if verbose:
                 print(f"  [ERROR] No match for GPU move {gpu_idx}")
@@ -672,6 +750,14 @@ def import_game(
         except Exception as e:
             print(f"  Warning: Failed to canonicalize moves for {game_id}: {e}")
             return False
+
+    recorded_winner = game_record.get("winner")
+    if recorded_winner is not None and final_state.winner not in (None, recorded_winner):
+        print(
+            f"  Warning: Rejected {game_id}: the replay gives winner {final_state.winner}, "
+            f"but the record says {recorded_winner}"
+        )
+        return False
 
     # Prepare metadata
     metadata = {

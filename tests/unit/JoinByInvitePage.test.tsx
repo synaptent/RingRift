@@ -59,8 +59,8 @@ it.each([false, true])('only offers permitted spectating (public %s)', async (al
   const active = { ...waiting, status: 'active', allowSpectators };
   read.mockResolvedValue(active);
   show();
-  await screen.findByText('Cannot Join Game');
-  expect(Boolean(screen.queryByRole('button', { name: 'Spectate' }))).toBe(allowSpectators);
+  await screen.findByText('You can’t join this game');
+  expect(Boolean(screen.queryByRole('button', { name: 'Watch this game' }))).toBe(allowSpectators);
   expect(submit).not.toHaveBeenCalled();
 });
 it('uses one read after a race without retrying a non-member write', async () => {
@@ -70,7 +70,7 @@ it('uses one read after a race without retrying a non-member write', async () =>
   submit.mockRejectedValue(new Error('Game changed'));
   show();
   expect(await screen.findByText('This game is already in progress.')).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Spectate' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Watch this game' })).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
   expect(submit).toHaveBeenCalledTimes(1);
 });
@@ -80,7 +80,7 @@ it('does not substitute a different room on recovery', async () => {
     .mockResolvedValue({ ...waiting, id: 'different', players: [me] });
   submit.mockRejectedValue(new Error('Game changed'));
   show();
-  expect(await screen.findByText('Cannot Join Game')).toBeVisible();
+  expect(await screen.findByText('You can’t join this game')).toBeVisible();
   expect(screen.queryByText(/Board different/)).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
   expect(submit).toHaveBeenCalledTimes(1);
@@ -113,7 +113,7 @@ describe('invite lifecycle', () => {
     expect(submit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-    expect(screen.getByText('Joining game...')).toBeVisible();
+    expect(screen.getByText('Joining the game…')).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
     expect(submit).not.toHaveBeenCalled();
     await act(async () => {
@@ -152,7 +152,7 @@ describe('invite lifecycle', () => {
           </MemoryRouter>
         );
       });
-      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.getByText('You can’t join this game')).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
       expect(submit).toHaveBeenCalledTimes(mode === 'unconfirmed' ? 1 : 0);
       expect(read).toHaveBeenCalledTimes(mode === 'invalid' ? 0 : mode === 'unconfirmed' ? 2 : 1);
@@ -179,10 +179,10 @@ describe('invite lifecycle', () => {
           render(visit());
         });
         expect(submit).not.toHaveBeenCalled();
-        expect(screen.getByText('Cannot Join Game')).toBeVisible();
+        expect(screen.getByText('You can’t join this game')).toBeVisible();
         expect(screen.getByText(/could not verify the invitation/i)).toBeVisible();
         expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
-        expect(screen.queryByRole('button', { name: 'Spectate' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Watch this game' })).toBeNull();
       }
     );
 
@@ -194,7 +194,7 @@ describe('invite lifecycle', () => {
       await act(async () => {
         render(visit());
       });
-      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.getByText('You can’t join this game')).toBeVisible();
       expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
       expect(read).toHaveBeenCalledTimes(2);
       expect(submit).toHaveBeenCalledTimes(1);
@@ -222,11 +222,11 @@ describe('invite lifecycle', () => {
           render(visit());
         });
         const signal = read.mock.calls[stage === 'initial' ? 0 : 1]?.[1];
-        expect(screen.getByText('Joining game...')).toBeVisible();
+        expect(screen.getByText('Joining the game…')).toBeVisible();
         await act(async () => {
           jest.advanceTimersByTime(15_000);
         });
-        expect(screen.getByText('Cannot Join Game')).toBeVisible();
+        expect(screen.getByText('You can’t join this game')).toBeVisible();
         expect(
           screen.getByText(stage === 'initial' ? /reopen the link/i : 'Could not confirm your seat')
         ).toBeVisible();
@@ -275,8 +275,8 @@ describe('invite lifecycle', () => {
           expect(
             screen.getByText(problem === 'code' ? /invitation changed/i : 'Game full')
           ).toBeVisible();
-          expect(screen.queryByText(/Board:|Players:/)).toBeNull();
-          expect(screen.queryByRole('button', { name: 'Spectate' })).toBeNull();
+          expect(screen.queryByText(/seats taken/)).toBeNull();
+          expect(screen.queryByRole('button', { name: 'Watch this game' })).toBeNull();
           expect(read).toHaveBeenCalledTimes(2);
           expect(submit).toHaveBeenCalledTimes(1);
         }
@@ -295,8 +295,8 @@ describe('invite lifecycle', () => {
           await act(async () => {
             render(visit());
           });
-          expect(screen.getByText(/Board: hex8/)).toHaveTextContent('Players: 2/2');
-          expect(Boolean(screen.queryByRole('button', { name: 'Spectate' }))).toBe(
+          expect(screen.getByText(/Small hex board/)).toHaveTextContent('2 of 2 seats taken');
+          expect(Boolean(screen.queryByRole('button', { name: 'Watch this game' }))).toBe(
             status === 'active'
           );
           expect(submit).toHaveBeenCalledTimes(1);
@@ -339,7 +339,7 @@ describe('invite lifecycle', () => {
             jest.advanceTimersByTime(29_999);
           });
           expect(read).toHaveBeenCalledTimes(1);
-          expect(screen.getByText('Joining game...')).toBeVisible();
+          expect(screen.getByText('Joining the game…')).toBeVisible();
           await act(async () => {
             jest.advanceTimersByTime(1);
           });
@@ -347,12 +347,12 @@ describe('invite lifecycle', () => {
           expect(submit.mock.calls[0][1]?.aborted).toBe(true);
           expect(read.mock.calls[0][1]?.aborted).toBe(false);
           if (recovery === 'offline') {
-            expect(screen.getByText('Joining game...')).toBeVisible();
+            expect(screen.getByText('Joining the game…')).toBeVisible();
             await act(async () => {
               jest.advanceTimersByTime(15_000);
             });
             expect(read.mock.calls[1][1]?.aborted).toBe(true);
-            expect(screen.queryByText(/Players:/)).toBeNull();
+            expect(screen.queryByText(/seats taken/)).toBeNull();
           }
           const result =
             recovery === 'member' ? 'Board expected' : /could not confirm your seat.*lobby/i;
@@ -482,7 +482,7 @@ describe('invite lifecycle', () => {
         .mockResolvedValueOnce({ ...waiting, status: 'active', allowSpectators: true })
         .mockReturnValueOnce(pending<Lookup>().promise);
       const page = render(visit());
-      expect(await screen.findByText('Spectate')).toBeVisible();
+      expect(await screen.findByText('Watch this game')).toBeVisible();
       const commit = jest.fn();
       if (change === 'viewer') {
         mockViewer = 'next';
@@ -516,7 +516,7 @@ describe('invite lifecycle', () => {
         render(visit());
       });
       expect(submit).toHaveBeenCalledTimes(stage === 'recovery' ? 1 : 0);
-      expect(screen.getByText('Cannot Join Game')).toBeVisible();
+      expect(screen.getByText('You can’t join this game')).toBeVisible();
       expect(screen.queryByText('Board expected')).toBeNull();
     }
   );

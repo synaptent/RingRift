@@ -31,6 +31,9 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -73,7 +76,10 @@ class NPZMetadata:
         """Age in hours since newest game."""
         if not self.newest_game_time:
             return None
-        delta = datetime.now(tz=timezone.utc) - self.newest_game_time
+        ts = self.newest_game_time
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        delta = datetime.now(tz=timezone.utc) - ts
         return delta.total_seconds() / 3600
 
 
@@ -155,7 +161,8 @@ def _load_single_npz(
             quality_scores = arrays.get("quality_score")
 
             # Get game IDs for deduplication if requested
-            game_ids = arrays.get("game_id") if need_game_ids else None
+            # (exporters write "game_ids"; older files use "game_id")
+            game_ids = arrays.get("game_ids", arrays.get("game_id")) if need_game_ids else None
 
             # Get sample count from features or values
             if "features" in arrays:
@@ -186,6 +193,18 @@ def _load_single_npz(
         )
 
 
+def _parse_utc_timestamp(raw: Any) -> datetime | None:
+    """Parse an ISO timestamp string or datetime into a UTC-aware datetime."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, str):
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
 def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
     """Extract metadata from an NPZ file.
 
@@ -196,6 +215,9 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         NPZMetadata with extracted information
     """
     path = Path(npz_path)
+
+    embedded_board_type: str | None = None
+    embedded_num_players: int | None = None
 
     with np.load(path, allow_pickle=True) as data:
         # Get sample count
@@ -217,8 +239,8 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         in_channels = None
         if "in_channels" in data.files:
             in_channels = int(data["in_channels"].item())
-        elif "features" in data.files:
-            in_channels = data["features"].shape[1]
+        elif "features" in data.files and data["features"].ndim >= 2:
+            in_channels = int(data["features"].shape[1])
 
         spatial_size = None
         if "spatial_size" in data.files:
@@ -233,6 +255,14 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         if "heuristic_mode" in data.files:
             heuristic_mode = str(data["heuristic_mode"].item())
 
+        if "board_type" in data.files:
+            embedded_board_type = str(data["board_type"].item()).lower()
+        if "num_players" in data.files:
+            try:
+                embedded_num_players = int(data["num_players"].item())
+            except (TypeError, ValueError):
+                embedded_num_players = None
+
         # Extract timestamps from metadata dict
         export_time = None
         newest_game_time = None
@@ -240,18 +270,16 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
             try:
                 metadata = data["metadata"].item()
                 if isinstance(metadata, dict):
-                    if "export_time" in metadata and metadata["export_time"]:
-                        export_time = datetime.fromisoformat(
-                            metadata["export_time"].replace("Z", "+00:00")
-                        )
-                    if "newest_game_time" in metadata and metadata["newest_game_time"]:
-                        newest_game_time = datetime.fromisoformat(
-                            metadata["newest_game_time"].replace("Z", "+00:00")
-                        )
-            except (TypeError, ValueError, KeyError):
+                    export_time = _parse_utc_timestamp(metadata.get("export_time"))
+                    newest_game_time = _parse_utc_timestamp(metadata.get("newest_game_time"))
+                    if embedded_board_type is None and metadata.get("board_type"):
+                        embedded_board_type = str(metadata["board_type"]).lower()
+                    if embedded_num_players is None and metadata.get("num_players") is not None:
+                        embedded_num_players = int(metadata["num_players"])
+            except (TypeError, ValueError, KeyError, AttributeError):
                 pass
 
-    # Extract config from filename
+    # Extract config from filename, falling back to embedded metadata
     board_type = None
     num_players = None
     name = path.stem.lower()
@@ -263,6 +291,10 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         if f"{np_}p" in name:
             num_players = np_
             break
+    if board_type is None:
+        board_type = embedded_board_type
+    if num_players is None:
+        num_players = embedded_num_players
 
     return NPZMetadata(
         path=path,
@@ -299,42 +331,37 @@ def validate_npz_compatibility(
 
     for meta in metadata_list[1:]:
         # Check config compatibility
-        if config.require_matching_config:
-            if first.config_key != meta.config_key:
-                return False, (
-                    f"Config mismatch: {first.path.name} is {first.config_key}, "
-                    f"{meta.path.name} is {meta.config_key}"
-                )
+        if config.require_matching_config and first.config_key != meta.config_key:
+            return False, (
+                f"Config mismatch: {first.path.name} is {first.config_key}, "
+                f"{meta.path.name} is {meta.config_key}"
+            )
 
         # Check encoder compatibility
-        if config.require_matching_encoder:
-            if first.encoder_version != meta.encoder_version:
-                return False, (
-                    f"Encoder mismatch: {first.path.name} uses {first.encoder_version}, "
-                    f"{meta.path.name} uses {meta.encoder_version}"
-                )
+        if config.require_matching_encoder and first.encoder_version != meta.encoder_version:
+            return False, (
+                f"Encoder mismatch: {first.path.name} uses {first.encoder_version}, "
+                f"{meta.path.name} uses {meta.encoder_version}"
+            )
 
         # Check dimension compatibility
-        if first.in_channels and meta.in_channels:
-            if first.in_channels != meta.in_channels:
-                return False, (
-                    f"Channel mismatch: {first.path.name} has {first.in_channels} channels, "
-                    f"{meta.path.name} has {meta.in_channels} channels"
-                )
+        if first.in_channels and meta.in_channels and first.in_channels != meta.in_channels:
+            return False, (
+                f"Channel mismatch: {first.path.name} has {first.in_channels} channels, "
+                f"{meta.path.name} has {meta.in_channels} channels"
+            )
 
-        if first.spatial_size and meta.spatial_size:
-            if first.spatial_size != meta.spatial_size:
-                return False, (
-                    f"Spatial size mismatch: {first.path.name} has {first.spatial_size}, "
-                    f"{meta.path.name} has {meta.spatial_size}"
-                )
+        if first.spatial_size and meta.spatial_size and first.spatial_size != meta.spatial_size:
+            return False, (
+                f"Spatial size mismatch: {first.path.name} has {first.spatial_size}, "
+                f"{meta.path.name} has {meta.spatial_size}"
+            )
 
-        if first.policy_size and meta.policy_size:
-            if first.policy_size != meta.policy_size:
-                return False, (
-                    f"Policy size mismatch: {first.path.name} has {first.policy_size}, "
-                    f"{meta.path.name} has {meta.policy_size}"
-                )
+        if first.policy_size and meta.policy_size and first.policy_size != meta.policy_size:
+            return False, (
+                f"Policy size mismatch: {first.path.name} has {first.policy_size}, "
+                f"{meta.path.name} has {meta.policy_size}"
+            )
 
     return True, None
 
@@ -354,17 +381,23 @@ def _calculate_freshness_weight(
     Returns:
         Weight multiplier (1.0 = normal, higher = more likely to sample)
     """
-    if age_hours is None:
-        return 1.0  # Unknown age = neutral weight
+    if age_hours is None or not math.isfinite(age_hours):
+        return 1.0  # Unknown or non-finite age = neutral weight
 
-    if config.freshness_weight <= 1.0:
+    if not math.isfinite(config.freshness_weight) or config.freshness_weight <= 1.0:
         return 1.0  # No freshness weighting
 
-    # Exponential decay: weight = base_weight * (freshness_weight ^ -age/half_life)
-    # Fresh data (age=0) gets full freshness_weight
-    # Data at half_life age gets weight = 1.0
-    decay = (age_hours / config.freshness_half_life_hours)
-    weight = config.freshness_weight ** (1 - decay)
+    half_life = config.freshness_half_life_hours
+    if not math.isfinite(half_life) or half_life <= 0.0:
+        return 1.0
+
+    # Clamp negative ages (future clock skew) to 0 so exponent never overflows
+    clamped_age = max(0.0, age_hours)
+    # Exponential decay: fresh data (age=0) gets full freshness_weight,
+    # data at half_life age gets weight = 1.0
+    decay = clamped_age / half_life
+    exponent = max(-100.0, 1.0 - decay)
+    weight = config.freshness_weight ** exponent
 
     return max(1.0, weight)  # Never weight below 1.0
 
@@ -459,9 +492,29 @@ def combine_npz_files(
             if result.error is None:
                 loaded_data.append(result)
 
-    # Sort by original order (metadata_list order) for consistent deduplication
+    if not loaded_data:
+        return CombineResult(
+            success=False,
+            error="Failed to load any NPZ files",
+        )
+
+    # Sort loaded files for deterministic deduplication.
+    # When prefer_fresh_duplicates is enabled, process fresher files first so their
+    # samples win duplicate game_id collisions (e.g. ['historical.npz', 'fresh.npz']).
     path_order = {meta.path: i for i, meta in enumerate(metadata_list)}
-    loaded_data.sort(key=lambda x: path_order.get(x.path, 999))
+    meta_by_path = {meta.path: meta for meta in metadata_list}
+    if config.deduplicate and config.prefer_fresh_duplicates:
+        def _freshness_sort_key(item: LoadedNPZData) -> tuple[int, float, int]:
+            meta = meta_by_path.get(item.path)
+            ts = meta.newest_game_time if meta is not None else None
+            if ts is not None:
+                ts_utc = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+                return (0, -ts_utc.timestamp(), path_order.get(item.path, len(metadata_list)))
+            return (1, -item.weight, path_order.get(item.path, len(metadata_list)))
+
+        loaded_data.sort(key=_freshness_sort_key)
+    else:
+        loaded_data.sort(key=lambda x: path_order.get(x.path, len(metadata_list)))
 
     # Process loaded data sequentially (deduplication requires order)
     for npz_data in loaded_data:
@@ -480,22 +533,21 @@ def combine_npz_files(
             include_mask &= (quality_scores >= config.min_quality_score)
 
         # Deduplicate (must be sequential to track seen_game_ids)
+        # A game has one row per sampled move: drop it only if an earlier file
+        # already supplied it, never against its own rows.
         if game_ids is not None:
-            for i, gid in enumerate(game_ids):
-                gid_str = str(gid)
-                if gid_str in seen_game_ids:
-                    include_mask[i] = False
-                else:
-                    seen_game_ids.add(gid_str)
+            row_ids = [str(gid) for gid in game_ids]
+            include_mask &= np.array([gid not in seen_game_ids for gid in row_ids], dtype=bool)
+            seen_game_ids.update(row_ids)
 
         # Count exclusions
         n_excluded = n_samples - np.sum(include_mask)
         samples_excluded += n_excluded
 
         # Apply freshness weighting via oversampling
-        if weight > 1.0:
+        include_indices = np.where(include_mask)[0]
+        if weight > 1.0 and len(include_indices) > 0:
             # Duplicate included indices by weight
-            include_indices = np.where(include_mask)[0]
             n_to_sample = int(len(include_indices) * weight)
             rng = np.random.default_rng()
             sampled_indices = rng.choice(
@@ -504,7 +556,7 @@ def combine_npz_files(
                 replace=True,
             )
         else:
-            sampled_indices = np.where(include_mask)[0]
+            sampled_indices = include_indices
 
         # Collect arrays from pre-loaded data
         for key, arr in arrays.items():
@@ -536,16 +588,20 @@ def combine_npz_files(
             try:
                 combined = np.concatenate(arrays, axis=0)
                 save_kwargs[key] = combined
-                if key == "features":
-                    total_samples = len(combined)
             except ValueError:
                 # Can't concatenate (different shapes), use first
                 save_kwargs[key] = first_arr
         else:
             save_kwargs[key] = first_arr
 
+    # Derive total_samples consistently for both single-file and multi-file combinations
+    if "features" in save_kwargs and len(save_kwargs["features"].shape) >= 1:
+        total_samples = len(save_kwargs["features"])
+    elif "values" in save_kwargs and len(save_kwargs["values"].shape) >= 1:
+        total_samples = len(save_kwargs["values"])
+
     # Apply max_samples limit
-    if config.max_samples and total_samples > config.max_samples:
+    if config.max_samples is not None and config.max_samples > 0 and total_samples > config.max_samples:
         rng = np.random.default_rng()
         keep_indices = rng.choice(
             total_samples,
@@ -558,16 +614,20 @@ def combine_npz_files(
             if isinstance(arr, np.ndarray) and len(arr.shape) >= 1 and arr.shape[0] == total_samples:
                 save_kwargs[key] = arr[keep_indices]
 
+        samples_excluded += total_samples - config.max_samples
         total_samples = config.max_samples
 
-    # Update metadata
+    # Update metadata (serialize newest_game_time as ISO-8601 UTC string for clean round-trips)
     first_meta = metadata_list[0]
+    newest_times = [
+        (m.newest_game_time if m.newest_game_time.tzinfo is not None else m.newest_game_time.replace(tzinfo=timezone.utc))
+        for m in metadata_list
+        if m.newest_game_time is not None
+    ]
+    newest_game_time_iso = max(newest_times).isoformat() if newest_times else None
     save_kwargs["metadata"] = np.asarray({
         "export_time": datetime.now(tz=timezone.utc).isoformat(),
-        "newest_game_time": max(
-            (m.newest_game_time for m in metadata_list if m.newest_game_time),
-            default=None,
-        ),
+        "newest_game_time": newest_game_time_iso,
         "game_count": None,  # Unknown after combination
         "sample_count": total_samples,
         "source_files": [str(m.path) for m in metadata_list],
@@ -577,11 +637,21 @@ def combine_npz_files(
         },
     })
 
-    # Ensure output directory exists
+    # Ensure output directory exists and write atomically via sibling temp .npz file
     output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Save combined file
-    np.savez_compressed(output_path, **save_kwargs)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.stem}.",
+        suffix=".tmp.npz",
+        dir=str(output_path.parent),
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        np.savez_compressed(tmp_path, **save_kwargs)
+        os.replace(tmp_path, output_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     logger.info(
         f"Combined {total_samples} samples from {len(metadata_list)} files → {output_path}"
@@ -627,7 +697,8 @@ def discover_and_combine_for_config(
             ai_service_root / "data" / "exports",
         ]
 
-    # Discover matching NPZ files
+    # Discover matching NPZ files (excluding output_path to prevent self-ingestion)
+    resolved_output = Path(output_path).resolve()
     input_paths = []
     for data_dir in data_dirs:
         data_dir = Path(data_dir)
@@ -635,6 +706,8 @@ def discover_and_combine_for_config(
             continue
 
         for npz_path in data_dir.glob("**/*.npz"):
+            if npz_path.resolve() == resolved_output:
+                continue
             name = npz_path.stem.lower()
             if config_key.lower() in name:
                 input_paths.append(npz_path)

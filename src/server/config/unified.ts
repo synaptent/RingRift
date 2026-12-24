@@ -250,8 +250,14 @@ const ConfigSchema = z.object({
     maxConcurrent: z.number().int().positive(),
   }),
   email: z.object({
-    provider: z.enum(['ses', 'smtp', 'mock']),
+    provider: z.enum(['resend', 'ses', 'smtp', 'mock']),
     from: z.string().optional(),
+    resend: z.object({ apiKey: z.string().min(1) }).optional(),
+    limits: z.object({
+      daily: z.number().int().positive(),
+      monthly: z.number().int().positive(),
+      perRecipientDaily: z.number().int().positive(),
+    }),
     ses: z
       .object({
         region: z.string().min(1),
@@ -383,6 +389,12 @@ const preliminaryConfig = {
   email: {
     provider: env.EMAIL_PROVIDER || 'mock',
     from: env.EMAIL_FROM || env.SMTP_FROM,
+    resend: env.RESEND_API_KEY ? { apiKey: env.RESEND_API_KEY } : undefined,
+    limits: {
+      daily: env.EMAIL_DAILY_LIMIT,
+      monthly: env.EMAIL_MONTHLY_LIMIT,
+      perRecipientDaily: env.EMAIL_RECIPIENT_DAILY_LIMIT,
+    },
     ses:
       env.AWS_SES_REGION && env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY
         ? {
@@ -453,7 +465,7 @@ export type AppConfig = z.infer<typeof ConfigSchema>;
 if (!inJestRuntime) {
   // Skip secrets validation in Jest to avoid test interference; tests should
   // use validateSecretsOrThrow directly with controlled env vars.
-  validateSecretsOrThrow(isProduction);
+  validateSecretsOrThrow(isProduction, { warn: (msg) => console.warn(msg) });
 }
 
 // Parse and freeze the final config so downstream code gets a fully

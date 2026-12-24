@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
@@ -44,7 +44,7 @@ interface BoardStats {
 
 function resultForPlayer(game: GameSummary, userId: string) {
   const result = historyResult(game, userId);
-  return result === 'Win' ? 'Victory' : result === 'Draw' ? 'Draw' : 'Defeat';
+  return result === 'Win' ? 'Victory' : result === 'Loss' ? 'Defeat' : result;
 }
 
 const PROFILE_GAME_LIMIT = 100;
@@ -78,8 +78,18 @@ function AccountProfile({ userId }: { userId: string }) {
   const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -134,9 +144,11 @@ function AccountProfile({ userId }: { userId: string }) {
         // Compute per-board stats
         const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
         for (const g of completedGames) {
+          const result = resultForPlayer(g, userData.id);
+          // Nobody won or lost an abandoned game.
+          if (result === 'Abandoned') continue;
           const bt = g.boardType;
           const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
-          const result = resultForPlayer(g, userData.id);
           entry.played++;
           if (result === 'Victory') entry.won++;
           if (result === 'Draw') entry.drawn++;
@@ -169,10 +181,14 @@ function AccountProfile({ userId }: { userId: string }) {
     };
   }, [userId, attempt]);
 
-  const handleUpdateProfile = async (e: React.FormEvent) => {
+  const handleUpdateProfile = async (e: FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
     try {
       const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      if (!isMountedRef.current) return;
       if (updatedUser.id !== userId) {
         setError('Failed to update profile');
         return;
@@ -181,7 +197,13 @@ function AccountProfile({ userId }: { userId: string }) {
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {
+      if (!isMountedRef.current) return;
       setError(extractErrorMessage(error, 'Failed to update profile'));
+    } finally {
+      savingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -224,11 +246,11 @@ function AccountProfile({ userId }: { userId: string }) {
         <div className="p-6 md:p-8">
           <div className="flex justify-between items-start mb-6">
             <div>
-              <h1 className="text-3xl font-bold text-white mb-2">
+              <h1 className="text-3xl font-bold text-ink mb-2">
                 {isEditing ? 'Edit Profile' : profile.username}
               </h1>
               <p className="text-slate-400">
-                Member since {new Date(profile.createdAt).toLocaleDateString()}
+                Member since {historyDate(profile.createdAt)?.toLocaleDateString() ?? 'Unknown'}
               </p>
             </div>
             {!isEditing && userId === profile.id && (
@@ -252,14 +274,16 @@ function AccountProfile({ userId }: { userId: string }) {
                   type="text"
                   value={editForm.username}
                   onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-ink focus:outline-none focus:border-emerald-500"
                   minLength={3}
                   maxLength={20}
                 />
               </div>
               {error && <InlineAlert variant="error">{error}</InlineAlert>}
               <div className="flex gap-3">
-                <Button type="submit">Save Changes</Button>
+                <Button type="submit" disabled={isSaving}>
+                  {isSaving ? 'Saving...' : 'Save Changes'}
+                </Button>
                 <Button
                   type="button"
                   variant="secondary"
@@ -286,19 +310,23 @@ function AccountProfile({ userId }: { userId: string }) {
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
                     Games Played
                   </div>
-                  <div className="text-2xl font-bold text-white">{profile.gamesPlayed}</div>
+                  <div className="text-2xl font-bold text-ink">{profile.gamesPlayed}</div>
                 </div>
                 <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">Wins</div>
-                  <div className="text-2xl font-bold text-white">{profile.gamesWon}</div>
+                  <div className="text-2xl font-bold text-ink">{profile.gamesWon}</div>
                 </div>
                 <div className="p-4 bg-slate-900/50 rounded-lg border border-slate-700">
                   <div className="text-slate-400 text-xs uppercase tracking-wider mb-1">
                     Win Rate
                   </div>
-                  <div className="text-2xl font-bold text-white">
-                    {profile.gamesPlayed > 0
-                      ? `${Math.round((profile.gamesWon / profile.gamesPlayed) * 100)}%`
+                  <div className="text-2xl font-bold text-ink">
+                    {typeof profile.gamesPlayed === 'number' &&
+                    Number.isFinite(profile.gamesPlayed) &&
+                    profile.gamesPlayed > 0 &&
+                    typeof profile.gamesWon === 'number' &&
+                    Number.isFinite(profile.gamesWon)
+                      ? `${Math.min(100, Math.max(0, Math.round((profile.gamesWon / profile.gamesPlayed) * 100)))}%`
                       : '0%'}
                   </div>
                 </div>
@@ -323,7 +351,7 @@ function AccountProfile({ userId }: { userId: string }) {
       {gamesLoadFailed && (
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
             <p className="text-red-400 text-sm" role="alert">
               Could not load games
             </p>
@@ -333,7 +361,7 @@ function AccountProfile({ userId }: { userId: string }) {
       {!gamesLoadFailed && boardStats.length > 0 && (
         <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
           <div className="p-6">
-            <h2 className="text-lg font-bold text-white mb-4">Stats by Board</h2>
+            <h2 className="text-lg font-bold text-ink mb-4">Stats by Board</h2>
             {partialHistory && (
               <p className="text-sm text-slate-400 mb-4">
                 {hasKnownTotal
@@ -351,7 +379,7 @@ function AccountProfile({ userId }: { userId: string }) {
                   >
                     <div className="text-slate-300 text-sm font-medium mb-2">{bs.label}</div>
                     <div className="flex items-baseline gap-2">
-                      <span className="text-lg font-bold text-white">{bs.played}</span>
+                      <span className="text-lg font-bold text-ink">{bs.played}</span>
                       <span className="text-xs text-slate-500">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -373,7 +401,7 @@ function AccountProfile({ userId }: { userId: string }) {
       <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-6">
         <div className="p-6">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-white">Achievements</h2>
+            <h2 className="text-lg font-bold text-ink">Achievements</h2>
             {progressKnown && (
               <span className="text-sm text-slate-400">
                 {achievements.length}/{totalAchievements}
@@ -417,7 +445,7 @@ function AccountProfile({ userId }: { userId: string }) {
                     <span className="text-xl" role="img" aria-label={a.name}>
                       {a.icon}
                     </span>
-                    <span className="text-sm font-semibold text-white truncate">{a.name}</span>
+                    <span className="text-sm font-semibold text-ink truncate">{a.name}</span>
                   </div>
                   <p className="text-xs text-slate-400 leading-snug">{a.description}</p>
                   <span
@@ -433,22 +461,22 @@ function AccountProfile({ userId }: { userId: string }) {
           {/* Locked achievements preview */}
           {!gamesLoadFailed && locked.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-700">
-              <p className="text-xs text-slate-500 mb-2">Locked</p>
+              <p className="text-sm text-soft mb-2">Locked</p>
               <div className="flex flex-wrap gap-2">
                 {locked.slice(0, 6).map((def) => (
                   <div
                     key={def.id}
-                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30 opacity-50"
+                    className="px-3 py-2 rounded-lg border border-slate-700/50 bg-slate-900/30"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span className="text-base grayscale">{def.icon}</span>
-                      <span className="text-xs text-slate-500">{def.name}</span>
+                      <span className="text-base grayscale opacity-50">{def.icon}</span>
+                      <span className="text-sm text-soft">{def.name}</span>
                     </div>
                   </div>
                 ))}
                 {locked.length > 6 && (
                   <div className="px-3 py-2 flex items-center">
-                    <span className="text-xs text-slate-600">+{locked.length - 6} more</span>
+                    <span className="text-sm text-soft">+{locked.length - 6} more</span>
                   </div>
                 )}
               </div>
@@ -459,7 +487,7 @@ function AccountProfile({ userId }: { userId: string }) {
 
       {/* Recent Games */}
       <div className="flex items-center justify-between mb-4">
-        <h2 className="text-xl font-bold text-white">Recent Games</h2>
+        <h2 className="text-xl font-bold text-ink">Recent Games</h2>
         {allGames.length > 0 && (
           <Link
             to="/history"
@@ -487,7 +515,7 @@ function AccountProfile({ userId }: { userId: string }) {
             // Draw already describes the result. A structural tiebreak still
             // has a separate game_completed reason, even for a draw category.
             const reasonLabel =
-              game.resultReason && game.resultReason !== 'draw'
+              game.resultReason && game.resultReason !== 'draw' && result !== 'Abandoned'
                 ? formatVictoryReason(game.resultReason as GameResult['reason'])
                 : null;
 
@@ -502,9 +530,9 @@ function AccountProfile({ userId }: { userId: string }) {
                       className={`text-sm font-bold ${
                         result === 'Victory'
                           ? 'text-emerald-400'
-                          : result === 'Draw'
-                            ? 'text-slate-400'
-                            : 'text-red-400'
+                          : result === 'Defeat'
+                            ? 'text-red-400'
+                            : 'text-slate-400'
                       }`}
                     >
                       {result}
@@ -526,7 +554,7 @@ function AccountProfile({ userId }: { userId: string }) {
                 </div>
                 <Link
                   to={`/game/${game.id}`}
-                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white text-xs font-medium rounded transition-colors"
+                  className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-ink text-xs font-medium rounded transition-colors"
                 >
                   View Game
                 </Link>

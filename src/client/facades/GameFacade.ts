@@ -19,13 +19,14 @@
  * @module facades/GameFacade
  */
 
-import type {
-  BoardType,
-  GameState,
-  GameResult,
-  Move,
-  PlayerChoice,
-  Position,
+import {
+  positionsEqual,
+  type BoardType,
+  type GameState,
+  type GameResult,
+  type Move,
+  type PlayerChoice,
+  type Position,
 } from '../../shared/types/game';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import type { PositionEvaluationPayload } from '../../shared/types/websocket';
@@ -237,9 +238,12 @@ export function extractChainCapturePath(gameState: GameState): Position[] | unde
       path.unshift(move.to);
     }
 
-    // If this is the first capture in the chain, add the starting position
-    if (move.type === 'overtaking_capture' && move.from) {
-      path.unshift(move.from);
+    // If this is the first capture in the chain, add the starting position and stop
+    if (move.type === 'overtaking_capture') {
+      if (move.from) {
+        path.unshift(move.from);
+      }
+      break;
     }
   }
 
@@ -261,12 +265,22 @@ export function deriveMustMoveFrom(
     return undefined;
   }
 
-  if (gameState.currentPhase !== 'movement' && gameState.currentPhase !== 'capture') {
+  if (
+    gameState.currentPhase !== 'movement' &&
+    gameState.currentPhase !== 'capture' &&
+    gameState.currentPhase !== 'chain_capture'
+  ) {
     return undefined;
   }
 
   const origins = validMoves
-    .filter((m) => m.from && (m.type === 'move_stack' || m.type === 'overtaking_capture'))
+    .filter(
+      (m) =>
+        m.from &&
+        (m.type === 'move_stack' ||
+          m.type === 'overtaking_capture' ||
+          m.type === 'continue_capture_segment')
+    )
     .map((m) => m.from as Position);
 
   if (origins.length === 0) {
@@ -274,7 +288,7 @@ export function deriveMustMoveFrom(
   }
 
   const first = origins[0];
-  const allSame = origins.every((p) => p.x === first.x && p.y === first.y && p.z === first.z);
+  const allSame = origins.every((p) => positionsEqual(p, first));
 
   return allSame ? first : undefined;
 }
@@ -302,11 +316,11 @@ export function canSubmitMove(facade: GameFacade): boolean {
  * Check if the facade is in a state where interactions are allowed.
  */
 export function canInteract(facade: GameFacade): boolean {
-  if (!facade.gameState) {
+  if (!facade.gameState || facade.gameState.gameStatus !== 'active') {
     return false;
   }
 
-  if (facade.mode === 'spectator') {
+  if (facade.mode === 'spectator' || !facade.isPlayer) {
     return false;
   }
 

@@ -1,0 +1,506 @@
+"""Regression tests for reanalysis.py and auto_promotion.py parity/integrity fixes."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import pytest
+import torch
+import torch.nn as nn
+
+from app.training.auto_promotion import (
+    AutoPromotionCriteria,
+    AutoPromotionEngine,
+    GauntletEvalResults,
+)
+from app.training.reanalysis import (
+    ReanalysisConfig,
+    ReanalysisEngine,
+    ReanalyzedDataset,
+    reanalyze_training_data,
+)
+
+
+class _LogitPolicyValueNet(nn.Module):
+    """Minimal model returning value and raw (unnormalized, negative-containing) policy logits."""
+
+    def __init__(self, in_dim: int = 4, num_actions: int = 4) -> None:
+        super().__init__()
+        self.in_dim = in_dim
+        self.num_actions = num_actions
+        self.dummy = nn.Parameter(torch.zeros(1))
+
+    def forward(self, features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = features.shape[0]
+        values = torch.full((batch, 1), 0.6, dtype=torch.float32, device=features.device)
+        # Raw logits containing negative numbers; softmax -> valid probs summing to 1
+        logits = torch.tensor(
+            [-3.0, 2.0, -1.0, 0.0], dtype=torch.float32, device=features.device
+        ).unsqueeze(0).expand(batch, -1)
+        return values, logits
+
+
+class _NanValuePolicyNet(nn.Module):
+    """Model emitting NaN values and Inf logits to test numeric fault isolation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dummy = nn.Parameter(torch.zeros(1))
+
+    def forward(self, features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = features.shape[0]
+        values = torch.full((batch, 1), float("nan"), device=features.device)
+        logits = torch.full((batch, 4), float("inf"), device=features.device)
+        return values, logits
+
+
+class TestReanalysisParityFixes:
+    """Tests covering live bugs in app/training/reanalysis.py."""
+
+    def test_reanalyze_npz_converts_logits_to_probs_and_preserves_dense_2d(
+        self, tmp_path: Path
+    ) -> None:
+        """Raw model logits must be softmaxed before blending and dense 2D policies kept numeric."""
+        npz_path = tmp_path / "dense.npz"
+        features = np.ones((5, 4), dtype=np.float32)
+        values = np.full(5, 0.2, dtype=np.float32)
+        policies = np.full((5, 4), 0.25, dtype=np.float32)
+        np.savez_compressed(
+            npz_path,
+            features=features,
+            values=values,
+            policy_values=policies,
+        )
+
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(
+                batch_size=4,
+                cache_dir=str(tmp_path / "cache"),
+                policy_blend_ratio=0.8,
+            ),
+            device=torch.device("cpu"),
+        )
+        out_path = engine.reanalyze_npz(npz_path, output_path=tmp_path / "out.npz")
+
+        with np.load(out_path, allow_pickle=False) as out:
+            blended_p = out["policy_values"]
+            assert blended_p.dtype != object
+            assert blended_p.shape == (5, 4)
+            assert np.all(np.isfinite(blended_p))
+            assert np.all(blended_p >= 0.0)
+            np.testing.assert_allclose(blended_p.sum(axis=1), np.ones(5), atol=1e-5)
+
+    def test_reanalyze_npz_handles_empty_npz_str_path_and_atomic_write(
+        self, tmp_path: Path
+    ) -> None:
+        """reanalyze_npz must handle 0-sample NPZ, str paths, and write atomically via os.replace."""
+        npz_path = tmp_path / "empty.npz"
+        np.savez_compressed(
+            npz_path,
+            features=np.zeros((0, 4), dtype=np.float32),
+            values=np.zeros((0,), dtype=np.float32),
+            policy_values=np.zeros((0, 4), dtype=np.float32),
+        )
+
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(cache_dir=str(tmp_path / "cache")),
+            device=torch.device("cpu"),
+        )
+
+        replace_calls: list[tuple[Path, Path]] = []
+        real_replace = __import__("os").replace
+
+        def spy_replace(src, dst):
+            replace_calls.append((Path(src), Path(dst)))
+            return real_replace(src, dst)
+
+        with patch("app.training.reanalysis.os.replace", side_effect=spy_replace):
+            out = engine.reanalyze_npz(str(npz_path))
+
+        assert out.exists()
+        assert len(replace_calls) == 1
+        assert replace_calls[0][1] == out
+        assert not replace_calls[0][0].exists()
+
+    def test_reanalyze_npz_handles_batch_tail_one_and_nan_model_output(
+        self, tmp_path: Path
+    ) -> None:
+        """NaN/Inf model outputs must fall back to original values/policies instead of poisoning NPZ."""
+        npz_path = tmp_path / "tail.npz"
+        orig_values = np.array([0.1, -0.2, 0.3], dtype=np.float32)
+        orig_policies = np.full((3, 4), 0.25, dtype=np.float32)
+        np.savez_compressed(
+            npz_path,
+            features=np.ones((3, 4), dtype=np.float32),
+            values=orig_values,
+            policy_values=orig_policies,
+        )
+
+        engine = ReanalysisEngine(
+            model=_NanValuePolicyNet(),
+            config=ReanalysisConfig(batch_size=2, cache_dir=str(tmp_path / "cache")),
+            device=torch.device("cpu"),
+        )
+        out_path = engine.reanalyze_npz(npz_path, output_path=tmp_path / "nan_safe.npz")
+
+        with np.load(out_path, allow_pickle=False) as out:
+            assert np.all(np.isfinite(out["values"]))
+            np.testing.assert_allclose(out["values"], orig_values, atol=1e-6)
+            assert np.all(np.isfinite(out["policy_values"]))
+            np.testing.assert_allclose(out["policy_values"], orig_policies, atol=1e-6)
+
+    def test_reanalyzed_dataset_reanalyzed_only_and_empty_index_error(
+        self, tmp_path: Path
+    ) -> None:
+        """ReanalyzedDataset with only reanalyzed files must not ZeroDivisionError; empty raises IndexError."""
+        re_path = tmp_path / "re.npz"
+        np.savez_compressed(
+            re_path,
+            features=np.ones((4, 4), dtype=np.float32),
+            globals=np.zeros((4, 8), dtype=np.float32),
+            values=np.array([0.1, 0.2, 0.3, 0.4], dtype=np.float32),
+        )
+
+        # Even with reanalyzed_ratio=0.0 and str path, must sample from reanalyzed_data when fresh is empty
+        ds = ReanalyzedDataset(
+            fresh_npz_paths=[],
+            reanalyzed_npz_paths=[str(re_path)],
+            reanalyzed_ratio=0.0,
+        )
+        assert len(ds) == 4
+        feat, glob, val = ds[2]
+        assert feat.shape == (4,)
+        assert glob.shape == (8,)
+        assert val.item() == pytest.approx(0.3)
+
+        # Completely empty dataset must raise IndexError (not ZeroDivisionError)
+        empty_ds = ReanalyzedDataset(fresh_npz_paths=[], reanalyzed_npz_paths=[])
+        with pytest.raises(IndexError):
+            _ = empty_ds[0]
+
+    def test_reanalysis_config_validation_and_should_reanalyze_nan_guard(
+        self, tmp_path: Path
+    ) -> None:
+        """ReanalysisConfig validates bounds and should_reanalyze rejects NaN/Inf Elo."""
+        with pytest.raises(ValueError, match="batch_size"):
+            ReanalysisConfig(batch_size=0)
+        with pytest.raises(ValueError, match="value_blend_ratio"):
+            ReanalysisConfig(value_blend_ratio=1.5)
+        with pytest.raises(ValueError, match="policy_blend_ratio"):
+            ReanalysisConfig(policy_blend_ratio=-0.1)
+
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(cache_dir=str(tmp_path / "cache")),
+            device=torch.device("cpu"),
+        )
+        assert engine.should_reanalyze(float("nan"), 1500.0) is False
+        assert engine.should_reanalyze(1600.0, float("nan")) is False
+        assert engine.should_reanalyze(float("inf"), 1500.0) is False
+
+    def test_reanalyze_training_data_accepts_str_paths(self, tmp_path: Path) -> None:
+        """reanalyze_training_data must accept string paths in npz_paths."""
+        npz_path = tmp_path / "in.npz"
+        np.savez_compressed(
+            npz_path,
+            features=np.ones((2, 4), dtype=np.float32),
+            values=np.array([0.2, -0.2], dtype=np.float32),
+        )
+        out_dir = tmp_path / "out_dir"
+        with patch("app.training.reanalysis.get_device", return_value=torch.device("cpu")):
+            outputs = reanalyze_training_data(
+                _LogitPolicyValueNet(),
+                [str(npz_path)],
+                str(out_dir),
+                batch_size=2,
+            )
+        assert len(outputs) == 1
+        assert outputs[0].exists()
+
+    def test_reanalyze_with_mcts_uses_exact_1_indexed_player_and_guards_zero_policy_sum(
+        self, tmp_path: Path
+    ) -> None:
+        """reanalyze_with_mcts must assign +1/-1 using actual 1-indexed game_state.current_player and guard sum==0."""
+        db_path = tmp_path / "games.db"
+        db_path.write_bytes(b"placeholder")
+        out_path = tmp_path / "mcts_out.npz"
+
+        # 3-move game with 1-indexed RingRift players: P1, P2, P2 (multi-phase turn), winner = 2
+        players_sequence = [1, 2, 2]
+        moves = ["m0", "m1", "m2"]
+
+        class FakeDB:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def list_games(self, **_kw):
+                return ["game-1"]
+
+            def load_game(self, _gid):
+                meta = {"winner": 2}
+                initial_state = SimpleNamespace(current_player=players_sequence[0], idx=0)
+                return meta, initial_state, moves
+
+        def fake_apply_move(state, _move):
+            next_idx = state.idx + 1
+            next_player = players_sequence[next_idx] if next_idx < len(players_sequence) else 1
+            return SimpleNamespace(current_player=next_player, idx=next_idx)
+
+        class FakeMCTS:
+            def __init__(self, **_kw):
+                pass
+
+            def search_with_stats(self, _state, _model):
+                # All-zero probabilities must not trigger ZeroDivisionError
+                return "m0", {"m0": 0.0, "m1": 0.0}, SimpleNamespace(root_value=0.1, uncertainty=0.05)
+
+        class FakeEncoder:
+            def __init__(self, **_kw):
+                pass
+
+            def encode(self, _state):
+                return np.ones((4,), dtype=np.float32)
+
+            def encode_globals(self, _state, _move_idx, _total):
+                return np.zeros((8,), dtype=np.float32)
+
+            def encode_move_index(self, key):
+                return {"m0": 0, "m1": 1, "m2": 2}.get(key, -1)
+
+        fake_db_mod = ModuleType("app.db.game_replay")
+        fake_db_mod.GameReplayDB = FakeDB
+        fake_rules_mod = ModuleType("app.rules.engine")
+        fake_rules_mod.create_game = MagicMock()
+        fake_rules_mod.apply_move = fake_apply_move
+        fake_mcts_mod = ModuleType("app.ai.tensor_gumbel_tree")
+        fake_mcts_mod.GPUGumbelMCTS = FakeMCTS
+        fake_mcts_mod.SearchStats = object
+        fake_enc_mod = ModuleType("app.ai.feature_encoder")
+        fake_enc_mod.FeatureEncoder = FakeEncoder
+
+        engine = ReanalysisEngine(
+            model=_LogitPolicyValueNet(),
+            config=ReanalysisConfig(
+                use_mcts=True,
+                min_game_length=1,
+                max_game_length=10,
+                cache_dir=str(tmp_path / "cache"),
+            ),
+            device=torch.device("cpu"),
+        )
+
+        with patch.dict(
+            sys.modules,
+            {
+                "app.db.game_replay": fake_db_mod,
+                "app.rules.engine": fake_rules_mod,
+                "app.ai.tensor_gumbel_tree": fake_mcts_mod,
+                "app.ai.feature_encoder": fake_enc_mod,
+            },
+        ):
+            res = engine.reanalyze_with_mcts(db_path, out_path, board_type="hex8", num_players=2)
+
+        assert res == out_path
+        with np.load(out_path, allow_pickle=True) as data:
+            # Player 1 lost (-1.0), Player 2 won (+1.0) on moves 1 and 2
+            np.testing.assert_allclose(data["values"], np.array([-1.0, 1.0, 1.0], dtype=np.float32))
+            for pv in data["policy_values"]:
+                assert np.all(np.isfinite(pv))
+                assert pv.sum() == pytest.approx(1.0)
+
+
+class TestAutoPromotionParityFixes:
+    """Tests covering live bugs in app/training/auto_promotion.py."""
+
+    def test_evaluate_criteria_rejects_nan_elo_and_nan_bounds(self) -> None:
+        """NaN estimated_elo must NEVER bypass Gate 1 or get promoted."""
+        engine = AutoPromotionEngine()
+        nan_results = GauntletEvalResults(
+            estimated_elo=float("nan"),
+            games_vs_random=50,
+            wins_vs_random=45,
+            win_rate_vs_random=0.90,
+            games_vs_heuristic=50,
+            wins_vs_heuristic=40,
+            win_rate_vs_heuristic=0.80,
+            wilson_ci_random=(0.80, 0.96),
+            wilson_ci_heuristic=(0.70, 0.89),
+        )
+        decision = engine._evaluate_criteria(
+            results=nan_results,
+            heuristic_elo=1400.0,
+            num_players=2,
+            config_key="hex8_2p",
+        )
+        assert decision.approved is False
+        assert "non-finite" in decision.reason.lower() or "invalid" in decision.reason.lower()
+
+        # NaN heuristic_elo must not approve ELO_PARITY
+        valid_low_ci = GauntletEvalResults(
+            estimated_elo=1450.0,
+            wilson_ci_random=(0.30, 0.50),
+            wilson_ci_heuristic=(0.20, 0.40),
+        )
+        dec2 = engine._evaluate_criteria(
+            results=valid_low_ci,
+            heuristic_elo=float("nan"),
+            num_players=2,
+            config_key="hex8_2p",
+        )
+        assert dec2.approved is False
+
+    @pytest.mark.asyncio
+    async def test_evaluate_and_promote_handles_failed_promotion_execution(self) -> None:
+        """If _execute_promotion fails (returns None), result.approved must be False and NOT emit MODEL_AUTO_PROMOTED."""
+        engine = AutoPromotionEngine()
+        emitted: list[str] = []
+
+        good_eval = GauntletEvalResults(
+            estimated_elo=1600.0,
+            games_vs_random=30,
+            wins_vs_random=27,
+            win_rate_vs_random=0.90,
+            games_vs_heuristic=30,
+            wins_vs_heuristic=20,
+            win_rate_vs_heuristic=0.67,
+            wilson_ci_random=(0.74, 0.97),
+            wilson_ci_heuristic=(0.49, 0.81),
+        )
+
+        with (
+            patch.object(engine, "_emit_promotion_event", side_effect=lambda ev, _r: emitted.append(ev)),
+            patch.object(engine, "_run_gauntlet_evaluation", new=AsyncMock(return_value=good_eval)),
+            patch.object(engine, "_get_heuristic_elo", new=AsyncMock(return_value=1400.0)),
+            patch.object(engine, "_execute_promotion", new=AsyncMock(return_value=None)),
+        ):
+            res = await engine.evaluate_and_promote(
+                model_path="models/missing.pth",
+                board_type="hex8",
+                num_players=2,
+            )
+
+        assert res.approved is False
+        assert res.promoted_path is None
+        assert "MODEL_AUTO_PROMOTED" not in emitted
+
+    @pytest.mark.asyncio
+    async def test_execute_promotion_atomic_replace_and_same_file_safety(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """_execute_promotion must copy atomically via os.replace and handle source == canonical dest."""
+        monkeypatch.chdir(tmp_path)
+        src = tmp_path / "candidate.pth"
+        src.write_bytes(b"weights-v1")
+
+        engine = AutoPromotionEngine()
+        replace_calls: list[tuple[Path, Path]] = []
+        real_replace = __import__("os").replace
+
+        def spy_replace(a, b):
+            replace_calls.append((Path(a), Path(b)))
+            return real_replace(a, b)
+
+        with patch("app.training.auto_promotion.os.replace", side_effect=spy_replace):
+            promoted = await engine._execute_promotion(
+                model_path=str(src),
+                board_type="hex8",
+                num_players=2,
+                sync_to_cluster=False,
+            )
+
+        assert promoted is not None
+        dest = Path(promoted)
+        assert dest.exists()
+        assert dest.read_bytes() == b"weights-v1"
+        assert len(replace_calls) == 1
+        assert replace_calls[0][1] == dest
+
+        # Promoting the canonical file in-place must NOT fail with SameFileError
+        same_promoted = await engine._execute_promotion(
+            model_path=str(dest),
+            board_type="hex8",
+            num_players=2,
+            sync_to_cluster=False,
+        )
+        assert same_promoted is not None
+        assert Path(same_promoted).read_bytes() == b"weights-v1"
+
+    @pytest.mark.asyncio
+    async def test_run_gauntlet_fallback_clamps_wins_and_preserves_odd_total(self) -> None:
+        """Aggregate fallback with 100% win rate must clamp wins <= games and keep win_rate <= 1.0."""
+        engine = AutoPromotionEngine()
+
+        fake_gauntlet = SimpleNamespace(
+            BaselineOpponent=SimpleNamespace(RANDOM="random", HEURISTIC="heuristic"),
+            run_baseline_gauntlet=MagicMock(
+                return_value=SimpleNamespace(total_games=21, total_wins=21, estimated_elo=1550.0)
+            ),
+        )
+        engine._gauntlet_module = fake_gauntlet
+
+        res = await engine._run_gauntlet_evaluation("m.pth", "hex8", 2, games=10)
+        assert res.games_vs_random + res.games_vs_heuristic == 21
+        assert res.wins_vs_random <= res.games_vs_random
+        assert res.wins_vs_heuristic <= res.games_vs_heuristic
+        assert 0.0 <= res.win_rate_vs_random <= 1.0
+        assert 0.0 <= res.win_rate_vs_heuristic <= 1.0
+        assert all(math.isfinite(x) for x in res.wilson_ci_random)
+        assert all(math.isfinite(x) for x in res.wilson_ci_heuristic)
+
+    @pytest.mark.asyncio
+    async def test_run_gauntlet_partial_opponent_results_and_zero_elo(self) -> None:
+        """Partial opponent_results must not be clobbered by fallback, and estimated_elo=0.0 must be preserved."""
+        engine = AutoPromotionEngine()
+
+        raw = SimpleNamespace(
+            opponent_results={"heuristic": {"games": 20, "wins": 14}},
+            total_games=20,
+            total_wins=14,
+            estimated_elo=0.0,
+        )
+        fake_gauntlet = SimpleNamespace(
+            BaselineOpponent=SimpleNamespace(RANDOM="random", HEURISTIC="heuristic"),
+            run_baseline_gauntlet=MagicMock(return_value=raw),
+        )
+        engine._gauntlet_module = fake_gauntlet
+
+        res = await engine._run_gauntlet_evaluation("m.pth", "hex8", 2, games=20)
+        assert res.games_vs_heuristic == 20
+        assert res.wins_vs_heuristic == 14
+        assert res.games_vs_random == 0
+        assert res.estimated_elo == 0.0
+
+    @pytest.mark.asyncio
+    async def test_get_heuristic_elo_calls_sync_elo_service_with_three_args(self) -> None:
+        """_get_heuristic_elo must invoke synchronous EloService.get_rating(id, board_type, num_players)."""
+        engine = AutoPromotionEngine()
+        mock_service = MagicMock()
+        mock_service.get_rating.return_value = SimpleNamespace(rating=1345.0)
+
+        with patch("app.training.elo_service.get_elo_service", return_value=mock_service):
+            elo = await engine._get_heuristic_elo("hex8", 2)
+
+        assert elo == pytest.approx(1345.0)
+        mock_service.get_rating.assert_called_once_with("heuristic:hex8_2p", "hex8", 2)
+
+    def test_auto_promotion_criteria_validates_wilson_confidence(self) -> None:
+        """AutoPromotionCriteria must reject invalid wilson_confidence outside (0, 1)."""
+        with pytest.raises(ValueError, match="wilson_confidence"):
+            AutoPromotionCriteria(wilson_confidence=0.0)
+        with pytest.raises(ValueError, match="wilson_confidence"):
+            AutoPromotionCriteria(wilson_confidence=1.0)
+        with pytest.raises(ValueError, match="wilson_confidence"):
+            AutoPromotionCriteria(wilson_confidence=float("nan"))

@@ -30,6 +30,7 @@ from app.coordination.contracts import CoordinatorStatus
 from app.coordination.coordinator_persistence import StatePersistenceMixin
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.event_router import get_event_payload
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -1854,7 +1855,7 @@ class P2PRecoveryDaemon(HandlerBase, StatePersistenceMixin):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    self.config.leader_election_endpoint,
+                    self.config.leader_election_endpoint, headers=cluster_auth_headers(),
                     timeout=aiohttp.ClientTimeout(total=10.0),
                 ) as resp:
                     if resp.status == 200:

@@ -34,8 +34,16 @@ function calculateEvalDelta(
 } | null {
   if (!current || !previous) return null;
 
-  const currentEval = current.perPlayer[playerNumber]?.totalEval ?? 0;
-  const prevEval = previous.perPlayer[playerNumber]?.totalEval ?? 0;
+  const currentEval = current.perPlayer?.[playerNumber]?.totalEval;
+  const prevEval = previous.perPlayer?.[playerNumber]?.totalEval;
+  if (
+    typeof currentEval !== 'number' ||
+    !Number.isFinite(currentEval) ||
+    typeof prevEval !== 'number' ||
+    !Number.isFinite(prevEval)
+  ) {
+    return null;
+  }
   const delta = currentEval - prevEval;
 
   // Classify move quality based on evaluation change
@@ -64,7 +72,7 @@ function calculateEvalDelta(
 function getQualityStyle(quality: string): { bg: string; text: string; label: string } {
   switch (quality) {
     case 'excellent':
-      return { bg: 'bg-emerald-500/30', text: 'text-emerald-300', label: 'Excellent' };
+      return { bg: 'bg-green-500/30', text: 'text-green-300', label: 'Excellent' };
     case 'good':
       return { bg: 'bg-green-500/30', text: 'text-green-300', label: 'Good' };
     case 'neutral':
@@ -85,6 +93,8 @@ function getQualityStyle(quality: string): { bg: string; text: string; label: st
  * Displays move quality, evaluation change, think time, and position context.
  */
 export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAnalysisPanelProps) {
+  const { colorVisionMode } = useAccessibility();
+
   if (!analysis) {
     return (
       <div
@@ -96,8 +106,6 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
       </div>
     );
   }
-
-  const { colorVisionMode } = useAccessibility();
 
   const { move, moveNumber, playerNumber, evaluation, prevEvaluation, thinkTimeMs, engineDepth } =
     analysis;
@@ -114,15 +122,34 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
 
   // Format think time
   const formatThinkTime = (ms: number) => {
-    if (ms < 1000) return `${ms}ms`;
+    if (ms < 1000) return `${Math.round(ms)}ms`;
     if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-    return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+    const totalSeconds = Math.round(ms / 1000);
+    return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`;
   };
 
-  // Get current player evaluation
-  const currentEval = evaluation?.perPlayer[playerNumber]?.totalEval;
-  const territoryEval = evaluation?.perPlayer[playerNumber]?.territoryEval;
-  const ringEval = evaluation?.perPlayer[playerNumber]?.ringEval;
+  // Get current player evaluation (guard against missing perPlayer or non-finite values)
+  const playerEval = evaluation?.perPlayer?.[playerNumber];
+  const currentEval =
+    typeof playerEval?.totalEval === 'number' && Number.isFinite(playerEval.totalEval)
+      ? playerEval.totalEval
+      : undefined;
+  const territoryEval =
+    typeof playerEval?.territoryEval === 'number' && Number.isFinite(playerEval.territoryEval)
+      ? playerEval.territoryEval
+      : undefined;
+  const ringEval =
+    typeof playerEval?.ringEval === 'number' && Number.isFinite(playerEval.ringEval)
+      ? playerEval.ringEval
+      : undefined;
+  const validThinkTimeMs =
+    typeof thinkTimeMs === 'number' && Number.isFinite(thinkTimeMs) && thinkTimeMs >= 0
+      ? thinkTimeMs
+      : undefined;
+  const validEngineDepth =
+    typeof engineDepth === 'number' && Number.isFinite(engineDepth) && engineDepth >= 0
+      ? engineDepth
+      : undefined;
 
   return (
     <div
@@ -162,7 +189,7 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-400">Position Eval:</span>
             <span
-              className={`font-mono ${currentEval && currentEval > 0 ? 'text-emerald-300' : currentEval && currentEval < 0 ? 'text-rose-300' : 'text-slate-200'}`}
+              className={`font-mono ${currentEval && currentEval > 0 ? 'text-green-300' : currentEval && currentEval < 0 ? 'text-rose-300' : 'text-slate-200'}`}
             >
               {currentEval !== undefined
                 ? `${currentEval > 0 ? '+' : ''}${currentEval.toFixed(1)}`
@@ -174,7 +201,7 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-400">Eval Change:</span>
               <span
-                className={`font-mono ${evalResult.delta > 0 ? 'text-emerald-300' : evalResult.delta < 0 ? 'text-rose-300' : 'text-slate-200'}`}
+                className={`font-mono ${evalResult.delta > 0 ? 'text-green-300' : evalResult.delta < 0 ? 'text-rose-300' : 'text-slate-200'}`}
               >
                 {evalResult.delta > 0 ? '+' : ''}
                 {evalResult.delta.toFixed(1)}
@@ -200,18 +227,18 @@ export function MoveAnalysisPanel({ analysis, players, className = '' }: MoveAna
       )}
 
       {/* Engine Stats */}
-      {(thinkTimeMs !== undefined || engineDepth !== undefined) && (
+      {(validThinkTimeMs !== undefined || validEngineDepth !== undefined) && (
         <div className="pt-2 border-t border-slate-700/50 space-y-1">
-          {thinkTimeMs !== undefined && (
+          {validThinkTimeMs !== undefined && (
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-500">Think Time:</span>
-              <span className="text-slate-400 font-mono">{formatThinkTime(thinkTimeMs)}</span>
+              <span className="text-slate-400 font-mono">{formatThinkTime(validThinkTimeMs)}</span>
             </div>
           )}
-          {engineDepth !== undefined && (
+          {validEngineDepth !== undefined && (
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-500">Search Depth:</span>
-              <span className="text-slate-400 font-mono">{engineDepth}</span>
+              <span className="text-slate-400 font-mono">{validEngineDepth}</span>
             </div>
           )}
         </div>

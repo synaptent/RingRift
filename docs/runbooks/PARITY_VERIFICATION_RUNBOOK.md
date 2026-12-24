@@ -499,10 +499,10 @@ Example: `selfplay_square8_2p__3f9641f6-5f17-423d-b529-aa9fc054d786__k50.json`
 
 Two levels of parity checks run in CI:
 
-| Workflow                               | Trigger                   | What it checks                                    |
-| -------------------------------------- | ------------------------- | ------------------------------------------------- |
-| `parity-ci.yml`                        | PRs affecting engine code | TS↔Python replay parity on `canonical_square8.db` |
-| `ci.yml` (`python-parity-healthcheck`) | All PRs                   | Contract vectors + plateau snapshots              |
+| Workflow                               | Trigger | What it checks                                    |
+| -------------------------------------- | ------- | ------------------------------------------------- |
+| `parity-ci.yml`                        | All PRs | TS↔Python replay parity on `canonical_square8.db` |
+| `ci.yml` (`python-parity-healthcheck`) | All PRs | Contract vectors + plateau snapshots              |
 
 CI uses `canonical_square8.db` to keep runtime low. For training readiness
 or larger datasets, run parity against `canonical_square8_2p.db` (or the
@@ -510,14 +510,7 @@ relevant board-specific canonical DB).
 
 ### 7.2 Parity CI Workflow (`parity-ci.yml`)
 
-The dedicated parity CI gate runs on PRs that modify:
-
-- `src/shared/engine/**` (TS engine)
-- `src/client/sandbox/**` (TS sandbox)
-- `ai-service/app/rules/**` (Python rules)
-- `ai-service/app/game_engine/__init__.py` (Python engine)
-- `ai-service/app/db/game_replay.py` (Python replay DB)
-- Canonical databases and parity scripts
+The dedicated parity CI gate runs on every PR to `main` or `develop`, and in a merge queue.
 
 **What it does:**
 

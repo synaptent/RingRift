@@ -31,6 +31,9 @@ model User {
   // Auth tokens
   verificationToken        String?
   verificationTokenExpires DateTime?
+  // When the confirmation email was sent; null if it never was. Only accounts
+  // that were sent one are removed for staying unverified.
+  verificationEmailSentAt  DateTime?
   passwordResetToken       String?
   passwordResetExpires     DateTime?
 

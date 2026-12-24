@@ -20,19 +20,29 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from ..models import BoardType, GameState, Move
+    from ..models import GameState, Move
     from .selfplay_runner import RunStats
 
 logger = logging.getLogger(__name__)
+
+_BOARD_SIZE_MAP = {
+    "hex8": 9,
+    "hexagonal": 25,
+    "square8": 8,
+    "square19": 19,
+}
 
 
 @dataclass
@@ -50,7 +60,8 @@ class GPUMCTSSelfplayConfig:
 
     # Batch configuration
     batch_size: int = 64           # Games per batch
-    max_moves_per_game: int = 300  # Safety limit
+    max_moves_per_game: int = 300  # Raised to the proven maximum game length
+    allow_early_cutoff: bool = False  # True keeps a lower max_moves_per_game
 
     # Feature encoding
     encoder_version: str = "v3"    # v2 or v3
@@ -110,9 +121,10 @@ class GPUMCTSSelfplayRunner:
             config: Selfplay configuration
         """
         self.config = config
-        # Construct device string from gpu_device int (config.device may be None)
+        # Construct device string safely (config.device may be None and gpu_device may be absent)
         if torch.cuda.is_available():
-            device_str = config.device if config.device else f"cuda:{config.gpu_device}"
+            gpu_device = getattr(config, "gpu_device", 0)
+            device_str = config.device if config.device else f"cuda:{gpu_device}"
             self.device = torch.device(device_str)
         else:
             self.device = torch.device("cpu")
@@ -136,6 +148,7 @@ class GPUMCTSSelfplayRunner:
 
         from ..ai.tensor_gumbel_tree import MultiTreeMCTS, MultiTreeMCTSConfig
         from ..models import BoardType
+        from ..rules.core import host_move_cap
         from ..rules.default_engine import DefaultRulesEngine
         from .encoding import get_encoder_for_board_type
 
@@ -171,6 +184,12 @@ class GPUMCTSSelfplayRunner:
 
         self._board_type = board_type
         self._board_size = board_size
+        self._max_moves_per_game = host_move_cap(
+            self._max_moves_per_game,
+            board_type,
+            self.config.num_players,
+            allow_early_cutoff=self.config.allow_early_cutoff,
+        )
 
         # Initialize MCTS
         mcts_config = MultiTreeMCTSConfig(
@@ -207,8 +226,8 @@ class GPUMCTSSelfplayRunner:
     def _load_neural_net(self) -> None:
         """Load neural network for MCTS evaluation."""
         try:
-            from ..models import AIConfig
             from ..ai.neural_net import NeuralNetAI
+            from ..models import AIConfig
 
             # Create config for NeuralNetAI
             # Pass model path directly via nn_model_id - if it ends in .pth,
@@ -226,7 +245,7 @@ class GPUMCTSSelfplayRunner:
                 board_type=self._board_type,
             )
             logger.info(f"Loaded neural network from {self._model_path}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             import traceback
             logger.warning(f"Failed to load neural network: {e}")
             logger.debug(traceback.format_exc())
@@ -241,9 +260,14 @@ class GPUMCTSSelfplayRunner:
         Returns:
             List of GameRecord objects with training samples
         """
-        self._init_components()
+        if num_games is None:
+            num_games = self.config.batch_size
+        if isinstance(num_games, bool) or num_games < 0:
+            raise ValueError(f"num_games must be >= 0, got {num_games!r}")
+        if num_games == 0:
+            return []
 
-        num_games = num_games or self.config.batch_size
+        self._init_components()
 
         from ..models import GameStatus
         from ..training.initial_state import create_initial_state
@@ -258,11 +282,11 @@ class GPUMCTSSelfplayRunner:
 
         # Initialize games
         games: list[GameRecord] = []
-        states: list["GameState"] = []
+        states: list[GameState] = []
         state_histories: list[list[np.ndarray]] = []
 
         for i in range(num_games):
-            game_id = f"gpu_mcts_{int(time.time())}_{i}"
+            game_id = f"gpu_mcts_{int(start_time)}_{i}"
             games.append(GameRecord(game_id=game_id))
 
             state = create_initial_state(
@@ -291,8 +315,12 @@ class GPUMCTSSelfplayRunner:
                     active_states,
                     self._neural_net
                 )
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                 logger.error(f"MCTS search failed: {e}")
+                for game_idx in active_indices:
+                    active_mask[game_idx] = False
+                    games[game_idx].total_moves = move_counts[game_idx]
+                    games[game_idx].termination_reason = f"error: {e}"
                 break
 
             # Process results for each active game
@@ -300,6 +328,12 @@ class GPUMCTSSelfplayRunner:
                 state = states[game_idx]
                 move = moves[batch_idx]
                 policy_dict = policies[batch_idx]
+
+                if move is None:
+                    active_mask[game_idx] = False
+                    games[game_idx].total_moves = move_counts[game_idx]
+                    games[game_idx].termination_reason = "no_valid_moves"
+                    continue
 
                 # Record sample if this is a sampling point
                 if move_counts[game_idx] % self._sample_every == 0:
@@ -326,7 +360,7 @@ class GPUMCTSSelfplayRunner:
                         if len(state_histories[game_idx]) > self._history_length:
                             state_histories[game_idx].pop(0)
 
-                    # Check termination (COMPLETED or not ACTIVE)
+                    # Check termination (COMPLETED, other terminal status, or safety move limit)
                     if new_state.game_status == GameStatus.COMPLETED:
                         active_mask[game_idx] = False
                         games[game_idx].winner = new_state.winner
@@ -340,32 +374,32 @@ class GPUMCTSSelfplayRunner:
                         active_mask[game_idx] = False
                         games[game_idx].total_moves = move_counts[game_idx]
                         games[game_idx].termination_reason = str(new_state.game_status.value)
-
-                    # Safety limit
-                    if move_counts[game_idx] >= self._max_moves_per_game:
+                    elif move_counts[game_idx] >= self._max_moves_per_game:
                         active_mask[game_idx] = False
                         games[game_idx].total_moves = move_counts[game_idx]
                         games[game_idx].termination_reason = "move_limit"
 
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError) as e:
                     import traceback
                     logger.warning(f"Move application failed for game {game_idx}: {e}")
                     logger.debug(f"Traceback: {traceback.format_exc()}")
                     active_mask[game_idx] = False
+                    games[game_idx].total_moves = move_counts[game_idx]
                     games[game_idx].termination_reason = f"error: {e}"
 
-        elapsed = time.time() - start_time
+        elapsed = max(0.0, time.time() - start_time)
         total_samples = sum(len(g.samples) for g in games)
         completed = sum(1 for g in games if g.termination_reason == "normal")
+        rate = total_samples / max(elapsed, 1e-6)
 
         logger.info(
             f"Completed {completed}/{num_games} games in {elapsed:.1f}s, "
-            f"{total_samples} samples, {total_samples/elapsed:.1f} samples/s"
+            f"{total_samples} samples, {rate:.1f} samples/s"
         )
 
         return games
 
-    def run(self) -> "RunStats":
+    def run(self) -> RunStats:
         """Run selfplay games and return aggregate statistics.
 
         This method provides compatibility with the SelfplayRunner interface,
@@ -374,37 +408,54 @@ class GPUMCTSSelfplayRunner:
         Returns:
             RunStats with aggregate statistics
         """
-        from .selfplay_runner import RunStats, GameResult
+        from .selfplay_runner import GameResult, RunStats
 
-        start_time = time.time()
         stats = RunStats()
 
         # Get total games from config (SelfplayConfig has num_games)
         total_games = getattr(self.config, "num_games", 1000)
         batch_size = getattr(self.config, "batch_size", 256)
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be > 0, got {batch_size!r}")
 
         games_completed = 0
         while games_completed < total_games:
             # Run a batch
             remaining = total_games - games_completed
             batch_count = min(batch_size, remaining)
+            batch_start = time.time()
 
             try:
                 game_records = self.run_batch(num_games=batch_count)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, AttributeError, OSError) as e:
                 logger.error(f"Batch failed: {e}")
                 stats.games_failed += batch_count
                 break
+
+            if not game_records:
+                break
+
+            batch_duration_ms = max(0.0, (time.time() - batch_start) * 1000.0)
+            per_game_ms = batch_duration_ms / max(1, len(game_records))
 
             # Convert GameRecords to stats
             for record in game_records:
                 if record.termination_reason == "normal":
                     # Create a GameResult for stats tracking
+                    sample_dicts = [
+                        {
+                            "player": s.player,
+                            "move_number": s.move_number,
+                            "value": s.value,
+                        }
+                        for s in record.samples
+                    ]
                     result = GameResult(
+                        game_id=record.game_id,
                         winner=record.winner,
-                        samples=record.samples,  # type: ignore
+                        samples=sample_dicts,
                         num_moves=record.total_moves,
-                        duration_ms=(time.time() - start_time) * 1000 / max(1, len(game_records)),
+                        duration_ms=per_game_ms,
                     )
                     stats.record_game(result)
                 else:
@@ -420,7 +471,7 @@ class GPUMCTSSelfplayRunner:
 
     def _create_sample(
         self,
-        state: "GameState",
+        state: GameState,
         policy_dict: dict[str, float],
         state_history: list[np.ndarray],
         game_id: str,
@@ -462,7 +513,12 @@ class GPUMCTSSelfplayRunner:
             policy_values = []
 
             for move_key, prob in policy_dict.items():
-                if prob <= 0:
+                if (
+                    isinstance(prob, bool)
+                    or not isinstance(prob, (int, float))
+                    or not math.isfinite(prob)
+                    or prob <= 0.0
+                ):
                     continue
                 move = key_to_move.get(move_key)
                 if move is not None:
@@ -470,71 +526,61 @@ class GPUMCTSSelfplayRunner:
                         idx = encode_move_for_board(move, state.board)
                         if idx >= 0:
                             policy_indices.append(idx)
-                            policy_values.append(prob)
+                            policy_values.append(float(prob))
                     except (AttributeError, TypeError, ValueError, KeyError):
                         pass
 
             if not policy_indices:
                 return None
 
+            policy_arr = np.array(policy_values, dtype=np.float32)
+            prob_sum = float(policy_arr.sum())
+            if not math.isfinite(prob_sum) or prob_sum <= 0.0:
+                return None
+            policy_arr = policy_arr / prob_sum
+
             return SelfplaySample(
                 features=stacked_features.astype(np.float32),
                 globals_vec=globals_vec.astype(np.float32),
                 policy_indices=np.array(policy_indices, dtype=np.int64),
-                policy_values=np.array(policy_values, dtype=np.float32),
+                policy_values=policy_arr,
                 value=0.0,  # Assigned later based on outcome
                 player=state.current_player,
                 move_number=move_number,
                 game_id=game_id,
             )
 
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError) as e:
             logger.debug(f"Sample creation failed: {e}")
             return None
 
-    def _move_to_key(self, move: "Move") -> str:
+    def _move_to_key(self, move: Move) -> str:
         from ..ai.mcts_tree import policy_move_key
 
         return policy_move_key(move)
 
-    def _assign_values(self, game: GameRecord, final_state: "GameState") -> None:
+    def _assign_values(self, game: GameRecord, final_state: GameState) -> None:
         """Assign value targets to all samples based on game outcome.
 
         Uses rank-aware values for multiplayer games.
         """
         from ..models import GameStatus
 
-        if final_state.game_status != GameStatus.COMPLETED:
+        if final_state.game_status != GameStatus.COMPLETED or final_state.winner is None:
             # Draw or incomplete - all zeros
             for sample in game.samples:
                 sample.value = 0.0
             return
 
-        # Compute ranks from final state
-        player_ranks = {}
-        if final_state.winner:
-            player_ranks[final_state.winner] = 1
-
-        # Rank remaining players by score
-        remaining = [p for p in final_state.players if p.player_number != final_state.winner]
-        sorted_remaining = sorted(
-            remaining,
-            key=lambda p: (p.territory_spaces, -p.eliminated_rings),
-            reverse=True
-        )
-        for rank, player in enumerate(sorted_remaining, start=2):
-            player_ranks[player.player_number] = rank
+        from .export_core import value_from_final_ranking
 
         num_players = len(final_state.players)
-
-        # Assign values based on rank
+        values = {
+            seat: value_from_final_ranking(final_state, seat, num_players)
+            for seat in {sample.player for sample in game.samples}
+        }
         for sample in game.samples:
-            rank = player_ranks.get(sample.player, num_players)
-            if num_players <= 1:
-                sample.value = 0.0
-            else:
-                # Linear: 1st=+1, last=-1
-                sample.value = 1.0 - 2.0 * (rank - 1) / (num_players - 1)
+            sample.value = values[sample.player]
 
     def export_to_npz(
         self,
@@ -575,29 +621,57 @@ class GPUMCTSSelfplayRunner:
             policy_indices[i, :len(s.policy_indices)] = s.policy_indices
             policy_values[i, :len(s.policy_values)] = s.policy_values
 
-        # Metadata
-        effective_encoder = encoder_version or self._encoder_version
-
-        # Save
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        np.savez_compressed(
-            output_path,
-            features=features,
-            globals=globals_arr,
-            values=values,
-            policy_indices=policy_indices,
-            policy_values=policy_values,
-            # Metadata
-            board_type=np.asarray(self.config.board_type),
-            board_size=np.asarray(self._board_size),
-            history_length=np.asarray(self._history_length),
-            feature_version=np.asarray(self._feature_version),
-            encoder_version=np.asarray(effective_encoder),
-            in_channels=np.asarray(features.shape[1]),
-            export_version=np.asarray("2.1"),
-            source=np.asarray("gpu_mcts_selfplay"),
-            engine_mode=np.asarray(self.config.engine_mode),
+        # Metadata (safe even when _init_components() has not been called)
+        effective_encoder = (
+            encoder_version
+            or getattr(self, "_encoder_version", None)
+            or getattr(self.config, "encoder_version", "v3")
         )
+        board_type_str = getattr(self.config, "board_type", "hex8")
+        board_size = getattr(
+            self, "_board_size", _BOARD_SIZE_MAP.get(str(board_type_str).lower(), 9)
+        )
+        history_length = getattr(
+            self, "_history_length", getattr(self.config, "history_length", 3)
+        )
+        feature_version = getattr(
+            self, "_feature_version", getattr(self.config, "feature_version", 2)
+        )
+
+        # Atomic save via temporary .npz file in the target directory
+        out_path = Path(output_path)
+        out_dir = out_path.parent if str(out_path.parent) else Path(".")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(out_dir),
+            prefix=f".{out_path.name}.",
+            suffix=".npz",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            np.savez_compressed(
+                str(tmp_path),
+                features=features,
+                globals=globals_arr,
+                values=values,
+                policy_indices=policy_indices,
+                policy_values=policy_values,
+                # Metadata
+                board_type=np.asarray(board_type_str),
+                board_size=np.asarray(board_size),
+                history_length=np.asarray(history_length),
+                feature_version=np.asarray(feature_version),
+                encoder_version=np.asarray(effective_encoder),
+                in_channels=np.asarray(features.shape[1]),
+                export_version=np.asarray("2.1"),
+                source=np.asarray("gpu_mcts_selfplay"),
+                engine_mode=np.asarray(getattr(self.config, "engine_mode", "gumbel-mcts")),
+            )
+            os.replace(tmp_path, out_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
         logger.info(f"Exported {len(all_samples)} samples to {output_path}")
         return len(all_samples)

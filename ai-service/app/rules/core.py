@@ -105,6 +105,98 @@ def get_victory_threshold(
     return round(rings_per_player * (2/3 + (1/3) * (num_players - 1)))
 
 
+# Records a single turn can contain that neither change the board nor belong
+# to a board-changing action: skip_placement / no_placement_action,
+# no_movement_action, skip_capture, no_line_action,
+# no_territory_action / skip_territory_processing, skip_recovery.
+MAX_BOOKKEEPING_RECORDS_PER_TURN = 6
+
+
+def get_max_game_moves(
+    board_type: BoardType,
+    num_players: int,
+    rings_per_player_override: int | None = None,
+) -> int:
+    """Upper bound on the number of move records in any legal game.
+
+    A host move cap at or above this value can never cut a legal game short,
+    so every game ends by the rules with exactly one winner.
+
+    Proof sketch (progress measure, COMPACT_RULES.md section 9, tightened):
+
+    * Let phi = 2 * collapsed cells + markers + eliminated rings. A cell holds
+      at most one of a marker or a collapsed space, so 2C + M <= 2N, and
+      E <= R (all rings in the game), giving phi <= 2N + R.
+    * phi never decreases, and every board-changing action raises it by at
+      least 1: a move or capture segment leaves a departure marker (+1; a
+      landing on a marker trades one marker for one eliminated ring, +0);
+      collapsing a line or region turns markers or empty cells into territory
+      (+1 or +2 per cell); every ring elimination is +1; a recovery slide pays
+      a buried ring (+1). So there are at most phi_max such actions.
+    * Every other record is either attached to one of those actions (a
+      placement is always followed by a move of the placed stack; a line or
+      region choice precedes its collapse), at most one per action, or is one
+      of at most MAX_BOOKKEEPING_RECORDS_PER_TURN bookkeeping records in a
+      turn.
+    * A turn that leaves the board unchanged can only be taken by a player
+      who controls no stack. A player who controls a stack must move, place
+      and move, or remove a cap, all of which raise phi. If no player
+      controls a stack, a player who can place must place and move, and if
+      nobody can, the game is a global stalemate and ends. So among any
+      num_players consecutive turns at least one raises phi, and the game
+      has at most num_players * (phi_max + 1) turns.
+    * Plus at most one swap_sides and one resign/timeout record.
+
+    Total: 2 * phi_max + MAX_BOOKKEEPING_RECORDS_PER_TURN * turns_max + 2.
+    For square8 2-player this is 2,310 records; real games use 50-300.
+    """
+    cfg = BOARD_CONFIGS[board_type]
+    rings_per_player = rings_per_player_override or cfg.rings_per_player
+    phi_max = 2 * cfg.total_spaces + num_players * rings_per_player
+    turns_max = num_players * (phi_max + 1)
+    return 2 * phi_max + MAX_BOOKKEEPING_RECORDS_PER_TURN * turns_max + 2
+
+
+def host_move_cap(
+    requested: int | None,
+    board_type: BoardType,
+    num_players: int,
+    *,
+    allow_early_cutoff: bool = False,
+) -> int:
+    """A game loop's move cap, never below the proven maximum game length.
+
+    ``allow_early_cutoff`` keeps a lower cap on purpose (tests, partial games).
+    """
+    if allow_early_cutoff and requested is not None:
+        return int(requested)
+    return max(int(requested or 0), get_max_game_moves(board_type, num_players))
+
+
+def max_game_moves_for_state(state: GameState) -> int:
+    """get_max_game_moves for the board, player count and ring supply of a game.
+
+    Also accepts a mutable state (anything with ``to_immutable()``).
+    """
+    if not hasattr(state, "board") and hasattr(state, "to_immutable"):
+        state = state.to_immutable()
+    rings_on_board = sum(stack.stack_height for stack in state.board.stacks.values())
+    total_rings = rings_on_board + sum(p.rings_in_hand + p.eliminated_rings for p in state.players)
+    num_players = max(1, len(state.players))
+    rings_per_player = max(1, -(-total_rings // num_players))
+    return get_max_game_moves(state.board_type, num_players, rings_per_player)
+
+
+def effective_move_cap(requested: int | None, state: GameState) -> int:
+    """A host move cap raised, if needed, to the proven maximum game length.
+
+    Game loops call this so that no configured cap can end a legal game
+    before the rules do.
+    """
+    bound = max_game_moves_for_state(state)
+    return bound if requested is None else max(int(requested), bound)
+
+
 def get_territory_victory_minimum(board_type: BoardType, num_players: int) -> int:
     """
     Calculate the minimum territory required for victory.
@@ -464,6 +556,11 @@ def legacy_game_fingerprint(state: GameState) -> str:
         if (state.rules_options or {}).get("departureProtocol") == "r185-v1":
             meta += ":r185:" + ",".join(f"{m.player}-{m.type.value}" for m in state.move_history
                                          if m.type.value in ("resign", "timeout"))
+    elif (getattr(state, "rules_options", None) or {}).get("departureProtocol") == "play-on-v1" and len(state.players) > 2:
+        # Who left decides who can still win, and nothing on the board shows it.
+        left = [f"{m.player}-{m.type.value}" for m in state.move_history if m.type.value in ("resign", "timeout")]
+        if left:
+            meta += ":left:" + ",".join(left)
 
     return "#".join(
         [
