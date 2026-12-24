@@ -18,6 +18,7 @@ import {
   DECLINE_LABEL,
   areasOnOffer,
   describeChain,
+  describeClaimCost,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -163,6 +164,7 @@ export function BackendTurnGuide({
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
+      lastStackClaims: describeClaimCost(gameState, areasOnOffer(choice)),
     });
   })();
 

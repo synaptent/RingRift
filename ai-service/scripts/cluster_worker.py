@@ -2,10 +2,14 @@
 """HTTP CMA-ES worker for distributed evaluation.
 
 Endpoints:
-  - GET /health
+  - GET /health (the only one open without the cluster token)
   - GET /stats
   - POST /preload-pool
   - POST /evaluate
+
+Listens on loopback and this node's Tailscale addresses. See
+docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md for the token, and
+docker/Dockerfile.cmaes-worker for running it in a container.
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     from fastapi import FastAPI
     from pydantic import BaseModel, ConfigDict
-    import uvicorn
+    import uvicorn  # run_private_asgi needs it
 except ImportError:  # pragma: no cover - runtime dependency guard
     print(
         "FastAPI/uvicorn not installed. Run: pip install fastapi uvicorn pydantic",
@@ -34,8 +38,10 @@ except ImportError:  # pragma: no cover - runtime dependency guard
     sys.exit(1)
 
 from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
+from app.config.cluster_listener import container_bind_hosts, run_private_asgi
 from app.distributed.game_collector import InMemoryGameCollector
 from app.models import BoardType, GameState
+from app.p2p.tailscale_address import get_local_tailscale_ipv4
 from app.training.eval_pools import load_state_pool as load_state_pool_raw
 from app.utils.resource_guard import get_memory_usage
 from scripts import run_cmaes_optimization as cmaes
@@ -156,27 +162,19 @@ def _get_memory_info() -> dict[str, Any]:
     }
 
 
-def _get_advertise_ip(host: str) -> str:
-    if host and host not in ("0.0.0.0", "::") and not host.startswith("127."):
-        return host
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.connect(("8.8.8.8", 80))
-        return sock.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        sock.close()
-
-
-def _register_bonjour(worker_id: str, host: str, port: int) -> tuple[Any, Any]:
+def _register_bonjour(worker_id: str, port: int) -> tuple[Any, Any]:
     try:
         from zeroconf import ServiceInfo, Zeroconf
     except ImportError:
         raise RuntimeError("zeroconf not installed; run: pip install zeroconf")
 
+    # Other machines can reach the worker on its Tailscale address only
+    tailscale_ip = get_local_tailscale_ipv4()
+    if not tailscale_ip:
+        raise RuntimeError("no Tailscale address found, so other machines cannot reach this worker")
+
     hostname = socket.gethostname()
-    address = socket.inet_aton(_get_advertise_ip(host))
+    address = socket.inet_aton(tailscale_ip)
     service_name = f"{worker_id}.{SERVICE_TYPE}"
     properties = {
         "worker_id": worker_id,
@@ -364,34 +362,40 @@ def main() -> None:
     global WORKER_ID
 
     parser = argparse.ArgumentParser(description="RingRift CMA-ES HTTP worker")
-    parser.add_argument("--host", default=os.getenv("WORKER_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.getenv("WORKER_PORT", "8765")))
     parser.add_argument("--worker-id", default=os.getenv("WORKER_ID", socket.gethostname()))
     parser.add_argument("--register-bonjour", action="store_true")
+    parser.add_argument(
+        "--container",
+        action="store_true",
+        default=os.getenv("WORKER_CONTAINER") == "1",
+        help="Also listen on this container's own address (not with --network host)",
+    )
     parser.add_argument("--log-level", default=os.getenv("WORKER_LOG_LEVEL", "INFO"))
     args = parser.parse_args()
 
     WORKER_ID = args.worker_id
     logger = setup_script_logging("cluster_worker", level=args.log_level)
 
-    logger.info("Starting CMA-ES worker", extra={"worker_id": WORKER_ID, "host": args.host, "port": args.port})
+    logger.info("Starting CMA-ES worker", extra={"worker_id": WORKER_ID, "port": args.port})
 
     zeroconf = None
     service_info = None
     if args.register_bonjour:
         try:
-            zeroconf, service_info = _register_bonjour(WORKER_ID, args.host, args.port)
+            zeroconf, service_info = _register_bonjour(WORKER_ID, args.port)
             logger.info("Registered Bonjour service", extra={"service": SERVICE_TYPE, "worker_id": WORKER_ID})
         except Exception as exc:
             logger.error(f"Failed to register Bonjour service: {exc}")
             sys.exit(1)
 
     try:
-        uvicorn.run(
+        run_private_asgi(
+            "CMA-ES worker",
+            args.port,
             build_app(),
-            host=args.host,
-            port=args.port,
             log_level=args.log_level.lower(),
+            container_hosts=container_bind_hosts() if args.container else (),
         )
     finally:
         if zeroconf and service_info:

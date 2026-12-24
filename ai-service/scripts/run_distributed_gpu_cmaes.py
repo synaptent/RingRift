@@ -24,6 +24,9 @@ Usage (Worker):
         --board square8
 
 Workers can also be started via SSH from coordinator using --auto-start.
+
+Workers listen on loopback and their Tailscale addresses, and both sides need the
+cluster token (see docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md).
 """
 
 from __future__ import annotations
@@ -55,6 +58,9 @@ from app.ai.multi_opponent_fitness import (
     MultiOpponentResult,
     BASELINE_OPPONENTS,
 )
+from app.config.cluster_auth import require_cluster_auth_token
+from app.config.cluster_listener import run_private_asgi
+from app.distributed.aria2_transport import data_server_headers
 
 # Optional FastAPI/Pydantic imports for worker mode
 try:
@@ -215,7 +221,7 @@ class GPUWorker:
 def run_worker_server(port: int, board_size: int, num_players: int):
     """Run HTTP worker server for remote evaluation."""
     try:
-        import uvicorn
+        import uvicorn  # run_private_asgi needs it
         from fastapi import FastAPI
     except ImportError:
         logger.error("FastAPI/uvicorn not installed. Run: pip install fastapi uvicorn")
@@ -309,7 +315,7 @@ def run_worker_server(port: int, board_size: int, num_players: int):
         }
 
     logger.info(f"Starting worker server on port {port}")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    run_private_asgi("GPU CMA-ES worker", port, app, log_level="warning")
 
 
 # =============================================================================
@@ -386,7 +392,9 @@ class DistributedCoordinator:
         def evaluate_on_worker(args):
             idx, task, url = args
             try:
-                resp = requests.post(f"{url}/evaluate", json=task, timeout=300)
+                resp = requests.post(
+                    f"{url}/evaluate", json=task, headers=data_server_headers(url), timeout=300
+                )
                 if resp.ok:
                     result = resp.json()
                     return idx, result["fitness"], None
@@ -442,6 +450,8 @@ def run_distributed_cmaes(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Run distributed CMA-ES optimization."""
+    require_cluster_auth_token()  # Without it every candidate would score 0
+
     try:
         import cma
     except ImportError:

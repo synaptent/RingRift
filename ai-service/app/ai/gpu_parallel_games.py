@@ -2197,8 +2197,9 @@ class ParallelGameRunner(
         # Returns first line position per game for move recording
         # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
         exact_length_games: set[int] = set()
+        line_ends: dict[int, tuple[int, int]] = {}
         line_positions = process_lines_batch(
-            self.state, mask, option2_probability=0.0, exact_length_games=exact_length_games
+            self.state, mask, option2_probability=0.0, exact_length_games=exact_length_games, line_ends=line_ends
         )
         # RR-CANON-R123: Auto-apply line elimination for self-play (no interactive choice)
         # Capture elimination positions for move recording
@@ -2208,7 +2209,7 @@ class ParallelGameRunner(
         # Games WITH lines: record process_line, or CHOOSE_LINE_OPTION when overlength
         # Games WITHOUT lines: record NO_LINE_ACTION
         self._record_line_phase_moves(
-            mask, games_with_lines, elimination_positions, line_positions, exact_length_games
+            mask, games_with_lines, elimination_positions, line_positions, exact_length_games, line_ends
         )
 
         # Games with another line stay for the next step; the rest advance
@@ -2224,6 +2225,7 @@ class ParallelGameRunner(
         elimination_positions: dict[int, tuple[int, int]],
         line_positions: dict[int, tuple[int, int]],
         exact_length_games: set[int],
+        line_ends: dict[int, tuple[int, int]],
     ) -> None:
         """Record canonical line processing moves to move_history.
 
@@ -2242,6 +2244,8 @@ class ParallelGameRunner(
             elimination_positions: Dict mapping game_idx to (y, x) of eliminated stack
             line_positions: Dict mapping game_idx to (y, x) of first position of processed line
             exact_length_games: Games whose processed line has exactly the required length
+            line_ends: Dict mapping game_idx to (y, x) of the line's other end. Two lines can
+                share their first position.
         """
         from .gpu_game_types import MoveType
 
@@ -2282,6 +2286,9 @@ class ParallelGameRunner(
                 self.state.move_history[g, move_count, 4] = line_y  # to_y: first pos of line
                 self.state.move_history[g, move_count, 5] = line_x  # to_x: first pos of line
                 self.state.move_history[g, move_count, 6] = GamePhase.LINE_PROCESSING
+                end_y, end_x = line_ends.get(g, (-1, -1))
+                self.state.move_history[g, move_count, 7] = end_y
+                self.state.move_history[g, move_count, 8] = end_x
                 self.state.move_count[g] += 1
                 move_count += 1
 
@@ -2459,67 +2466,20 @@ class ParallelGameRunner(
         Returns:
             Boolean mask of games that have more territory regions available.
         """
-        from .gpu_territory import (
-            _find_eligible_territory_cap,
-            _find_regions_with_border_color,
-            _is_color_disconnected,
-        )
+        from .gpu_territory import _has_claimable_region
 
         result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
 
         if not mask.any():
             return result
 
-        import numpy as np
-
         # Optimized 2025-12-24: Pre-extract to avoid per-iteration .item() calls
         game_status_np = self.state.game_status.cpu().numpy()
         current_player_np = self.state.current_player.cpu().numpy()
 
         for g in torch.where(mask)[0].tolist():
-            # Check if game is still active
-            if game_status_np[g] != GameStatus.ACTIVE:
-                continue
-
-            player = int(current_player_np[g])
-
-            # Get board state as numpy for efficiency
-            stack_owner_np = self.state.stack_owner[g].cpu().numpy()
-            stack_height_np = self.state.stack_height[g].cpu().numpy()
-            marker_owner_np = self.state.marker_owner[g].cpu().numpy()
-
-            # RR-CANON-R142 fix: Don't early-exit based on controlling player count
-            # ActiveColors includes ALL rings (buried too), not just controlling players.
-            # Empty regions can be color-disconnected even with 1 controlling player
-            # if another player has buried rings. Let _is_color_disconnected handle filtering.
-            # Only skip if no stacks exist at all.
-            has_any_stacks = (stack_height_np > 0).any()
-            if not has_any_stacks:
-                continue  # No stacks on board, no territory processing possible
-
-            marker_colors = {int(c) for c in np.unique(marker_owner_np) if c > 0}
-
-            if not marker_colors:
-                continue
-
-            # Find all candidate regions with marker barriers
-            candidate_regions = []
-            for border_color in marker_colors:
-                regions = _find_regions_with_border_color(self.state, g, border_color)
-                candidate_regions.extend(regions)
-
-            # Check for color-disconnected regions the player can claim
-            for region, border_player, _start_pos in candidate_regions:
-                if not _is_color_disconnected(self.state, g, region):
-                    continue
-
-                # Check if player has eligible cap outside region
-                cap = _find_eligible_territory_cap(
-                    self.state, g, player, excluded_positions=region
-                )
-                if cap is not None:
-                    result[g] = True
-                    break  # Found one eligible region, that's enough
+            if game_status_np[g] == GameStatus.ACTIVE:
+                result[g] = _has_claimable_region(self.state, g, int(current_player_np[g]))
 
         return result
 
@@ -2527,8 +2487,8 @@ class ParallelGameRunner(
         self,
         mask: torch.Tensor,
         games_with_territory: torch.Tensor,
-        territory_moves: dict[int, list[tuple[int, int, int, int, int]]],
-        region_positions: dict[int, tuple[int, int]],
+        territory_moves: dict[int, list[tuple[int, int, int, int, int, int]]],
+        region_positions: dict[int, tuple[int, int, int]],
         skip_elimination: torch.Tensor | None = None,
     ) -> None:
         """Record canonical territory processing moves to move_history.
@@ -2548,8 +2508,8 @@ class ParallelGameRunner(
         Args:
             mask: Games being processed in this phase
             games_with_territory: Which games had territory to claim
-            territory_moves: Dict mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x)
-            region_positions: Dict mapping game_idx to (y, x) of the last region processed
+            territory_moves: Dict mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x, border)
+            region_positions: Dict mapping game_idx to (y, x, border) of the last region processed
             skip_elimination: Boolean mask - games won by the last region, which is not paid for
         """
         from .gpu_game_types import MoveType
@@ -2582,7 +2542,7 @@ class ParallelGameRunner(
                 # CPU parity: Each territory needs its own CHOOSE + ELIM pair
                 # Record CHOOSE + ELIM pair for each territory processed
                 moves = territory_moves.get(g, [])
-                for elim_player, region_y, region_x, elim_y, elim_x in moves:
+                for elim_player, region_y, region_x, elim_y, elim_x, border in moves:
                     if elim_player != player:
                         continue  # Only record moves for current player
                     if move_count >= self.state.max_history_moves - 1:
@@ -2596,6 +2556,7 @@ class ParallelGameRunner(
                     self.state.move_history[g, move_count, 4] = region_y  # to_y: region representative
                     self.state.move_history[g, move_count, 5] = region_x  # to_x: region representative
                     self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
+                    self.state.move_history[g, move_count, 7] = border  # color of the markers around it
                     self.state.move_count[g] += 1
                     move_count += 1
 
@@ -2612,7 +2573,7 @@ class ParallelGameRunner(
 
                 # The region that won the game comes last and has no elimination
                 if skip_elimination is not None and skip_elimination[g] and move_count < self.state.max_history_moves:
-                    region_y, region_x = region_positions.get(g, (-1, -1))
+                    region_y, region_x, border = region_positions.get(g, (-1, -1, -1))
                     self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_TERRITORY_OPTION
                     self.state.move_history[g, move_count, 1] = player
                     self.state.move_history[g, move_count, 2] = -1
@@ -2620,6 +2581,7 @@ class ParallelGameRunner(
                     self.state.move_history[g, move_count, 4] = region_y
                     self.state.move_history[g, move_count, 5] = region_x
                     self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
+                    self.state.move_history[g, move_count, 7] = border
                     self.state.move_count[g] += 1
             else:
                 # No territory: record NO_TERRITORY_ACTION
