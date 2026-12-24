@@ -424,25 +424,30 @@ export const initializeRateLimiters = (redis: RedisClientType | null) => {
     configs: Object.fromEntries(Object.entries(configs).map(([k, v]) => [k, v.points])),
   });
 
+  logRateLimitBypassStartupStatus();
+};
+
+const logRateLimitBypassStartupStatus = (): void => {
   // Production safety: warn if rate limit bypass is enabled
-  if (isRateLimitBypassEnabled()) {
-    const isProduction = process.env.NODE_ENV === 'production';
-    const level = isProduction ? 'error' : 'warn';
-    const bypassTokenConfigured = !!(
-      process.env.RATE_LIMIT_BYPASS_TOKEN && process.env.RATE_LIMIT_BYPASS_TOKEN.length >= 16
-    );
-    logger[level](
-      `SECURITY: Rate limit bypass is ENABLED. ${isProduction ? 'This is dangerous in production!' : 'Acceptable for testing only.'}`,
-      {
-        event: 'rate_limit_bypass_enabled',
-        bypassTokenConfigured,
-        bypassPattern:
-          process.env.RATE_LIMIT_BYPASS_USER_PATTERN || '^loadtest[._].+@loadtest\\.local$',
-        bypassIPs: process.env.RATE_LIMIT_BYPASS_IPS || '(none)',
-        isProduction,
-      }
-    );
+  if (!isRateLimitBypassEnabled()) {
+    return;
   }
+  const isProduction = process.env.NODE_ENV === 'production';
+  const level = isProduction ? 'error' : 'warn';
+  const bypassTokenConfigured = !!(
+    process.env.RATE_LIMIT_BYPASS_TOKEN && process.env.RATE_LIMIT_BYPASS_TOKEN.length >= 16
+  );
+  logger[level](
+    `SECURITY: Rate limit bypass is ENABLED. ${isProduction ? 'This is dangerous in production!' : 'Acceptable for testing only.'}`,
+    {
+      event: 'rate_limit_bypass_enabled',
+      bypassTokenConfigured,
+      bypassPattern:
+        process.env.RATE_LIMIT_BYPASS_USER_PATTERN || '^loadtest[._].+@loadtest\\.local$',
+      bypassIPs: process.env.RATE_LIMIT_BYPASS_IPS || '(none)',
+      isProduction,
+    }
+  );
 };
 
 /**
@@ -465,6 +470,7 @@ export const initializeMemoryRateLimiters = () => {
   logger.info('In-memory rate limiters initialized (Redis not available)', {
     limiterCount: Object.keys(rateLimiters).length,
   });
+  logRateLimitBypassStartupStatus();
 };
 
 /**
