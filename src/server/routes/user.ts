@@ -1126,6 +1126,7 @@ router.get(
  *       If the recent games query times out or fails, recentGamesAvailable is false
  *       and recentGames is empty. Otherwise recentGamesAvailable is true.
  *       A game whose outcome cannot be determined has outcomeAvailable set to false.
+ *       A game abandoned without a winner has resultReason set to abandonment.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1199,7 +1200,10 @@ router.get(
           id: true,
           boardType: true,
           winnerId: true,
+          // Only the winner and the way a game ended leave this handler.
           gameState: true,
+          finalState: true,
+          outcome: true,
           endedAt: true,
           maxPlayers: true,
           player1: { select: { id: true, username: true } },
@@ -1251,12 +1255,14 @@ router.get(
         },
         recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
-          ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
+          ? recentGamesResult.data.map(({ gameState, finalState, outcome, ...publicFields }) => {
               // An unreadable snapshot cannot erase the rest of a public profile.
               // The winning account, if recorded, is independent of the final seat.
               try {
                 const metadata = replayMetadata({
                   gameState,
+                  finalState,
+                  outcome,
                   status: 'completed',
                   maxPlayers: publicFields.maxPlayers,
                 });
@@ -1264,6 +1270,9 @@ router.get(
                   const { winner, reason } = metadata.result;
                   if (winner != null) return { ...publicFields, winnerSeat: winner };
                   if (reason === 'draw' || reason === 'game_completed') return publicFields;
+                  // Nobody won, but it was not a draw either.
+                  if (reason === 'abandonment' && !publicFields.winnerId)
+                    return { ...publicFields, resultReason: reason };
                 }
               } catch {
                 httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });

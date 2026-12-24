@@ -136,7 +136,7 @@ const BOARD_LABELS: Record<string, string> = {
   hexagonal: 'Hex Large',
 };
 
-type ResultFilter = 'all' | 'wins' | 'losses' | 'draws' | 'abandoned';
+type ResultFilter = 'all' | 'wins' | 'losses' | 'draws' | 'abandoned' | 'unavailable';
 
 const VICTORY_REASONS = new Set<GameResult['reason']>([
   'ring_elimination',
@@ -222,6 +222,7 @@ function AccountHistory({ userId }: { userId: string }) {
       if (resultFilter === 'wins') return result === 'Win';
       if (resultFilter === 'losses') return result === 'Loss';
       if (resultFilter === 'abandoned') return result === 'Abandoned';
+      if (resultFilter === 'unavailable') return result === 'Unavailable';
       return result === 'Draw';
     }
     return true;
@@ -281,6 +282,7 @@ function AccountHistory({ userId }: { userId: string }) {
           <option value="losses">Losses</option>
           <option value="draws">Draws</option>
           <option value="abandoned">Abandoned</option>
+          <option value="unavailable">Unavailable</option>
         </select>
 
         {!error && (

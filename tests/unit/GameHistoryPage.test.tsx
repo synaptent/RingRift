@@ -106,7 +106,7 @@ describe('GameHistoryPage', () => {
     );
     renderPage();
     await screen.findByText('42 moves');
-    expect(screen.getByText('Unavailable')).toBeVisible();
+    expect(screen.getByText('Unavailable', { selector: 'span' })).toBeVisible();
     expect(screen.getAllByText('Draw')).toHaveLength(1);
     const [json, csv] = await downloadBoth();
     expect(JSON.parse(json)).toEqual([
@@ -117,6 +117,9 @@ describe('GameHistoryPage', () => {
     fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'draws' } });
     expect(screen.queryByText('42 moves')).toBeNull();
     expect(screen.getByText('7 moves')).toBeVisible();
+    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'unavailable' } });
+    expect(screen.getByText('42 moves')).toBeVisible();
+    expect(screen.queryByText('7 moves')).toBeNull();
   });
 
   describe('download scope', () => {

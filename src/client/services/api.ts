@@ -932,6 +932,8 @@ export const userApi = {
       winnerId: string | null;
       outcomeAvailable?: boolean;
       winnerSeat?: number;
+      /** Set only for a game abandoned without a winner. */
+      resultReason?: string;
       endedAt: string | null;
       maxPlayers: number;
       player1: { id: string; username: string } | null;
