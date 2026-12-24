@@ -4,7 +4,7 @@
  * use the real state, and touching the board finishes whatever is playing.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import type { MoveAnimationData } from '../components/BoardView';
@@ -101,23 +101,43 @@ export function useBoardPlayback(
       ? receive(stored, state, over, options)
       : settle(stored, state, over, !connected);
   if (asked && !over) playback = hurry(playback);
-  if (playback !== stored) setPlayback(playback);
+
+  // BoardView remembers the last arrival by ID. Undo can reuse even the
+  // same game, move number and landing for a genuinely new flight.
+  const [timeline, setTimeline] = useState(0);
+  if (playback !== stored) {
+    const previous = stored.latest;
+    if (
+      previous &&
+      (state?.id !== previous.id || state.moveHistory.length < previous.moveHistory.length)
+    ) {
+      setTimeline(timeline + 1);
+    }
+    setPlayback(playback);
+  }
 
   const { latest, steps, scale, trace } = playback;
   const head = steps.length > 0 ? steps[0] : undefined;
   const playing = head !== undefined;
 
+  // The timer and the board can both report completion. Neither may
+  // advance a replacement step that inherited the same move number.
+  const finishStep = useCallback(() => {
+    if (!head) return;
+    setPlayback((p) => (p.steps[0] === head ? advance(p, head.id, { rate }) : p));
+  }, [head, rate]);
+
   useEffect(() => {
     if (!head) return;
     const ms = head.ms * scale + (head.kind === 'slide' && motion ? SLIDE_GRACE_MS : 0);
-    const timer = setTimeout(() => setPlayback((p) => advance(p, head.id, { rate })), ms);
+    const timer = setTimeout(finishStep, ms);
     return () => clearTimeout(timer);
-  }, [head, scale, rate, motion]);
+  }, [head, scale, finishStep, motion]);
 
   const onAnimationComplete = useCallback(() => {
     if (head?.kind !== 'slide' || !motion) return;
-    setPlayback((p) => advance(p, head.id, { rate }));
-  }, [head, rate, motion]);
+    finishStep();
+  }, [head, finishStep, motion]);
 
   // Whoever is waiting for the board to catch up.
   const waiting = useRef(new Map<() => void, number>());
@@ -225,13 +245,22 @@ export function useBoardPlayback(
     };
   }, [playing, over]);
 
+  const slide = head?.slide;
+  const animation = useMemo(() => {
+    const move = slide ?? trace;
+    if (!move) return undefined;
+    return {
+      ...move,
+      id: `${timeline}:${move.id}`,
+      ...(slide && { hopMs: (slide.hopMs ?? 0) * scale }),
+    };
+  }, [slide, trace, timeline, scale]);
+
   return {
     shown: head?.state ?? latest,
     playing,
     ending: playing && over,
-    animation: head?.slide
-      ? { ...head.slide, hopMs: (head.slide.hopMs ?? 0) * scale }
-      : (trace ?? undefined),
+    animation,
     claim: head?.claim && {
       ...head.claim,
       highlightMs: head.claim.highlightMs * scale,
