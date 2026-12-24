@@ -69,10 +69,7 @@ describe('RegisterPage error messages', () => {
   // NOTE(owner): src/server/routes/auth.ts:343 (email found by the pre-check) and :389 (unique
   // violation on create) both send legacy code EMAIL_EXISTS, which errorCodes.ts:375 turns into
   // RESOURCE_EMAIL_EXISTS, with different texts. The page cannot tell them apart, so it leaves the
-  // code unmapped and shows the server's text. The pre-check ignores rows with deletedAt set
-  // (auth.ts:334-338) and DataRetentionService.ts:264-271 sets deletedAt and isActive without
-  // changing the email; I did not read the schema, so whether such a row trips the unique
-  // constraint at :389 is cause not established.
+  // code unmapped and shows the server's text.
   it.each([['Email already registered'], ['Email or username already registered']])(
     'shows the server text "%s" for code RESOURCE_EMAIL_EXISTS',
     async (text) => {

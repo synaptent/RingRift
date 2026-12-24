@@ -505,7 +505,7 @@ export class GameRecordRepository {
 
   // ────────────────────────────────────────────────────────────────────────────
   // Human vs AI Game Export (January 2026)
-  // Used by training cluster to import valuable human game data
+  // For review by administrators only. Human games stay out of training.
   // ────────────────────────────────────────────────────────────────────────────
 
   /** Only spectator-visible review games with a declared mixed roster.

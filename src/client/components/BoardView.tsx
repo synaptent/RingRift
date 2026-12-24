@@ -93,6 +93,10 @@ export interface BoardViewProps {
   selectedPosition?: Position | undefined;
   validTargets?: Position[];
   onCellClick?: ((position: Position) => void) | undefined;
+  /** Allow an online host to group native clicks by the browser's click count. */
+  dispatchCellClick?:
+    | ((pos: Position, detail: number, handle: ((to: Position) => void) | undefined) => void)
+    | undefined;
   isSpectator?: boolean;
   /**
    * Optional double-click handler, primarily used by the local sandbox
@@ -205,20 +209,9 @@ export interface BoardViewProps {
   stackDrag?: StackDrag | undefined;
 }
 
-const generateFileLabels = (size: number, skipI = false): string[] => {
-  const labels: string[] = [];
-  let code = 'a'.charCodeAt(0);
-  while (labels.length < size) {
-    const char = String.fromCharCode(code);
-    if (skipI && char === 'i') {
-      code += 1;
-      continue;
-    }
-    labels.push(char);
-    code += 1;
-  }
-  return labels;
-};
+// Keep the same uninterrupted files as formatPosition, including i on square19.
+const generateFileLabels = (size: number): string[] =>
+  Array.from({ length: size }, (_, x) => String.fromCharCode('a'.charCodeAt(0) + x));
 
 /**
  * Generate rank labels for square boards.
@@ -262,6 +255,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   selectedPosition,
   validTargets = [],
   onCellClick,
+  dispatchCellClick = (pos, _detail, handle) => handle?.(pos),
   onCellDoubleClick,
   onCellContextMenu,
   onCellLongPress,
@@ -305,9 +299,41 @@ export const BoardView: React.FC<BoardViewProps> = ({
   const touchStateRef = useRef<{
     lastTapKey: string | null;
     lastTapTime: number;
+    clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
-  }>({ lastTapKey: null, lastTapTime: 0, longPressTimer: null, activeKey: null });
+    longPressKey: string | null;
+  }>({
+    lastTapKey: null,
+    lastTapTime: 0,
+    clickAfterTap: false,
+    longPressTimer: null,
+    activeKey: null,
+    longPressKey: null,
+  });
+
+  // The native menu and our timer can arrive in either order for the same touch.
+  const fireLongPress = (pos: Position, key: string) => {
+    const ts = touchStateRef.current;
+    if (ts.activeKey !== key || ts.longPressKey === key) return;
+    if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
+    ts.longPressTimer = null;
+    ts.lastTapKey = null;
+    ts.longPressKey = key;
+    (onCellLongPress ?? onCellContextMenu)?.(pos);
+  };
+
+  // After release only suppress events identified as touch, never a new mouse or key action.
+  const followsLongPress = (e: React.MouseEvent, key: string) => {
+    const event = e.nativeEvent as MouseEvent & {
+      pointerType?: string;
+      sourceCapabilities?: { firesTouchEvents?: boolean };
+    };
+    return (
+      touchStateRef.current.longPressKey === key &&
+      (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
+    );
+  };
 
   const clearPendingLongPress = useCallback(() => {
     const ts = touchStateRef.current;
@@ -318,13 +344,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.activeKey = null;
   }, []);
 
-  useEffect(() => clearPendingLongPress, [clearPendingLongPress]);
-
-  useEffect(() => {
-    if (isSpectator) {
+  // Replay removes the live handlers without unmounting the board. Retire both
+  // halves of a gesture on that boundary, but not on ordinary handler re-renders.
+  const canLongPress = !!(onCellLongPress || onCellContextMenu);
+  const canDoubleTap = !!onCellDoubleClick;
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    return () => {
       clearPendingLongPress();
-    }
-  }, [isSpectator, clearPendingLongPress]);
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+    };
+  }, [isSpectator, canLongPress, canDoubleTap, clearPendingLongPress]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -471,11 +502,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     () =>
       showCoordinateLabels && !layout.hex
         ? {
-            files: generateFileLabels(boardSize, effectiveBoardType === 'square19'),
+            files: generateFileLabels(boardSize),
             ranks: generateRankLabels(boardSize, squareRankFromBottom),
           }
         : undefined,
-    [showCoordinateLabels, layout, boardSize, effectiveBoardType, squareRankFromBottom]
+    [showCoordinateLabels, layout, boardSize, squareRankFromBottom]
   );
   const notationOptions = useMemo<MoveNotationOptions>(
     () => ({
@@ -835,12 +866,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
-      ts.longPressTimer = setTimeout(() => {
-        ts.longPressTimer = null;
-        if (ts.activeKey !== key) return;
-        ts.activeKey = null;
-        (onCellLongPress ?? onCellContextMenu)?.(pos);
-      }, LONG_PRESS_DELAY_MS);
+      ts.longPressKey = null;
+      ts.longPressTimer = setTimeout(() => fireLongPress(pos, key), LONG_PRESS_DELAY_MS);
     },
     onTouchEnd: (e: React.TouchEvent) => {
       if (isSpectator) return;
@@ -852,15 +879,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
       }
       if (!wasActive) return;
       ts.activeKey = null;
+      if (ts.longPressKey === key) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
         e.preventDefault();
         ts.lastTapKey = null;
         ts.lastTapTime = 0;
-        onCellDoubleClick?.(pos);
+        // Only continue the same gesture when the first tap also fired a click.
+        dispatchCellClick(pos, ts.clickAfterTap ? 2 : 0, onCellDoubleClick);
       } else {
         ts.lastTapKey = key;
         ts.lastTapTime = now;
+        ts.clickAfterTap = false;
       }
     },
     onTouchMove: clearPendingLongPress,
@@ -1006,11 +1036,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-region-overlay={territoryOverlay ? 'true' : undefined}
         data-region-overlay-player={territoryOverlay?.player}
         data-region-overlay-disconnected={territoryOverlay?.isDisconnected ? 'true' : undefined}
-        onClick={() => !isSpectator && onCellClick?.(pos)}
-        onDoubleClick={() => !isSpectator && onCellDoubleClick?.(pos)}
+        onClick={(e) => {
+          if (isSpectator) return;
+          const ts = touchStateRef.current;
+          if ((onCellLongPress || onCellContextMenu) && followsLongPress(e, key)) return;
+          ts.clickAfterTap = ts.lastTapKey === key;
+          dispatchCellClick(pos, e.detail, onCellClick);
+        }}
+        onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!isSpectator) onCellContextMenu?.(pos);
+          if (isSpectator || followsLongPress(e, key)) return;
+          if (touchStateRef.current.activeKey === key) fireLongPress(pos, key);
+          else onCellContextMenu?.(pos);
         }}
         onFocus={() => setFocusedPosition(pos)}
         {...touchHandlers(pos, key)}

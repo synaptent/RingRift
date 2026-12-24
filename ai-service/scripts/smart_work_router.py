@@ -38,6 +38,10 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 
 # Try to import node policies (graceful fallback if not available)
 try:
@@ -347,6 +351,10 @@ def get_training_configs() -> list[tuple[str, int]]:
 
 def trigger_training_on_node(node_id: str, board_type: str, num_players: int) -> bool:
     """Trigger training job targeting specific node."""
+    if NNUE_CLUSTER_TRAINING_BLOCKED:
+        report_nnue_training_blocked(logger, "smart_work_router")
+        return False
+
     # The P2P scheduler will route to appropriate node
     result = http_post(
         f"http://localhost:{P2P_PORT}/training/start",

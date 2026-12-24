@@ -57,6 +57,7 @@ logger = setup_script_logging("export_replay_dataset_parallel")
 from app.db import GameReplayDB
 from app.models import BoardType
 from app.training.export_cache import get_export_cache
+from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 from scripts.lib.cli import BOARD_TYPE_MAP
 
 
@@ -80,7 +81,8 @@ def load_games_from_db(
     With strict_sources, raise on missing or unopenable inputs reached before
     the game cap. Direct callers retain best-effort loading by default.
 
-    Returns list of dicts with 'initial_state', 'moves', 'game_id'.
+    Returns list of dicts with 'initial_state', 'moves', 'game_id'. A game that is in
+    several databases is one entry, with all of them in 'db_paths'.
     NOTE: final_state is NOT computed here - workers compute it during encoding.
     This keeps the loading phase fast.
     """
@@ -93,7 +95,8 @@ def load_games_from_db(
 
     reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
     games = []
-    seen_game_ids = set()
+    loaded: dict[str, dict[str, Any]] = {}
+    refused = set()
     total_loaded = 0
 
     query_filters = {
@@ -157,13 +160,11 @@ def load_games_from_db(
         for meta, initial_state, moves in candidates(db):
             game_id = meta.get("game_id")
 
-            # Deduplication
-            if game_id in seen_game_ids:
+            if game_id in refused:
                 continue
-            seen_game_ids.add(game_id)
-
             metadata = _metadata_dict_from_game_meta(meta)
             if game_id in reserved or not source_is_eligible(meta, metadata, include_sources, exclude_sources):
+                refused.add(game_id)
                 continue
 
             if require_completed:
@@ -171,7 +172,9 @@ def load_games_from_db(
                 if status != "completed":
                     continue
 
-            if not moves:
+            # Another copy of a loaded game. The worker uses it if the first one is damaged.
+            if game_id in loaded:
+                loaded[game_id]["db_paths"].append(db_path)
                 continue
 
             # Don't replay here - let workers compute final_state during encoding
@@ -184,7 +187,9 @@ def load_games_from_db(
                 "moves": moves,
                 "final_state": None,  # Computed by worker
                 "winner": meta.get("winner"),  # From DB - used for value computation
+                "db_paths": [db_path],  # The worker checks the game against its record there
             })
+            loaded[game_id] = games[-1]
 
             total_loaded += 1
             if max_games is not None and total_loaded >= max_games:
@@ -278,6 +283,7 @@ def export_parallel(
             # Earlier entries could describe a different writer's file.
             "publication_identity_version": 2,
             "evaluation_exclusions_version": 2,
+            "replay_filter_version": REPLAY_FILTER_VERSION,
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
             "require_completed": require_completed,
@@ -366,9 +372,13 @@ def export_parallel(
         samples, errors = encoder.encode_games_batch(
             games, num_players, show_progress=True
         )
+        games_left_out = encoder.games_left_out
 
     encode_time = time.time() - encode_start
     logger.info(f"Encoded {len(samples)} samples in {encode_time:.1f}s")
+    logger.info(left_out_report(games_left_out, len(games)))
+    if max_games is not None and games_left_out:
+        logger.info("With several workers, --max-games counts games before the replay filter")
 
     if errors:
         # The batch omits failed games or entire chunks. Don't replace a
@@ -404,6 +414,7 @@ def export_parallel(
     arrays["encoder_version"] = np.asarray(effective_encoder)
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
+    arrays.update(filter_marks(games_left_out))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:
@@ -455,7 +466,7 @@ def export_parallel(
 
     total_time = time.time() - start_time
     logger.info(
-        f"Exported {len(samples)} samples from {len(games)} games "
+        f"Exported {len(samples)} samples from {len(games) - games_left_out.total()} games "
         f"to {output_path} in {total_time:.1f}s"
     )
     logger.info(
@@ -479,7 +490,7 @@ def export_parallel(
             feature_version=feature_version,
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             samples_exported=len(samples),
-            games_exported=len(games),
+            games_exported=len(games) - games_left_out.total(),
         )
 
     return len(samples)

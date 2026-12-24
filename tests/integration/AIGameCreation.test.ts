@@ -107,9 +107,7 @@ describe('AI Game Creation Integration', () => {
         'minimax',
         'mcts',
         'descent',
-        'policy_only',
         'gumbel_mcts',
-        'ig_gmo',
       ] as const;
 
       for (const aiType of validTypes) {

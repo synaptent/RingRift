@@ -34,6 +34,8 @@ Migration Guide:
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 # =============================================================================
 # Re-exports from tracing.py
 # =============================================================================
@@ -85,32 +87,43 @@ from app.coordination.distributed_lock import (
 # Re-exports from app/utils/optional_imports.py
 # =============================================================================
 
+from app.utils import optional_imports as _optional_imports
 from app.utils.optional_imports import (
-    AIOHTTP_AVAILABLE,
-    CUDA_AVAILABLE,
-    MATPLOTLIB_AVAILABLE,
-    MPS_AVAILABLE,
-    # Availability flags
-    NUMPY_AVAILABLE,
-    OPENTELEMETRY_AVAILABLE,
-    PANDAS_AVAILABLE,
-    PROMETHEUS_AVAILABLE,
-    RICH_AVAILABLE,
-    TORCH_AVAILABLE,
-    YAML_AVAILABLE,
-    aiohttp,
-    # Helper functions
     get_availability_summary,
     get_module,
-    # Module aliases
-    numpy,
-    pandas,
-    pd,
     require_module,
-    rich,
-    torch,
-    yaml,
 )
+
+if TYPE_CHECKING:
+    from app.utils.optional_imports import (
+        AIOHTTP_AVAILABLE,
+        CUDA_AVAILABLE,
+        MATPLOTLIB_AVAILABLE,
+        MPS_AVAILABLE,
+        NUMPY_AVAILABLE,
+        OPENTELEMETRY_AVAILABLE,
+        PANDAS_AVAILABLE,
+        PROMETHEUS_AVAILABLE,
+        RICH_AVAILABLE,
+        TORCH_AVAILABLE,
+        YAML_AVAILABLE,
+        aiohttp,
+        numpy,
+        pandas,
+        pd,
+        rich,
+        torch,
+        yaml,
+    )
+
+
+def __getattr__(name: str) -> object:
+    """Look these names up on first use: importing them loads the library, and
+    the AI service imports this module without needing pandas or matplotlib."""
+    if name in __all__:
+        return getattr(_optional_imports, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # =============================================================================
 # Re-exports from app/utils/yaml_utils.py

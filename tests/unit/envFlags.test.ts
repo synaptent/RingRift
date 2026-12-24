@@ -192,6 +192,36 @@ describe('envFlags helpers', () => {
     ).rejects.toThrow(/JWT secrets must not use placeholder values/);
   });
 
+  it.each([
+    '.env.example',
+    '.env.production.example',
+    '.env.staging.example',
+    'docker-compose.yml',
+  ])('rejects the JWT secrets of %s in production, also only one of them', async (file) => {
+    const text = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+    const sample = (name: string) =>
+      text.match(new RegExp(`^[ -]*${name}=(?:\\$\\{${name}:-)?([^}\\s]+)`, 'm'))![1];
+    const strong = { JWT_SECRET: STRONG_ACCESS, JWT_REFRESH_SECRET: STRONG_REFRESH };
+    for (const name of ['JWT_SECRET', 'JWT_REFRESH_SECRET']) {
+      await expect(loadConfigAs({ ...PROD_BASE, ...strong, [name]: sample(name) })).rejects.toThrow(
+        /JWT secrets must not use placeholder values/
+      );
+    }
+  });
+
+  it.each([
+    'dev-jwt-secret-for-local-demo-only-32chars',
+    'dev-refresh-secret-for-local-demo-32chars',
+    'dev-jwt-secret-for-local-testing-only-32chars',
+    'dev-refresh-secret-for-local-testing-32chars',
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...',
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo',
+  ])('rejects the former example value %s in production', async (value) => {
+    await expect(
+      loadConfigAs({ ...PROD_BASE, JWT_SECRET: value, JWT_REFRESH_SECRET: STRONG_REFRESH })
+    ).rejects.toThrow(/JWT secrets must not use placeholder values/);
+  });
+
   it('rejects too-short JWT secrets in production', async () => {
     await expect(
       loadConfigAs({

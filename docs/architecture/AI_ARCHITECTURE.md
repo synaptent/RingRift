@@ -300,7 +300,9 @@ behaviour across TS and Python.
 **Backend-exposed non-ladder AI types (explicit overrides only):**
 
 - **PolicyOnlyAI** (`policy_only`): Direct NN policy inference without search. Used for evaluation, latency baselines, and research tooling; not part of the canonical difficulty ladder.
-- **IG-GMO** (`ig_gmo`): Experimental information-gain GMO. Exposed for research/tournament tooling and explicit overrides; not part of the canonical difficulty ladder.
+- **IG-GMO** (`ig_gmo`): Experimental information-gain GMO for research and tournament tooling; not part of the canonical difficulty ladder.
+
+These two run in scripts only. `/ai/move` refuses them, and `hybrid_nn`, `improved_mcts`, `gnn` and `hybrid`, with `422 ai_type_unavailable`, because it cannot build them. `gpu_minimax` searches there with the hand-written evaluation; in scripts it stops if its network is missing.
 
 **Supporting / experimental components:**
 
@@ -730,7 +732,7 @@ Level 3: Random Valid Move Selection
 #### Level 1: Remote AI Service
 
 - Uses Python microservice for sophisticated AI
-- Supports all backend-exposed AI types (random, heuristic, minimax, mcts, descent, policy_only, gumbel_mcts, ig_gmo)
+- Supports the ladder's AI types (random, heuristic, minimax, mcts, descent, gumbel_mcts, maxn, brs) and refuses policy_only and ig_gmo
 - Provides evaluation scores and thinking time metrics
 - Protected by circuit breaker
 

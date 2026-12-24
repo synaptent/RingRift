@@ -266,14 +266,18 @@ def parallel(publication, monkeypatch):
     import __future__
 
     import time
+    from collections import Counter
     from unittest.mock import MagicMock, Mock
 
     import numpy as np
+
+    from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 
     source = (ROOT / "scripts/export_replay_dataset_parallel.py").read_text()
     (function,) = [node for node in ast.parse(source).body if getattr(node, "name", "") == "export_parallel"]
     arrays = {"features": np.ones((2, 3, 4, 4), dtype=np.float32), "values": np.array([1, -1])}
     encoder = MagicMock()
+    encoder.return_value.__enter__.return_value.games_left_out = Counter()
     encode = encoder.return_value.__enter__.return_value.encode_games_batch
     encode.return_value = ([object(), object()], [])
     stub = SimpleNamespace(ParallelEncoder=encoder, samples_to_arrays=lambda _: arrays.copy())
@@ -290,6 +294,9 @@ def parallel(publication, monkeypatch):
         "logger": Mock(),
         "load_games_from_db": load,
         "get_export_cache": lambda: cache,
+        "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
+        "filter_marks": filter_marks,
+        "left_out_report": left_out_report,
     }
     code = compile(
         ast.Module(body=[function], type_ignores=[]), "parallel_save", "exec", __future__.annotations.compiler_flag
@@ -1073,7 +1080,10 @@ def _serial_request(cache, export, source):
     module = ast.parse("def request(args, board_type='square8', include_sources=None, exclude_sources=None): pass")
     module.body[0].body = body[start:end]
     assert "safe_emit_event_async" not in ast.unparse(module)
+    from app.training.replay_filter import REPLAY_FILTER_VERSION
+
     scope = {
+        "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
         "db_paths": [str(source)],
         "get_export_cache": lambda: cache,
         "export_replay_dataset_multi": export,

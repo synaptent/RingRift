@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
 import { isReplayPage, recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
@@ -40,6 +40,8 @@ export interface ReplayPanelProps {
   onReplayModeChange: (inReplayMode: boolean) => void;
   /** The sandbox can also end replay after a successful fork or scenario load. */
   hostInReplayMode?: boolean;
+  /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
+  hostSession?: object | null;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -232,6 +234,7 @@ function AccountReplayPanel({
   onStateChange,
   onReplayModeChange,
   hostInReplayMode,
+  hostSession,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
@@ -268,6 +271,10 @@ function AccountReplayPanel({
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   const [isLoadingReplay, setIsLoadingReplay] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
+
+  // The board remembers completed animation IDs across seeks and panel remounts.
+  const panelId = useId();
+  const animationSequence = useRef(0);
 
   // Timer for auto-play
   const playTimerRef = useRef<number | null>(null);
@@ -475,18 +482,18 @@ function AccountReplayPanel({
         ...(from ? { from } : {}),
         to,
         playerNumber: move.player,
-        id: `backend-replay-${targetIndex}`,
+        id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
       };
 
       onAnimationChange(animation);
     },
-    [onAnimationChange]
+    [onAnimationChange, panelId]
   );
 
   /**
    * Jump to a specific move index (0..totalMoves) and recompute state/animation.
    */
-  const jumpToMove = useCallback(
+  const showMove = useCallback(
     (target: number) => {
       if (!record) return false;
 
@@ -497,6 +504,16 @@ function AccountReplayPanel({
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
+  );
+
+  // A manual seek holds the chosen position, even if the same row was selected.
+  const jumpToMove = useCallback(
+    (target: number) => {
+      clearPlaybackTimer();
+      setIsPlaying(false);
+      showMove(target);
+    },
+    [clearPlaybackTimer, showMove]
   );
 
   const stepBack = useCallback(() => {
@@ -533,9 +550,9 @@ function AccountReplayPanel({
       setIsPlaying(false);
       return;
     }
-    if (currentMoveIndex >= record.moves.length && !jumpToMove(0)) return;
+    if (currentMoveIndex >= record.moves.length && !showMove(0)) return;
     setIsPlaying(true);
-  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, jumpToMove]);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove]);
 
   // Auto-play timer
   useEffect(() => {
@@ -554,7 +571,7 @@ function AccountReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      if (!jumpToMove(nextIndex)) return;
+      if (!showMove(nextIndex)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
@@ -569,7 +586,7 @@ function AccountReplayPanel({
         playTimerRef.current = null;
       }
     };
-  }, [isPlaying, playbackSpeed, currentMoveIndex, record, jumpToMove]);
+  }, [isPlaying, playbackSpeed, currentMoveIndex, record, showMove]);
 
   // Keyboard shortcuts (only when a replay is active)
   useEffect(() => {
@@ -692,12 +709,18 @@ function AccountReplayPanel({
     ]
   );
 
-  function cancelReplayLoad() {
+  const cancelReplayLoad = useCallback(() => {
     retireRead();
     setIsLoadingReplay(false);
     setSelectedGameId(null);
     setSelectedGameSource(undefined);
-  }
+  }, [retireRead]);
+
+  // A pending request has not yet entered replay mode. Replacing the sandbox
+  // must retire it before its response can take over the new board.
+  useLayoutEffect(() => {
+    if (activeRead.current) cancelReplayLoad();
+  }, [hostSession, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(
@@ -748,6 +771,10 @@ function AccountReplayPanel({
 
   // Convert canonical Move list into the compact MoveHistory surface.
   const movesForHistory: Move[] = movesForDisplay;
+  // Match SandboxBoardSection using the recording's board, even when the live board differs.
+  const notationOptions = record
+    ? { boardType: record.boardType, squareRankFromBottom: true }
+    : undefined;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Render
@@ -933,14 +960,19 @@ function AccountReplayPanel({
 
                   {/* Current move info */}
                   <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700">
-                    <MoveInfo move={currentReplayMove} moveNumber={currentMoveIndex} />
+                    <MoveInfo
+                      move={currentReplayMove}
+                      moveNumber={currentMoveIndex}
+                      notationOptions={notationOptions}
+                    />
                   </div>
 
                   {/* Move history */}
                   {movesForHistory.length > 0 && (
                     <MoveHistory
                       moves={movesForHistory}
-                      boardType={record.boardType as BoardType}
+                      boardType={record.boardType}
+                      notationOptions={notationOptions}
                       currentMoveIndex={currentMoveIndex - 1}
                       onMoveClick={(index) => jumpToMove(index + 1)}
                       maxHeight="max-h-32"

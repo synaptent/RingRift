@@ -6,6 +6,9 @@ Provides endpoints for training loop monitoring and Elo velocity tracking:
 - GET /training/status - Aggregate training status
 - GET /training/feedback - FeedbackAccelerator status
 
+These routes only read the FeedbackAccelerator that already runs in this service. When
+there is none they answer 503 and do not create one.
+
 Usage:
     from app.routes import training_router
 
@@ -19,8 +22,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+
+from app.routes.running_parts import running_feedback_accelerator
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +45,8 @@ class EloVelocityResponse(BaseModel):
     elo_per_hour: float = Field(..., description="Elo points gained per hour")
     elo_per_game: float = Field(0.0, description="Elo points gained per game")
     trend: str = Field(..., description="Trend: 'improving', 'stable', or 'declining'")
-    lookback_hours: float = Field(24.0, description="Lookback period for calculation")
-    games_in_period: int = Field(0, description="Games played in lookback period")
+    lookback_hours: float = Field(24.0, description="The requested value. Not used in the calculation")
+    games_in_period: int = Field(0, description="Games played over the Elo history that is kept")
     current_elo: float = Field(1500.0, description="Current Elo rating")
 
 
@@ -80,8 +85,25 @@ class FeedbackStatusResponse(BaseModel):
 # =============================================================================
 
 
+def _require_feedback_accelerator() -> Any:
+    """Return the accelerator this service already uses, or answer 503."""
+    accelerator = running_feedback_accelerator()
+    if accelerator is None:
+        raise HTTPException(status_code=503, detail="FeedbackAccelerator not running")
+    return accelerator
+
+
 @router.get("/{config_key}/velocity", response_model=EloVelocityResponse)
-async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> EloVelocityResponse:
+async def get_elo_velocity(
+    config_key: str,
+    lookback_hours: float = Query(
+        24.0,
+        gt=0.0,
+        le=8760.0,
+        allow_inf_nan=False,
+        description="Not used in the calculation, only repeated in the answer",
+    ),
+) -> EloVelocityResponse:
     """Get Elo velocity (improvement rate) for a configuration.
 
     This endpoint exposes the Elo velocity tracking added in December 2025.
@@ -89,15 +111,14 @@ async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> Elo
 
     Args:
         config_key: Configuration key (e.g., "hex8_2p", "square8_4p")
-        lookback_hours: Hours to look back for trend calculation (default: 24)
+        lookback_hours: Not used in the calculation, only repeated in the answer. The
+            values cover all the Elo history the accelerator keeps for the configuration.
 
     Returns:
         Elo velocity metrics including trend and current Elo
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         momentum = accelerator.get_config_momentum(config_key)
 
         if momentum is None:
@@ -126,8 +147,9 @@ async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> Elo
         # Compute games in period
         games_in_period = 0
         if len(momentum.elo_history) >= 2:
-            games_in_period = (
-                momentum.elo_history[-1].games_played - momentum.elo_history[0].games_played
+            # The count can go down: an evaluation without a game count is stored as 0
+            games_in_period = max(
+                0, momentum.elo_history[-1].games_played - momentum.elo_history[0].games_played
             )
 
         return EloVelocityResponse(
@@ -140,12 +162,11 @@ async def get_elo_velocity(config_key: str, lookback_hours: float = 24.0) -> Elo
             current_elo=momentum.current_elo,
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting Elo velocity for {config_key}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to compute Elo velocity")
 
 
 @router.get("/{config_key}/momentum", response_model=MomentumResponse)
@@ -162,9 +183,7 @@ async def get_momentum(config_key: str) -> MomentumResponse:
         Full momentum status
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         momentum = accelerator.get_config_momentum(config_key)
 
         if momentum is None:
@@ -187,12 +206,9 @@ async def get_momentum(config_key: str) -> MomentumResponse:
 
     except HTTPException:
         raise
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
     except Exception as e:
         logger.error(f"Error getting momentum for {config_key}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to read momentum status")
 
 
 @router.get("/status", response_model=TrainingStatusResponse)
@@ -205,9 +221,7 @@ async def get_training_status() -> TrainingStatusResponse:
         Aggregate training status
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
         status = accelerator.get_status_summary()
 
         return TrainingStatusResponse(
@@ -218,12 +232,11 @@ async def get_training_status() -> TrainingStatusResponse:
             configs=status.get("configs", {}),
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting training status: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to read training status")
 
 
 @router.get("/feedback", response_model=FeedbackStatusResponse)
@@ -236,9 +249,7 @@ async def get_feedback_status() -> FeedbackStatusResponse:
         Feedback loop status with recommendations
     """
     try:
-        from app.training.feedback_accelerator import get_feedback_accelerator
-
-        accelerator = get_feedback_accelerator()
+        accelerator = _require_feedback_accelerator()
 
         improving = accelerator.get_improving_configs()
         plateau = accelerator.get_plateau_configs()
@@ -251,9 +262,8 @@ async def get_feedback_status() -> FeedbackStatusResponse:
             recommended_multiplier=aggregate.get("recommended_multiplier", 1.0),
         )
 
-    except ImportError as e:
-        logger.warning(f"FeedbackAccelerator not available: {e}")
-        raise HTTPException(status_code=503, detail="FeedbackAccelerator not available")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting feedback status: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to read feedback status")

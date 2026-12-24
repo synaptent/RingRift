@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from aiohttp import ClientTimeout, web
     from ..models import TrainingJob, TrainingThresholds, NodeInfo
 
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -547,7 +551,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             total_games = config_data.get("total_games", 0)
 
             # Check NNUE training threshold (using adaptive thresholds)
-            if thresholds.auto_nnue_enabled:
+            if thresholds.auto_nnue_enabled and not NNUE_CLUSTER_TRAINING_BLOCKED:
                 last_nnue_games = self.games_at_last_nnue_train.get(config_key, 0)
                 min_games = thresholds.get_effective_min_games("nnue")
                 incremental = thresholds.get_effective_incremental("nnue")
@@ -681,6 +685,10 @@ class TrainingCoordinator(EventSubscriptionMixin):
         December 2025: Added quorum validation before critical training dispatch
         to prevent operations during cluster instability.
         """
+        if job_config["job_type"] == "nnue" and NNUE_CLUSTER_TRAINING_BLOCKED:
+            report_nnue_training_blocked(logger, "Training dispatch")
+            return None
+
         # Critical operation: Check quorum health before dispatching training
         # Block only when quorum is LOST - allow degraded-mode operation for resilience
         if self.get_quorum_health_level:

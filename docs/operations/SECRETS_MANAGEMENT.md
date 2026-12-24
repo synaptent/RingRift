@@ -58,14 +58,19 @@ RingRift uses several types of secrets:
 
 ### Default Development Secrets
 
-In development mode (`NODE_ENV=development`), the application uses fallback secrets:
+With `NODE_ENV=development` or `NODE_ENV=staging`, a missing or published JWT secret is replaced by a random one:
 
-- `JWT_SECRET` defaults to `dev-access-token-secret`
-- `JWT_REFRESH_SECRET` defaults to `dev-refresh-token-secret`
+- It is kept in a private file in `~/.ringrift` (or `RINGRIFT_DEV_SECRET_DIR`), so sessions survive a restart
+- A published example value in that file is replaced too
+
+Our staging setup runs with `NODE_ENV=production`, so it needs real secrets.
+
+Other settings in development:
+
 - `DATABASE_URL` is optional (uses local PostgreSQL)
 - `REDIS_URL` defaults to `redis://localhost:6379`
 
-**⚠️ Warning:** These defaults are detected and rejected in production mode.
+**⚠️ Warning:** Production needs real secrets. It rejects missing and placeholder values.
 
 ## Production Environment
 
@@ -97,7 +102,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 The application validates secrets at startup. In production, it will:
 
 1. **Fail fast** if required secrets are missing
-2. **Reject placeholder values** from `.env.example` or `docker-compose.yml`
+2. **Reject placeholder values** from our example files (`.env*.example`, `docker-compose.yml`) or guides
 3. **Enforce minimum length** for JWT secrets (32+ characters)
 4. **Validate URL format** for service URLs
 
@@ -310,7 +315,7 @@ For zero-downtime JWT rotation, implement key versioning:
 
 ### "JWT secrets must not use placeholder values"
 
-**Cause:** You're running in production mode with placeholder secrets from `.env.example`.
+**Cause:** You're running in production mode with placeholder secrets from one of our example files or guides.
 
 **Solution:** Generate new, unique secrets:
 

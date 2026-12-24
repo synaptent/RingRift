@@ -80,6 +80,7 @@ import { getDatabaseClient } from '../../src/server/database/connection';
 import userRouter from '../../src/server/routes/user';
 import authRouter from '../../src/server/routes/auth';
 import { authenticate } from '../../src/server/middleware/auth';
+import { sendVerificationEmail } from '../../src/server/utils/email';
 import { errorHandler } from '../../src/server/middleware/errorHandler';
 import {
   DataRetentionService,
@@ -207,6 +208,33 @@ function resetDatabase() {
   moveIdCounter = 0;
 }
 
+/** The conditions the server uses in findMany and updateMany. */
+function matchesUser(user: MockUser, where: any = {}): boolean {
+  if (where.id !== undefined && user.id !== where.id) return false;
+  if (where.isActive !== undefined && user.isActive !== where.isActive) return false;
+  if (where.gamesPlayed?.gt !== undefined && user.gamesPlayed <= where.gamesPlayed.gt) return false;
+  if (where.emailVerified !== undefined && user.emailVerified !== where.emailVerified) return false;
+  if (where.verificationToken && user.verificationToken !== where.verificationToken) return false;
+  // As in SQL, null is not earlier than any date
+  const sentBefore = where.verificationEmailSentAt?.lt;
+  if (sentBefore && !(user.verificationEmailSentAt && user.verificationEmailSentAt < sentBefore))
+    return false;
+  if (where.deletedAt === null && user.deletedAt !== null) return false;
+  if (where.deletedAt?.not === null && user.deletedAt === null) return false;
+  const email = where.NOT?.email;
+  if (email && user.email.startsWith(email.startsWith) && user.email.endsWith(email.endsWith))
+    return false;
+  return true;
+}
+
+function changeUser(user: MockUser, { tokenVersion, ...data }: any): void {
+  if (tokenVersion !== undefined) {
+    user.tokenVersion =
+      typeof tokenVersion === 'object' ? user.tokenVersion + tokenVersion.increment : tokenVersion;
+  }
+  Object.assign(user, data);
+}
+
 function createMockPrisma(): MockPrismaClient {
   return {
     user: {
@@ -255,20 +283,18 @@ function createMockPrisma(): MockPrismaClient {
         }
         return null;
       }),
-      findMany: jest.fn(async ({ where }: { where?: any } = {}) => {
-        const result: MockUser[] = [];
-        for (const user of users.values()) {
-          let matches = true;
-          if (where) {
-            if (where.isActive !== undefined && user.isActive !== where.isActive) matches = false;
-            if (where.gamesPlayed?.gt !== undefined && user.gamesPlayed <= where.gamesPlayed.gt)
-              matches = false;
-          }
-          if (matches) result.push(user);
-        }
-        return result;
-      }),
+      findMany: jest.fn(async ({ where }: { where?: any } = {}) =>
+        [...users.values()].filter((user) => matchesUser(user, where))
+      ),
       create: jest.fn(async ({ data }: { data: any }) => {
+        for (const field of ['email', 'username'] as const) {
+          if ([...users.values()].some((user) => user[field] === data[field])) {
+            throw Object.assign(new Error('Unique constraint failed'), {
+              code: 'P2002',
+              meta: { target: [field] },
+            });
+          }
+        }
         userIdCounter++;
         const id = `user-${userIdCounter}`;
         const user: MockUser = {
@@ -300,54 +326,15 @@ function createMockPrisma(): MockPrismaClient {
         const user = users.get(where.id);
         if (!user) throw new Error('User not found');
 
-        if (data.isActive !== undefined) user.isActive = data.isActive;
-        if (data.deletedAt !== undefined) user.deletedAt = data.deletedAt;
-        if (data.email !== undefined) user.email = data.email;
-        if (data.username !== undefined) user.username = data.username;
-        if (data.lastLoginAt !== undefined) user.lastLoginAt = data.lastLoginAt;
-        if (data.passwordHash !== undefined) user.passwordHash = data.passwordHash;
-        if (data.verificationToken !== undefined) user.verificationToken = data.verificationToken;
-        if (data.verificationTokenExpires !== undefined)
-          user.verificationTokenExpires = data.verificationTokenExpires;
-        if (data.passwordResetToken !== undefined)
-          user.passwordResetToken = data.passwordResetToken;
-        if (data.passwordResetExpires !== undefined)
-          user.passwordResetExpires = data.passwordResetExpires;
-        if (data.tokenVersion !== undefined) {
-          if (typeof data.tokenVersion === 'object' && data.tokenVersion.increment) {
-            user.tokenVersion += data.tokenVersion.increment;
-          } else {
-            user.tokenVersion = data.tokenVersion;
-          }
-        }
+        changeUser(user, data);
         user.updatedAt = new Date();
 
         return user;
       }),
       updateMany: jest.fn(async ({ where, data }: { where: any; data: any }) => {
-        let count = 0;
-        for (const user of users.values()) {
-          let matches = true;
-          if (where.emailVerified !== undefined && user.emailVerified !== where.emailVerified)
-            matches = false;
-          if (where.createdAt?.lt && user.createdAt >= where.createdAt.lt) matches = false;
-          // As in SQL, null is not earlier than any date
-          if (
-            where.verificationEmailSentAt?.lt &&
-            !(
-              user.verificationEmailSentAt &&
-              user.verificationEmailSentAt < where.verificationEmailSentAt.lt
-            )
-          )
-            matches = false;
-          if (where.deletedAt === null && user.deletedAt !== null) matches = false;
-          if (matches) {
-            if (data.deletedAt !== undefined) user.deletedAt = data.deletedAt;
-            if (data.isActive !== undefined) user.isActive = data.isActive;
-            count++;
-          }
-        }
-        return { count };
+        const matching = [...users.values()].filter((user) => matchesUser(user, where));
+        matching.forEach((user) => changeUser(user, data));
+        return { count: matching.length };
       }),
       deleteMany: jest.fn(async ({ where }: { where: any }) => {
         const toDelete: string[] = [];
@@ -667,6 +654,9 @@ async function createTestUser(
     emailVerified?: boolean;
     createdAt?: Date;
     verificationEmailSentAt?: Date;
+    verificationToken?: string;
+    deletedAt?: Date;
+    isActive?: boolean;
     gamesPlayed?: number;
     gamesWon?: number;
     rating?: number;
@@ -680,7 +670,9 @@ async function createTestUser(
       username,
       passwordHash,
       role: 'USER',
-      isActive: true,
+      isActive: options.isActive ?? true,
+      deletedAt: options.deletedAt,
+      verificationToken: options.verificationToken,
       emailVerified: options.emailVerified !== undefined ? options.emailVerified : true,
       createdAt: options.createdAt || new Date(),
       verificationEmailSentAt: options.verificationEmailSentAt || null,
@@ -982,6 +974,89 @@ describe('Data Lifecycle Validation Tests', () => {
       const updatedUser = users.get(user.id);
       expect(updatedUser?.deletedAt).not.toBeNull();
       expect(updatedUser?.isActive).toBe(false);
+    });
+
+    describe('email address and username of a removed account', () => {
+      const signUp = (name: string) =>
+        request(app)
+          .post('/api/auth/register')
+          .send({
+            email: `${name}@example.com`,
+            username: name,
+            password: 'Password123',
+            confirmPassword: 'Password123',
+          });
+      const runCleanup = () => new DataRetentionService(mockPrisma as any).runRetentionTasks();
+
+      test('can be used again at once, and finished games keep their player ids', async () => {
+        const { user } = await createTestUser('again@example.com', 'again', {
+          emailVerified: false,
+          verificationEmailSentAt: daysAgo(8),
+          verificationToken: 'old-link',
+        });
+        const { user: opponent } = await createTestUser('opponent@example.com', 'opponent');
+        const game = await mockPrisma.game.create({
+          data: { player1Id: user.id, player2Id: opponent.id, winnerId: user.id },
+        });
+        await signUp('again').expect(409);
+
+        await runCleanup();
+
+        expect(sendVerificationEmail).not.toHaveBeenCalled();
+        expect(users.get(user.id)).toMatchObject({
+          email: `deleted+${user.id}@example.invalid`,
+          isActive: false,
+          tokenVersion: 1,
+          verificationToken: null,
+        });
+        expect(isDeletedUserUsername(users.get(user.id)!.username)).toBe(true);
+        expect(games.get(game.id)).toMatchObject({ player1Id: user.id, winnerId: user.id });
+
+        await signUp('again').expect(201);
+        // One email, for the new account.
+        expect(sendVerificationEmail).toHaveBeenCalledTimes(1);
+      });
+
+      test('are freed for accounts marked by an earlier version, which keep their date', async () => {
+        const marked = daysAgo(5);
+        const { user } = await createTestUser('earlier@example.com', 'earlier', {
+          emailVerified: false,
+          verificationEmailSentAt: daysAgo(13),
+          deletedAt: marked,
+          isActive: false,
+        });
+
+        await runCleanup();
+        expect(users.get(user.id)?.deletedAt).toBe(marked);
+        await signUp('earlier').expect(201);
+
+        // The next run has nothing left to change.
+        const version = users.get(user.id)?.tokenVersion;
+        await runCleanup();
+        expect(users.get(user.id)?.tokenVersion).toBe(version);
+      });
+
+      test('stay with an account that is confirmed while the cleanup runs', async () => {
+        const { user } = await createTestUser('justintime@example.com', 'justintime', {
+          emailVerified: false,
+          verificationEmailSentAt: daysAgo(8),
+        });
+        const find = mockPrisma.user.findMany.getMockImplementation()!;
+        mockPrisma.user.findMany.mockImplementation(async (args) => {
+          const found = await find(args);
+          user.emailVerified = true;
+          return found;
+        });
+
+        const report = await runCleanup();
+
+        expect(report.deletedUnverified).toBe(0);
+        expect(users.get(user.id)).toMatchObject({
+          username: 'justintime',
+          isActive: true,
+          deletedAt: null,
+        });
+      });
     });
 
     test('should keep old unverified accounts that were never sent a confirmation email', async () => {

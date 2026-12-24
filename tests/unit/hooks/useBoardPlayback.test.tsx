@@ -164,6 +164,44 @@ describe('useBoardPlayback', () => {
     expect(done).toHaveBeenCalledTimes(2);
   });
 
+  it('resolves pending whenShown waiters on undo, switching games, or clearing state', async () => {
+    // Undo while move 2 is animating must release callers waiting for move 2.
+    const { result, rerender } = play({ game: slid });
+    rerender({ game: claimed });
+    expect(result.current.playing).toBe(true);
+    const onUndo = jest.fn();
+    void result.current.whenShown(2).then(onUndo);
+    await Promise.resolve();
+    expect(onUndo).not.toHaveBeenCalled();
+
+    rerender({ game: slid });
+    await Promise.resolve();
+    expect(result.current.playing).toBe(false);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+
+    // Switching to another game with fewer moves must also release pending waiters.
+    rerender({ game: claimed });
+    expect(result.current.playing).toBe(true);
+    const onNewGame = jest.fn();
+    void result.current.whenShown(2).then(onNewGame);
+    await Promise.resolve();
+    expect(onNewGame).not.toHaveBeenCalled();
+
+    rerender({ game: { ...start, id: 'other-game' } });
+    await Promise.resolve();
+    expect(result.current.playing).toBe(false);
+    expect(onNewGame).toHaveBeenCalledTimes(1);
+
+    // Clearing game state to null must release pending waiters too.
+    rerender({ game: { ...slid, id: 'other-game' } });
+    expect(result.current.playing).toBe(true);
+    const onClear = jest.fn();
+    void result.current.whenShown(1).then(onClear);
+    rerender({ game: null });
+    await Promise.resolve();
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
   it('drops everything for an undo, another game or a look back', () => {
     const { result, rerender } = play({ game: slid });
     rerender({ game: claimed });
