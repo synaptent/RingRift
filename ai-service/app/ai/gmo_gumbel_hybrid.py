@@ -42,6 +42,7 @@ warnings.warn(
 )
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,7 @@ from ..rules.mutable_state import MutableGameState
 from .base import BaseAI
 from .gmo_ai import GMOAI, GMOConfig, estimate_uncertainty
 from .gumbel_common import GumbelAction  # Unified data structure
+from .turn_budget import decision_expired, out_of_time
 
 logger = logging.getLogger(__name__)
 
@@ -259,8 +261,13 @@ class GumbelMCTSGMOAI(BaseAI):
         self,
         game_state: GameState,
         actions: list[GumbelAction],
+        should_stop: Callable[[], bool] = decision_expired,
     ) -> GumbelAction:
-        """Run Sequential Halving to find the best action."""
+        """Run Sequential Halving to find the best action.
+
+        Once ``should_stop`` is true, the best action visited so far is
+        returned; the first action always gets a simulation.
+        """
         m = len(actions)
         if m == 1:
             return actions[0]
@@ -277,9 +284,13 @@ class GumbelMCTSGMOAI(BaseAI):
 
             # Simulate each action
             for action in remaining:
-                value_sum = self._simulate_action(game_state, action.move, sims_per_action)
-                action.visit_count += sims_per_action
-                action.total_value += value_sum
+                for _sim in range(sims_per_action):
+                    if any(a.visit_count for a in actions) and should_stop():
+                        visited = [a for a in remaining if a.visit_count]
+                        most = max(a.visit_count for a in visited)
+                        return max(visited, key=lambda a: a.completed_q(most))
+                    action.total_value += self._simulate_action(game_state, action.move, 1)
+                    action.visit_count += 1
 
             # Sort by completed Q-value and keep top half
             max_visits = max(a.visit_count for a in remaining)
@@ -357,7 +368,8 @@ class GumbelMCTSGMOAI(BaseAI):
         return self._evaluate_leaf_gmo(mstate.to_immutable(), is_opponent)
 
     def select_move(self, game_state: GameState) -> Move | None:
-        """Select best move using GMO-Gumbel MCTS."""
+        """Select best move using GMO-Gumbel MCTS, within ``config.think_time`` if set."""
+        stop = out_of_time(self.config.think_time)
         valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
@@ -386,7 +398,7 @@ class GumbelMCTSGMOAI(BaseAI):
             return actions[0].move
 
         # Sequential Halving
-        best_action = self._sequential_halving(game_state, actions)
+        best_action = self._sequential_halving(game_state, actions, stop)
 
         self._last_search_actions = actions
         self.move_count += 1

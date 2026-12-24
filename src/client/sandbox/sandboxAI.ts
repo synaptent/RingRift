@@ -1504,11 +1504,19 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
             const baseMoveNumber = state.history.length + 1;
             playerStacks.forEach((stack, idx) => {
               const key = positionToString(stack.position);
+              const capHeight = stack.capHeight || 0;
               decisionCandidates.push({
                 id: `eliminate-${key}`,
                 type: 'eliminate_rings_from_stack',
                 player: currentPlayer,
                 to: stack.position,
+                eliminatedRings: [{ player: currentPlayer, count: 1 }],
+                eliminationFromStack: {
+                  position: stack.position,
+                  capHeight,
+                  totalHeight: stack.stackHeight,
+                },
+                eliminationContext: 'line',
                 timestamp: new Date(),
                 thinkTime: 0,
                 moveNumber: baseMoveNumber + idx,
@@ -1618,7 +1626,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
 
             if (eligibleStack) {
               const capHeight = eligibleStack.capHeight || 0;
-              const count = Math.max(1, capHeight);
+              const count = 1;
               const fallbackMove: Move = {
                 id: `line-elim-fallback-${Date.now()}`,
                 type: 'eliminate_rings_from_stack',
@@ -1630,6 +1638,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
                   capHeight,
                   totalHeight: eligibleStack.stackHeight,
                 },
+                eliminationContext: 'line',
                 timestamp: new Date(),
                 thinkTime: 0,
                 moveNumber: gameState.history.length + 1,

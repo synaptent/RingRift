@@ -8,6 +8,7 @@ import { ErrorCodes } from '../../errors';
 import { DatabaseIdSchema } from '../../../shared/validation/schemas';
 import { BoardType, GameStatus } from '../../../shared/types/game';
 import { getDisplayUsername } from '../user';
+import { httpLogger } from '../../utils/logger';
 import { routeParam } from '../../utils/routeParam';
 
 // Largest value a 32-bit signed integer column (Prisma `skip`) accepts.
@@ -214,15 +215,22 @@ export function registerUserGamesRoute(router: Router): void {
           game.player3Id,
           game.player4Id,
         ].filter(Boolean);
-        const snapshot = readGameSnapshot(game.gameState);
+        // An unreadable snapshot in one row must not erase the rest of a user's game history.
+        let snapshot: Record<string, unknown> = {};
+        let metadata: ReturnType<typeof replayMetadata> | undefined;
+        try {
+          snapshot = readGameSnapshot(game.gameState);
+          metadata = replayMetadata({ ...game, gameState: snapshot });
+        } catch {
+          httpLogger.warn(req, 'User game history metadata unavailable', { gameId: game.id });
+        }
         const ai = (snapshot.aiOpponents as { count?: number } | undefined)?.count;
         const playerCount = Math.min(
           game.maxPlayers,
           participantIds.length +
             (typeof ai === 'number' && Number.isInteger(ai) && ai > 0 ? ai : 0)
         );
-        const metadata = replayMetadata({ ...game, gameState: snapshot });
-        const result = 'result' in metadata ? metadata.result : undefined;
+        const result = metadata && 'result' in metadata ? metadata.result : undefined;
         const resultReason = result?.reason;
         const winnerSeat = result?.winner;
         // Match public profiles. An AI may win without a winning account,
@@ -265,7 +273,8 @@ export function registerUserGamesRoute(router: Router): void {
           moveCount: game._count.moves,
           isRated: gameRecord.isRated === true,
           source,
-          ...(outcome && { outcome }),
+          // The draw category also holds tiebreak wins, so alone it does not show a draw.
+          ...(outcome && (metadata || outcome !== 'draw') && { outcome }),
           ...(resultReason && { resultReason }),
         };
       });

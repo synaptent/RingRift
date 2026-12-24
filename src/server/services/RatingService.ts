@@ -402,14 +402,15 @@ export class RatingService {
         },
       });
 
-      if (!user) {
+      if (!user || !user.isActive) {
         return null;
       }
 
-      // Calculate rank (number of active players with higher rating + 1)
+      // Calculate rank (number of active ranked players with higher rating + 1)
       const higherRatedCount = await prisma.user.count({
         where: {
           isActive: true,
+          gamesPlayed: { gt: 0 },
           rating: { gt: user.rating },
         },
       });

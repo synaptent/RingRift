@@ -1318,10 +1318,7 @@ class HybridNNAI(BaseAI):
 
     def select_move(self, game_state, valid_moves=None):
         if valid_moves is None:
-            valid_moves = self.rules_engine.get_valid_moves(
-                game_state,
-                self.player_number,
-            )
+            valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
             return None
