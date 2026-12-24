@@ -75,6 +75,9 @@ import sqlite3
 from pathlib import Path
 
 for db_path in Path('data/games').glob('*.db'):
+    if db_path.stat().st_size == 0:  # Opening it would delete its -wal file, which can hold games
+        print(f'No games, or only in its -wal file: {db_path}')
+        continue
     try:
         conn = sqlite3.connect(db_path)
         count = conn.execute('SELECT COUNT(*) FROM games').fetchone()[0]
@@ -189,7 +192,8 @@ from pathlib import Path
 
 for db in Path('data/games').glob('*.db'):
     wal = db.with_suffix('.db-wal')
-    if wal.exists() and wal.stat().st_size > 100_000_000:
+    # Opening an empty database would delete its -wal file
+    if db.stat().st_size and wal.exists() and wal.stat().st_size > 100_000_000:
         print(f'Checkpointing: {db}')
         conn = sqlite3.connect(db)
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
@@ -203,10 +207,10 @@ for db in Path('data/games').glob('*.db'):
 
 ### DiskSpaceManagerDaemon and CoordinatorDiskManager
 
-**Don't start either of them, or trigger their cleanup, where the only copy of any game is stored.** They delete
-game files by themselves, for example old databases in `data/games/owc_imports`, however full the disk is, and
-everything in `data/quarantine`, however new it is. `scripts/launch_coordinator_disk_manager.py` starts the
-second one, a variant of the first for coordinator nodes.
+**Don't start either of them, or trigger their cleanup, where the only copy of any game is stored, unless the
+owner says so.** The only game databases they delete are old ones in `data/games/owc_imports` whose games are all in
+the canonical databases. Older versions also deleted quarantined files, `.bak` files and databases that looked empty.
+`scripts/launch_coordinator_disk_manager.py` starts the second one, a variant of the first for coordinator nodes.
 
 ```bash
 # Check daemon status
@@ -238,8 +242,10 @@ python scripts/launch_daemons.py --stop AUTO_SYNC
 # Delete old logs
 find logs -name "*.log*" -mtime +3 -delete
 
-# Shrink the WAL files. SQLite does this itself, so never delete a -wal or -shm file by hand
+# Shrink the WAL files. SQLite does this itself, so never delete a -wal or -shm file by hand.
+# Opening an empty database would delete its -wal file, so those are skipped
 for db in data/games/*.db; do
+  [ -s "$db" ] || continue
   echo "$db: $(sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)")"
 done
 ```
@@ -302,8 +308,9 @@ cd ~/ringrift/ai-service || exit 1
 # Compress old logs
 gzip logs/*.log.* 2>/dev/null
 find logs -name "*.gz" -mtime +7 -delete
-# Checkpoint WALs
+# Checkpoint WALs, except of empty databases: opening one deletes its -wal file
 for db in data/games/*.db; do
+  [ -s "$db" ] || continue
   sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)" 2>/dev/null
 done
 # Report usage

@@ -7,8 +7,10 @@ Created: December 27, 2025
 
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -115,7 +117,6 @@ class TestDiskSpaceConfig:
         config = DiskSpaceConfig()
         assert "logs" in config.cleanup_priorities
         assert "cache" in config.cleanup_priorities
-        assert "empty_dbs" in config.cleanup_priorities
         assert "old_checkpoints" in config.cleanup_priorities
 
     def test_from_env(self) -> None:
@@ -331,6 +332,23 @@ class TestDiskSpaceManagerCleanup:
         assert len(remaining_logs) == daemon.config.min_logs_to_keep
         assert bytes_freed > 0
 
+    def test_logs_that_may_hold_games_stay(self, daemon: DiskSpaceManagerDaemon, temp_root: Path) -> None:
+        daemon.config.min_logs_to_keep = 1
+        (temp_root / "logs" / "new.log").touch()
+        month_ago = time.time() - 30 * 86400
+        names = ["p2p.log", "soak.jsonl.log", "games.db.log", "quarantine/node7.log"]
+        for folder in (temp_root / "logs", temp_root / "user_logs"):
+            (folder / "quarantine").mkdir(parents=True)
+            for name in names:
+                (folder / name).write_bytes(b"x" * (2 * 1024 * 1024))
+                os.utime(folder / name, (month_ago, month_ago))
+
+        daemon._cleanup_old_logs()
+        daemon._truncate_oversized_user_logs()
+
+        assert [(temp_root / "logs" / name).exists() for name in names] == [False, True, True, True]
+        assert [(temp_root / "user_logs" / name).stat().st_size > 0 for name in names] == [False, True, True, True]
+
     def test_cleanup_old_logs_keeps_minimum(
         self, daemon: DiskSpaceManagerDaemon, temp_root: Path
     ) -> None:
@@ -400,24 +418,6 @@ class TestDiskSpaceManagerCleanup:
         bytes_freed = daemon._cleanup_cache()
         assert bytes_freed >= 0
 
-    def test_cleanup_empty_databases(
-        self, daemon: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test empty database cleanup."""
-        games_path = temp_root / "data" / "games"
-
-        # Create a small "database" file (not actually SQLite)
-        small_db = games_path / "small.db"
-        small_db.write_text("small")
-        # Make it old
-        old_time = time.time() - (5 * 86400)  # 5 days ago
-        os.utime(small_db, (old_time, old_time))
-
-        # The cleanup relies on sqlite3 command which may fail on fake files
-        # Just verify no crash
-        bytes_freed = daemon._cleanup_empty_databases()
-        assert bytes_freed >= 0
-
     def test_cleanup_old_checkpoints(
         self, daemon: DiskSpaceManagerDaemon, temp_root: Path
     ) -> None:
@@ -442,9 +442,10 @@ class TestDiskSpaceManagerCleanup:
     async def test_a_full_disk_costs_no_games(
         self, daemon: DiskSpaceManagerDaemon, temp_root: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Quarantined files, .bak databases and big evaluation databases stay, under their names.
+        """Quarantined files and databases stay, under their names.
 
-        They were emptied, deleted after 7 days, and renamed to .bak.
+        Quarantine was emptied, .bak files were deleted after 7 days, big evaluation databases
+        were renamed to .bak, and databases without a row in "games" were deleted.
         """
         data = temp_root / "data"
         (data / "quarantine" / "node7").mkdir()
@@ -458,12 +459,17 @@ class TestDiskSpaceManagerCleanup:
             "games/baseline_calibration_hex8_2p.db": 11 * 1024**3,
             "games/tournament_square8_2p.db": 11 * 1024**3,
             "games/tournament_hex8_2p.db": 200 * 1024,
+            "games/started.db": 0,
         }
         month_ago = time.time() - 30 * 86400
         for name, size in files.items():
             with open(data / name, "wb") as file:
                 file.truncate(size)  # takes no space on the disk
             os.utime(data / name, (month_ago, month_ago))
+        with closing(sqlite3.connect(data / "games" / "ratings.db")) as conn:
+            conn.executescript("CREATE TABLE games (id); CREATE TABLE match_history (id); INSERT INTO match_history VALUES (1)")
+        files["games/ratings.db"] = (data / "games" / "ratings.db").stat().st_size
+        os.utime(data / "games" / "ratings.db", (month_ago, month_ago))
 
         full = DiskStatus(
             path=str(temp_root),
@@ -482,7 +488,6 @@ class TestDiskSpaceManagerCleanup:
             patch.object(daemon, "_check_owc_disk_space"),
             patch.object(daemon, "_cleanup_cache", return_value=0),
             patch.object(daemon, "_cleanup_s3_backed_files", return_value=0),
-            patch.object(daemon, "_cleanup_synced_databases", return_value=0),
             patch.object(daemon, "_checkpoint_databases"),
             patch(f"{module}.block_disk_writes"),
             caplog.at_level("WARNING", logger=module),
@@ -506,6 +511,18 @@ class TestDiskSpaceManagerCleanup:
         ):
             assert name in warnings[0]
         assert "tournament_hex8_2p.db" not in warnings[0]  # small
+
+    def test_empty_databases_are_not_opened_to_shrink_their_wal_file(
+        self, daemon: DiskSpaceManagerDaemon, temp_root: Path
+    ) -> None:
+        """SQLite deletes the WAL file of an empty database on opening it."""
+        games = temp_root / "data" / "games"
+        for name, size in (("filled.db", 4096), ("empty.db", 0)):
+            (games / name).write_bytes(b"x" * size)
+            (games / f"{name}-wal").write_bytes(b"x" * (2 * 1024 * 1024))
+        with patch("app.coordination.wal_sync_utils.checkpoint_database", return_value=True) as checkpoint:
+            daemon._checkpoint_databases()
+        assert [call.args[0].name for call in checkpoint.call_args_list] == ["filled.db"]
 
     def test_only_the_largest_kept_files_are_named(self, daemon: DiskSpaceManagerDaemon, temp_root: Path) -> None:
         data = temp_root / "data"
@@ -617,7 +634,6 @@ class TestCoordinatorDiskConfig:
         """Test that coordinator has synced data in priorities."""
         config = CoordinatorDiskConfig()
         assert "synced_training" in config.cleanup_priorities
-        assert "synced_games" in config.cleanup_priorities
 
     def test_for_coordinator(self) -> None:
         """Test factory method."""
@@ -716,35 +732,6 @@ class TestCoordinatorDiskManager:
         # Method is disabled - files should NOT be deleted
         assert old_npz.exists()  # NOT deleted - disabled for safety
         assert new_npz.exists()
-        assert bytes_freed == 0  # Disabled method returns 0
-
-    def test_cleanup_synced_games(
-        self, coord_daemon: CoordinatorDiskManager, temp_root: Path
-    ) -> None:
-        """Test cleanup of synced game databases.
-
-        NOTE: December 27, 2025 - This method is now DISABLED for safety.
-        Database deletion was disabled after a data loss incident.
-        The method returns 0 and doesn't delete any files.
-        """
-        games_path = temp_root / "data" / "games"
-
-        # Create non-canonical old database
-        old_db = games_path / "selfplay_old.db"
-        old_db.write_text("old game data")
-        old_time = time.time() - (2 * 86400)  # 2 days old
-        os.utime(old_db, (old_time, old_time))
-
-        # Create canonical database
-        canonical_db = games_path / "canonical_hex8_2p.db"
-        canonical_db.write_text("canonical data")
-        os.utime(canonical_db, (old_time, old_time))
-
-        bytes_freed = coord_daemon._cleanup_synced_games()
-
-        # Method is disabled - NO files should be deleted
-        assert old_db.exists()  # NOT deleted - disabled for safety
-        assert canonical_db.exists()
         assert bytes_freed == 0  # Disabled method returns 0
 
     def test_get_status_includes_sync_stats(
@@ -1003,132 +990,6 @@ class TestProtectedPatternsConstants:
 
 
 # ============================================================================
-# Sync-Aware Cleanup Tests
-# ============================================================================
-
-
-class TestSyncAwareCleanup:
-    """Tests for sync-aware cleanup functionality."""
-
-    @pytest.fixture
-    def daemon_with_sync(self, temp_root: Path, config: DiskSpaceConfig) -> DiskSpaceManagerDaemon:
-        """Create daemon with sync-aware cleanup enabled."""
-        config.enable_sync_aware_cleanup = True
-        config.min_copies_before_delete = 2
-        daemon = DiskSpaceManagerDaemon(config=config)
-        daemon._root_path = temp_root
-        return daemon
-
-    def test_cleanup_synced_databases_no_manifest(
-        self, daemon_with_sync: DiskSpaceManagerDaemon
-    ) -> None:
-        """Test cleanup when ClusterManifest is not available."""
-        # Mock manifest as None
-        daemon_with_sync._manifest = None
-        daemon_with_sync._manifest_initialized = True
-
-        bytes_freed = daemon_with_sync._cleanup_synced_databases()
-
-        # Should return 0 when manifest not available
-        assert bytes_freed == 0
-
-    def test_cleanup_synced_databases_with_manifest(
-        self, daemon_with_sync: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test cleanup when ClusterManifest says file is safe to delete."""
-        games_path = temp_root / "data" / "games"
-
-        # Create a non-protected database
-        test_db = games_path / "temp_selfplay.db"
-        test_db.write_text("test data")
-        file_size = test_db.stat().st_size
-
-        # Mock ClusterManifest
-        mock_manifest = MagicMock()
-        mock_manifest.is_safe_to_delete.return_value = True
-        daemon_with_sync._manifest = mock_manifest
-        daemon_with_sync._manifest_initialized = True
-
-        bytes_freed = daemon_with_sync._cleanup_synced_databases()
-
-        # File should be deleted
-        assert not test_db.exists()
-        assert bytes_freed == file_size
-        assert daemon_with_sync._sync_cleanup_stats["files_deleted"] == 1
-
-    def test_cleanup_synced_databases_skips_unsynced(
-        self, daemon_with_sync: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test that cleanup skips files without enough verified copies."""
-        games_path = temp_root / "data" / "games"
-
-        # Create a database
-        test_db = games_path / "insufficient_copies.db"
-        test_db.write_text("test data")
-
-        # Mock ClusterManifest - file not safe to delete
-        mock_manifest = MagicMock()
-        mock_manifest.is_safe_to_delete.return_value = False
-        mock_manifest.get_verified_replication_count.return_value = 1
-        daemon_with_sync._manifest = mock_manifest
-        daemon_with_sync._manifest_initialized = True
-
-        bytes_freed = daemon_with_sync._cleanup_synced_databases()
-
-        # File should NOT be deleted
-        assert test_db.exists()
-        assert bytes_freed == 0
-        assert daemon_with_sync._sync_cleanup_stats["files_skipped_no_sync"] >= 1
-
-    def test_cleanup_synced_databases_protects_canonical(
-        self, daemon_with_sync: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test that canonical databases are protected even if manifest says safe."""
-        games_path = temp_root / "data" / "games"
-
-        # Create a canonical database
-        canonical_db = games_path / "canonical_hex8_2p.db"
-        canonical_db.write_text("canonical data")
-
-        # Mock ClusterManifest - would normally allow deletion
-        mock_manifest = MagicMock()
-        mock_manifest.is_safe_to_delete.return_value = True
-        daemon_with_sync._manifest = mock_manifest
-        daemon_with_sync._manifest_initialized = True
-
-        bytes_freed = daemon_with_sync._cleanup_synced_databases()
-
-        # Canonical file should NOT be deleted
-        assert canonical_db.exists()
-        assert daemon_with_sync._sync_cleanup_stats["files_skipped_protected"] >= 1
-
-    def test_get_manifest_lazy_loading(self, daemon_with_sync: DiskSpaceManagerDaemon) -> None:
-        """Test that manifest is lazy-loaded."""
-        assert daemon_with_sync._manifest_initialized is False
-
-        # First call should initialize - patch where ClusterManifest is imported from
-        with patch("app.distributed.cluster_manifest.ClusterManifest") as mock_cm:
-            mock_instance = MagicMock()
-            mock_cm.get_instance.return_value = mock_instance
-
-            result = daemon_with_sync._get_manifest()
-
-            assert daemon_with_sync._manifest_initialized is True
-            mock_cm.get_instance.assert_called_once()
-
-    def test_get_manifest_returns_cached(self, daemon_with_sync: DiskSpaceManagerDaemon) -> None:
-        """Test that manifest is cached after initialization."""
-        mock_manifest = MagicMock()
-        daemon_with_sync._manifest = mock_manifest
-        daemon_with_sync._manifest_initialized = True
-
-        # Should return cached manifest
-        result = daemon_with_sync._get_manifest()
-
-        assert result is mock_manifest
-
-
-# ============================================================================
 # Additional Configuration Tests
 # ============================================================================
 
@@ -1148,11 +1009,8 @@ class TestDiskSpaceConfigAdvanced:
             min_free_gb=75,
             log_retention_days=14,
             checkpoint_retention_days=30,
-            empty_db_max_age_days=3,
             min_checkpoints_per_config=5,
             min_logs_to_keep=20,
-            min_copies_before_delete=3,
-            enable_sync_aware_cleanup=False,
             enable_cleanup=False,
             emit_events=False,
         )
@@ -1168,8 +1026,6 @@ class TestDiskSpaceConfigAdvanced:
         assert config.checkpoint_retention_days == 30
         assert config.min_checkpoints_per_config == 5
         assert config.min_logs_to_keep == 20
-        assert config.min_copies_before_delete == 3
-        assert config.enable_sync_aware_cleanup is False
         assert config.enable_cleanup is False
         assert config.emit_events is False
 
@@ -1204,11 +1060,6 @@ class TestDiskSpaceConfigAdvanced:
             # Should use defaults when parsing fails
             assert config.proactive_cleanup_threshold == 70
             assert config.min_free_gb == 100
-
-    def test_synced_games_in_cleanup_priorities(self) -> None:
-        """Test that synced_games is in default cleanup priorities."""
-        config = DiskSpaceConfig()
-        assert "synced_games" in config.cleanup_priorities
 
 
 # ============================================================================
@@ -1487,16 +1338,4 @@ class TestErrorHandling:
 
         # Should not crash
         bytes_freed = daemon._cleanup_old_checkpoints()
-        assert bytes_freed == 0
-
-    def test_cleanup_empty_databases_handles_missing_directory(
-        self, daemon: DiskSpaceManagerDaemon, temp_root: Path
-    ) -> None:
-        """Test that cleanup handles missing games directory."""
-        games_path = temp_root / "data" / "games"
-        if games_path.exists():
-            shutil.rmtree(games_path)
-
-        # Should not crash
-        bytes_freed = daemon._cleanup_empty_databases()
         assert bytes_freed == 0

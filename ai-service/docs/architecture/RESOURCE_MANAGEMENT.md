@@ -110,10 +110,12 @@ if usage.percent > 60:
 
 **Cleanup Priority (oldest first):**
 
-1. Old log files (>7 days)
-2. Empty databases
+1. Old log files (>7 days), except those that may hold games
+2. Imported databases whose games are all in the canonical databases
 3. Stale checkpoints
 4. Redundant training data (after sync)
+
+No other game database is deleted, not even an empty one.
 
 ### CoordinatorDiskManager (`app/coordination/disk_space_manager_daemon.py`)
 

@@ -567,16 +567,22 @@ def test_disk_cleanup_does_not_compare_a_kept_import_every_time(disk_manager, tm
     assert new.exists()
 
 
-def test_other_disk_cleanups_leave_imports_alone(disk_manager, tmp_path):
-    left_rows = _make_db(tmp_path / "owc_imports" / "left_rows.db", {"b": SQUARE8_2P})
-    _run_sql(left_rows, "DELETE FROM games")
-    _run_sql(left_rows, "VACUUM")
-    _make_old(left_rows)
-    disk_manager._cleanup_empty_databases()
-    with patch.object(disk_manager, "_get_manifest") as manifest:
-        manifest.return_value.is_safe_to_delete.return_value = True
-        disk_manager._cleanup_synced_databases()
-    assert left_rows.exists()
+def test_disk_cleanup_keeps_a_wal_file_without_a_filled_database(disk_manager, tmp_path, caplog):
+    """All games may be in it, and SQLite would delete it on opening the empty database."""
+    imports = tmp_path / "owc_imports"
+    imports.mkdir()
+    for name in ("empty.db", "started.db"):
+        (imports / name).touch()
+    for name in ("started.db-wal", "missing.db-wal"):
+        (imports / name).write_bytes(b"x" * 100)
+    _fill_disk(disk_manager, 97)
+
+    disk_manager._cleanup_old_owc_imports()
+
+    assert {path.name for path in imports.iterdir()} == {"started.db", "started.db-wal", "missing.db-wal"}
+    assert "Not deleting 2 owc_imports" in caplog.text
+    for name in ("started", "missing"):
+        assert f"{name}.db-wal (0.0GB: its database is empty or missing)" in caplog.text
 
 
 def test_import_with_an_unfinished_game_stays(daemon, tmp_path):
