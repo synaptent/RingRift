@@ -141,7 +141,7 @@ describe('envFlags helpers', () => {
 
   const PROD_BASE = {
     NODE_ENV: 'production',
-    DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+    DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/testdb',
     REDIS_URL: 'redis://localhost:6379',
     AI_SERVICE_URL: 'http://ai-service:8001',
   };
@@ -173,6 +173,16 @@ describe('envFlags helpers', () => {
     expect(config.nodeEnv).toBe('production');
     expect(config.auth.jwtSecret).toBe(STRONG_ACCESS);
     expect(config.auth.jwtRefreshSecret).toBe(STRONG_REFRESH);
+  });
+
+  it('does not start in production with a sample database password', async () => {
+    const strong = { JWT_SECRET: STRONG_ACCESS, JWT_REFRESH_SECRET: STRONG_REFRESH };
+    const DATABASE_URL = 'postgresql://ringrift:password@localhost:5432/ringrift';
+    await expect(loadConfigAs({ ...PROD_BASE, ...strong, DATABASE_URL })).rejects.toThrow(
+      'DATABASE_URL must not contain a sample password in production'
+    );
+    const { config } = await loadConfigAs({ NODE_ENV: 'development', DATABASE_URL });
+    expect(config.database.url).toBe(DATABASE_URL);
   });
 
   it('rejects missing JWT secrets in production', async () => {

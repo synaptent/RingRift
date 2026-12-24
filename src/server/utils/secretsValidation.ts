@@ -48,6 +48,38 @@ export const PLACEHOLDER_SECRETS = new Set<string>([
 ]);
 
 /**
+ * Database and Redis passwords from our example files, guides and tests. A
+ * production server refuses them, also inside DATABASE_URL and REDIS_URL.
+ * The default of docker-compose.staging.yml is left out on purpose: that stack
+ * runs in production mode and must start with it.
+ */
+export const SAMPLE_SERVICE_PASSWORDS: ReadonlySet<string> = new Set([
+  'REPLACE_WITH_SECURE_PASSWORD',
+  '<STAGING_DB_PASSWORD>',
+  '<STAGING_REDIS_PASSWORD>',
+  '<real-database-password>',
+  'PASSWORD',
+  'changeme',
+  'new_secure_password',
+  'newpassword',
+  'pass',
+  'password',
+  'postgres',
+  'redis',
+  'ringrift',
+  'super-secret-pwd',
+  'test',
+]);
+
+function passwordOf(url: URL): string {
+  try {
+    return decodeURIComponent(url.password);
+  } catch {
+    return url.password;
+  }
+}
+
+/**
  * Minimum length requirements for secrets in production.
  */
 export const SECRET_MIN_LENGTHS: Record<string, number> = {
@@ -203,7 +235,11 @@ export function validateSecret(
   const trimmedValue = (value ?? '').trim();
 
   // Check placeholder values (only in production)
-  if (isProduction && definition.checkPlaceholder && isPlaceholderSecret(trimmedValue)) {
+  if (
+    isProduction &&
+    definition.checkPlaceholder &&
+    (isPlaceholderSecret(trimmedValue) || SAMPLE_SERVICE_PASSWORDS.has(trimmedValue))
+  ) {
     return {
       valid: false,
       error: `${definition.name} must not use a placeholder value in production`,
@@ -266,12 +302,20 @@ export function validateAllSecrets(
     }
   }
 
-  // Settings that look wrong but start today: warn, never refuse. Never print the value.
+  // Refuse sample passwords. Other settings that look wrong but start today only
+  // get a warning. Never print the value.
   for (const name of ['DATABASE_URL', 'REDIS_URL', 'AI_SERVICE_URL']) {
     const value = env[name]?.trim();
     if (!value) continue;
     try {
       const parsed = new URL(value);
+      if (
+        isProduction &&
+        name !== 'AI_SERVICE_URL' &&
+        SAMPLE_SERVICE_PASSWORDS.has(passwordOf(parsed))
+      ) {
+        errors.push(`${name} must not contain a sample password in production`);
+      }
       if (!parsed.hostname) {
         warnings.push(`${name}: URL has no hostname`);
       } else if (name === 'AI_SERVICE_URL' && !['http:', 'https:'].includes(parsed.protocol)) {
