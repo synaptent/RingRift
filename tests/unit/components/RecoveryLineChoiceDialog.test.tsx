@@ -60,6 +60,10 @@ it('names each line when the slide completes more than one', () => {
   );
   render(<RecoveryLineChoiceDialog boardType="square8" choices={choices} onChoose={onChoose} />);
   expect(screen.getByText(/more than one line/i)).toBeInTheDocument();
+  // Each picture marks its own line among the squares of both.
+  const pictures = screen.getAllByTestId('spaces-picture');
+  expect(pictures.map((p) => p.querySelectorAll('rect').length)).toEqual([7, 7]);
+  expect(pictures.map((p) => p.querySelectorAll('[data-marked]').length)).toEqual([4, 4]);
   fireEvent.click(screen.getByRole('button', { name: /b5, c5, d5, e5/ }));
   expect(onChoose).toHaveBeenLastCalledWith(choices[0]);
   fireEvent.click(screen.getByRole('button', { name: /d7, d6, d5, d4/ }));
