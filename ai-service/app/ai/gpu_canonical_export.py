@@ -162,6 +162,26 @@ def gpu_phase_to_canonical(gpu_phase: int) -> str:
         return "ring_placement"
 
 
+def describe_last_columns(canonical_type: str, first: int, second: int, board_type: str) -> dict[str, Any]:
+    """Name what the last two columns of a history record say about the move.
+
+    A capture keeps its target there, a recovery the stack that paid for it, and a line its
+    other end. A territory region keeps the color of the markers around it, or 0 if only
+    collapsed spaces and edges close it off. Several lines, or several regions, can share
+    the cell in ``to``, so the importer needs lineEnd and regionBorder to find the right one.
+    """
+    if canonical_type == "choose_territory_option":
+        return {"regionBorder": first} if first >= 0 else {}
+    if first < 0 or second < 0:
+        return {}
+    cell = _canvas_to_cube_coords(first, second, board_type)
+    if canonical_type == "recovery_slide":
+        return {"extractionStacks": [",".join(str(value) for value in cell.values())]}
+    if canonical_type in ("process_line", "choose_line_option"):
+        return {"lineEnd": cell}
+    return {"captureTarget": cell}
+
+
 def convert_gpu_move_to_canonical(
     move_type: int,
     player: int,
@@ -185,8 +205,8 @@ def convert_gpu_move_to_canonical(
         to_x: Destination X coordinate (-1 if N/A)
         phase: GPU GamePhase enum value
         board_type: Board type string for coordinate conversion
-        capture_target_y: Capture target Y coordinate, or the paying stack's for a recovery (-1 if N/A)
-        capture_target_x: Capture target X coordinate, or the paying stack's for a recovery (-1 if N/A)
+        capture_target_y: Capture target Y coordinate, or what describe_last_columns lists (-1 if N/A)
+        capture_target_x: Capture target X coordinate, or what describe_last_columns lists (-1 if N/A)
 
     Returns:
         Canonical move dictionary compatible with import scripts
@@ -207,13 +227,7 @@ def convert_gpu_move_to_canonical(
     if to_y >= 0 and to_x >= 0:
         move["to"] = _canvas_to_cube_coords(to_y, to_x, board_type)
 
-    # Capture moves name their target here, recoveries the stack that paid for them
-    if capture_target_y >= 0 and capture_target_x >= 0:
-        target = _canvas_to_cube_coords(capture_target_y, capture_target_x, board_type)
-        if canonical_type == "recovery_slide":
-            move["extractionStacks"] = [",".join(str(value) for value in target.values())]
-        else:
-            move["captureTarget"] = target
+    move.update(describe_last_columns(canonical_type, capture_target_y, capture_target_x, board_type))
 
     return move
 
@@ -430,6 +444,7 @@ def export_game_to_canonical_dict(
 __all__ = [
     "convert_gpu_history_to_canonical",
     "convert_gpu_move_to_canonical",
+    "describe_last_columns",
     "export_game_to_canonical_dict",
     "gpu_move_type_to_canonical",
     "gpu_phase_to_canonical",

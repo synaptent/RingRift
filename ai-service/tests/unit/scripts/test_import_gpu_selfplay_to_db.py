@@ -76,6 +76,36 @@ def test_line_uses_the_recorded_ring_payment(recorded):
     assert payments == ["6,6"]
 
 
+@pytest.mark.parametrize(
+    ("line_end", "collapsed"),
+    [
+        ({"x": 5, "y": 2}, {"2,2", "3,2", "4,2", "5,2"}),
+        ({"x": 2, "y": 5}, {"2,2", "2,3", "2,4", "2,5"}),
+        (None, None),
+        ({"x": 7, "y": 2}, "stops"),
+    ],
+)
+def test_line_end_tells_two_lines_from_one_cell_apart(line_end, collapsed):
+    """Files from before 24 Dec 2026 name no end and get the engine's first line, as they did."""
+    state = _state(GamePhase.LINE_PROCESSING)
+    for x, y in [(2, 2), (3, 2), (4, 2), (5, 2), (2, 3), (2, 4), (2, 5)]:
+        _marker(state, x, y, owner=1)
+    _stack(state, 6, 6, owner=2)
+    record = {"type": "process_line", "player": 1, "to": {"x": 2, "y": 2}, "lineEnd": line_end}
+    line = importer.parse_move(record, 1, NOW.isoformat(), BoardType.SQUARE8)
+    if collapsed == "stops":
+        with pytest.raises(RuntimeError):
+            importer.expand_gpu_jsonl_moves_to_canonical([line], state)
+        return
+    if collapsed is None:
+        first = GameEngine.get_valid_moves(state, 1)[0]
+        collapsed = {cell.to_key() for cell in first.formed_lines[0].positions}
+
+    _, final = importer.expand_gpu_jsonl_moves_to_canonical([line], state)
+
+    assert set(final.board.collapsed_spaces) == collapsed
+
+
 def test_no_placement_turn_is_applied_once():
     state = _state(GamePhase.RING_PLACEMENT)
     for player in state.players:

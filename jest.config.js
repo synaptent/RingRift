@@ -1,3 +1,18 @@
+// The AWS SES client's shared packages publish separate browser builds. Jest's
+// jsdom environment would pick those for server-only code, and they are either
+// untranspiled ESM or lack the Node functions. Map every such subpath to the
+// Node build, which is what the real server loads.
+const sesClientPath = require.resolve('@aws-sdk/client-ses');
+const awsNodeBuilds = Object.fromEntries(
+  ['@aws-sdk/core', '@smithy/core'].flatMap((pkg) => {
+    const resolve = (id) => require.resolve(id, { paths: [sesClientPath] });
+    const { exports: subpaths } = require(resolve(`${pkg}/package.json`));
+    return Object.keys(subpaths)
+      .filter((subpath) => subpaths[subpath].browser)
+      .map((subpath) => [`^${pkg}${subpath.slice(1)}$`, resolve(`${pkg}${subpath.slice(1)}`)]);
+  })
+);
+
 /** @type {import('jest').Config} */
 
 // =============================================================================
@@ -245,10 +260,7 @@ module.exports = {
   
   // Module name mapper for path aliases
   moduleNameMapper: {
-    // AWS's CommonJS SES client imports this subpath. Resolve it once with
-    // Node conditions so Jest's global jsdom environment cannot select the
-    // untransformed browser ESM entry for otherwise server-only code.
-    '^@aws-sdk/core/client$': require.resolve('@aws-sdk/core/client'),
+    ...awsNodeBuilds,
     '^@/(.*)$': '<rootDir>/src/$1',
     '^@shared/(.*)$': '<rootDir>/src/shared/$1',
     '^@server/(.*)$': '<rootDir>/src/server/$1',

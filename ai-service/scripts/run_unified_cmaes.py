@@ -62,6 +62,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -72,7 +73,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -131,6 +131,9 @@ PERSONA_WEIGHTS = {
     "territorial": dict(HEURISTIC_V1_TERRITORIAL),
     "defensive": dict(HEURISTIC_V1_DEFENSIVE),
 }
+from app.config.cluster_auth import require_cluster_auth_token
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
+from app.distributed.aria2_transport import data_server_headers
 from app.rules.core import BOARD_CONFIGS, BoardType
 
 try:
@@ -847,7 +850,9 @@ class DistributedCoordinator:
         def evaluate_on_worker(args):
             idx, task, url = args
             try:
-                resp = requests.post(f"{url}/evaluate", json=task, timeout=300)
+                resp = requests.post(
+                    f"{url}/evaluate", json=task, headers=data_server_headers(url), timeout=300
+                )
                 if resp.ok:
                     result = resp.json()
                     return idx, result["fitness"], None
@@ -887,6 +892,7 @@ def run_distributed_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, floa
     """Run CMA-ES with distributed workers for evaluation."""
     if not config.workers:
         raise ValueError("Distributed mode requires --workers")
+    require_cluster_auth_token()  # Without it every candidate would score 0
 
     logger.info("=" * 70)
     logger.info("Distributed CMA-ES")
@@ -1205,10 +1211,11 @@ def run_worker_mode(config: "CMAESConfig"):
 
 
 def run_http_worker(config: "CMAESConfig"):
-    """Run HTTP worker for distributed evaluation."""
+    """Run HTTP worker for distributed evaluation on loopback and Tailscale."""
     logger.info(f"Starting HTTP worker on port {config.worker_port}")
+    one_at_a_time = threading.Lock()  # Requests arrive on separate threads
 
-    class WorkerHandler(BaseHTTPRequestHandler):
+    class WorkerHandler(ClusterTokenHandler):
         def do_POST(self):
             if self.path == "/evaluate":
                 content_length = int(self.headers["Content-Length"])
@@ -1218,11 +1225,12 @@ def run_http_worker(config: "CMAESConfig"):
                 weights = task["weights"]
                 baseline = task.get("baseline", config.baseline_weights)
 
-                fitness, stats = evaluate_fitness(
-                    candidate_weights=weights,
-                    baseline_weights=baseline,
-                    config=config,
-                )
+                with one_at_a_time:
+                    fitness, stats = evaluate_fitness(
+                        candidate_weights=weights,
+                        baseline_weights=baseline,
+                        config=config,
+                    )
 
                 response = {"fitness": fitness, "stats": stats}
 
@@ -1241,9 +1249,13 @@ def run_http_worker(config: "CMAESConfig"):
             else:
                 self.send_error(404)
 
-    server = HTTPServer(("0.0.0.0", config.worker_port), WorkerHandler)
-    logger.info(f"Worker listening on port {config.worker_port}")
-    server.serve_forever()
+    def report(hosts: list[str]) -> None:
+        logger.info(f"Worker listening on port {config.worker_port} of {', '.join(hosts)}")
+
+    try:
+        asyncio.run(serve_private_http("CMA-ES worker", config.worker_port, WorkerHandler, report))
+    except KeyboardInterrupt:
+        logger.info("Worker stopped")
 
 
 def run_queue_worker(config: "CMAESConfig"):

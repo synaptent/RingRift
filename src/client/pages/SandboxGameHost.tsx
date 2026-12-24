@@ -36,6 +36,7 @@ import { ScenarioPickerModal } from '../components/ScenarioPickerModal';
 import { SelfPlayBrowser } from '../components/SelfPlayBrowser';
 import { SaveStateDialog } from '../components/SaveStateDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
+import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { LineRewardChoices } from '../components/game/LineRewardChoices';
@@ -46,6 +47,7 @@ import { namePlayers } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
   describeChain,
+  describeClaimCost,
   describeLandings,
   describeLastTurn,
   areasOnOffer,
@@ -88,6 +90,7 @@ import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxCon
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
+import { useLastStackWarning } from '../hooks/useLastStackWarning';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import {
   toBoardViewModel,
@@ -1856,6 +1859,17 @@ export const SandboxGameHost: React.FC = () => {
         }
       : undefined;
 
+  const lastStack = useLastStackWarning({
+    state: sandboxGameState,
+    canAct: isPersonsTurn,
+    pendingChoice: activePendingChoice,
+    from: selected ?? captureMoves[0]?.from,
+    landings: selected ? validTargets : sandboxCaptureTargets,
+    validMoves: allValidMoves,
+    canChangeRings: (sandboxEngine?.getPlacementChoice?.()?.counts.length ?? 0) > 1,
+    play: handleSandboxCellClick,
+  });
+
   // Escape puts a picked stack back, except once a ring is down and has to move.
   const canUnpick =
     !!selected &&
@@ -2263,6 +2277,7 @@ export const SandboxGameHost: React.FC = () => {
       chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
+      lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(activePendingChoice)),
     });
 
     return (
@@ -2643,7 +2658,7 @@ export const SandboxGameHost: React.FC = () => {
                     showTerritoryOverlays: overlays.showTerritoryOverlays,
                   }}
                   decisionHighlights={decisionHighlights}
-                  onCellClick={handleSandboxCellClick}
+                  onCellClick={lastStack.press}
                   stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
@@ -2751,6 +2766,13 @@ export const SandboxGameHost: React.FC = () => {
         isStackPlacement={sandboxRingPlacementCountPrompt?.isStackPlacement ?? false}
         onClose={closeRingPlacementCountPrompt}
         onConfirm={confirmRingPlacementCountPrompt}
+      />
+
+      <LastStackDialog
+        state={sandboxGameState}
+        loss={lastStack.loss}
+        onCancel={lastStack.cancel}
+        onConfirm={lastStack.confirm}
       />
 
       <RecoveryLineChoiceDialog

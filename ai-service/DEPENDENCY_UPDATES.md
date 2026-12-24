@@ -8,7 +8,6 @@ the Thrift Jaeger adapter used in tracing. The obsolete combined exporter pulls
 in an incompatible gRPC adapter. The standard install omits the optional p2pd
 transport. Keep the dependency audit exception ledger empty.
 
-
 > **Doc Status (2025-12-14): Active (AI service dependency audit, non-semantics)**
 >
 > - Role: records the dependency stack and compatibility decisions for the Python AI microservice (NumPy/PyTorch/ Gymnasium, etc.) and outlines an aspirational RL roadmap. It guides environment setup and ML stack evolution, not game semantics.
@@ -18,6 +17,15 @@ transport. Keep the dependency audit exception ledger empty.
 ## Overview
 
 Updated all dependencies to be compatible with **NumPy 2.2.1** and **Python 3.13**.
+
+### Tooling refresh (2026-12-24)
+
+mypy moves from `1.13.0` to `1.19.1` in both requirements files. The `test` extra in
+`pyproject.toml` now matches the `pytest==9.0.3` pin. Resolving the requirements for Python 3.11
+changes nothing else except a new mypy helper, `librt`. Torch, TorchVision, NumPy and SciPy are
+unchanged, because a new version could change how a network is evaluated. They need their own
+strength and parity check. The Intel macOS file keeps `opentelemetry-instrumentation-fastapi`
+`0.50b0`, the release that matches its OpenTelemetry `1.29.0` pins.
 
 ### E10 audit credibility refresh (2026-07-17)
 

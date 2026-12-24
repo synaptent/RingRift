@@ -7,6 +7,7 @@ written in the test, and the pushes run over a real socket.
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import threading
 import time
@@ -17,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from app.config import cluster_auth
+from app.tournament import elo_facade
 from app.tournament.unified_elo_db import EloDatabase
 from app.training.elo_match_layout import epoch_seconds
 from app.training.elo_reconciliation import EloReconciler
@@ -265,6 +267,175 @@ def test_reads_only_the_matches_after_the_given_time(tmp_path, kind):
     assert len(elo_db_sync.get_new_matches(node.path, 0)) == 2
     assert [m["game_id"] for m in elo_db_sync.get_new_matches(node.path, between)] == [later]
     assert elo_db_sync.get_new_matches(node.path, time.time()) == []
+
+
+# --- Ratings after a merge ------------------------------------------------------
+#
+# The reference is always EloService (or its facade) recording the same matches in
+# the same order. It runs the same operations, so the numbers must be identical.
+
+
+def _play_all(service: EloService, matches: list[tuple], num_players: int) -> None:
+    for a, b, winner in matches:
+        service.record_match(a, b, winner, "square8", num_players)
+
+
+def _mixed_matches(count: int) -> list[tuple]:
+    """Matches between models and baselines, with wins for either side and draws."""
+    rng = random.Random(1223)
+    players = ["m1", "m2", "m3", "random", "heuristic", "none:random:d1", "random_model"]
+    matches = []
+    for _ in range(count):
+        a, b = rng.sample(players, 2)
+        matches.append((a, b, rng.choice([a, a, b, None])))
+    return matches
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+@pytest.mark.parametrize("to_kind", NODES)
+def test_merged_ratings_are_those_of_elo_service(tmp_path, worker, to_kind, num_players):
+    _play_all(worker.db, _mixed_matches(150), num_players)
+    target = to_kind(tmp_path / "target.db")
+    elo_db_sync.merge_matches_into_db(target.path, elo_db_sync.get_new_matches(worker.path, 0))
+    assert _ratings(target.path) == _ratings(worker.path)
+    assert _ratings(target.path)["random"][-2] == 400
+    assert _ratings(target.path)["heuristic"][-2] == 1200
+
+
+@pytest.mark.parametrize("winner", ["m1", "random", None])
+def test_a_baseline_keeps_its_rating(worker, coordinator, winner):
+    worker.play("m1", "random", winner)
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    assert _ratings(coordinator.path) == _ratings(worker.path)
+    assert _ratings(coordinator.path)["random"][-2] == 400
+
+
+def test_a_win_against_random_is_worth_almost_nothing(worker, coordinator):
+    worker.play("m1", "random", "m1")
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    assert _ratings(coordinator.path)["m1"][-2] == pytest.approx(1500.09, abs=0.01)
+
+
+def test_ratings_move_less_after_many_games(worker, coordinator):
+    """The K-factor changes when both players have 30, 100 and 300 games."""
+    _play_all(worker.db, [("m1", "m2", ("m1", "m1", "m2", None)[i % 4]) for i in range(310)], 2)
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    assert _ratings(coordinator.path) == _ratings(worker.path)
+
+
+def test_a_merge_continues_from_the_ratings_already_there(tmp_path, worker, coordinator):
+    own, sent = _mixed_matches(60)[:30], _mixed_matches(60)[30:]
+    _play_all(coordinator.db, own, 2)
+    _play_all(worker.db, sent, 2)
+    reference = ServiceNode(tmp_path / "reference.db")
+    _play_all(reference.db, own + sent, 2)
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    assert _ratings(coordinator.path) == _ratings(reference.path)
+
+
+def test_a_merge_leaves_other_stored_ratings_alone(tmp_path, worker, coordinator):
+    """Old merges let baselines drift. Only a player's next match puts that right."""
+    reference = ServiceNode(tmp_path / "reference.db")
+    for node in (coordinator, reference):
+        conn = sqlite3.connect(node.path)
+        conn.executemany(
+            "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating,"
+            " games_played, wins) VALUES (?, 'square8', 2, ?, 1, 1)",
+            [("random", 1484.0), ("heuristic", 1530.0), ("m1", 1516.0), ("m2", 1516.0)],
+        )
+        conn.commit()
+        conn.close()
+    before = _ratings(coordinator.path)
+    worker.play("m1", "random", "random")
+    reference.play("m1", "random", "random")
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    after = _ratings(coordinator.path)
+    assert after == _ratings(reference.path)
+    assert after["random"][-2] == 400
+    assert {name: after[name] for name in ("heuristic", "m2")} == {
+        name: before[name] for name in ("heuristic", "m2")
+    }
+
+
+def test_a_renamed_model_starts_from_the_rating_of_the_original(tmp_path, worker, coordinator):
+    """EloService knows two ids of one model file by participant_aliases."""
+    reference = ServiceNode(tmp_path / "reference.db")
+    for node in (coordinator, reference):
+        for _ in range(3):
+            node.play("original", "m2", "original")
+        node.db._create_participant_alias("original", "copy", "hash")
+        node.db._create_participant_alias("copy", "copy-of-copy", "hash")
+    sent = [("copy", "m2", "copy"), ("m2", "copy-of-copy", "m2"), ("copy", "m2", None)]
+    for node in (worker, reference):
+        _play_all(node.db, sent, 2)
+    elo_db_sync.merge_matches_into_db(
+        coordinator.path, elo_db_sync.get_new_matches(worker.path, 0)
+    )
+    ratings, expected = _ratings(coordinator.path), _ratings(reference.path)
+    assert {n: r[:-1] for n, r in ratings.items()} == {n: r[:-1] for n, r in expected.items()}
+
+
+@pytest.mark.parametrize("to_kind", NODES)
+@pytest.mark.parametrize(
+    "games",
+    [
+        [[0, 1, 2]],
+        [[2, 1, 0]],  # Won by the third
+        [[1, 1, 0]],
+        [[0, 0, 1]],
+        [[0, 0, 0]],
+        [[3, 2, 1, 0]],  # Won by the fourth
+        [[1, 0, 1, 2]],
+        [[2, 0, 1], [0, 2, 1], [1, 1, 0], [2, 1, 0]] * 10,
+    ],
+)
+def test_a_match_stored_whole_is_rated_by_its_rankings(tmp_path, monkeypatch, to_kind, games):
+    """EloDatabase keeps 3 or 4 players in one row, EloService one row for each pair."""
+    source, target = DatabaseNode(tmp_path / "source.db"), to_kind(tmp_path / "target.db")
+    reference = ServiceNode(tmp_path / "reference.db")
+    monkeypatch.setattr(elo_facade, "get_elo_service", lambda: reference.db)
+    for rankings in games:
+        names = ["m1", "m2", "heuristic", "m4"][: len(rankings)]
+        for db in (source.db, elo_facade.EloServiceFacade()):
+            db.record_match_and_update(names, rankings, "square8", len(names), "t")
+
+    matches = elo_db_sync.get_new_matches(source.path, 0)
+    assert elo_db_sync.merge_matches_into_db(target.path, matches) == len(games)
+    assert elo_db_sync.merge_matches_into_db(target.path, matches) == 0
+    assert _ratings(target.path) == _ratings(reference.path)
+
+
+@pytest.mark.parametrize(
+    ("winner", "pairs"),
+    [
+        ("m3", [("m3", "m1", "m3"), ("m3", "m2", "m3")]),
+        (None, [("m1", "m2", None), ("m1", "m3", None), ("m2", "m3", None)]),
+    ],
+)
+def test_without_rankings_only_the_known_results_count(tmp_path, coordinator, winner, pairs):
+    """An EloService database has no place for the rankings of a match that it is sent."""
+    match = {
+        "id": "x",
+        "participant_ids": '["m1", "m2", "m3"]',
+        "winner_id": winner,
+        "board_type": "square8",
+        "num_players": 3,
+        "timestamp": "2026-12-23T00:00:00+00:00",
+    }
+    elo_db_sync.merge_matches_into_db(coordinator.path, [match])
+    reference = ServiceNode(tmp_path / "reference.db")
+    _play_all(reference.db, pairs, 3)
+    assert _ratings(coordinator.path) == _ratings(reference.path)
 
 
 # --- Over the network ----------------------------------------------------------
