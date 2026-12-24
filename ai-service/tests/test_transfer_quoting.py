@@ -21,7 +21,7 @@ import pytest
 
 from app.coordination.sync_pull_mixin import SyncPullMixin
 from app.coordination.sync_push_mixin import SyncPushMixin
-from app.utils.remote_database import file_md5, install_command, replace_database, staged_path
+from app.utils.remote_database import file_md5, install_command, push_database, replace_database, staged_path
 from scripts.lib.transfer import (
     TransferConfig,
     base64_pull,
@@ -680,6 +680,43 @@ def test_pull_lists_what_other_nodes_sent(remote_home, has_synced):
     found = list_databases("~/games")
     assert found == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
     assert list_databases("~/none") == []
+
+
+@needs_rsync
+def test_push_during_which_a_game_is_saved_leaves_no_copy(remote_home, tmp_path):
+    """Each such push would leave a whole database under another name."""
+    source = tmp_path / "x.db"
+    source.write_bytes(b"games")
+    target = remote_home / "games" / "synced" / "x.db"
+    push = partial(push_database, source, "user@node", "~/games/synced/x.db", "ssh", ["-a"], 60)
+    assert asyncio.run(push()) == (0, b"")
+
+    def digest_then_save(path):
+        digest = file_md5(path)
+        path.write_bytes(path.read_bytes() + b" and another")
+        return digest
+
+    source.write_bytes(b"games and one")
+    with patch("app.utils.remote_database.file_md5", new=digest_then_save):
+        for _ in range(2):
+            returncode, _stderr = asyncio.run(push())
+            assert returncode
+    assert files_in(remote_home) == [target]
+    assert target.read_bytes() == b"games"
+
+    # Only its own copy goes, and only if it is wrong
+    others = [target.with_name(f".x.db.{digit * 12}.push") for digit in "ab"]
+    for other in others:
+        other.write_bytes(b"of another push")
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        assert asyncio.run(push())[0]
+    complete = Path(staged_path(str(target), file_md5(source)))
+    assert set(files_in(remote_home)) == {target, complete, *others}
+    assert complete.read_bytes() == source.read_bytes()
+
+    assert asyncio.run(push()) == (0, b"")
+    assert set(files_in(remote_home)) == {target, *others}
+    assert target.read_bytes() == source.read_bytes()
 
 
 def test_list_database_folders(tmp_path):

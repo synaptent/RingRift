@@ -132,13 +132,14 @@ async def push_database(
 ) -> tuple[int | None, bytes]:
     """Copy a prepared database to node and put it in place. Returns the exit code and the error."""
     digest = await asyncio.to_thread(file_md5, source)
+    staged = staged_path(remote_dest, digest)
     cmd = [
         "rsync",
         *rsync_args,
         "-e",
         ssh_opts,
         str(source),
-        f"{node}:{staged_path(remote_dest, digest)}",
+        f"{node}:{staged}",
     ]
 
     async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
@@ -163,4 +164,8 @@ async def push_database(
         returncode, _, stderr = await run(cmd)
         if returncode == 0:
             returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
+            if returncode:
+                # If a game was saved meanwhile, this copy is of no use, and the next push would
+                # leave another beside it, as its digest differs. A complete one can be used again
+                await run([*on_node, f"{_has_digest(staged, digest)} || rm -f {quote_remote_path(staged)}"])
     return returncode, stderr
