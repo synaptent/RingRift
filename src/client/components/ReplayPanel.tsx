@@ -748,6 +748,10 @@ function AccountReplayPanel({
 
   // Convert canonical Move list into the compact MoveHistory surface.
   const movesForHistory: Move[] = movesForDisplay;
+  // Match SandboxBoardSection using the recording's board, even when the live board differs.
+  const notationOptions = record
+    ? { boardType: record.boardType, squareRankFromBottom: true }
+    : undefined;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Render
@@ -933,14 +937,19 @@ function AccountReplayPanel({
 
                   {/* Current move info */}
                   <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700">
-                    <MoveInfo move={currentReplayMove} moveNumber={currentMoveIndex} />
+                    <MoveInfo
+                      move={currentReplayMove}
+                      moveNumber={currentMoveIndex}
+                      notationOptions={notationOptions}
+                    />
                   </div>
 
                   {/* Move history */}
                   {movesForHistory.length > 0 && (
                     <MoveHistory
                       moves={movesForHistory}
-                      boardType={record.boardType as BoardType}
+                      boardType={record.boardType}
+                      notationOptions={notationOptions}
                       currentMoveIndex={currentMoveIndex - 1}
                       onMoveClick={(index) => jumpToMove(index + 1)}
                       maxHeight="max-h-32"

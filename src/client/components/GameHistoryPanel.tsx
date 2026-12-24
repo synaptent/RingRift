@@ -7,6 +7,7 @@ import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
@@ -142,7 +143,15 @@ interface MoveItemProps {
 function MoveItem({ move }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const action = positionlessMoveLabel(move.moveType as Move['type']);
+  // As in readStoredMove, older imports may group several actions under one row type.
+  const stored = move.moveData.type;
+  const moveType =
+    typeof stored === 'string' &&
+    stored !== move.moveType &&
+    ZodMoveTypeSchema.safeParse(stored).success
+      ? stored
+      : move.moveType;
+  const action = positionlessMoveLabel(moveType as Move['type']);
   const positionDesc = action ? '' : getPositionDescription(move.moveData);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
@@ -202,7 +211,7 @@ function MoveItem({ move }: MoveItemProps) {
 
         {/* Move Type + Auto-resolve badge (if present) */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="truncate">{action ?? formatMoveType(move.moveType)}</span>
+          <span className="truncate">{action ?? formatMoveType(moveType)}</span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -514,10 +523,13 @@ export function GameHistoryPanel({
           {/* Terminal result summary, when available */}
           {history?.result && !loading && !error && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
-              <span className="font-bold">
-                Result: {formatVictoryReason(history.result.reason)}
-              </span>
-              {history.result.winner !== undefined && history.result.winner !== null && (
+              {/* Older saves can group a decided game under draw without the tiebreak reason. */}
+              {(history.result.reason !== 'draw' || history.result.winner == null) && (
+                <span className="font-bold">
+                  Result: {formatVictoryReason(history.result.reason)}
+                </span>
+              )}
+              {history.result.winner != null && (
                 <span className="text-soft">Won by player {history.result.winner}</span>
               )}
             </div>
