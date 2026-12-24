@@ -4390,7 +4390,7 @@ def train_nnue(
 
         # Move model to device and wrap with DDP
         model = model.to(device)
-        model = wrap_model_ddp(model, device_ids=[device.index] if device.index is not None else None)
+        model = wrap_model_ddp(model, device)
 
         # Replace sampler with DistributedSampler if not streaming
         if not streaming and train_sampler is None:
