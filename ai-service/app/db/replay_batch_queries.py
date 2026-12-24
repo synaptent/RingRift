@@ -16,7 +16,9 @@ from .replay_serialization import (
     _deserialize_move,
     _deserialize_state,
     _move_from_columns,
+    _parse_inline_moves,
     _short_reason,
+    _why_no_moves,
 )
 
 logger = logging.getLogger("app.db.game_replay")
@@ -118,7 +120,8 @@ class ReplayBatchQueriesMixin:
         """Get moves for multiple games in a single query.
 
         A game whose moves can't be read is left out of the result, logged, and kept
-        with the reason in unreadable_games. A game without moves has an empty list.
+        with the reason in unreadable_games. That includes a game that should have moves but
+        has none. A game with 0 moves has an empty list.
         """
         if not game_ids:
             return {}
@@ -195,36 +198,22 @@ class ReplayBatchQueriesMixin:
         unreadable: dict[str, str],
     ) -> None:
         """Fallback: get moves from inline JSON for multiple games."""
-        if "moves" not in (getattr(self, "_schema_columns", None) or set()):
-            return
+        columns = getattr(self, "_schema_columns", None) or set()
+        if "moves" in columns:
+            for chunk in _iter_chunks(game_ids):
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(f"SELECT game_id, moves FROM games WHERE game_id IN ({placeholders})", chunk)
+                for row in rows.fetchall():
+                    try:
+                        results[row["game_id"]] = _parse_inline_moves(row["moves"])
+                    except ValueError as exc:
+                        unreadable[row["game_id"]] = _short_reason(exc)
 
-        unique_ids = list(dict.fromkeys(game_ids))
-        for chunk in _iter_chunks(unique_ids):
-            placeholders = ",".join("?" * len(chunk))
-            rows = conn.execute(
-                f"""
-                SELECT game_id, moves
-                FROM games
-                WHERE game_id IN ({placeholders})
-                  AND moves IS NOT NULL
-                  AND LENGTH(moves) > 10
-                """,
-                chunk,
-            ).fetchall()
-
-            for row in rows:
-                game_id = row["game_id"]
-                try:
-                    moves_data = json.loads(row["moves"])
-                    if not isinstance(moves_data, list):
-                        continue
-                    for move_dict in moves_data:
-                        if isinstance(move_dict, str):
-                            results[game_id].append(_deserialize_move(move_dict))
-                        else:
-                            results[game_id].append(Move.model_validate(move_dict))
-                except (json.JSONDecodeError, ValidationError) as exc:
-                    unreadable[game_id] = _short_reason(exc)
+        for game_id in game_ids:
+            if not results[game_id] and game_id not in unreadable:
+                reason = _why_no_moves(conn, game_id, columns)
+                if reason:
+                    unreadable[game_id] = reason
 
     def get_move_probs_batch(
         self,

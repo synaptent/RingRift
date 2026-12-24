@@ -7,6 +7,7 @@ import zlib
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from app.db.replay_serialization import _deserialize_move
 from app.models import GameState, Move
 
 
@@ -128,7 +129,7 @@ class ReplayValidationMixin:
                 raise ReplayIntegrityError(f"Missing move {number}")
             row = rows[index]
             try:
-                move = Move.model_validate_json(row["move_json"])
+                move = _deserialize_move(row["move_json"])
             except (ValueError, TypeError) as exc:
                 raise ReplayIntegrityError(f"Unreadable move {number}") from exc
             if (

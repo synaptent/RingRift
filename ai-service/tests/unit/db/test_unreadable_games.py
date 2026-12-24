@@ -1,25 +1,34 @@
 """A game whose moves can't be read is reported. It neither stops the reading of the
 other games nor passes for a game without moves."""
 
+import json
+import pickle
 import sqlite3
 import sys
 from contextlib import closing
+from unittest.mock import patch
 
 import pytest
 
+from app.ai.nnue_policy import NNUEPolicyDataset, NNUEPolicyDatasetConfig
 from app.db import GameReplayDB
+from app.db.parity_validator import validate_database_python_only, validate_game_against_ts_hashes
 from app.db.replay_serialization import UnreadableMovesError
 from app.db.validation import validate_game
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
+from app.training.nnue_dataset import NNUEDatasetConfig, NNUESQLiteDataset
 from scripts import cleanup_useless_replay_dbs, merge_game_dbs
 from scripts.check_canonical_phase_history import check_db
+from scripts.distill_cnn_to_nnue import extract_games_from_db
 from scripts.export_replay_dataset_parallel import load_games_from_db
 
 DAMAGE = {
     "empty": "UPDATE game_moves SET move_json = '' WHERE game_id = 'b'",
-    "wrapped": "UPDATE game_moves SET move_json = json_object('move_json', move_json) WHERE game_id = 'b'",
+    "wrapped with another type": "UPDATE game_moves SET move_json = json_object('move_type', 'other', "
+    "'move_json', move_json) WHERE game_id = 'b'",
+    "no rows": "DELETE FROM game_moves WHERE game_id = 'b'",
     "one move": "UPDATE game_moves SET move_json = '{' WHERE game_id = 'b' AND move_number = 3",
 }
 
@@ -90,9 +99,95 @@ def test_database_without_move_json(tmp_path):
     db.close()
 
 
-def test_game_without_moves_is_not_unreadable(tmp_path):
+def test_database_with_neither_move_json_nor_positions(tmp_path):
     path = _make_db(tmp_path / "games.db")
-    _run_sql(path, "DELETE FROM game_moves WHERE game_id = 'b'")
+    _drop_move_json(path)
+    _run_sql(path, "ALTER TABLE game_moves DROP COLUMN position_q")
+    db = GameReplayDB(str(path))
+    assert list(db.iterate_games()) == []
+    assert db.unreadable_games.keys() == {"a", "b", "c"}
+    with pytest.raises(UnreadableMovesError, match="its 8 rows in game_moves have neither"):
+        db.get_moves("a")
+    db.close()
+
+
+@pytest.mark.parametrize("inner", ["move_json", "json(move_json)"])
+def test_second_layer_of_json_is_read(tmp_path, inner):
+    path = _make_db(tmp_path / "games.db")
+    _run_sql(
+        path,
+        "UPDATE game_moves SET move_json = json_object('move_number', move_number, 'player', player, "
+        f"'move_type', move_type, 'move_json', {inner}) WHERE game_id = 'b'",
+    )
+    db = GameReplayDB(str(path))
+    assert db.get_moves("b") == db.get_moves("a")
+    assert [len(moves) for _, _, moves in db.iterate_games()] == [8, 8, 8]
+    assert db.unreadable_games == {}
+    assert db.get_state_at_move("b", 7).board == db.get_state_at_move("a", 7).board
+    db.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "readable"),
+    [
+        (lambda moves: json.dumps(moves), True),
+        (lambda moves: json.dumps([json.dumps(move) for move in moves]), True),
+        (lambda moves: json.dumps(json.dumps(moves)), True),
+        (lambda moves: json.dumps(moves)[:300], False),
+        (lambda moves: json.dumps({"moves": moves}), False),
+        (lambda moves: "[1,2]", False),
+        (lambda moves: "[]", False),
+        (lambda moves: None, False),
+    ],
+)
+def test_moves_column(tmp_path, change, readable):
+    """Both readers agree."""
+    path = _make_db(tmp_path / "games.db")
+    moves = [json.loads(move) for (move,) in _run_sql(path, "SELECT move_json FROM game_moves WHERE game_id = 'b'")]
+    _run_sql(path, "DELETE FROM game_moves WHERE game_id = 'b'", "ALTER TABLE games ADD COLUMN moves TEXT")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE games SET moves = ? WHERE game_id = 'b'", (change(moves),))
+    db = GameReplayDB(str(path))
+    batch = db.get_moves_batch(["b"])
+    if readable:
+        assert batch["b"] == db.get_moves("b") == db.get_moves("a")
+        assert len(db.get_moves("b", 2, 5)) == 3
+    else:
+        assert batch == {}
+        assert db.unreadable_games.keys() == {"b"}
+        with pytest.raises(UnreadableMovesError):
+            db.get_moves("b")
+    db.close()
+
+
+def test_range_past_the_last_move_is_empty(tmp_path):
+    path = _make_db(tmp_path / "games.db")
+    db = GameReplayDB(str(path))
+    assert db.get_moves("a", start=8) == []
+    db.close()
+    _run_sql(path, "ALTER TABLE game_moves DROP COLUMN move_json", *(
+        f"ALTER TABLE game_moves ADD COLUMN {column} INTEGER DEFAULT 1" for column in ("position_q", "position_r")
+    ))
+    db = GameReplayDB(str(path))
+    assert len(db.get_moves("a")) == 8
+    assert db.get_moves("a", start=8) == []
+    db.close()
+
+
+def test_error_can_leave_a_worker_process():
+    error = pickle.loads(pickle.dumps(UnreadableMovesError("b", "why")))
+    assert (type(error), error.game_id, str(error)) == (
+        UnreadableMovesError, "b", "The moves of game b can't be read: why"
+    )
+
+
+def test_game_with_0_moves_is_not_unreadable(tmp_path):
+    path = _make_db(tmp_path / "games.db")
+    _run_sql(
+        path,
+        "DELETE FROM game_moves WHERE game_id = 'b'",
+        "UPDATE games SET total_moves = 0, game_status = 'active' WHERE game_id = 'b'",
+    )
     db = GameReplayDB(str(path))
     assert db.get_moves("b") == []
     assert db.get_moves_batch(["b"]) == {"b": []}
@@ -108,6 +203,61 @@ def test_checks_do_not_pass_it(damaged):
     assert "can't be read" in result.error
     assert check_db(str(damaged), ["b"]) == 1
     assert check_db(str(damaged), ["a"]) == 0
+
+
+def test_parity_check_goes_on_with_the_other_games(tmp_path):
+    path = _make_db(tmp_path / "games.db")
+    _run_sql(path, DAMAGE["one move"])
+    result = validate_database_python_only(path, update_status=False)
+    assert (result["passed"], result["failed"]) == (2, 1)
+    assert result["failed_games"][0][0] == "b"
+    assert "can't be read" in result["failed_games"][0][1]
+    db = GameReplayDB(str(path))
+    with patch("app.db.parity_validator.get_ts_hashes", return_value={0: None}):
+        ts_result = validate_game_against_ts_hashes(db, "b")
+    db.close()
+    assert not ts_result.passed
+    assert "can't be read" in ts_result.error_message
+
+
+def test_nnue_dataset_leaves_it_out(damaged, caplog):
+    _run_sql(
+        damaged,
+        "DELETE FROM game_state_snapshots",
+        "UPDATE games SET game_status = 'completed', winner = 1, schema_version = 99 WHERE game_id != 'b'",
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1, schema_version = 99",
+    )
+    config = NNUEDatasetConfig(sample_every_n_moves=1, min_game_length=1)
+    dataset = NNUESQLiteDataset([str(damaged)], config)
+    assert {sample.game_id for sample in dataset.samples} == {"a", "c"}
+    assert dataset.unreadable_games.keys() == {"b"}
+    assert "Left out 1 games whose moves can't be read" in caplog.text
+
+
+@pytest.mark.parametrize("num_workers", [1, 2])
+def test_nnue_policy_dataset_leaves_it_out(damaged, caplog, num_workers):
+    _run_sql(
+        damaged,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+    )
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1)
+    dataset = NNUEPolicyDataset([str(damaged)], config, num_workers=num_workers)
+    assert {sample.game_id for sample in dataset.samples} == {"a", "c"}
+    assert dataset.unreadable_games.keys() == {"b"}
+    assert "Left out 1 games whose moves can't be read" in caplog.text
+
+
+def test_cnn_distillation_leaves_it_out(damaged, caplog):
+    _run_sql(
+        damaged,
+        "DROP TRIGGER enforce_moves_on_complete",
+        "UPDATE games SET game_status = 'completed', winner = 1",
+    )
+    games = extract_games_from_db(damaged, BoardType.SQUARE8, 2, min_game_length=1)
+    assert {game["game_id"]: len(game["moves"]) for game in games} == {"a": 8, "c": 8}
+    assert "Left out 1 games" in caplog.text
 
 
 def test_merge_counts_it_as_an_error(damaged, tmp_path):

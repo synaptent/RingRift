@@ -42,10 +42,12 @@ from app.db.replay_serialization import (
     _deserialize_state,
     _fingerprint_state as _fingerprint_state,
     _move_from_columns,
+    _parse_inline_moves,
     _serialize_move,
     _serialize_state,
     _short_reason,
     _simple_hash as _simple_hash,
+    _why_no_moves,
 )
 from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
 from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
@@ -1743,6 +1745,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                         return [_deserialize_move(row["move_json"]) for row in rows]
                     except ValidationError as e:
                         raise UnreadableMovesError(game_id, _short_reason(e)) from e
+                if self._has_move_rows(conn, game_id):
+                    return []  # They are outside the range
             elif self._has_column_schema:
                 # Column-based schema fallback
                 if end is None:
@@ -1777,9 +1781,15 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                                 game_id, f"move {row['move_number']} has no usable type, player or position"
                             )
                     return moves
+                if self._has_move_rows(conn, game_id):
+                    return []  # They are outside the range
 
             # Fallback: read from inline games.moves JSON column
             return self._get_moves_from_inline_json(conn, game_id, start, end)
+
+    @staticmethod
+    def _has_move_rows(conn: sqlite3.Connection, game_id: str) -> bool:
+        return conn.execute("SELECT 1 FROM game_moves WHERE game_id = ? LIMIT 1", (game_id,)).fetchone() is not None
 
     def _get_moves_from_inline_json(
         self,
@@ -1802,43 +1812,20 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             List of Move objects
         """
+        columns = self._schema_columns or set()
+        moves: list[Move] = []
         # Guard: games table may not have a 'moves' column (column-based schemas)
-        if "moves" not in (self._schema_columns or set()):
-            return []
-
-        row = conn.execute(
-            "SELECT moves FROM games WHERE game_id = ?",
-            (game_id,),
-        ).fetchone()
-
-        if not row or not row["moves"]:
-            return []
-
-        try:
-            moves_data = json.loads(row["moves"])
-            if not isinstance(moves_data, list):
-                return []
-
-            # Apply range filter
-            if end is None:
-                moves_data = moves_data[start:]
-            else:
-                moves_data = moves_data[start:end]
-
-            # Convert each move dict to Move object
-            result = []
-            for move_dict in moves_data:
-                if isinstance(move_dict, str):
-                    # Already JSON string
-                    result.append(_deserialize_move(move_dict))
-                else:
-                    # Dict - validate directly
-                    result.append(Move.model_validate(move_dict))
-
-            return result
-
-        except (json.JSONDecodeError, ValidationError) as e:
-            raise UnreadableMovesError(game_id, _short_reason(e)) from e
+        if "moves" in columns:
+            row = conn.execute("SELECT moves FROM games WHERE game_id = ?", (game_id,)).fetchone()
+            try:
+                moves = _parse_inline_moves(row["moves"] if row else None)
+            except ValueError as e:
+                raise UnreadableMovesError(game_id, _short_reason(e)) from e
+        if not moves:
+            reason = _why_no_moves(conn, game_id, columns)
+            if reason:
+                raise UnreadableMovesError(game_id, reason)
+        return moves[start:end]
 
     # =========================================================================
     # Heuristic Features Methods (v18)
@@ -2257,6 +2244,30 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
             return [dict(row) for row in rows]
 
+    def _query_games_to_read(self, filters: dict[str, Any]) -> list[dict]:
+        """Query games for an iterator, at most 10,000 unless the filters have a limit.
+
+        With require_moves the query drops games without rows in game_moves. Those that
+        should have moves are added to unreadable_games here, so that they are counted.
+        """
+        filters = {"limit": 10000, **filters}
+        games = self.query_games(**filters)
+        if filters.get("require_moves") and "total_moves" in (self._schema_columns or set()):
+            with self._get_conn() as conn:
+                without_rows = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT game_id FROM games WHERE total_moves > 0 AND NOT EXISTS "
+                        "(SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)"
+                    )
+                }
+            if without_rows:
+                wanted = self.query_games(**{**filters, "require_moves": False})
+                game_ids = [g["game_id"] for g in wanted if g["game_id"] in without_rows]
+                for i in range(0, len(game_ids), 1000):
+                    self.get_moves_batch(game_ids[i:i + 1000])
+        return games
+
     def iterate_games(
         self,
         batch_size: int = 100,
@@ -2274,10 +2285,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Yields:
             (metadata, initial_state, moves) tuples for each game.
         """
-        # Remove limit from filters if present, use default of 10000
-        filters_copy = dict(filters)
-        limit = filters_copy.pop("limit", 10000)
-        games = self.query_games(**filters_copy, limit=limit)
+        games = self._query_games_to_read(filters)
 
         # Process games in batches to avoid N+1 queries
         for i in range(0, len(games), batch_size):
@@ -2317,9 +2325,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             move_probs is a dict mapping move_number -> {move_key: probability}
             for moves that have soft targets stored.
         """
-        filters_copy = dict(filters)
-        limit = filters_copy.pop("limit", 10000)
-        games = self.query_games(**filters_copy, limit=limit)
+        games = self._query_games_to_read(filters)
 
         for i in range(0, len(games), batch_size):
             batch = games[i:i + batch_size]

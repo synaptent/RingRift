@@ -60,6 +60,10 @@ class UnreadableMovesError(ValueError):
     def __init__(self, game_id: str, reason: object):
         super().__init__(f"The moves of game {game_id} can't be read: {reason}")
         self.game_id = game_id
+        self.reason = str(reason)
+
+    def __reduce__(self):  # So that a worker process can raise it
+        return type(self), (self.game_id, self.reason)
 
 
 def _short_reason(error: Exception) -> str:
@@ -71,9 +75,74 @@ def _short_reason(error: Exception) -> str:
     return str(error)
 
 
+def _unwrap_move_json(json_str: str) -> str:
+    """Return the move inside a second layer of JSON, or the text as it is if there is none.
+
+    Some games were stored as {"move_number", "player", "move_type", "move_json": "<move>"}.
+    If the two layers contradict each other, the text stays as it is, so it can't be read.
+    """
+    try:
+        outer = json.loads(json_str)
+        if not isinstance(outer, dict) or "type" in outer or "move_json" not in outer:
+            return json_str
+        inner = outer["move_json"]
+        move = json.loads(inner) if isinstance(inner, str) else inner
+        same = outer.get("move_type") in (None, move["type"]) and outer.get("player") in (None, move["player"])
+    except (ValueError, TypeError, KeyError):
+        return json_str
+    return json.dumps(move) if same else json_str
+
+
 def _deserialize_move(json_str: str) -> Move:
     """Deserialize JSON string to Move."""
-    return Move.model_validate_json(json_str)
+    try:
+        return Move.model_validate_json(json_str)
+    except ValidationError:
+        inner = _unwrap_move_json(json_str)
+        if inner is json_str:
+            raise
+    return Move.model_validate_json(inner)
+
+
+def read_all_moves(game_id: str, move_jsons: list[str | None], total_moves: int | None) -> list[Move]:
+    """Read every move of a game, for code that queries game_moves itself.
+
+    Raises UnreadableMovesError if one can't be read, or if there are none although the game
+    should have some. So no one uses just the first part of a damaged game.
+    """
+    if not move_jsons and total_moves:
+        raise UnreadableMovesError(game_id, f"it should have {total_moves} moves, but none are stored")
+    try:
+        return [_deserialize_move(move_json or "") for move_json in move_jsons]
+    except ValidationError as e:
+        raise UnreadableMovesError(game_id, _short_reason(e)) from e
+
+
+def _parse_inline_moves(text: str | None) -> list[Move]:
+    """Read the games.moves column. Raises ValueError if it holds anything but a list of moves."""
+    data = json.loads(text) if text else None
+    if isinstance(data, str):  # Encoded twice
+        data = json.loads(data)
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ValueError(f"games.moves holds a {type(data).__name__}, not a list")
+    return [_deserialize_move(move) if isinstance(move, str) else Move.model_validate(move) for move in data]
+
+
+def _why_no_moves(conn: sqlite3.Connection, game_id: str, game_columns: set[str]) -> str | None:
+    """Say what is wrong with a game for which no moves were found, or None if it has none."""
+    try:
+        rows = conn.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = ?", (game_id,)).fetchone()[0]
+    except sqlite3.OperationalError:  # No such table
+        rows = 0
+    if rows:
+        return f"its {rows} rows in game_moves have neither move_json nor positions"
+    if "total_moves" in game_columns:
+        game = conn.execute("SELECT total_moves FROM games WHERE game_id = ?", (game_id,)).fetchone()
+        if game and game[0]:
+            return f"it should have {game[0]} moves, but none are stored"
+    return None
 
 
 def _move_from_columns(row: sqlite3.Row) -> Move | None:
