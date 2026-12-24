@@ -7,6 +7,7 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { isDeparture } from '../../../shared/engine/departures';
 import { formatPosition } from '../../../shared/engine/notation';
 import type { TeachingTopic } from '../TeachingOverlay';
 
@@ -381,7 +382,8 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * What the previous player did on their last turn, in one sentence.
  *
  * On a crowded board it is easy to miss what the computer just did, and a turn
- * can hold a placement, a move, several jumps, a line and a claim.
+ * can hold a placement, a move, several jumps, a line and a claim. Anyone who
+ * has left since then is named as well.
  */
 export function describeLastTurn(
   moves: readonly Move[],
@@ -393,8 +395,22 @@ export function describeLastTurn(
   while (end >= 0 && moves[end].player === actingPlayer && moves[end].type.startsWith('no_')) {
     end -= 1;
   }
+  const gone: string[] = [];
+  const left = new Set<number>();
+  while (end >= 0 && (isDeparture(moves[end].type) || left.has(moves[end].player))) {
+    const { player, type } = moves[end];
+    if (isDeparture(type)) {
+      left.add(player);
+      gone.unshift(
+        `${nameOf(player)} ${type === 'timeout' ? 'ran out of time' : 'left the game'}.`
+      );
+    }
+    // The rest of an unfinished turn went with the player.
+    end -= 1;
+  }
+  const say = (turn?: string) => [...(turn ? [turn] : []), ...gone].join(' ') || null;
   // Once the player has begun their own turn, the last one is old news.
-  if (end < 0 || moves[end].player === actingPlayer) return null;
+  if (end < 0 || moves[end].player === actingPlayer) return say();
   const player = moves[end].player;
   let start = end;
   while (start > 0 && moves[start - 1].player === player) start -= 1;
@@ -403,7 +419,7 @@ export function describeLastTurn(
   const count = (...types: Move['type'][]) =>
     turn.filter((move) => types.includes(move.type)).length;
 
-  if (has('swap_sides')) return `${nameOf(player)} swapped colours.`;
+  if (has('swap_sides')) return say(`${nameOf(player)} swapped colours.`);
 
   const placed = turn
     .filter((move) => move.type === 'place_ring')
@@ -420,7 +436,7 @@ export function describeLastTurn(
     has('forced_elimination') && 'was stuck and lost rings',
   ].filter((part): part is string => !!part);
 
-  if (did.length === 0) return `${nameOf(player)} could not move.`;
+  if (did.length === 0) return say(`${nameOf(player)} could not move.`);
   const last = did.pop();
-  return `${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`;
+  return say(`${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`);
 }

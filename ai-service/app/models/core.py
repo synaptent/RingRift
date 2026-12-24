@@ -476,7 +476,9 @@ class GameState(BaseModel):
         rows = self.turn_evidence
         error = "Invalid turn evidence in saved game"
         if "departureProtocol" in options and (
-            options["departureProtocol"] != "r185-v1" or options.get("turnProtocol") != "explicit-v2"
+            (options["departureProtocol"], options.get("turnProtocol"))
+            not in (("r185-v1", "explicit-v2"), ("play-on-v1", None))
+            or (options["departureProtocol"] == "play-on-v1" and len(self.players) < 3)
         ):
             raise ValueError(error)
         if "turnProtocol" not in options:

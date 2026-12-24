@@ -137,15 +137,20 @@ def find_elimination_turns(final: GameState, seats: Sequence[int]) -> dict[int, 
     """
     from app.game_engine import GameEngine
     from app.rules.core import count_rings_in_play_for_player
+    from app.rules.recorded_departure import departed_seats
     from app.training.initial_state import create_initial_state
 
     moves = final.move_history
     if not moves:
         return None
-    # Rings are never created or lost: they are in hand, on the board or eliminated.
-    total = sum(p.rings_in_hand + p.eliminated_rings for p in final.players) + sum(
-        len(stack.rings) for stack in final.board.stacks.values()
-    )
+    rings = (final.rules_options or {}).get("ringsPerPlayer")
+    if rings is None and not departed_seats(final):
+        # Rings are in hand, on the board or eliminated. Only a player who leaves
+        # takes rings away; without a setting that game had the board's usual number.
+        total = sum(p.rings_in_hand + p.eliminated_rings for p in final.players) + sum(
+            len(stack.rings) for stack in final.board.stacks.values()
+        )
+        rings = total // len(final.players)
     turns: dict[int, float] = {}
     turn = 0
     previous = None
@@ -153,7 +158,7 @@ def find_elimination_turns(final: GameState, seats: Sequence[int]) -> dict[int, 
         state = create_initial_state(
             board_type=final.board_type,
             num_players=len(final.players),
-            rings_per_player_override=total // len(final.players),
+            rings_per_player_override=rings,
             lps_rounds_required=final.lps_rounds_required,
         ).model_copy(
             update={

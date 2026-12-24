@@ -270,6 +270,30 @@ describe('result screen', () => {
     expect(players).toEqual([3, 1, 4, 2]);
   });
 
+  it('tells running out of time from leaving', () => {
+    const state = {
+      ...buildPosition(3, seats),
+      rulesOptions: { departureProtocol: 'play-on-v1' as const },
+    };
+    state.moveHistory = [
+      ...state.moveHistory,
+      { id: 'a', type: 'timeout', player: 2 } as Move,
+      { id: 'b', type: 'resign', player: 1 } as Move,
+    ];
+    const finalRanking = { ranks: { 1: 3, 2: 4, 3: 1, 4: 2 }, left: [2, 1] };
+    const vm = toVictoryViewModel(
+      result(3, 'resignation', { finalRanking }),
+      state.players,
+      state
+    )!;
+    expect(vm.finalStats.map((s) => s.placeNote)).toEqual([
+      undefined,
+      undefined,
+      'left the game',
+      'ran out of time',
+    ]);
+  });
+
   it('keeps the old table for a resignation saved without places', () => {
     const left = show(3, 'resignation');
     expect(left.head).not.toContain('Place');

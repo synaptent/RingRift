@@ -7,6 +7,7 @@ import {
   handRingsCountAsEliminated,
 } from './aggregates/VictoryAggregate';
 import { countRingsInPlayForPlayer, summarizeBoard } from './core';
+import { departedSeats } from './departures';
 import {
   NEVER_ELIMINATED,
   compareScores,
@@ -153,8 +154,8 @@ const PLAYED_OUT: ReadonlySet<GameResult['reason']> = new Set([
 
 /**
  * The places to publish with a result. Only for 3 and 4 players: with two, the
- * winner says it all. Undefined without a winner, and when a departure ended the
- * game but `leaver` is not given.
+ * winner says it all. Undefined without a winner, and when a departure that the
+ * moves do not show ended the game but `leaver` is not given.
  */
 export function rankingForResult(
   state: GameState,
@@ -162,7 +163,7 @@ export function rankingForResult(
   leaver?: number
 ): FinalRanking | undefined {
   if (state.players.length < 3 || result.winner === undefined) return undefined;
-  return PLAYED_OUT.has(result.reason) || leaver !== undefined
+  return PLAYED_OUT.has(result.reason) || leaver !== undefined || departedSeats(state).length > 0
     ? finalRanking(state, result.winner, leaver)
     : undefined;
 }

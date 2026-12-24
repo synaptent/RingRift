@@ -6,12 +6,13 @@ import {
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
 import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
-import { GameEngine } from './GameEngine';
+import { GameEngine, type PlayOnResult } from './GameEngine';
 import { RulesBackendFacade, RulesResult } from './RulesBackendFacade';
 import { PlayerInteractionManager } from './PlayerInteractionManager';
 import { WebSocketInteractionHandler } from './WebSocketInteractionHandler';
@@ -597,6 +598,7 @@ export class GameSession {
           throw new Error('Checkpoint does not match replay');
         }
         if (gameStateSnapshot._internalState) {
+          this.gameEngine.restorePendingLeavers(gameStateSnapshot._internalState.pendingLeavers);
           this.gameEngine.verifyInternalStateAfterReplay(
             gameStateSnapshot._internalState,
             game.status === 'completed'
@@ -609,6 +611,7 @@ export class GameSession {
     }
 
     const recovered = this.gameEngine.getGameState();
+    this.chooseAIHost(recovered);
     const clock = gameStateSnapshot._restartClock;
     if (clock !== undefined && game.status === 'active') {
       const actor = recovered.players.find((p) => p.playerNumber === recovered.currentPlayer);
@@ -1191,8 +1194,11 @@ export class GameSession {
   /**
    * Handle a clean resignation initiated by a specific userId (for example
    * via the HTTP /games/:gameId/leave route when the game is active).
+   * Returns null when nothing was done, and 'plays_on' when the others continue.
    */
-  public async handlePlayerResignationByUserId(userId: string): Promise<GameResult | null> {
+  public async handlePlayerResignationByUserId(
+    userId: string
+  ): Promise<GameResult | 'plays_on' | null> {
     if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     if (currentState.gameStatus !== 'active') {
@@ -1203,6 +1209,7 @@ export class GameSession {
     if (!player || isBeatenSeat(currentState, player.playerNumber)) {
       return null;
     }
+    if (playsOnAfterDeparture(currentState)) return this.playOnWithout(player.playerNumber);
 
     const engineResult = this.gameEngine.resignPlayer(player.playerNumber);
     if (!engineResult.success) return null;
@@ -1214,16 +1221,91 @@ export class GameSession {
     return engineResult.gameResult;
   }
 
+  /** RR-CANON-R185: remove this player's rings and let the others play on. */
+  private async playOnWithout(playerNumber: number): Promise<GameResult | 'plays_on' | null> {
+    const result = await this.gameEngine.playOnWithout(playerNumber);
+    if (!result.success) return null;
+    await this.publishDeparture(this.gameEngine.getGameState(), playerNumber, result);
+    return result.gameResult ?? 'plays_on';
+  }
+
+  private async publishDeparture(
+    state: GameState,
+    playerNumber: number,
+    result: PlayOnResult
+  ): Promise<void> {
+    // An open question about a computer that does not answer was put to one
+    // player, perhaps this one. Ask that computer again, and if need be ask anew.
+    if (this.pendingAI) {
+      await this.saveOpponentDecision(this.pendingAI, 'retry');
+      this.pendingAI = null;
+      this.diagnosticsSnapshot.lastMoveTelemetry = null;
+    }
+    this.chooseAIHost(state);
+    if (state.moveHistory.length === this.persistedMoveCount) {
+      // Waits for the turn in progress. Saved now, so that a restart cannot lose it.
+      try {
+        await GamePersistenceService.saveInternalState(
+          this.gameId,
+          this.persistedMoveCount,
+          this.gameEngine.getInternalStateForPersistence()
+        );
+      } catch (error) {
+        this.failSave(error);
+      }
+    } else {
+      this.cancelInFlightAIRequest('manual');
+      const leaver = state.players.find((p) => p.playerNumber === playerNumber);
+      await this.persistMove(leaver?.id ?? '', result);
+    }
+    await this.broadcastUpdate(result);
+    if (!result.gameResult) this.queueAITurn();
+  }
+
+  /** The human who answers questions about the computer players: the first who has not left. */
+  private chooseAIHost(state: GameState): void {
+    if (!playsOnAfterDeparture(state)) return;
+    const left = [...departedSeats(state), ...this.gameEngine.getPendingLeavers()];
+    const host = state.players.find((p) => p.type === 'human' && !left.includes(p.playerNumber));
+    if (host) this.aiHostId = host.id;
+    else delete this.aiHostId;
+  }
+
+  /** Every player still in the game is a computer, because the people left or were beaten. */
+  private onlyComputersPlay(): boolean {
+    const state = this.gameEngine.getGameState();
+    return (
+      departedSeats(state).length > 0 &&
+      state.players.every((p) => p.type === 'ai' || isBeatenSeat(state, p.playerNumber))
+    );
+  }
+
+  /**
+   * Computer turns run under the game lock and continue one after another. Run the
+   * next one on its own when nobody may be made to wait for it: whoever just left,
+   * and people who only watch the computers finish the game.
+   */
+  private queueAITurn(): void {
+    void this.withLock(() => this.maybePerformAITurn()).catch((error: unknown) => {
+      // The watchdog starts the turn again.
+      logger.warn('Could not start the next computer turn', {
+        gameId: this.gameId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+
   /**
    * Handle game-level abandonment after a player's reconnect window has
    * expired. When awardWinToOpponent is true, a remaining opponent is
-   * credited as the winner via GameEngine.abandonPlayer; otherwise the
-   * game is marked as abandoned without a specific winner.
+   * credited as the winner via GameEngine.abandonPlayer, or with three or
+   * four players the others play on; otherwise the game is marked as
+   * abandoned without a specific winner.
    */
   public async handleAbandonmentForDisconnectedPlayer(
     playerNumber: number,
     awardWinToOpponent: boolean
-  ): Promise<GameResult | null> {
+  ): Promise<GameResult | 'plays_on' | null> {
     if (this.persistenceFailed) throw new GameSaveError();
     const currentState = this.gameEngine.getGameState();
     if (currentState.gameStatus !== 'active') {
@@ -1234,6 +1316,8 @@ export class GameSession {
       return null;
     }
     if (isBeatenSeat(currentState, playerNumber)) return null;
+    if (awardWinToOpponent && playsOnAfterDeparture(currentState))
+      return this.playOnWithout(playerNumber);
     const engineResult = awardWinToOpponent
       ? this.gameEngine.abandonPlayer(playerNumber)
       : this.gameEngine.abandonGameAsDraw();
@@ -1327,6 +1411,19 @@ export class GameSession {
     result: { success: boolean; gameResult?: GameResult }
   ): Promise<void> {
     if (this.sessionCancellationSource.token.isCanceled) return;
+    const recorded = state.moveHistory[this.persistedMoveCount];
+    if (result.success && recorded && playsOnAfterDeparture(state)) {
+      logger.info('Player timed out', { gameId: this.gameId, player: recorded.player });
+      try {
+        await this.publishDeparture(state, recorded.player, result);
+      } catch (err) {
+        logger.error('Failed to handle timeout result', {
+          gameId: this.gameId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
     if (!result.gameResult) {
       logger.warn('Timeout result missing gameResult', { gameId: this.gameId });
       return;
@@ -1787,7 +1884,8 @@ export class GameSession {
         }
 
         // Recursively check for next AI turn
-        await this.maybePerformAITurn();
+        if (this.onlyComputersPlay()) this.queueAITurn();
+        else await this.maybePerformAITurn();
       } catch (error) {
         if (applied) throw error;
         if (this.persistenceFailed || isStale() || this.sessionCancellationSource.token.isCanceled)

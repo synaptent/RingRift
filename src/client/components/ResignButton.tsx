@@ -16,6 +16,8 @@ export interface ResignButtonProps {
   isConfirmOpen?: boolean;
   /** Optional controlled state setter for the confirmation dialog. */
   onConfirmOpenChange?: (isOpen: boolean) => void;
+  /** Three or four players: the game goes on without the player who resigns. */
+  othersPlayOn?: boolean;
 }
 
 /**
@@ -32,6 +34,7 @@ export function ResignButton({
   isResigning,
   isConfirmOpen: controlledIsConfirmOpen,
   onConfirmOpenChange,
+  othersPlayOn = false,
 }: ResignButtonProps) {
   const [uncontrolledIsConfirmOpen, setUncontrolledIsConfirmOpen] = useState(false);
   const isConfirmOpen = controlledIsConfirmOpen ?? uncontrolledIsConfirmOpen;
@@ -83,7 +86,9 @@ export function ResignButton({
           Resign this game?
         </h2>
         <p id="resign-dialog-description" className="text-soft">
-          The game ends now and counts as a loss for you.
+          {othersPlayOn
+            ? 'Your rings come off the board and the others play on. You finish below everyone who stays.'
+            : 'The game ends now and counts as a loss for you.'}
         </p>
         <div className="flex gap-3 justify-end">
           <Button

@@ -51,6 +51,7 @@
  */
 
 import type { GameState, GamePhase, GameResult } from '../types/game';
+import { departedSeats } from './departures';
 
 /**
  * Phases where LPS tracking is active (interactive phases only).
@@ -414,14 +415,8 @@ export function evaluateLpsVictory(options: LpsEvaluationOptions): LpsEvaluation
   }
 
   // R185: never award LPS victory to a player who resigned or timed out
-  if (gameState.rulesOptions?.departureProtocol === 'r185-v1') {
-    const moves = gameState.moveHistory ?? [];
-    const candidateDeparted = moves.some(
-      (m) => m.player === candidate && (m.type === 'resign' || m.type === 'timeout')
-    );
-    if (candidateDeparted) {
-      return { isVictory: false, reason: 'candidate_departed' };
-    }
+  if (departedSeats(gameState).includes(candidate)) {
+    return { isVictory: false, reason: 'candidate_departed' };
   }
 
   // Must be the candidate's turn (start of the round after the 2 qualifying rounds)

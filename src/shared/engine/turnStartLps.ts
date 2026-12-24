@@ -1,10 +1,12 @@
 import type { GameState, Move } from '../types/game';
 import {
   isLpsActivePhase,
+  resetLpsTrackingState,
   updateLpsTracking,
   evaluateLpsVictory,
   type LpsTrackingState,
 } from './lpsTracking';
+import { isDeparture, playsOnAfterDeparture } from './departures';
 import { playerHasMaterial, hasAnyRealAction } from './playerStateHelpers';
 import { enumerateAllCaptureMoves } from './aggregates/CaptureAggregate';
 import { enumerateSimpleMovesForPlayer } from './aggregates/MovementAggregate';
@@ -21,17 +23,20 @@ export function hasRealActionAtTurnStart(state: GameState, player: number): bool
 
 /**
  * R172. Once every other seat is out of material, a full turn may
- * return to its actor. The pie decision and off-turn host events do
- * not create turns even if the resulting phase is ring placement.
+ * return to its actor. The pie decision does not create a turn even if
+ * the resulting phase is ring placement.
  */
 export function startsNextTurn(state: GameState, move: Pick<Move, 'type' | 'player'>): boolean {
   if (state.gameStatus !== 'active' || move.type === 'swap_sides') return false;
-  if (move.type === 'resign' || move.type === 'timeout') return false;
+  // R185: rounds are counted afresh from the turn that follows a departure,
+  // whoever left. Without play-on a departure ends the game.
+  if (isDeparture(move.type)) return playsOnAfterDeparture(state);
   return state.currentPlayer !== move.player || state.currentPhase === 'ring_placement';
 }
 
 /** The live host and both replay readers must use the same round boundaries.
- * Call once after startsNextTurn, including an explicit no-action turn.
+ * Call once after startsNextTurn, including an explicit no-action turn, with
+ * the move already in moveHistory: a departure restarts the rounds (R185).
  * Never count a capture segment, continuation or choice as another turn. */
 export function trackTurnStartLps(
   state: GameState,
@@ -39,6 +44,8 @@ export function trackTurnStartLps(
   hasRealAction: (player: number) => boolean = (pn) => hasRealActionAtTurnStart(state, pn)
 ): number | undefined {
   if (state.gameStatus !== 'active' || !isLpsActivePhase(state.currentPhase)) return undefined;
+  const last = state.moveHistory[state.moveHistory.length - 1];
+  if (last && isDeparture(last.type)) resetLpsTrackingState(lps);
   const hasMaterial = (pn: number) => playerHasMaterial(state, pn);
   const activePlayers = state.players.map((p) => p.playerNumber).filter(hasMaterial);
   const realActionCache = new Map<number, boolean>();

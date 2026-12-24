@@ -203,6 +203,23 @@ describe('describeLastTurn', () => {
       'Computer could not move.'
     );
   });
+
+  it('names a player who left, next to the turn before', () => {
+    const name = (player: number) => `P${player}`;
+    const turn = [move(1, 'place_ring'), move(1, 'move_stack')];
+    // In their own turn, half done.
+    const own = [...turn, move(2, 'place_ring'), move(2, 'timeout')];
+    expect(describeLastTurn(own, 3, name)).toBe(
+      'P1 placed 1 ring and moved a stack. P2 ran out of time.'
+    );
+    // During the turn of player 1, who is not to move next.
+    const two = [...turn, move(3, 'resign'), move(2, 'resign')];
+    expect(describeLastTurn(two, 4, name)).toBe(
+      'P1 placed 1 ring and moved a stack. P3 left the game. P2 left the game.'
+    );
+    expect(describeLastTurn([...turn, move(2, 'resign')], 1, name)).toBe('P2 left the game.');
+    expect(describeLastTurn([...own, move(3, 'place_ring')], 3, name)).toBeNull();
+  });
 });
 
 describe('whyClaimable', () => {

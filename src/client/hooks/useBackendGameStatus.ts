@@ -24,6 +24,7 @@ import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } fr
 import { toast } from 'react-hot-toast';
 import { gameApi } from '../services/api';
 import type { GameState, GameResult } from '../../shared/types/game';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
@@ -75,6 +76,8 @@ export interface UseBackendGameStatusReturn {
   showVictoryModal: () => void;
   /** Whether a resignation is in progress */
   isResigning: boolean;
+  /** Whether the server took the resignation, though the game may go on. */
+  hasResigned: boolean;
   /** Whether the resign confirmation dialog is open */
   isResignConfirmOpen: boolean;
   /** Set whether the resign confirmation dialog is open */
@@ -125,6 +128,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
   const active = useRef<typeof session | null>(null);
   const submitted = useRef<typeof session | null>(null);
   const [resigning, setResigning] = useState<typeof session | null>(null);
+  const [resigned, setResigned] = useState<typeof session | null>(null);
   const [confirming, setConfirming] = useState<typeof session | null>(null);
   useLayoutEffect(() => {
     active.current = session;
@@ -209,7 +213,14 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
       }
 
       await gameApi.leaveGame(gameId, 'active');
-      if (active.current === session) toast.success('You have resigned from the game.');
+      if (active.current === session) {
+        setResigned(session);
+        toast.success(
+          gameState && playsOnAfterDeparture(gameState)
+            ? 'You have left the game. The others play on.'
+            : 'You have resigned from the game.'
+        );
+      }
       // The server will broadcast victory/game over state via WebSocket
     } catch (err) {
       if (active.current !== session) return;
@@ -235,6 +246,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     dismissVictoryModal,
     showVictoryModal,
     isResigning: resigning === session,
+    hasResigned: resigned === session,
     isResignConfirmOpen: confirming === session,
     setIsResignConfirmOpen,
     handleResign,

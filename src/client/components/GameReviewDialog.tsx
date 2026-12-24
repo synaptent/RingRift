@@ -8,7 +8,7 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { BoardView } from './BoardView';
@@ -66,6 +66,10 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
         return 'had no line to settle';
       case 'no_territory_action':
         return 'had no area to claim';
+      case 'resign':
+        return 'left the game';
+      case 'timeout':
+        return 'ran out of time';
       default:
         return `played: ${formatMoveTypeLabel(move.type)}`;
     }
@@ -75,7 +79,7 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
 
 /** Mark where the step happened, so it can be found on a full board. */
 function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | undefined {
-  if (!move || move.type.startsWith('no_') || move.type.startsWith('skip_')) return undefined;
+  if (!move || positionlessMoveLabel(move.type)) return undefined;
   const marks: BoardDecisionHighlightsViewModel['highlights'] = [];
   if (move.from) marks.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
   if (move.to) marks.push({ positionKey: positionToString(move.to), intensity: 'primary' });

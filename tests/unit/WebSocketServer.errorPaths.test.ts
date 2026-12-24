@@ -1103,7 +1103,11 @@ describe('WebSocket Server - Error Paths', () => {
           maxPlayers: 3,
           isRated: false,
         });
-        expect(data.gameState).toStrictEqual({ aiOpponents });
+        expect(data.gameState).toStrictEqual({
+          aiOpponents,
+          // With three seats the others play on when someone leaves (RR-CANON-R185).
+          rulesOptions: { departureProtocol: 'play-on-v1' },
+        });
       }
     );
 

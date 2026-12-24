@@ -27,6 +27,11 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
+import {
+  departureRulesForNewGame,
+  isDeparture,
+  playsOnAfterDeparture,
+} from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import type {
   BoardState,
@@ -517,7 +522,10 @@ export class ClientSandboxEngine {
       // Pie rule (swap sides) is opt-in for 2-player games.
       // Data shows P2 wins >55% with pie rule enabled by default.
       // For 3p/4p games the flag is omitted and swap_sides is never surfaced.
-      ...(config.numPlayers === 2 ? { rulesOptions: { swapRuleEnabled: false } } : {}),
+      rulesOptions:
+        config.numPlayers === 2
+          ? { swapRuleEnabled: false }
+          : departureRulesForNewGame(config.numPlayers),
       timeControl: {
         type: 'rapid',
         initialTime: 600,
@@ -799,11 +807,7 @@ export class ClientSandboxEngine {
     const currentState = this.getGameState();
     if (currentState.currentPhase === 'ring_placement' && startsNextTurn(currentState, move)) {
       // Turn has advanced to the next player's ring_placement phase
-      this._hasPlacedThisTurn = false;
-      this._mustMoveFromStackKey = undefined;
-      this._selectedStackKey = undefined;
-      this.editablePlacement = undefined;
-      this._ringsPlacedThisTurn = 0;
+      this.clearTurnInProgress();
       this.handleStartOfInteractiveTurn();
     }
 
@@ -819,6 +823,14 @@ export class ClientSandboxEngine {
     }
 
     return stateChanged;
+  }
+
+  private clearTurnInProgress(): void {
+    this._hasPlacedThisTurn = false;
+    this._mustMoveFromStackKey = undefined;
+    this._selectedStackKey = undefined;
+    this.editablePlacement = undefined;
+    this._ringsPlacedThisTurn = 0;
   }
 
   /**
@@ -895,7 +907,10 @@ export class ClientSandboxEngine {
     };
   }
 
-  /** Clock expiry is an external result. It does not insert a board move. */
+  /**
+   * The clock of the player to move ran out. With two players the opponent wins,
+   * and no board move is inserted. With more, the others play on (RR-CANON-R185).
+   */
   public forfeitOnTime(playerNumber: number): boolean {
     const state = this.gameState;
     if (
@@ -904,12 +919,42 @@ export class ClientSandboxEngine {
       !state.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
     )
       return false;
+    if (playsOnAfterDeparture(state)) return this.playOnAfterTimeout(playerNumber);
     const winner = winnerAfterDeparture(state, playerNumber);
     if (winner === undefined) return false;
     this.gameState = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
     const result: GameResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
     const finalRanking = rankingForResult(this.gameState, result, playerNumber);
     this.victoryResult = { ...result, ...(finalRanking && { finalRanking }) };
+    return true;
+  }
+
+  /** Records the timeout as a move: the player's rings come off and the next player starts. */
+  private playOnAfterTimeout(playerNumber: number): boolean {
+    const before = this.getGameState();
+    const hex = before.boardType === 'hex8' || before.boardType === 'hexagonal';
+    const moveNumber = before.moveHistory.length + 1;
+    const move: Move = {
+      id: `timeout-${moveNumber}`,
+      type: 'timeout',
+      player: playerNumber,
+      to: hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 },
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber,
+    };
+    const result = this.getOrchestratorAdapter().processMoveSync(move);
+    if (!result.success) return false;
+    this.appendHistoryEntry(before, move);
+    this._pendingLineRewardElimination = false;
+    this._pendingTerritorySelfElimination = false;
+    this.clearTurnInProgress();
+    if (result.victoryResult) {
+      const finalRanking = rankingForResult(this.gameState, result.victoryResult);
+      this.victoryResult = { ...result.victoryResult, ...(finalRanking && { finalRanking }) };
+      this.gameEndExplanation = result.gameEndExplanation ?? null;
+    }
+    this.handleStartOfInteractiveTurn();
     return true;
   }
 
@@ -1771,6 +1816,10 @@ export class ClientSandboxEngine {
       .map((p) => p.playerNumber);
 
     const hasRealAction = this.hasAnyRealActionForPlayer(currentPlayer);
+
+    // Rounds are counted afresh after someone leaves (RR-CANON-R185).
+    const last = state.moveHistory[state.moveHistory.length - 1];
+    if (last && isDeparture(last.type)) this._lpsState = createLpsTrackingState();
 
     // Delegate to shared helper which mutates _lpsState in place
     updateLpsTracking(this._lpsState, {

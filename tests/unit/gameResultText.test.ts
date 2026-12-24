@@ -16,6 +16,7 @@ function describeEnd(
     stacks?: ReturnType<typeof stack>[];
     hands?: number[];
     lpsRoundsRequired?: number;
+    rulesOptions?: GameState['rulesOptions'];
   } = {}
 ) {
   const { names = ['You', 'Computer'], rings = [4, 2], land = [3, 1] } = options;
@@ -24,6 +25,7 @@ function describeEnd(
   const gameState = {
     victoryThreshold: 18,
     territoryVictoryMinimum: 33,
+    rulesOptions: options.rulesOptions,
     players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
     board: {
       stacks: new Map((options.stacks ?? [stack(1, 2), stack(2, 1)]).map((s, i) => [`${i},0`, s])),
@@ -140,6 +142,16 @@ describe('describeGameResult', () => {
     const three = { names: ['You', 'Bob', 'Cleo'], rings: [0, 0, 0], land: [0, 0, 0] };
     // With three players the result does not say who stopped.
     expect(describeEnd(reason, { ...three, winner: 2 }).reason).toBe(watching);
+    // The others play on now, so such an ending means that only the winner stayed.
+    const rulesOptions = { departureProtocol: 'play-on-v1' } as const;
+    expect(describeEnd(reason, { ...three, winner: 2, rulesOptions })).toMatchObject({
+      title: 'You lost',
+      reason: 'Bob was the last player left.',
+    });
+    expect(describeEnd(reason, { ...three, rulesOptions })).toMatchObject({
+      title: 'You won',
+      reason: 'Everyone else left the game or ran out of time.',
+    });
   });
 
   it('names no winner when there is none', () => {

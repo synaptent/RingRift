@@ -1,4 +1,5 @@
 import type { GameResult, GameState } from '../../shared/types/game';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
 
 export interface GameResultTextInput {
   result: Pick<GameResult, 'reason' | 'winner' | 'finalScore'>;
@@ -7,7 +8,8 @@ export interface GameResultTextInput {
   /** The seat of the one person at this screen. Absent for watchers and shared screens. */
   you?: number | undefined;
   gameState?:
-    | Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'>
+    | (Pick<GameState, 'board' | 'players' | 'victoryThreshold' | 'territoryVictoryMinimum'> &
+        Partial<Pick<GameState, 'rulesOptions'>>)
     | undefined;
   lpsRoundsRequired?: number | undefined;
 }
@@ -55,6 +57,19 @@ export function describeGameResult({
           decidedBy: null,
         }
       : { title: 'Game over', reason: 'The game ended without a winner.', decidedBy: null };
+  }
+
+  // With three or four, the others play on until one player is left (RR-CANON-R185).
+  if (
+    (reason === 'timeout' || reason === 'resignation' || reason === 'abandonment') &&
+    gameState &&
+    playsOnAfterDeparture(gameState)
+  ) {
+    return say(
+      youLost
+        ? `${who} was the last player left.`
+        : 'Everyone else left the game or ran out of time.'
+    );
   }
 
   const land = finalScore.territorySpaces[winner] ?? 0;

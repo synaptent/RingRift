@@ -278,6 +278,10 @@ export function useSandboxClock(
           const prevTime = prev[prevPlayer] ?? timeControl.initialTimeMs;
           // Deduct time spent on this turn before adding increment
           const timeAfterMove = Math.max(0, prevTime - elapsed);
+          // Running out of time ends that clock, without an increment.
+          const last = gameState.moveHistory[gameState.moveHistory.length - 1];
+          if (last?.type === 'timeout' && last.player === prevPlayer)
+            return { ...prev, [prevPlayer]: 0 };
           const timeWithIncrement = timeAfterMove + timeControl.incrementMs;
           return { ...prev, [prevPlayer]: timeWithIncrement };
         });

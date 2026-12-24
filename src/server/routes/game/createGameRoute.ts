@@ -13,6 +13,7 @@ import { httpLogger, logger } from '../../utils/logger';
 import { CreateGameSchema, CreateGameInput } from '../../../shared/validation/schemas';
 import { AiOpponentsConfig, GameState } from '../../../shared/types/game';
 import { generateGameSeed } from '../../../shared/utils/rng';
+import { departureRulesForNewGame } from '../../../shared/engine/departures';
 import { config } from '../../config';
 import type { GameRouteContext } from './routeContext';
 
@@ -251,20 +252,13 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       const lpsRoundsRequired =
         typeof requestedLpsRoundsRequired === 'number' ? requestedLpsRoundsRequired : undefined;
 
-      let effectiveRulesOptions: GameState['rulesOptions'] | undefined;
-      if (
-        swapRuleEnabled !== undefined ||
-        ringsPerPlayer !== undefined ||
-        lpsRoundsRequired !== undefined
-      ) {
-        effectiveRulesOptions = {
-          ...(swapRuleEnabled !== undefined ? { swapRuleEnabled } : {}),
-          ...(ringsPerPlayer !== undefined ? { ringsPerPlayer } : {}),
-          ...(lpsRoundsRequired !== undefined ? { lpsRoundsRequired } : {}),
-        };
-      }
-
-      if (effectiveRulesOptions) {
+      const effectiveRulesOptions: NonNullable<GameState['rulesOptions']> = {
+        ...(swapRuleEnabled !== undefined ? { swapRuleEnabled } : {}),
+        ...(ringsPerPlayer !== undefined ? { ringsPerPlayer } : {}),
+        ...(lpsRoundsRequired !== undefined ? { lpsRoundsRequired } : {}),
+        ...departureRulesForNewGame(gameData.maxPlayers),
+      };
+      if (Object.keys(effectiveRulesOptions).length > 0) {
         initialGameState.rulesOptions = effectiveRulesOptions;
       }
 

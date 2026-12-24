@@ -114,10 +114,16 @@ export function PlayerPanel({
           </span>
         )}
         <span className="text-sm text-soft">
-          {inHand} {inHand === 1 ? 'ring' : 'rings'} to place
+          {player.departure
+            ? player.departure === 'timeout'
+              ? 'ran out of time'
+              : 'left the game'
+            : `${inHand} ${inHand === 1 ? 'ring' : 'rings'} to place`}
         </span>
         {/* The computer is not timed. */}
-        {!isAI && player.timeRemaining !== undefined && <Clock player={player} />}
+        {!isAI && !player.departure && player.timeRemaining !== undefined && (
+          <Clock player={player} />
+        )}
       </div>
       <Progress
         label="Rings out"

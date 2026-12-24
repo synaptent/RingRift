@@ -48,6 +48,7 @@ import { CreateGameSchema } from '../../shared/validation/schemas';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { serializeBoardState } from '../../shared/engine/contracts/serialization';
+import { departureRulesForNewGame, playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
  * Extract only the keys from ServerToClientEvents that have defined (non-optional) handlers.
@@ -2052,7 +2053,9 @@ export class WebSocketServer {
           return s && s.kind !== 'disconnected_expired';
         });
 
-        const shouldAwardWin = state.isRated && anyOpponentStillAlive;
+        // With three or four players the others play on, rated or not.
+        const shouldAwardWin =
+          (state.isRated || playsOnAfterDeparture(state)) && anyOpponentStillAlive;
 
         await lockedSession.handleAbandonmentForDisconnectedPlayer(playerNumber, shouldAwardWin);
       })
@@ -2399,6 +2402,7 @@ function rematchSetup(original: { gameState: unknown; maxPlayers: number; isRate
     ...(original.maxPlayers === 2 && swapRuleEnabled !== undefined && { swapRuleEnabled }),
     ...(ringsPerPlayer !== undefined && { ringsPerPlayer }),
     ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
+    ...departureRulesForNewGame(original.maxPlayers),
   };
   return {
     // As in createGameRoute, the schema allows optional persona slots.

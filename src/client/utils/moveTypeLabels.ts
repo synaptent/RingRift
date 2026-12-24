@@ -25,6 +25,8 @@ const CANONICAL_LABELS: Record<string, string> = {
   swap_sides: 'Swap Sides',
   recovery_slide: 'Recovery',
   skip_recovery: 'Skip Recovery',
+  resign: 'Left the game',
+  timeout: 'Ran out of time',
 };
 
 const LEGACY_LABELS: Record<LegacyMoveType, string> = {
@@ -68,6 +70,8 @@ export function positionlessMoveLabel(moveType: MoveType): string | null {
     case 'skip_recovery':
     case 'skip_territory_processing':
     case 'swap_sides':
+    case 'resign':
+    case 'timeout':
       return formatMoveTypeLabel(moveType);
     default:
       return null;

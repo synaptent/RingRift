@@ -58,14 +58,15 @@ function verifyHostedResult(
     throw new HostedHistoryConflict('Saved winner disagrees with account');
   // A timeout is external to the board. Unlike a resignation it must
   // belong to the active clock. Only the first seat can expire on turn zero.
-  // Only under explicit-v2 + r185-v1 (using replayMetadata's effective rules)
-  // do canonical recorded timeout states advance final.currentPlayer to winner.
-  const r185RecordedTimeout =
-    'rulesOptions' in inputs &&
-    inputs.rulesOptions?.turnProtocol === 'explicit-v2' &&
-    inputs.rulesOptions?.departureProtocol === 'r185-v1';
+  // Only where departures are recorded moves (play-on-v1, or explicit-v2 +
+  // r185-v1, using replayMetadata's effective rules) do canonical recorded
+  // timeout states advance final.currentPlayer to winner.
+  const rules = 'rulesOptions' in inputs ? inputs.rulesOptions : undefined;
+  const recordedTimeout =
+    rules?.departureProtocol === 'play-on-v1' ||
+    (rules?.turnProtocol === 'explicit-v2' && rules.departureProtocol === 'r185-v1');
   const expiredSeat =
-    r185RecordedTimeout && recordedTimeoutPlayer !== undefined
+    recordedTimeout && recordedTimeoutPlayer !== undefined
       ? recordedTimeoutPlayer
       : empty
         ? 1
@@ -76,12 +77,15 @@ function verifyHostedResult(
   // recorded leavers are also ineligible, even if all winner fields agree.
   if (
     result.reason === 'timeout' &&
-    r185RecordedTimeout &&
+    recordedTimeout &&
     recordedTimeoutPlayer !== undefined &&
     winner != null &&
     earlierDepartures?.has(winner)
   )
     throw new HostedHistoryConflict('Timeout winner had already departed');
+  // When the others play on, nobody who left can win, however the game ends.
+  if (rules?.departureProtocol === 'play-on-v1' && winner != null && earlierDepartures?.has(winner))
+    throw new HostedHistoryConflict('Winner had already departed');
 }
 
 /** Only the hosted writer saves the checkpoint and state hash together.

@@ -66,6 +66,7 @@ import type { GameState, BoardState, BoardType, Position, Player } from '../../t
 import { positionToString, BOARD_CONFIGS } from '../../types/game';
 import type { MovementBoardView } from '../core';
 import { hasAnyLegalMoveOrCaptureFromOnBoard, computeTerritoryVictoryMinimum } from '../core';
+import { departedSeats } from '../departures';
 import { rankPlayers } from '../rankPlayers';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -358,17 +359,8 @@ function countTerritoryByPlayer(state: GameState): Map<number, number> {
 function eligiblePlayers(state: GameState): Player[] {
   // R185 keeps all territory and original thresholds but never awards
   // a threshold or stalemate victory to a player who left.
-  const departed =
-    state.rulesOptions?.departureProtocol === 'r185-v1'
-      ? new Set(
-          state.moveHistory
-            .filter((m) => m.type === 'resign' || m.type === 'timeout')
-            .map((m) => m.player)
-        )
-      : undefined;
-  return departed?.size
-    ? state.players.filter((p) => !departed.has(p.playerNumber))
-    : state.players;
+  const left = departedSeats(state);
+  return left.length ? state.players.filter((p) => !left.includes(p.playerNumber)) : state.players;
 }
 
 /**

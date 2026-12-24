@@ -530,6 +530,12 @@ export const SandboxGameHost: React.FC = () => {
     if (sandboxFlaggedPlayer == null || !sandboxEngine) return;
     if (sandboxEngine.forfeitOnTime(sandboxFlaggedPlayer)) {
       resetGameUIState();
+      const { gameStatus, players } = sandboxEngine.getGameState();
+      if (gameStatus === 'active') {
+        const player = players.find((p) => p.playerNumber === sandboxFlaggedPlayer);
+        const name = player?.username ?? `Player ${sandboxFlaggedPlayer}`;
+        toast(`${name} ran out of time. The others play on.`);
+      }
       setSandboxStateVersion((v) => v + 1);
     }
   }, [sandboxFlaggedPlayer, sandboxEngine, resetGameUIState, setSandboxStateVersion]);
