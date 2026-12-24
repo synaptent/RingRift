@@ -17,7 +17,7 @@ LOGS=$(mktemp -d)
 export KNOWN LOGS
 
 run_file() {
-  local file=$1 log="$LOGS/${1//\//~}" status=0 started=$SECONDS id
+  local file=$1 log="$LOGS/${1//\//__}" status=0 started=$SECONDS id
   local -a skip=()
   while read -r id _; do
     [ "$id" = "$file" ] && return # The whole file is listed.
@@ -49,7 +49,7 @@ failed=0
 for log in "$LOGS"/*.failed; do
   [ -e "$log" ] || continue
   failed=$((failed + 1))
-  echo "::group::$(basename "$log" .failed | tr '~' '/')"
+  echo "::group::$(basename "$log" .failed)"
   tail -n 200 "$log"
   echo '::endgroup::'
 done
