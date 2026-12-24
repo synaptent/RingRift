@@ -102,7 +102,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 The application validates secrets at startup. In production, it will:
 
 1. **Fail fast** if required secrets are missing
-2. **Reject placeholder values** from our example files (`.env*.example`, `docker-compose.yml`) or guides
+2. **Reject placeholder values** from our example files (`.env*.example`, `docker-compose.yml`) or guides, also as the password inside `DATABASE_URL` or `REDIS_URL`
 3. **Enforce minimum length** for JWT secrets (32+ characters)
 4. **Validate URL format** for service URLs
 
@@ -343,6 +343,14 @@ openssl rand -base64 48
 ```bash
 export DATABASE_URL="postgresql://user:password@host:5432/ringrift"
 ```
+
+Use your own password. Production refuses the ones from our examples, such as `password`.
+
+### "DATABASE_URL must not contain a sample password in production"
+
+**Cause:** The password in `DATABASE_URL` or `REDIS_URL` comes from one of our examples or guides.
+
+**Solution:** Change the password in PostgreSQL or Redis first, then in the URL. See the rotation steps above.
 
 ### "Secrets validation failed"
 
