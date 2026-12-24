@@ -143,6 +143,18 @@ class TestGpuCanonicalExportParity:
         assert max_export["completed"] is True
         assert max_export["status"] == "completed"
 
+    def test_game_number_and_second_do_not_make_two_games_one(self):
+        """The importer and the training export keep only one of two games with the same id."""
+        ids = {
+            export_game_to_canonical_dict(
+                BatchGameState.create_batch(batch_size=1, board_size=8, num_players=2, device=torch.device("cpu")),
+                game_idx=0,
+                board_type="square8",
+            )["game_id"]
+            for _ in range(2)
+        }
+        assert len(ids) == 2
+
     def test_convert_gpu_history_bounds_by_tensor_length(self):
         history = torch.full((1, 2, 9), -1, dtype=torch.int16)
         history[0, 0] = torch.tensor(

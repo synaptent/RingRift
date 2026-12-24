@@ -1241,13 +1241,9 @@ class GPUSelfPlayGenerator:
             flush_write_buffer()
             if file_handle:
                 file_handle.close()
-
-        if output_file and os.path.exists(output_file):
-            if os.path.getsize(output_file) == 0:
-                raise RuntimeError(
-                    f"GPU selfplay output is empty: {output_file}. "
-                    "Check for batch failures or min_game_length filtering."
-                )
+                # Every run has a new file name, so runs that fail again and again would leave many
+                if os.path.exists(output_file) and os.path.getsize(output_file) == 0:
+                    os.remove(output_file)
 
         if len(all_records) == 0:
             raise RuntimeError(
