@@ -5,8 +5,9 @@
 #
 # Test files are found, not listed, so new ones are included automatically. Each
 # file runs in its own process: one file's crash, hang or leftover global state
-# cannot affect another. On GitHub each also gets an empty /tmp and a network with
-# only loopback, because app code keeps shared state at fixed paths under /tmp.
+# cannot affect another. On GitHub each also gets an empty /tmp, its own copy of the
+# home folder with the checkout, and a network with only loopback, because app code
+# keeps state at fixed paths. No test can pass or fail through another's files.
 # Tests in ai-service/tests/known_failures.txt are left out by name; the rest of
 # their file still runs. They run separately, and one that passes gives a warning.
 set -euo pipefail
@@ -24,12 +25,17 @@ isolated() {
     return
   fi
   # Making a namespace needs root; setpriv then goes back to the normal user.
-  # The folder is on disk, since tests check for free space. This sudo has no -E.
+  # The folders are on disk, since tests check for free space. This sudo has no -E.
   local -a environment
+  local private
   mapfile -d '' environment < <(env -0)
+  private=$(mktemp -d)
+  mkdir "$private/tmp" "$private/home" "$private/work"
   # shellcheck disable=SC2016
-  sudo env "${environment[@]}" "PRIVATE_TMP=$(mktemp -d)" unshare --mount --net \
-    sh -c 'mount --bind "$PRIVATE_TMP" /tmp && ip link set lo up &&
+  sudo env "${environment[@]}" "PRIVATE=$private" unshare --mount --net sh -c '
+    mount -t overlay overlay \
+      -o "lowerdir=$HOME,upperdir=$PRIVATE/home,workdir=$PRIVATE/work" "$HOME" &&
+      mount --bind "$PRIVATE/tmp" /tmp && ip link set lo up && cd "$PWD" &&
       exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups "$@"' sh "$@"
 }
 export -f isolated

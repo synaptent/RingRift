@@ -44,6 +44,12 @@ tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_m
 tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_move_to_key_with_positions
 tests/unit/training/test_gpu_mcts_selfplay.py::TestGPUMCTSSelfplayRunner::test_move_to_key_without_from_pos
 
+# Their stand-in provider has no real data_dir, so the coordinator tries to open a database there.
+# They pass only when another test has left data/data_manifest.db behind.
+tests/unit/distributed/test_gossip_peers.py::test_coordinator_gives_gossip_its_peers
+tests/unit/distributed/test_gossip_peers.py::test_coordinator_still_syncs_when_gossip_cannot_start[error0]
+tests/unit/distributed/test_gossip_peers.py::test_coordinator_still_syncs_when_gossip_cannot_start[error1]
+
 # Patches app.coordination.training_coordinator after hiding that module, so the patch itself fails.
 tests/unit/training/test_background_eval.py::TestAutoWiring::test_auto_wire_returns_none_no_coordinator
 
