@@ -266,14 +266,14 @@ async def test_verify_sync_checksum_uses_full_hash_for_large_remote_files(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_verify_and_retry_sync_honors_max_retries_and_quotes_remote_rm() -> None:
+async def test_verify_and_retry_sync_honors_max_retries_without_remote_rm() -> None:
     """verify_and_retry_sync must:
-    1) Loop up to max_retries times (not stop after 1 retry when max_retries=3)
-    2) shlex.quote dest_path in the remote 'rm -f' command.
+    1) Loop up to max_retries times when checksums differ and a sync_func is given
+    2) Never run remote 'rm -f' via SSH.
     """
     verify_results = iter([
-        (False, "mismatch 1"),
-        (False, "mismatch 2"),
+        (False, "Checksum mismatch: source=aaa..., dest=bbb..."),
+        (False, "Checksum mismatch: source=aaa..., dest=ccc..."),
         (True, ""),
     ])
     sync_calls = 0
@@ -283,36 +283,26 @@ async def test_verify_and_retry_sync_honors_max_retries_and_quotes_remote_rm() -
         sync_calls += 1
         return True
 
-    rm_cmds: list[tuple[str, ...]] = []
-
-    async def fake_exec(*cmd, **kwargs):
-        rm_cmds.append(cmd)
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        return proc
-
     dest = "/data/bad'; rm -rf /; #.db"
     with (
         patch(
             "app.coordination.sync_integrity.verify_sync_checksum",
             new=AsyncMock(side_effect=lambda **kw: next(verify_results)),
         ),
-        patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock()) as mock_exec,
         patch("app.coordination.sync_integrity._emit_sync_checksum_failed", new=AsyncMock()),
     ):
         ok, err = await verify_and_retry_sync(
             "/local/src.db",
             dest,
-            ssh_host="10.0.0.5",
+            ssh_host="192.0.2.5",
             sync_func=flaky_sync,
             max_retries=3,
         )
 
     assert ok is True, f"Expected retry #2 to succeed, got: {err}"
     assert sync_calls == 2
-    assert len(rm_cmds) == 2
-    assert f"rm -f '{dest}'" not in rm_cmds[0][-1]
+    mock_exec.assert_not_awaited()
 
 
 def test_atomic_file_write_uses_unique_temp_path_and_decodes_bytes_stderr(tmp_path) -> None:

@@ -1418,6 +1418,65 @@ async def compute_remote_checksum(
         return None
 
 
+class ChecksumStatus(str, Enum):
+    """Three-way outcome for sync checksum verification.
+
+    - MATCH: Source and destination checksums were both computed and matched.
+    - DIFFERENT: Source and destination checksums were both computed and differed.
+    - NOT_CHECKED: One or both checksums could not be computed (timeout, SSH error,
+      missing file, or I/O error).
+    """
+
+    MATCH = "match"
+    DIFFERENT = "different"
+    NOT_CHECKED = "not_checked"
+
+
+class ChecksumVerificationResult(tuple):
+    """Two-element ``(is_valid, error)`` tuple carrying a 3-way ``status``."""
+
+    status: ChecksumStatus
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        error: str,
+        status: ChecksumStatus,
+    ) -> ChecksumVerificationResult:
+        obj = super().__new__(cls, (is_valid, error))
+        obj.status = status
+        return obj
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self[0])
+
+    @property
+    def error(self) -> str:
+        return str(self[1])
+
+    @property
+    def is_different(self) -> bool:
+        return self.status == ChecksumStatus.DIFFERENT
+
+    @property
+    def is_not_checked(self) -> bool:
+        return self.status == ChecksumStatus.NOT_CHECKED
+
+
+def _classify_checksum_result(result: tuple[bool, str]) -> ChecksumVerificationResult:
+    """Normalize a ``verify_sync_checksum`` return value into a ChecksumVerificationResult."""
+    if isinstance(result, ChecksumVerificationResult):
+        return result
+    ok, error = result
+    if ok:
+        return ChecksumVerificationResult(True, error, ChecksumStatus.MATCH)
+    lower = error.lower()
+    if "mismatch" in lower or "differ" in lower:
+        return ChecksumVerificationResult(False, error, ChecksumStatus.DIFFERENT)
+    return ChecksumVerificationResult(False, error, ChecksumStatus.NOT_CHECKED)
+
+
 async def verify_sync_checksum(
     source_path: str,
     dest_path: str,
@@ -1426,7 +1485,7 @@ async def verify_sync_checksum(
     ssh_key: str = "~/.ssh/id_cluster",
     algorithm: HashAlgorithm = "md5",
     use_fast_checksum: bool = True,
-) -> tuple[bool, str]:
+) -> ChecksumVerificationResult:
     """Verify file checksums match after sync operation.
 
     Compares checksums between source and destination files. Supports both
@@ -1443,7 +1502,8 @@ async def verify_sync_checksum(
             remote verification always uses full file hash to match remote md5sum/sha256sum)
 
     Returns:
-        Tuple of (success, error_message)
+        ChecksumVerificationResult (2-tuple of ``(success, error_message)`` with
+        ``.status`` in ``MATCH`` / ``DIFFERENT`` / ``NOT_CHECKED``).
         - success: True if checksums match
         - error_message: Empty string on success, error details on failure
 
@@ -1458,7 +1518,7 @@ async def verify_sync_checksum(
         success, error = await verify_sync_checksum(
             "/data/source.db",
             "/data/games/source.db",
-            ssh_host="192.168.1.100",
+            ssh_host="192.0.2.100",
         )
     """
     source = Path(source_path)
@@ -1474,7 +1534,11 @@ async def verify_sync_checksum(
         else:
             source_checksum = compute_file_checksum(source, algorithm=algorithm)
     except (OSError, ValueError) as e:
-        return False, f"Failed to compute source checksum: {e}"
+        return ChecksumVerificationResult(
+            False,
+            f"Failed to compute source checksum: {e}",
+            ChecksumStatus.NOT_CHECKED,
+        )
 
     # Compute destination checksum
     if ssh_host:
@@ -1487,19 +1551,31 @@ async def verify_sync_checksum(
             algorithm=algorithm,
         )
         if dest_checksum is None:
-            return False, f"Failed to compute remote checksum on {ssh_host}:{dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute remote checksum on {ssh_host}:{dest_path}",
+                ChecksumStatus.NOT_CHECKED,
+            )
     else:
         # Local file
         dest = Path(dest_path)
         if not dest.exists():
-            return False, f"Destination file not found: {dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Destination file not found: {dest_path}",
+                ChecksumStatus.NOT_CHECKED,
+            )
         try:
             if use_sampled and dest.stat().st_size > 100 * 1024 * 1024:
                 dest_checksum = compute_fast_checksum(dest, algorithm=algorithm)
             else:
                 dest_checksum = compute_file_checksum(dest, algorithm=algorithm)
         except (OSError, ValueError) as e:
-            return False, f"Failed to compute destination checksum: {e}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute destination checksum: {e}",
+                ChecksumStatus.NOT_CHECKED,
+            )
 
     # Compare checksums
     if not hmac.compare_digest(source_checksum.lower(), dest_checksum.lower()):
@@ -1508,10 +1584,10 @@ async def verify_sync_checksum(
             f"dest={dest_checksum[:16] if dest_checksum else 'None'}..."
         )
         logger.error(f"[SyncIntegrity] {error_msg}")
-        return False, error_msg
+        return ChecksumVerificationResult(False, error_msg, ChecksumStatus.DIFFERENT)
 
     logger.debug(f"[SyncIntegrity] Checksum verified: {source_path} -> {dest_path}")
-    return True, ""
+    return ChecksumVerificationResult(True, "", ChecksumStatus.MATCH)
 
 
 async def verify_and_retry_sync(
@@ -1522,14 +1598,16 @@ async def verify_and_retry_sync(
     ssh_key: str = "~/.ssh/id_cluster",
     sync_func=None,
     max_retries: int = 1,
-) -> tuple[bool, str]:
-    """Verify sync checksum and retry if verification fails.
+) -> ChecksumVerificationResult:
+    """Verify sync checksum and optionally retry via ``sync_func`` without deleting remote files.
 
-    This is the main entry point for checksum-verified sync operations.
-    After a sync completes, it:
-    1. Verifies the checksum matches
-    2. If mismatch, deletes the corrupted file and retries sync up to max_retries times
-    3. Emits SYNC_CHECKSUM_FAILED event if all retries fail
+    Never deletes the remote file: a checksum difference can mean another process
+    on the remote host saved a newer game, the source changed locally, or the
+    remote checksum could not be computed (timeout / SSH error).
+
+    Callers whose ``sync_func`` could overwrite a remote database containing games
+    not present in ``source_path`` must pass ``sync_func=None`` (or ``max_retries=0``)
+    so the difference is reported without pushing again.
 
     Args:
         source_path: Path to source file
@@ -1537,102 +1615,97 @@ async def verify_and_retry_sync(
         ssh_host: Remote SSH host
         ssh_user: SSH username
         ssh_key: Path to SSH private key
-        sync_func: Async callable to execute the sync (takes no args, returns bool)
+        sync_func: Optional async callable to retry the sync (takes no args, returns bool).
+            Must only be provided when retrying cannot replace uncopied remote games.
         max_retries: Number of retry attempts (default: 1)
 
     Returns:
-        Tuple of (success, error_message)
-
-    Example:
-        async def do_rsync():
-            result = await rsync_to_target(source, target)
-            return result.success
-
-        success, error = await verify_and_retry_sync(
-            "/data/source.db",
-            "/data/games/source.db",
-            ssh_host="192.168.1.100",
-            sync_func=do_rsync,
-        )
+        ChecksumVerificationResult (2-tuple of ``(success, error_message)`` with
+        ``.status`` in ``MATCH`` / ``DIFFERENT`` / ``NOT_CHECKED``).
     """
-    import asyncio
-
     # First verification
-    success, error = await verify_sync_checksum(
-        source_path=source_path,
-        dest_path=dest_path,
-        ssh_host=ssh_host,
-        ssh_user=ssh_user,
-        ssh_key=ssh_key,
-    )
-
-    if success:
-        return True, ""
-
-    # Checksum failed - retry if sync_func provided
-    if sync_func is None or max_retries < 1:
-        return False, error
-
-    ssh_key_expanded = os.path.expanduser(ssh_key)
-    quoted_dest = shlex.quote(dest_path)
-
-    last_error = error
-    for attempt in range(1, max_retries + 1):
-        logger.warning(
-            f"[SyncIntegrity] Checksum verification failed (attempt {attempt}/{max_retries}), "
-            f"attempting cleanup and retry: {last_error}"
-        )
-
-        # Delete corrupted file on remote (with shlex.quote & subprocess reaping)
-        proc = None
-        try:
-            delete_cmd = [
-                "ssh",
-                "-i", ssh_key_expanded,
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                "-o", "BatchMode=yes",
-                f"{ssh_user}@{ssh_host}",
-                f"rm -f -- {quoted_dest}",
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *delete_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(proc.communicate(), timeout=30.0)
-        except asyncio.CancelledError:
-            await _reap_subprocess(proc)
-            raise
-        except Exception as e:  # noqa: BLE001
-            await _reap_subprocess(proc)
-            logger.warning(f"[SyncIntegrity] Failed to delete corrupted file: {e}")
-
-        # Retry sync
-        try:
-            retry_success = await sync_func()
-            if not retry_success:
-                last_error = "Retry sync failed"
-                continue
-        except Exception as e:  # noqa: BLE001
-            last_error = f"Retry sync error: {e}"
-            continue
-
-        # Verify again after retry
-        success, error = await verify_sync_checksum(
+    result = _classify_checksum_result(
+        await verify_sync_checksum(
             source_path=source_path,
             dest_path=dest_path,
             ssh_host=ssh_host,
             ssh_user=ssh_user,
             ssh_key=ssh_key,
         )
-        if success:
-            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
-            return True, ""
-        last_error = f"Checksum verification failed after retry: {error}"
+    )
 
-    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_error)
-    return False, last_error
+    if result.is_valid:
+        return result
+
+    if result.is_not_checked:
+        logger.warning(
+            f"[SyncIntegrity] Could not verify checksum for {source_path} -> "
+            f"{ssh_host}:{dest_path} (leaving remote file untouched, not retrying): {result.error}"
+        )
+        return result
+
+    # Checksums differ: never delete the remote file. Only retry if the caller
+    # supplied a safe sync_func and retries are allowed.
+    if sync_func is None or max_retries < 1:
+        logger.warning(
+            f"[SyncIntegrity] Checksum differs for {source_path} -> "
+            f"{ssh_host}:{dest_path} (leaving remote file untouched, not re-pushing): {result.error}"
+        )
+        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, result.error)
+        return result
+
+    last_result = result
+    for attempt in range(1, max_retries + 1):
+        logger.warning(
+            f"[SyncIntegrity] Checksum differs (attempt {attempt}/{max_retries}), "
+            f"retrying sync without deleting remote file: {last_result.error}"
+        )
+
+        # Retry sync through caller's sync_func (never rm -f on remote host)
+        try:
+            retry_success = await sync_func()
+            if not retry_success:
+                last_result = ChecksumVerificationResult(
+                    False,
+                    "Retry sync failed",
+                    ChecksumStatus.DIFFERENT,
+                )
+                continue
+        except Exception as e:  # noqa: BLE001
+            last_result = ChecksumVerificationResult(
+                False,
+                f"Retry sync error: {e}",
+                ChecksumStatus.DIFFERENT,
+            )
+            continue
+
+        # Verify again after retry
+        result = _classify_checksum_result(
+            await verify_sync_checksum(
+                source_path=source_path,
+                dest_path=dest_path,
+                ssh_host=ssh_host,
+                ssh_user=ssh_user,
+                ssh_key=ssh_key,
+            )
+        )
+        if result.is_valid:
+            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
+            return result
+        if result.is_not_checked:
+            logger.warning(
+                f"[SyncIntegrity] Could not verify checksum after retry for "
+                f"{source_path} -> {ssh_host}:{dest_path} (stopping retries): {result.error}"
+            )
+            return result
+        last_result = ChecksumVerificationResult(
+            False,
+            f"Checksum verification failed after retry: {result.error}",
+            ChecksumStatus.DIFFERENT,
+        )
+
+    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_result.error)
+    return last_result
 
 
 async def _emit_sync_checksum_failed(
@@ -1669,6 +1742,8 @@ __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "LARGE_CHUNK_SIZE",
     "LARGE_DB_THRESHOLD",
+    "ChecksumStatus",
+    "ChecksumVerificationResult",
     "IntegrityCheckResult",
     "IntegrityReport",
     "IntegrityStatus",

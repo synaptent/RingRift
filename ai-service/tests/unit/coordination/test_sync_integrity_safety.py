@@ -7,18 +7,24 @@ import logging
 import shutil
 import sqlite3
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.coordination.auto_sync_daemon import AutoSyncDaemon
+from app.coordination.sync_ephemeral_mixin import SyncEphemeralMixin
 from app.coordination.sync_integrity import (
     _SQLITE_HEADER_MAGIC,
+    ChecksumStatus,
+    ChecksumVerificationResult,
     IntegrityStatus,
     SqliteIntegrityResult,
     check_sqlite_integrity,
+    verify_and_retry_sync,
+    verify_sync_checksum,
 )
-from app.coordination.sync_strategies import AutoSyncConfig
+from app.coordination.sync_push_mixin import SyncPushMixin
+from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
 from tests.fixtures.only_inside import only_inside
 
 
@@ -288,3 +294,276 @@ class TestAutoSyncDaemonVerificationSafety:
         assert await daemon._verify_synced_databases(data_dir=games_dir) is False
         await asyncio.sleep(0)
         assert len(emitted) == 2
+
+
+class TestVerifyAndRetrySyncSafety:
+    """verify_and_retry_sync must never delete remote files and must separate
+    checksum differences from could-not-be-checked errors.
+    """
+
+    @pytest.mark.asyncio
+    async def test_verify_sync_checksum_separates_match_different_and_not_checked(
+        self, tmp_path: Path
+    ) -> None:
+        src = tmp_path / "source.db"
+        src.write_bytes(b"source-payload")
+        same = tmp_path / "same.db"
+        same.write_bytes(b"source-payload")
+        diff = tmp_path / "diff.db"
+        diff.write_bytes(b"different-payload")
+
+        match_res = await verify_sync_checksum(str(src), str(same))
+        assert isinstance(match_res, ChecksumVerificationResult)
+        assert match_res == (True, "")
+        assert match_res.status == ChecksumStatus.MATCH
+
+        diff_res = await verify_sync_checksum(str(src), str(diff))
+        assert diff_res[0] is False
+        assert diff_res.status == ChecksumStatus.DIFFERENT
+        assert diff_res.is_different
+        assert not diff_res.is_not_checked
+
+        missing_res = await verify_sync_checksum(str(src), str(tmp_path / "missing.db"))
+        assert missing_res[0] is False
+        assert missing_res.status == ChecksumStatus.NOT_CHECKED
+        assert missing_res.is_not_checked
+        assert not missing_res.is_different
+
+        with patch(
+            "app.coordination.sync_integrity.compute_remote_checksum",
+            new=AsyncMock(return_value=None),
+        ):
+            remote_err = await verify_sync_checksum(
+                str(src), "/remote/games/source.db", ssh_host="192.0.2.10"
+            )
+        assert remote_err[0] is False
+        assert remote_err.status == ChecksumStatus.NOT_CHECKED
+        assert remote_err.is_not_checked
+
+    @pytest.mark.asyncio
+    async def test_verify_and_retry_sync_never_deletes_remote_on_difference(
+        self, tmp_path: Path
+    ) -> None:
+        src = tmp_path / "source.db"
+        src.write_bytes(b"source-data")
+        retry_calls = 0
+
+        async def safe_retry() -> bool:
+            nonlocal retry_calls
+            retry_calls += 1
+            return True
+
+        with (
+            patch(
+                "app.coordination.sync_integrity.compute_remote_checksum",
+                new=AsyncMock(return_value="0" * 32),
+            ),
+            patch("asyncio.create_subprocess_exec", new=AsyncMock()) as mock_exec,
+            patch(
+                "app.coordination.sync_integrity._emit_sync_checksum_failed",
+                new=AsyncMock(),
+            ) as mock_emit,
+        ):
+            res = await verify_and_retry_sync(
+                source_path=str(src),
+                dest_path="/remote/games/source.db",
+                ssh_host="192.0.2.11",
+                sync_func=safe_retry,
+                max_retries=1,
+            )
+
+        assert res[0] is False
+        assert res.status == ChecksumStatus.DIFFERENT
+        assert retry_calls == 1
+        mock_exec.assert_not_awaited()
+        mock_emit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_verify_and_retry_sync_does_not_delete_or_retry_when_not_checked(
+        self, tmp_path: Path
+    ) -> None:
+        src = tmp_path / "source.db"
+        src.write_bytes(b"source-data")
+        retry_calls = 0
+
+        async def should_not_run() -> bool:
+            nonlocal retry_calls
+            retry_calls += 1
+            return True
+
+        with (
+            patch(
+                "app.coordination.sync_integrity.compute_remote_checksum",
+                new=AsyncMock(return_value=None),
+            ),
+            patch("asyncio.create_subprocess_exec", new=AsyncMock()) as mock_exec,
+            patch(
+                "app.coordination.sync_integrity._emit_sync_checksum_failed",
+                new=AsyncMock(),
+            ) as mock_emit,
+        ):
+            res = await verify_and_retry_sync(
+                source_path=str(src),
+                dest_path="/remote/games/source.db",
+                ssh_host="192.0.2.12",
+                sync_func=should_not_run,
+                max_retries=2,
+            )
+
+        assert res[0] is False
+        assert res.status == ChecksumStatus.NOT_CHECKED
+        assert retry_calls == 0
+        mock_exec.assert_not_awaited()
+        mock_emit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "remote_checksum,expected_not_checked",
+        [("0" * 32, False), (None, True)],
+    )
+    async def test_sync_push_mixin_does_not_repush_on_checksum_failure(
+        self, tmp_path: Path, remote_checksum: str | None, expected_not_checked: bool
+    ) -> None:
+        class _PushHost(SyncPushMixin):
+            def __init__(self) -> None:
+                self.node_id = "coordinator-test"
+                self._stats = SyncStats()
+
+            def get_bandwidth_for_node(self, node_id: str, provider: str) -> int:
+                return 10000
+
+            def _check_memory_for_sync(self, label: str) -> bool:
+                return True
+
+            async def _try_aria2_chunked_pull(self, *args, **kwargs):
+                return None
+
+            async def _emit_sync_failure(self, *args, **kwargs):
+                pass
+
+            async def _emit_sync_stalled(self, *args, **kwargs):
+                pass
+
+        src = tmp_path / "canonical_hex8_2p.db"
+        _create_valid_db(src)
+        host = _PushHost()
+        node_cfg = MagicMock()
+        node_cfg.ssh_user = "tester"
+        node_cfg.get_storage_path.return_value = "/remote/data/games"
+
+        subprocess_cmds: list[tuple[str, ...]] = []
+
+        async def fake_exec(*cmd, **kwargs):
+            subprocess_cmds.append(cmd)
+            proc = MagicMock()
+            proc.returncode = 0
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            return proc
+
+        with (
+            patch(
+                "app.coordination.sync_integrity.prepare_database_for_transfer",
+                return_value=(True, "ok"),
+            ),
+            patch(
+                "app.config.cluster_config.get_cluster_nodes",
+                return_value={"node-a": node_cfg},
+            ),
+            patch(
+                "app.coordination.rsync_command_builder.trigger_remote_pull",
+                new=AsyncMock(return_value=False),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+            patch(
+                "app.coordination.sync_integrity.compute_remote_checksum",
+                new=AsyncMock(return_value=remote_checksum),
+            ),
+            patch(
+                "app.coordination.sync_integrity._emit_sync_checksum_failed",
+                new=AsyncMock(),
+            ),
+        ):
+            res = await host.broadcast_sync_to_target(
+                src,
+                {"node_id": "node-a", "host": "192.0.2.20", "verify_checksum": True},
+            )
+
+        assert res["success"] is False
+        # Initial push runs prepare + rsync + install (3 commands); no retry push or rm -f.
+        assert len(subprocess_cmds) == 3
+        assert sum(1 for c in subprocess_cmds if c[0] == "rsync") == 1
+        assert not any("rm -f --" in " ".join(c) for c in subprocess_cmds)
+        if expected_not_checked:
+            assert host._stats.databases_verification_not_checked == 1
+            assert host._stats.databases_verification_failed == 0
+        else:
+            assert host._stats.databases_verification_failed == 1
+            assert host._stats.databases_verification_not_checked == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "remote_checksum,expected_not_checked",
+        [("0" * 32, False), (None, True)],
+    )
+    async def test_sync_ephemeral_mixin_does_not_repush_on_checksum_failure(
+        self, tmp_path: Path, remote_checksum: str | None, expected_not_checked: bool
+    ) -> None:
+        class _EphemeralHost(SyncEphemeralMixin):
+            def __init__(self) -> None:
+                self.node_id = "ephemeral-test"
+                self._stats = SyncStats()
+                self._circuit_breaker = None
+
+            async def _emit_sync_failure(self, *args, **kwargs):
+                pass
+
+            async def _emit_sync_stalled(self, *args, **kwargs):
+                pass
+
+        src = tmp_path / "selfplay_hex8_2p.db"
+        _create_valid_db(src)
+        host = _EphemeralHost()
+        host._direct_rsync = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+        node_cfg = MagicMock()
+        node_cfg.best_ip = "192.0.2.30"
+        node_cfg.ssh_user = "tester"
+        node_cfg.ssh_key = "/nonexistent/key"
+        node_cfg.get_storage_path.return_value = "/remote/data/games"
+
+        router = MagicMock()
+        router.get_node_capability.return_value = MagicMock()
+
+        with (
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch(
+                "app.coordination.sync_integrity.prepare_database_for_transfer",
+                return_value=(True, "ok"),
+            ),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.coordination.sync_router.get_sync_router", return_value=router),
+            patch(
+                "app.config.cluster_config.get_cluster_nodes",
+                return_value={"node-b": node_cfg},
+            ),
+            patch(
+                "app.coordination.sync_integrity.compute_remote_checksum",
+                new=AsyncMock(return_value=remote_checksum),
+            ),
+            patch(
+                "app.coordination.sync_integrity._emit_sync_checksum_failed",
+                new=AsyncMock(),
+            ),
+        ):
+            ok = await host._rsync_to_target(str(src), "node-b", verify_checksum=True)
+
+        assert ok is False
+        # Initial push calls _direct_rsync once (rsync_with_bandwidth_limit is absent); no retry push.
+        assert host._direct_rsync.await_count == 1
+        if expected_not_checked:
+            assert host._stats.databases_verification_not_checked == 1
+            assert host._stats.databases_verification_failed == 0
+        else:
+            assert host._stats.databases_verification_failed == 1
+            assert host._stats.databases_verification_not_checked == 0

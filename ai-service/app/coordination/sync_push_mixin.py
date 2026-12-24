@@ -617,32 +617,42 @@ class SyncPushMixin(SyncMixinBase):
                     try:
                         from app.coordination.sync_integrity import verify_and_retry_sync
 
-                        async def retry_broadcast():
-                            retry_returncode, _ = await push()
-                            return retry_returncode == 0
-
-                        checksum_ok, error = await verify_and_retry_sync(
+                        # Do not pass push() as sync_func: install_command() unconditionally
+                        # replaces remote_dest without verifying that the remote file lacks
+                        # games absent from source. Report any difference and return False.
+                        checksum_result = await verify_and_retry_sync(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
                             ssh_user=ssh_user,
                             ssh_key="~/.ssh/id_cluster",
-                            sync_func=retry_broadcast,
-                            max_retries=1,
+                            sync_func=None,
+                            max_retries=0,
                         )
+                        checksum_ok, error = checksum_result
 
                         if not checksum_ok:
-                            logger.error(
-                                f"[AutoSyncDaemon] Checksum verification failed for broadcast "
-                                f"{source.name} -> {target['node_id']}: {error}"
-                            )
-                            self._stats.databases_verification_failed += 1
+                            if getattr(checksum_result, "is_not_checked", False):
+                                logger.warning(
+                                    f"[AutoSyncDaemon] Checksum could not be verified for broadcast "
+                                    f"{source.name} -> {target['node_id']}: {error}"
+                                )
+                                if hasattr(self._stats, "databases_verification_not_checked"):
+                                    self._stats.databases_verification_not_checked += 1
+                                error_label = f"Checksum could not be verified: {error}"
+                            else:
+                                logger.error(
+                                    f"[AutoSyncDaemon] Checksum verification failed for broadcast "
+                                    f"{source.name} -> {target['node_id']}: {error}"
+                                )
+                                self._stats.databases_verification_failed += 1
+                                error_label = f"Checksum verification failed: {error}"
                             return {
                                 "source": str(source),
                                 "target": target["node_id"],
                                 "success": False,
                                 "duration_seconds": duration,
-                                "error": f"Checksum verification failed: {error}",
+                                "error": error_label,
                             }
                         else:
                             self._stats.databases_verified += 1
