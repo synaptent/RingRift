@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 
 class TestIntegratedEnhancementsConfig:
     """Tests for IntegratedEnhancementsConfig dataclass."""
@@ -352,7 +354,10 @@ class TestDeprecationWarning:
 
     def test_import_emits_deprecation_warning(self) -> None:
         """Test that importing the module emits deprecation warning."""
-        with warnings.catch_warnings(record=True) as w:
+        with (
+            preserve_modules("app.training.integrated_enhancements"),
+            warnings.catch_warnings(record=True) as w,
+        ):
             warnings.simplefilter("always")
 
             import importlib

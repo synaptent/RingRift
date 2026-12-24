@@ -6,13 +6,14 @@ import importlib
 import sys
 import warnings
 
+from tests.fixtures.module_state import preserve_modules
+
 
 def test_app_tournament_import_avoids_unified_elo_deprecation_warning():
     """Importing app.tournament should not warn just for legacy re-exports."""
-    sys.modules.pop("app.tournament", None)
-
-    with warnings.catch_warnings(record=True) as caught:
+    with warnings.catch_warnings(record=True) as caught, preserve_modules("app.tournament"):
         warnings.simplefilter("always")
+        sys.modules.pop("app.tournament", None)
         importlib.import_module("app.tournament")
 
     deprecation_warnings = [

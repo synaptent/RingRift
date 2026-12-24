@@ -220,4 +220,21 @@ describe('gameReview malformed-input safety invariants', () => {
       'No completed move record is available for this game.'
     );
   });
+
+  it.each([null, {}, { id: 'g-no-players', players: undefined }])(
+    'throws domain error instead of TypeError when online details are %j',
+    async (details) => {
+      (gameApi.getGameHistory as jest.Mock).mockResolvedValueOnce({
+        gameId: 'g-no-players',
+        result: { winner: 1 },
+        moves: [{}],
+      });
+      (gameApi.getGameDetails as jest.Mock).mockResolvedValueOnce(details);
+
+      const game = createTestGameState({ id: 'g-no-players' });
+      await expect(loadOnlineReview(game)).rejects.toThrow(
+        'No completed move record is available for this game.'
+      );
+    }
+  );
 });

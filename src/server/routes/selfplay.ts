@@ -13,6 +13,7 @@ import {
   SelfPlayRecordDamagedError,
 } from '../services/SelfPlayGameService';
 import { httpLogger } from '../utils/logger';
+import { routeParam } from '../utils/routeParam';
 import { config } from '../config';
 
 const router = Router();
@@ -438,7 +439,7 @@ router.get('/games', (req: Request, res: Response) => {
  *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId', (req: Request, res: Response) => {
-  const { gameId } = req.params;
+  const gameId = routeParam(req, 'gameId');
   const dbPath = req.query.db as string | undefined;
 
   if (!dbPath) {
@@ -525,7 +526,7 @@ router.get('/games/:gameId', (req: Request, res: Response) => {
  *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId/state', (req: Request, res: Response) => {
-  const { gameId } = req.params;
+  const gameId = routeParam(req, 'gameId');
   const dbPath = req.query.db as string | undefined;
   const moveStr = req.query.move as string | undefined;
 

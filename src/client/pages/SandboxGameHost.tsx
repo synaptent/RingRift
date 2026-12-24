@@ -210,8 +210,7 @@ function loadSandboxSessionRecord(): SandboxSessionRecord {
 
   try {
     const navigationEntries = window.performance?.getEntriesByType?.('navigation') as
-      | PerformanceNavigationTiming[]
-      | undefined;
+      PerformanceNavigationTiming[] | undefined;
     const navigationEntry = navigationEntries?.[0];
 
     if (navigationEntry?.type === 'reload' && !resetAfterReload) {
@@ -545,12 +544,19 @@ export const SandboxGameHost: React.FC = () => {
 
   // Choose the same seats for the preflight, the engine and a future rematch.
   const scenarioSeats = useCallback(
-    (count: number, playback: boolean): LocalPlayerType[] => {
-      if (playback) return Array.from({ length: count }, () => 'human' as const);
-      if (count === 2) return ['human', 'ai'];
+    (count: number, playback: boolean, keepSeats = false): LocalPlayerType[] => {
+      const everyone = () => Array.from({ length: count }, () => 'human' as const);
+      if (playback) return everyone();
+      if (keepSeats) {
+        // People who chose to play each other should not meet a computer in an added seat.
+        const chosen = config.playerTypes.slice(0, config.numPlayers);
+        if (chosen.every((type) => type === 'human')) return everyone();
+      } else if (count === 2) {
+        return ['human', 'ai'];
+      }
       return config.playerTypes.slice(0, count);
     },
-    [config.playerTypes]
+    [config.playerTypes, config.numPlayers]
   );
 
   const [launchStage, setLaunchStage] = useState<LaunchStage>(null);
@@ -560,10 +566,14 @@ export const SandboxGameHost: React.FC = () => {
     (
       board: GameState['boardType'],
       count: number,
-      { playback = false, fork }: { playback?: boolean; fork?: GameState }
+      {
+        playback = false,
+        keepSeats = false,
+        fork,
+      }: { playback?: boolean; keepSeats?: boolean; fork?: GameState }
     ) =>
       launch.run(async (signal) => {
-        const levels = scenarioSeats(count, playback).flatMap((kind, i) =>
+        const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
         // Only an admitted fork owns cancellation. An older reply must not
@@ -583,7 +593,11 @@ export const SandboxGameHost: React.FC = () => {
     (scenario: LoadableScenario): ClientSandboxEngine | null => {
       // Validation must finish before setConfig or initLocalSandboxEngine.
       const playback = prepareRecordedPlayback(scenario);
-      const playerTypes = scenarioSeats(scenario.playerCount, Boolean(scenario.selfPlayMeta));
+      const playerTypes = scenarioSeats(
+        scenario.playerCount,
+        Boolean(scenario.selfPlayMeta),
+        scenario.keepSeats
+      );
       setConfig((prev) => ({
         ...prev,
         boardType: scenario.boardType,
@@ -716,6 +730,7 @@ export const SandboxGameHost: React.FC = () => {
       try {
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
+          keepSeats: scenario.keepSeats,
         });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
@@ -858,8 +873,8 @@ export const SandboxGameHost: React.FC = () => {
       toast.error('That move can’t be taken back.');
       return;
     }
-    const playerTypes = earlier.final.players.map(
-      (p): LocalPlayerType => (p.type === 'ai' ? 'ai' : 'human')
+    const playerTypes = earlier.final.players.map((p): LocalPlayerType =>
+      p.type === 'ai' ? 'ai' : 'human'
     );
     const interactionHandler = createSandboxInteractionHandler(playerTypes);
     resetGameUIState();
@@ -2447,6 +2462,7 @@ export const SandboxGameHost: React.FC = () => {
               onQuickStartPreset={applyQuickStartPreset}
               onShowScenarioPicker={() => setShowScenarioPicker(true)}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
+              onImportScenario={handleLoadScenario}
               onShowIntro={() => setShowIntro(true)}
               isBeginnerMode={isBeginnerMode}
               onModeChange={setSandboxMode}

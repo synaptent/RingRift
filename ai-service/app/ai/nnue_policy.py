@@ -302,7 +302,20 @@ class RingRiftNNUEWithPolicy(nn.Module):
             Shape (batch, max_moves) move probabilities
         """
         move_scores = self.score_moves(features, from_indices, to_indices, move_mask)
-        return torch.softmax(move_scores / temperature, dim=-1)
+        has_valid = (
+            move_mask.any(dim=-1, keepdim=True)
+            if move_mask is not None
+            else torch.ones((move_scores.shape[0], 1), dtype=torch.bool, device=move_scores.device)
+        )
+        if temperature <= 0:
+            probs = torch.zeros_like(move_scores)
+            best_idx = torch.argmax(move_scores, dim=-1, keepdim=True)
+            probs.scatter_(1, best_idx, 1.0)
+            return torch.where(has_valid, probs, torch.zeros_like(probs))
+
+        safe_scores = torch.where(has_valid, move_scores / temperature, torch.zeros_like(move_scores))
+        probs = torch.softmax(safe_scores, dim=-1)
+        return torch.where(has_valid, probs, torch.zeros_like(probs))
 
     @classmethod
     def from_value_only(
@@ -2820,14 +2833,21 @@ class NNUEPolicyAgent:
         self.num_players = num_players
         self.temperature = temperature
 
-        # Parse board type
-        board_type_map = {
-            "hex8": BoardType.HEX8,
-            "hexagonal": BoardType.HEXAGONAL,
-            "square8": BoardType.SQUARE8,
-            "square19": BoardType.SQUARE19,
-        }
-        self.board_type = board_type_map.get(board_type.lower(), BoardType.HEX8)
+        # Parse board type (supports BoardType enum or string aliases)
+        if isinstance(board_type, BoardType):
+            self.board_type = board_type
+            self.board_type_str = board_type.value
+        else:
+            board_type_key = str(board_type).strip().lower()
+            board_type_map = {
+                "hex8": BoardType.HEX8,
+                "hex": BoardType.HEXAGONAL,
+                "hexagonal": BoardType.HEXAGONAL,
+                "square8": BoardType.SQUARE8,
+                "square19": BoardType.SQUARE19,
+            }
+            self.board_type = board_type_map.get(board_type_key, BoardType.HEX8)
+            self.board_type_str = board_type_key
         self.board_size = get_board_size(self.board_type)
 
         # Set device

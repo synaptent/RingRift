@@ -293,7 +293,7 @@ class TournamentGameRunner(ParallelGameRunner):
         selection feature weights for each game based on the current player's
         assigned persona.
         """
-        from app.ai.gpu_selection import select_moves_heuristic
+        from app.ai.gpu_selection import captured_stack_heights, select_moves_heuristic
         from app.ai.gpu_game_types import MoveType
 
         device = self.device
@@ -323,8 +323,8 @@ class TournamentGameRunner(ParallelGameRunner):
             (moves.to_x.float() - center).abs()
         )
 
-        # Target heights for capture scoring
-        target_heights = self.state.stack_height[game_idx, to_y, to_x].float()
+        # Captured stack heights for capture scoring
+        target_heights = captured_stack_heights(moves, self.state)
         is_capture = moves.move_type == MoveType.CAPTURE
 
         # Adjacency computation

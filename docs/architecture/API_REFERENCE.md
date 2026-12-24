@@ -684,7 +684,8 @@ const socket = io('http://localhost:3000', {
 
 - `{ moveType, position, moveNumber? }`
 - `position` can be `"x,y"` (string key) or `{ from?: {x,y[,z]}, to: {x,y[,z]} }`
-- `moveType` is one of: `place_ring`, `move_stack`, `overtaking_capture`, `continue_capture_segment`, `skip_placement`, `swap_sides`, `recovery_slide`, `skip_recovery`
+- `moveType` is one of: `place_ring`, `move_stack`, `overtaking_capture`, `continue_capture_segment`, `skip_placement`, `swap_sides`, `recovery_slide`, `skip_recovery`, `no_placement_action`, `no_movement_action`, `no_line_action`, `no_territory_action`, `skip_capture`, `skip_territory_processing`
+- The last six carry no position of their own (send `{ "to": { "x": 0, "y": 0 } }`) and are accepted only while the game lists them as legal moves
 
 **player_choice_response:**
 

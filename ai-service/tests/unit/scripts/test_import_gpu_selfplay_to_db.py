@@ -189,3 +189,27 @@ def test_game_with_another_winner_is_rejected(monkeypatch, capsys, replayed, imp
     assert importer.import_game(FakeDB(), record, "test") is imported
     assert stored == ([1] if imported else [])
     assert ("Rejected g" in capsys.readouterr().out) is not imported
+
+
+@pytest.mark.parametrize(
+    ("recorded", "stored"),
+    [
+        ({}, "ring_elimination"),
+        ({"termination_reason": "status:completed:territory"}, "status:completed:ring_elimination"),
+    ],
+)
+def test_reason_comes_from_the_finished_turn(monkeypatch, recorded, stored):
+    """The simulator stopped at a territory win; the last payment also reached the ring threshold."""
+    final = _state(GamePhase.GAME_OVER).model_copy(update={"winner": 1})
+    final.players[0].eliminated_rings = final.victory_threshold
+    monkeypatch.setattr(importer, "expand_gpu_jsonl_moves_to_canonical", lambda *a, **k: ([], final))
+    saved = {}
+
+    class FakeDB:
+        def store_game(self, **kwargs):
+            saved.update(kwargs["metadata"])
+
+    record = {"board_type": "square8", "num_players": 2, "winner": 1, "moves": [], "victory_type": "territory"}
+
+    assert importer.import_game(FakeDB(), {**record, **recorded}, "test")
+    assert (saved["victory_type"], saved["termination_reason"]) == ("ring_elimination", stored)

@@ -10,6 +10,7 @@ import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { assertUserIsGameParticipant } from './accessControl';
 import { refreshSeatsBestEffort } from './seatRefresh';
+import { routeParam } from '../../utils/routeParam';
 
 /**
  * @openapi
@@ -103,7 +104,7 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
     '/:gameId/leave',
     validateParams(GameIdParamSchema),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-      const { gameId } = req.params;
+      const gameId = routeParam(req, 'gameId');
       const userId = getAuthUserId(req);
 
       const prisma = getDatabaseClient();

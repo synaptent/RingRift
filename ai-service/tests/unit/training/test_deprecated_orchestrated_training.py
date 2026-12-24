@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib
 import warnings
 
+from tests.fixtures.module_state import preserve_modules
+
 
 def _load_deprecated_orchestrator_module():
     """Import or reload the module so its deprecation warning is observable."""
@@ -24,9 +26,10 @@ def _load_deprecated_orchestrator_module():
 
 
 def test_deprecated_training_orchestrator_surface_resolves() -> None:
-    module = _load_deprecated_orchestrator_module()
+    with preserve_modules("app.training._deprecated_orchestrated_training"):
+        module = _load_deprecated_orchestrator_module()
 
-    assert module.TrainingOrchestrator.__name__ == "TrainingOrchestrator"
-    assert module.TrainingOrchestratorConfig.__name__ == "TrainingOrchestratorConfig"
-    assert module.TrainingOrchestratorState.__name__ == "TrainingOrchestratorState"
-    assert module.get_training_orchestrator().__class__ is module.TrainingOrchestrator
+        assert module.TrainingOrchestrator.__name__ == "TrainingOrchestrator"
+        assert module.TrainingOrchestratorConfig.__name__ == "TrainingOrchestratorConfig"
+        assert module.TrainingOrchestratorState.__name__ == "TrainingOrchestratorState"
+        assert module.get_training_orchestrator().__class__ is module.TrainingOrchestrator

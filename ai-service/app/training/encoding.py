@@ -1509,7 +1509,7 @@ class SquareStateEncoder:
         num_players = infer_num_players(state)
         rings_per_player = infer_rings_per_player(state)
         current_player = state.current_player
-        threat_opponent = select_threat_opponent(state, num_players)
+        threat_opponent = select_threat_opponent(state, current_player)
 
         # Get player objects
         my_player = next(

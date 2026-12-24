@@ -70,7 +70,15 @@ def test_browser_test_parts_cover_the_whole_suite() -> None:
     # The parts must select the same tests, or some would fall between them.
     assert len({args.rsplit(" --shard=", 1)[0] for args in shards}) == 1
     latency = [entry["args"] for entry in entries if "--shard=" not in entry["args"]]
-    assert latency == ["tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0 --repeat-each=3"]
+    assert latency == ["tests/e2e/websocket-move-latency.e2e.spec.ts --workers=1 --retries=0"]
+    # The parts leave out exactly the latency file's one group of tests.
+    title = "WebSocket move latency E2E"
+    assert all(f'--grep-invert "{title}"' in args for args in shards)
+    specs = {path: path.read_text(encoding="utf-8") for path in (ROOT / "tests" / "e2e").rglob("*.ts")}
+    assert [path.name for path, text in specs.items() if title in text] == ["websocket-move-latency.e2e.spec.ts"]
+    spec = specs[ROOT / "tests" / "e2e" / "websocket-move-latency.e2e.spec.ts"]
+    assert spec.count("test.describe(") == spec.count(f"\ntest.describe('{title}'") == 1
+    assert "\ntest(" not in spec
 
 
 @pytest.mark.parametrize("name", ["ci.yml", "supported-path.yml", "parity-ci.yml"])

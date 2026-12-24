@@ -71,8 +71,9 @@ def test_descent_without_any_expansion_is_reported(opening, incremental, monkeyp
 def test_minimax_expiry_before_first_depth_keeps_best_ordered_move(opening, incremental, monkeypatch):
     state, moves = opening
     ai = MinimaxAI(1, config())
-    clock = iter([0.0, 1.0])
-    monkeypatch.setattr(minimax_ai, "time", SimpleNamespace(time=lambda: next(clock, 1.0)))
+    late = 0.1 + minimax_ai.FIRST_MOVE_EXTRA_SECONDS + 0.01
+    clock = iter([0.0, late])
+    monkeypatch.setattr(minimax_ai, "time", SimpleNamespace(time=lambda: next(clock, late)))
     ai._score_and_sort_moves = lambda *_: [(30.0, moves[1]), (5.0, moves[0])]
     choose = ai._select_move_incremental if incremental else ai._select_move_legacy
     with observe_search() as evidence:
@@ -112,6 +113,7 @@ def test_minimax_orders_only_until_its_deadline(opening, incremental, monkeypatc
     elapsed = 0.0
     calls = 0
     monkeypatch.setattr(minimax_ai, "time", SimpleNamespace(time=lambda: elapsed))
+    monkeypatch.setattr(minimax_ai, "FIRST_MOVE_EXTRA_SECONDS", 0.0)
 
     def costly_eval(_):
         nonlocal elapsed, calls
@@ -126,3 +128,31 @@ def test_minimax_orders_only_until_its_deadline(opening, incremental, monkeypatc
     assert calls == 2
     assert selected == moves[1]
     assert evidence.failure == "search_incomplete"
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_minimax_finishes_its_first_root_move_when_ordering_used_the_time(opening, incremental, monkeypatch):
+    state, moves = opening
+    ai = MinimaxAI(1, config())
+    elapsed = 0.0
+    monkeypatch.setattr(minimax_ai, "time", SimpleNamespace(time=lambda: elapsed))
+
+    def order(*_):
+        nonlocal elapsed
+        elapsed = 0.15  # the think time is 0.1 s
+        return [(30.0, moves[1]), (5.0, moves[0])]
+
+    def evaluate(*_):
+        nonlocal elapsed
+        elapsed += 0.001
+        return 0.0
+
+    ai._score_and_sort_moves = order
+    ai.evaluate_position = ai._evaluate_mutable = evaluate
+    choose = ai._select_move_incremental if incremental else ai._select_move_legacy
+    with observe_search() as evidence:
+        selected = choose(state, moves[:2])
+    assert evidence.failure is None
+    assert selected == moves[1]  # and no second root move was started
+    assert elapsed < 0.1 + minimax_ai.FIRST_MOVE_EXTRA_SECONDS
+    assert ai.time_limit == pytest.approx(0.1)
