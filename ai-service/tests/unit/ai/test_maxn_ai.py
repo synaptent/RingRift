@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 
 from app.models import AIConfig, BoardType, GamePhase, GameStatus
+from tests.fixtures.module_state import preserve_modules
 
 
 class TestMaxNAIInitialization:
@@ -42,7 +43,9 @@ class TestMaxNAIInitialization:
     @patch('app.ai.maxn_ai.BoundedTranspositionTable')
     def test_initialization_gpu_disabled_env(self, mock_tt, mock_zobrist):
         """Test GPU is disabled via environment variable."""
-        with patch.dict(os.environ, {'RINGRIFT_GPU_MAXN_DISABLE': '1'}):
+        with preserve_modules('app.ai.maxn_ai'), patch.dict(
+            os.environ, {'RINGRIFT_GPU_MAXN_DISABLE': '1'}
+        ):
             # Need to reload module to pick up env change
             import importlib
             import app.ai.maxn_ai as maxn_module
@@ -52,10 +55,6 @@ class TestMaxNAIInitialization:
             ai = maxn_module.MaxNAI(player_number=1, config=config)
 
             assert ai._gpu_enabled is False
-
-            # Restore module state
-            with patch.dict(os.environ, {'RINGRIFT_GPU_MAXN_DISABLE': ''}):
-                importlib.reload(maxn_module)
 
     @patch('app.ai.maxn_ai.ZobristHash')
     @patch('app.ai.maxn_ai.BoundedTranspositionTable')

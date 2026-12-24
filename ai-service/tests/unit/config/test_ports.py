@@ -10,6 +10,8 @@ from unittest import mock
 
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 
 class TestP2PPorts:
     """Tests for P2P communication ports."""
@@ -22,7 +24,9 @@ class TestP2PPorts:
 
     def test_p2p_port_env_override(self):
         """Test P2P port can be overridden via environment."""
-        with mock.patch.dict(os.environ, {"RINGRIFT_P2P_PORT": "9999"}):
+        with preserve_modules("app.config.ports"), mock.patch.dict(
+            os.environ, {"RINGRIFT_P2P_PORT": "9999"}
+        ):
             # Need to reimport to get new value
             import importlib
 
@@ -30,10 +34,6 @@ class TestP2PPorts:
 
             importlib.reload(ports)
             assert ports.P2P_DEFAULT_PORT == 9999
-
-            # Restore original
-            os.environ.pop("RINGRIFT_P2P_PORT", None)
-            importlib.reload(ports)
 
     def test_gossip_port_value(self):
         """Test GOSSIP_PORT has expected value."""

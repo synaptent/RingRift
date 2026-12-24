@@ -26,6 +26,8 @@ from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 
 # =============================================================================
 # Test Fixtures
@@ -2700,14 +2702,11 @@ class TestDeprecationWarning:
         import importlib
         import sys
 
-        # Remove from cache if present
         module_name = "app.coordination.event_emitters"
-        if module_name in sys.modules:
-            del sys.modules[module_name]
-
-        with warnings.catch_warnings(record=True) as w:
+        with preserve_modules(module_name), warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            import app.coordination.event_emitters  # noqa: F401
+            del sys.modules[module_name]
+            importlib.import_module(module_name)
 
             # Check for deprecation warning
             deprecation_warnings = [
