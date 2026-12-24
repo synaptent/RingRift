@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GuestReplays } from '../../../src/client/components/GuestReplays';
 import {
   listGuestGames,
@@ -31,6 +31,74 @@ describe('guest replay listing', () => {
     expect(list).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Saved on this device'));
   }
+
+  it('offers a retry if listing stalls and ignores the old results after recovery', async () => {
+    jest.useFakeTimers();
+    try {
+      let finish!: (rows: GuestGameSummary[]) => void;
+      list
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+        )
+        .mockResolvedValueOnce([saved]);
+      open();
+      act(() => jest.advanceTimersByTime(29_999));
+      expect(screen.getByText(/Finding saved games/)).toBeVisible();
+      act(() => jest.advanceTimersByTime(1));
+      expect(screen.getByRole('alert')).toHaveTextContent(/took too long/i);
+      expect(list).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      });
+      await act(async () => finish([]));
+      act(() => jest.advanceTimersByTime(30_000));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getAllByRole('listitem')).toHaveLength(1);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenLastCalledWith(0, 9);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('retries a failed older page without making the player start over', async () => {
+    list
+      .mockResolvedValueOnce(Array.from({ length: 9 }, (_, i) => ({ ...saved, id: String(i) })))
+      .mockRejectedValueOnce(new Error('Read aborted'))
+      .mockResolvedValueOnce([saved]);
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Older' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not open/);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('listitem')).toBeVisible();
+    expect(list.mock.calls).toEqual([
+      [0, 9],
+      [8, 9],
+      [8, 9],
+    ]);
+    expect(screen.getByRole('button', { name: 'Newer' })).toBeEnabled();
+  });
+
+  it('does not let an abandoned deadline fail a newly opened list', async () => {
+    jest.useFakeTimers();
+    try {
+      list.mockReturnValueOnce(new Promise(() => {})).mockReturnValueOnce(new Promise(() => {}));
+      open();
+      act(() => jest.advanceTimersByTime(20_000));
+      fireEvent.click(screen.getByText('Close'));
+      fireEvent.click(screen.getByText('Saved on this device'));
+      act(() => jest.advanceTimersByTime(10_000));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText(/Finding saved games/)).toBeVisible();
+      act(() => jest.advanceTimersByTime(20_000));
+      expect(screen.getByRole('alert')).toHaveTextContent(/took too long/i);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it.each([
     { boardType: { name: 'bad' } },

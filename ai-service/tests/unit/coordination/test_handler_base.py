@@ -900,16 +900,22 @@ class TestMainLoopErrorHandling:
             def __init__(self):
                 super().__init__(name="failing", cycle_interval=0.01)
                 self.calls = 0
+                self.ran_again = asyncio.Event()
 
             async def _run_cycle(self) -> None:
                 self.calls += 1
                 if self.calls == 1:
                     raise ValueError("Test error")
+                self.ran_again.set()
 
         handler = FailingHandler()
         await handler.start()
-        await asyncio.sleep(0.05)
-        await handler.stop()
+        try:
+            # Recording the first error can be slow on a busy machine, so wait
+            # for the second cycle itself. The limit only ends a broken loop.
+            await asyncio.wait_for(handler.ran_again.wait(), timeout=30)
+        finally:
+            await handler.stop()
 
         assert handler.calls >= 2  # Continued after error
         assert handler._stats.errors_count >= 1

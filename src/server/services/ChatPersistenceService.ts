@@ -1,6 +1,7 @@
 import { ChatMessage as PrismaChatMessage } from '@prisma/client';
 import { ChatMessagePayloadSchema } from '../../shared/validation/websocketSchemas';
 import { getDatabaseClient } from '../database/connection';
+import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
 
 /**
@@ -253,7 +254,7 @@ export class ChatPersistenceService {
       id: message.id,
       gameId: message.gameId,
       userId: message.userId,
-      username: message.user?.username ?? 'Unknown',
+      username: message.user?.username ? getDisplayUsername(message.user.username) : 'Unknown',
       message: message.message,
       createdAt: message.createdAt,
     };

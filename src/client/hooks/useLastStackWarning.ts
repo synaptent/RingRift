@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   positionToString,
   positionsEqual,
@@ -50,13 +50,35 @@ export function useLastStackWarning({
   const step =
     state && from
       ? [state.id, state.moveHistory.length, state.currentPhase, positionToString(from), ringsAdded]
-          .concat(state.currentPlayer)
+          .concat(state.currentPlayer, pendingChoice?.id ?? '')
           .join('|')
       : null;
   const [asked, setAsked] = useState<{ to: Position; loss: LastStackLoss; step: string } | null>(
     null
   );
-  const open = isMoving && asked && asked.step === step ? asked : null;
+  const open =
+    isMoving && asked && asked.step === step && landings.some((l) => positionsEqual(l, asked.to))
+      ? asked
+      : null;
+
+  // A reconnect can restore exactly the same step. Retire the old question
+  // permanently and only accept callbacks for the currently displayed one.
+  const active = useRef<{ question: NonNullable<typeof open>; play: typeof play } | null>(null);
+  useLayoutEffect(() => {
+    if (open) active.current = { question: open, play };
+    else if (asked) setAsked(null);
+    return () => {
+      active.current = null;
+    };
+  }, [asked, open, play]);
+
+  const finish = (confirmed: boolean) => {
+    const current = active.current;
+    if (!current || current.question !== open) return;
+    active.current = null;
+    setAsked(null);
+    if (confirmed) current.play(current.question.to);
+  };
 
   /** Something else to do than one of these landings. */
   const hasOtherMoves = () =>
@@ -79,10 +101,7 @@ export function useLastStackWarning({
   return {
     press,
     loss: open?.loss ?? null,
-    cancel: () => setAsked(null),
-    confirm: () => {
-      setAsked(null);
-      if (open) play(open.to);
-    },
+    cancel: () => finish(false),
+    confirm: () => finish(true),
   };
 }

@@ -88,7 +88,8 @@ class MockWorkQueue:
     def claim_work(self, node_id, capabilities=None):
         return self._claim_result
 
-    async def claim_work_async(self, node_id, capabilities=None):
+    async def claim_work_async(self, node_id, capabilities=None, paused_selfplay=()):
+        self.paused_selfplay = paused_selfplay
         return self.claim_work(node_id, capabilities)
 
     def start_work(self, work_id):
@@ -368,7 +369,11 @@ class TestHandleWorkClaim:
             handler._check_code_version = lambda node_id: None
             handler._check_node_capacity = lambda node_id, cap: (True, "")
             request = MagicMock()
-            request.query = {"node_id": "worker-1", "capabilities": "gpu,cuda"}
+            request.query = {
+                "node_id": "worker-1",
+                "capabilities": "gpu,cuda",
+                "paused_selfplay": "hex8:2:gumbel-mcts,hex8:3:mixed",
+            }
 
             response = await handler.handle_work_claim(request)
 
@@ -376,6 +381,7 @@ class TestHandleWorkClaim:
             data = json.loads(response.body)
             assert data["status"] == "claimed"
             assert "work" in data
+            assert mock_work_queue.paused_selfplay == {"hex8:2:gumbel-mcts", "hex8:3:mixed"}
 
 
 class TestHandleWorkStart:

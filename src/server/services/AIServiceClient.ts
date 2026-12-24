@@ -7,6 +7,7 @@ import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeout
  * Integrated with ServiceStatusManager for graceful degradation.
  */
 
+import http from 'http';
 import axios, { AxiosInstance } from 'axios';
 import { config } from '../config';
 import { throwIfAborted, type CancellationToken } from '../../shared/utils/cancellation';
@@ -42,6 +43,9 @@ export type AIServiceErrorCode =
   | 'AI_SERVICE_ERROR'
   | 'AI_SERVICE_OVERLOADED';
 
+/** A connection that the service had closed fails at once, a search that dies does not. */
+const CLOSED_CONNECTION_MS = 1_000;
+
 /** Longest pause before asking a busy service again. */
 const MAX_BUSY_WAIT_MS = 2_000;
 
@@ -68,6 +72,26 @@ function busyWaitMs(error: unknown): number | undefined {
     return undefined;
   const seconds = Number(response.headers?.['retry-after']);
   return seconds > 0 ? Math.min(seconds * 1000, MAX_BUSY_WAIT_MS) : 1000;
+}
+
+/**
+ * True if the service closed an idle connection just as a request was sent on
+ * it, and nothing came back. A new connection that breaks is a real failure.
+ */
+function sentOnClosedConnection(error: unknown): boolean {
+  const { code, response, request } = (error ?? {}) as {
+    code?: string;
+    response?: unknown;
+    // Axios sends through follow-redirects, which holds Node's own request.
+    request?: { _currentRequest?: { reusedSocket?: boolean; res?: unknown } };
+  };
+  const sent = request?._currentRequest;
+  return (
+    (code === 'EPIPE' || code === 'ECONNRESET') &&
+    !response &&
+    sent?.reusedSocket === true &&
+    !sent.res
+  );
 }
 
 /** Wait, but no longer than until the turn is canceled. */
@@ -642,6 +666,13 @@ export class AIServiceClient {
           });
           throw error;
         }
+        if (sentOnClosedConnection(error)) {
+          logger.info('AI service closed an idle connection as it was used', {
+            code: error.code,
+            requestId: context?.requestId,
+          });
+          throw error;
+        }
         logger.error('AI Service error:', {
           type: errorType,
           message: error.message,
@@ -891,6 +922,11 @@ export class AIServiceClient {
    * one move properly. The stand-in move it then sends is not of this level, so
    * ask once more; if that happens again the caller refuses it. All attempts share the time that one move is allowed. The last one starts
    * early enough to leave time for a search of this level.
+   *
+   * A request sent just as the service closes an idle connection is lost. Send it
+   * once more, on a new connection. That cannot play a move twice: the service
+   * only suggests a move for the position it is sent and keeps no game, and the
+   * caller gets, checks and plays one answer.
    */
   private async postMove(request: MoveRequest, options?: AIServiceRequestOptions) {
     const { difficulty } = request;
@@ -900,12 +936,16 @@ export class AIServiceClient {
     const searchTime = Math.min(expectedAIThinkMs(difficulty), allowed / 2);
     let timeout = difficulty >= 7 ? allowed : undefined;
     let mayRepeatSearch = true;
+    let mayResend = true;
+    let httpAgent: http.Agent | undefined;
     for (;;) {
+      const sentAt = performance.now();
       try {
         const response = await (timeout || signal
           ? this.client.post<MoveResponse>('/ai/move', request, {
               ...(signal && { signal }),
               ...(timeout && { timeout }),
+              ...(httpAgent && { httpAgent }),
             })
           : this.client.post<MoveResponse>('/ai/move', request));
         const left = deadline - performance.now();
@@ -921,12 +961,21 @@ export class AIServiceClient {
         logger.info('AI search ran out of time, asking once more', { difficulty });
         timeout = Math.round(left);
       } catch (error) {
-        const wait = busyWaitMs(error);
+        const resend =
+          mayResend &&
+          sentOnClosedConnection(error) &&
+          performance.now() - sentAt < CLOSED_CONNECTION_MS;
+        const wait = resend ? 0 : busyWaitMs(error);
         const left = deadline - performance.now() - (wait ?? 0);
         if (wait === undefined || left < searchTime) throw error;
-        await pause(wait, signal);
+        if (resend) {
+          mayResend = false;
+          httpAgent = new http.Agent(); // Never one of the idle connections.
+        } else {
+          await pause(wait, signal);
+        }
         throwIfAborted(signal);
-        options?.token?.throwIfCanceled('while the AI service was busy');
+        options?.token?.throwIfCanceled('before asking the AI service again');
         timeout = Math.round(left);
       }
     }

@@ -109,7 +109,10 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
       squareRankFromBottom: true,
     });
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  // A reconnect can replace the prompt without changing its ID. A stale
+  // click must only disable the specific prompt the player saw.
+  const [submittedChoice, setSubmittedChoice] = useState<PlayerChoice | null>(null);
+  const isSubmitting = !!choice && submittedChoice === choice;
   const [focusedOptionIndex, setFocusedOptionIndex] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -122,12 +125,12 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
 
   // Reset focused option when choice changes
   useEffect(() => {
-    setIsSubmitting(false);
+    setSubmittedChoice(null);
     setFocusedOptionIndex(0);
     if (!choice?.id) return;
     const optionButtons = getOptionButtons();
     optionButtons[0]?.focus();
-  }, [choice?.id, getOptionButtons]);
+  }, [choice, getOptionButtons]);
 
   const handleDialogKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
@@ -228,7 +231,7 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
                 disabled={isSubmitting}
                 onClick={() => {
                   if (isSubmitting) return;
-                  setIsSubmitting(true);
+                  setSubmittedChoice(choice);
                   onSelectOption(choice, option.value);
                 }}
                 onFocus={() => handleOptionFocus(index)}

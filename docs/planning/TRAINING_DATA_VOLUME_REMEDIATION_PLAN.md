@@ -349,12 +349,12 @@ cd ai-service && PYTHONPATH=. python scripts/generate_canonical_selfplay.py \
 
 #### VOL-07: Clean Up Edge-Case Games
 
-| Attribute       | Value                                                                  |
-| --------------- | ---------------------------------------------------------------------- |
-| **Task ID**     | VOL-07                                                                 |
-| **Title**       | Remove games with edge-case bugs from canonical DBs                    |
-| **Description** | Delete games that failed with recovery_slide or state_hash divergences |
-| **Depends On**  | VOL-04, VOL-05                                                         |
+| Attribute       | Value                                                                |
+| --------------- | -------------------------------------------------------------------- |
+| **Task ID**     | VOL-07                                                               |
+| **Title**       | List games with edge-case bugs in canonical DBs                      |
+| **Description** | List games that failed with recovery_slide or state_hash divergences |
+| **Depends On**  | VOL-04, VOL-05                                                       |
 
 **Verification Command:**
 
@@ -367,12 +367,9 @@ cd ai-service && PYTHONPATH=. python scripts/check_ts_python_replay_parity.py \
   --compact
 ```
 
-**Cleanup Command (for individual games):**
-
-```bash
-cd ai-service && sqlite3 data/games/canonical_hexagonal.db \
-  "DELETE FROM games WHERE game_id = '<problematic_game_id>';"
-```
+**Don't delete these games.** An older version of this plan did. Add `--summary-json <file>` to the command
+above to save the result, and keep the database: the same games may pass once the bug is fixed. Leaving them out
+of the canonical database is the owner's decision.
 
 **Success Metric:**
 
@@ -549,24 +546,21 @@ cd ai-service && PYTHONPATH=. python scripts/evaluate_ai_models.py \
 **Mitigation:**
 
 - Use `--max-soak-attempts` to retry until target count reached
-- Periodically run parity + canonical history gate and delete problematic games
+- Periodically run parity + canonical history gate and list problematic games
 - Document bug patterns in [`KNOWN_ISSUES.md`](../../KNOWN_ISSUES.md)
 - Track affected game IDs for future investigation
 
 **Workaround Script:**
 
 ```bash
-# Find and delete divergent games after generation
+# Find divergent games after generation. This only reports: never delete them from the database
 cd ai-service && PYTHONPATH=. python scripts/check_ts_python_replay_parity.py \
   --db data/games/canonical_hexagonal.db \
   --emit-fixtures-dir parity_fixtures \
+  --summary-json parity_fixtures/summary.json \
   --mode canonical
 
-# Review fixtures for problematic game_ids, then:
-sqlite3 data/games/canonical_hexagonal.db \
-  "DELETE FROM games WHERE game_id IN ('<id1>', '<id2>', ...);"
-
-# Refresh db_health summary after deletions
+# Refresh db_health summary
 PYTHONPATH=. python scripts/generate_canonical_selfplay.py \
   --board hexagonal \
   --num-games 0 \

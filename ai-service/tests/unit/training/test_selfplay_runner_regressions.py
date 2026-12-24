@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.errors import NetworkRequiredError
 from app.models import GameStatus
 from app.training.selfplay_config import EngineMode, SelfplayConfig
 from app.training.selfplay_runner import (
@@ -188,6 +189,22 @@ class TestSelfplayRunnerRegressions:
 
         assert g_runner.running is False
         mock_mcts.assert_not_called()
+
+    def test_a_game_without_its_network_is_skipped(self):
+        """It counts as failed, nobody plays in its place, and the next game starts."""
+        runner = _StubRunner(SelfplayConfig(board_type="square8", num_players=3, num_games=3, record_db=None))
+        play = runner.run_game
+
+        def run_game(game_idx):
+            result = play(game_idx)
+            if game_idx == 0:
+                raise NetworkRequiredError("no network")
+            return result
+
+        runner.run_game = run_game
+        stats = runner.run()
+        assert runner.run_indices == [0, 1, 2]
+        assert (stats.games_completed, stats.games_failed) == (2, 1)
 
     def test_register_game_location_passes_engine_mode_value(self):
         cfg = SelfplayConfig(

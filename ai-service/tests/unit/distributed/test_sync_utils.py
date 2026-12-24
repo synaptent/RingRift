@@ -27,14 +27,12 @@ from app.distributed.sync_utils import (
     TransferVerificationResult,
     # Constants
     QUARANTINE_DIR,
-    QUARANTINE_MAX_AGE_DAYS,
     # Internal helpers
     _compute_checksum,
     _quarantine_file,
     _fetch_remote_checksum,
     _fetch_remote_checksum_async,
     # Public helpers
-    cleanup_quarantine,
     build_ssh_command_for_rsync,
     # Basic rsync functions
     rsync_file,
@@ -256,45 +254,21 @@ class TestQuarantineFile:
         assert new_quarantine.exists()
         assert quarantine_path is not None
 
+    def test_a_file_that_cannot_be_moved_is_renamed(self, temp_file, temp_quarantine_dir):
+        """It was deleted, although it may hold games."""
+        renamed = []
+        with (
+            patch("app.distributed.sync_utils.shutil.move", side_effect=OSError("disk full")),
+            patch("app.distributed.sync_utils.time.time", return_value=1700000000.0),
+        ):
+            for content in ("first", "second"):
+                temp_file.write_text(content)
+                renamed.append(_quarantine_file(temp_file, "checksum_mismatch"))
 
-class TestCleanupQuarantine:
-    """Tests for cleanup_quarantine function."""
-
-    def test_removes_old_files(self, temp_quarantine_dir):
-        """Removes files older than max age."""
-        old_file = temp_quarantine_dir / "old_file.txt.corrupted.1234567890"
-        old_file.write_text("old content")
-        # Set modification time to 40 days ago
-        old_time = time.time() - (40 * 86400)
-        os.utime(old_file, (old_time, old_time))
-
-        removed = cleanup_quarantine(max_age_days=30)
-
-        assert removed == 1
-        assert not old_file.exists()
-
-    def test_keeps_recent_files(self, temp_quarantine_dir):
-        """Keeps files newer than max age."""
-        recent_file = temp_quarantine_dir / "recent_file.txt.corrupted.9876543210"
-        recent_file.write_text("recent content")
-
-        removed = cleanup_quarantine(max_age_days=30)
-
-        assert removed == 0
-        assert recent_file.exists()
-
-    def test_returns_zero_for_empty_quarantine(self, temp_quarantine_dir):
-        """Returns 0 when quarantine is empty."""
-        removed = cleanup_quarantine()
-        assert removed == 0
-
-    def test_returns_zero_for_nonexistent_quarantine(self, tmp_path, monkeypatch):
-        """Returns 0 when quarantine doesn't exist."""
-        nonexistent = tmp_path / "no_such_dir"
-        monkeypatch.setattr("app.distributed.sync_utils.QUARANTINE_DIR", nonexistent)
-
-        removed = cleanup_quarantine()
-        assert removed == 0
+        name = "test_file.txt.checksum_mismatch.1700000000"
+        assert renamed == [temp_file.with_name(name), temp_file.with_name(f"{name}.1")]
+        assert [path.read_text() for path in renamed] == ["first", "second"]
+        assert not temp_file.exists()
 
 
 # =============================================================================
@@ -791,11 +765,6 @@ class TestRsyncDirectoryVerifiedAsync:
 
 class TestEdgeCases:
     """Tests for edge cases and error handling."""
-
-    def test_quarantine_max_age_constant(self):
-        """QUARANTINE_MAX_AGE_DAYS has reasonable value."""
-        assert QUARANTINE_MAX_AGE_DAYS > 0
-        assert QUARANTINE_MAX_AGE_DAYS <= 90  # Not too long
 
     def test_quarantine_dir_is_path(self):
         """QUARANTINE_DIR is a Path object."""

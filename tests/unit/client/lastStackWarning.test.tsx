@@ -276,7 +276,66 @@ describe('useLastStackWarning', () => {
     expect(result.current.loss).toBeNull();
     act(() => result.current.confirm());
     expect(play).not.toHaveBeenCalled();
-    expect(late).toBeDefined();
+    act(late);
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['control is lost', { canAct: false }],
+    ['the landing is withdrawn', { landings: [onEmpty] }],
+    ['the selection clears', { from: undefined }],
+    [
+      'a capture prompt takes over',
+      { pendingChoice: { type: 'capture_direction', id: 'new' } as PlayerChoice },
+    ],
+  ] as const)('never restores consent after %s', (_, changed) => {
+    const { play, result, rerender, initialProps } = setup();
+    act(() => result.current.press(onMarker));
+    expect(result.current.loss).not.toBeNull();
+    rerender({ ...initialProps, ...changed });
+    expect(result.current.loss).toBeNull();
+    rerender(initialProps);
+    expect(result.current.loss).toBeNull();
+    act(result.current.confirm);
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it('cannot confirm or cancel another question with a retired callback', () => {
+    const { play, result } = setup();
+    act(() => result.current.press(onMarker));
+    const old = result.current;
+    act(old.cancel);
+    act(() => result.current.press(onMarker));
+    act(old.confirm);
+    act(old.cancel);
+    expect(play).not.toHaveBeenCalled();
+    expect(result.current.loss).not.toBeNull();
+    act(result.current.confirm);
+    expect(play.mock.calls).toEqual([[onMarker]]);
+  });
+
+  it('submits once through the refreshed handler when two confirms race', () => {
+    const { play, result, rerender, initialProps } = setup();
+    act(() => result.current.press(onMarker));
+    const confirm = result.current.confirm;
+    const refreshed = jest.fn();
+    rerender({ ...initialProps, landings: [{ ...onMarker }, onEmpty], play: refreshed });
+    expect(result.current.loss).not.toBeNull();
+    act(() => {
+      confirm();
+      result.current.confirm();
+    });
+    expect(play).not.toHaveBeenCalled();
+    expect(refreshed.mock.calls).toEqual([[onMarker]]);
+  });
+
+  it('rejects a pending confirm after unmount', () => {
+    const { play, result, unmount } = setup();
+    act(() => result.current.press(onMarker));
+    const confirm = result.current.confirm;
+    unmount();
+    act(confirm);
+    expect(play).not.toHaveBeenCalled();
   });
 });
 

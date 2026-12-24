@@ -570,6 +570,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
         case 'Enter':
         case ' ':
           e.preventDefault();
+          // A second press can commit a move. Holding the key only selects once.
+          if (e.repeat) return;
           if (focusedPosition && onCellClick && !isSpectator) {
             onCellClick(focusedPosition);
             // Announce selection

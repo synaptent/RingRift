@@ -118,6 +118,121 @@ describe('useSandboxClock', () => {
       expect(third.result.current.playerTimes[1]).toBe(full - 18500 + incrementMs);
     });
 
+    it('does not forfeit again on Undo after returning to a timed-out board', () => {
+      const engine = {};
+      const game = (player: number, moves: number) => {
+        const board = state(player, moves);
+        board.players[1].type = 'ai';
+        return board;
+      };
+      const first = mount(engine, game(1, 0));
+      const { initialTimeMs: full } = first.result.current.timeControl;
+      jest.setSystemTime(Date.now() + 31_000);
+      first.rerender({ board: game(2, 1), key: engine });
+      first.rerender({ board: game(1, 2), key: engine });
+      jest.setSystemTime(Date.now() + full);
+      const ended = { ...game(1, 2), gameStatus: 'completed' };
+      first.rerender({ board: ended, key: engine });
+      first.unmount();
+
+      const returned = mount(engine, ended);
+      expect(returned.result.current.playerTimes[1]).toBe(0);
+      const earlier = {};
+      continueClock(engine, earlier);
+      returned.first.length = 0;
+      returned.rerender({ board: { ...game(1, 0), id: 'resumed' }, key: earlier });
+      expect(returned.first[0]).toBe(full);
+      expect(returned.result.current.flaggedPlayer).toBeNull();
+      act(() => jest.advanceTimersByTime(1000));
+      expect(returned.result.current.playerTimes[1]).toBe(full - 1000);
+    });
+
+    it('restores both earlier balances across navigation and consecutive takebacks', () => {
+      const engine = {};
+      const first = mount(engine, state(1, 0));
+      const { initialTimeMs: full, incrementMs } = first.result.current.timeControl;
+      jest.setSystemTime(Date.now() + 43_125);
+      first.rerender({ board: state(2, 1), key: engine });
+      jest.setSystemTime(Date.now() + 26_750);
+      first.rerender({ board: state(1, 2), key: engine });
+      jest.setSystemTime(Date.now() + 4_500);
+      first.unmount();
+
+      const returned = mount(engine, state(1, 2));
+      const earlier = {};
+      continueClock(engine, earlier);
+      returned.rerender({ board: state(2, 1), key: earlier });
+      expect(returned.result.current.playerTimes).toEqual({
+        1: full - 43_125 + incrementMs,
+        2: full,
+      });
+      returned.unmount();
+
+      const again = mount(earlier, state(2, 1));
+      const start = {};
+      continueClock(earlier, start);
+      again.rerender({ board: state(1, 0), key: start });
+      expect(again.result.current.playerTimes).toEqual({ 1: full, 2: full });
+    });
+
+    it('resumes a partial turn without overwriting its starting balance for Undo', () => {
+      const engine = {};
+      const first = mount(engine, state(1, 0));
+      const full = first.result.current.timeControl.initialTimeMs;
+      jest.setSystemTime(Date.now() + 30_125);
+      first.unmount();
+
+      const returned = mount(engine, state(1, 0));
+      expect(returned.result.current.playerTimes[1]).toBe(full - 30_125);
+      jest.setSystemTime(Date.now() + 20_000);
+      returned.rerender({ board: state(2, 1), key: engine });
+      const earlier = {};
+      continueClock(engine, earlier);
+      returned.rerender({ board: state(1, 0), key: earlier });
+      expect(returned.result.current.playerTimes).toEqual({ 1: full, 2: full });
+    });
+
+    // A saved game does not hold the clocks, so it reopens on full ones. Undo can go
+    // back past that point, where no earlier times were ever recorded.
+    it.each([
+      ['a loss on time', true],
+      ['an ordinary turn', false],
+    ])('gives back the times a saved game reopened with after %s', (_name, lost) => {
+      const engine = {};
+      const game = (player: number, moves: number) => {
+        const board = state(player, moves);
+        board.players[1].type = 'ai';
+        return board;
+      };
+      const opened = mount(engine, game(1, 4));
+      const full = opened.result.current.timeControl.initialTimeMs;
+      if (lost) {
+        act(() => jest.advanceTimersByTime(full + 1000));
+        expect(opened.result.current.flaggedPlayer).toBe(1);
+        opened.rerender({ board: { ...game(1, 4), gameStatus: 'completed' }, key: engine });
+      } else {
+        act(() => jest.advanceTimersByTime(60_000));
+        opened.rerender({ board: game(2, 5), key: engine });
+        expect(opened.result.current.playerTimes[1]).toBeLessThan(full);
+      }
+
+      const earlier = {};
+      continueClock(engine, earlier);
+      opened.rerender({ board: { ...game(1, 2), id: 'resumed' }, key: earlier });
+      expect(opened.result.current.playerTimes).toEqual({ 1: full, 2: full });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(opened.result.current.flaggedPlayer).toBeNull();
+      expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
+
+      // So does a second Undo, further back still.
+      const start = {};
+      continueClock(earlier, start);
+      opened.rerender({ board: { ...game(1, 0), id: 'resumed' }, key: start });
+      expect(opened.result.current.playerTimes).toEqual({ 1: full, 2: full });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
+    });
+
     it('keeps zero on return even when leaving between ticks', () => {
       const engine = {};
       const first = mount(engine);

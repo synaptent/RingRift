@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { SaveStateDialog } from '../../../src/client/components/SaveStateDialog';
 import type { GameState } from '../../../src/shared/types/game';
+import type { SerializedGameState } from '../../../src/shared/engine/contracts/serialization';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
 import { addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
@@ -367,6 +368,25 @@ describe('SaveStateDialog', () => {
         name: 'Test Save',
         description: undefined,
       });
+    });
+
+    it('saves the opening position with the game', async () => {
+      const user = userEvent.setup();
+      const opening = { gameId: 'opening' } as SerializedGameState; // only passed on
+      render(
+        <SaveStateDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          gameState={mockGameState}
+          getOpening={() => opening}
+        />
+      );
+      await user.type(screen.getByLabelText(/Name/), 'Test Save');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(
+        mockGameState,
+        expect.objectContaining({ opening })
+      );
     });
 
     it('should call onSaved callback after saving', async () => {

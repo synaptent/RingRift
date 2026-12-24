@@ -24,7 +24,7 @@ import { logRulesUxEvent, newOverlaySessionId } from '../utils/rulesUxTelemetry'
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useLook } from '../contexts/ThemeContext';
-import type { GameReview } from '../services/gameReview';
+import type { GameReviewLoader } from '../services/gameReview';
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
@@ -94,7 +94,7 @@ interface VictoryModalProps {
   gameEndExplanation?: GameEndExplanation | null;
   onClose: () => void;
   onReturnToLobby: () => void;
-  onReview?: (() => Promise<GameReview>) | undefined;
+  onReview?: GameReviewLoader | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
   onRematch?: () => void;
   /** Present while a sandbox rematch is checking opponent availability. */
@@ -566,7 +566,7 @@ export function VictoryModal({
 
   // Capture the loader at the click. A parent render (e.g. rematch timer)
   // must not restart the replay or rewind the selected step.
-  const [review, setReview] = useState<(() => Promise<GameReview>) | null>(null);
+  const [review, setReview] = useState<GameReviewLoader | null>(null);
   const backToResult = useCallback(() => setReview(null), []);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
