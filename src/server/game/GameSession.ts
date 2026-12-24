@@ -7,6 +7,7 @@ import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
 import { matchesFinalScore } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
+import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
 import { readGameSnapshot } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
@@ -587,13 +588,21 @@ export class GameSession {
       if (gameStateSnapshot._checkpoint !== undefined) {
         if (
           gameStateSnapshot._checkpoint !== history.length ||
-          !matchesCheckpoint(gameStateSnapshot, state)
+          !matchesCheckpoint(
+            gameStateSnapshot,
+            game.status === 'completed'
+              ? asOlderLastPlayerWin(state, gameStateSnapshot.result)
+              : state
+          )
         ) {
           throw new Error('Checkpoint does not match replay');
         }
         if (gameStateSnapshot._internalState) {
           this.gameEngine.restorePendingLeavers(gameStateSnapshot._internalState.pendingLeavers);
-          this.gameEngine.verifyInternalStateAfterReplay(gameStateSnapshot._internalState);
+          this.gameEngine.verifyInternalStateAfterReplay(
+            gameStateSnapshot._internalState,
+            game.status === 'completed'
+          );
         }
         this.gameEngine.restorePlayerClocks(gameStateSnapshot.players ?? []);
       }

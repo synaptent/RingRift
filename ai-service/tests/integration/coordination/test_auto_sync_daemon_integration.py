@@ -115,7 +115,6 @@ def daemon(mock_config, mock_manifest, mock_cluster_config):
     # Patch get_cluster_manifest at its source (imported lazily in _initialize_cluster_manifest)
     with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
          patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
-         patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
          patch("socket.gethostname", return_value="test-node"):
         daemon = AutoSyncDaemon(config=mock_config)
         yield daemon
@@ -255,7 +254,7 @@ class TestAutoSyncDaemonInit:
     def test_initialization_with_config(self, mock_config, mock_cluster_config, mock_manifest):
         """Daemon should use provided config."""
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=mock_config)
 
@@ -304,7 +303,7 @@ class TestAutoSyncDaemonLifecycle:
         config = AutoSyncConfig(enabled=False)
 
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=config)
 
@@ -417,7 +416,7 @@ class TestAutoSyncDaemonHealth:
         config = AutoSyncConfig(enabled=False)
 
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=config)
 
@@ -460,7 +459,7 @@ class TestStrategyResolution:
         config = AutoSyncConfig(strategy=SyncStrategy.HYBRID)
 
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=config)
 
@@ -472,7 +471,7 @@ class TestStrategyResolution:
         config = AutoSyncConfig(strategy=SyncStrategy.EPHEMERAL)
 
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=config)
 
@@ -484,7 +483,7 @@ class TestStrategyResolution:
         config = AutoSyncConfig(strategy=SyncStrategy.BROADCAST)
 
         with patch("app.distributed.cluster_manifest.get_cluster_manifest", return_value=mock_manifest), \
-             patch("app.distributed.cluster_manifest.load_cluster_config", return_value=mock_cluster_config), \
+             patch("app.config.cluster_config.load_cluster_config", return_value=mock_cluster_config), \
              patch("socket.gethostname", return_value="test-node"):
             daemon = AutoSyncDaemon(config=config)
 

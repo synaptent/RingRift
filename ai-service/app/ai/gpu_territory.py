@@ -404,7 +404,7 @@ def _is_color_disconnected(
                 height = stack_height_np[y, x]
                 if height > 0:
                     # Check all rings in the stack (bottom to top)
-                    for depth in range(int(height)):
+                    for depth in range(min(int(height), ring_stack_np.shape[-1])):
                         ring_owner = ring_stack_np[y, x, depth]
                         if ring_owner > 0:
                             active_colors.add(int(ring_owner))
@@ -538,7 +538,7 @@ def compute_territory_batch(
                 for x in range(board_size):
                     height = int(stack_height_np[y, x])
                     if height > 0:
-                        for depth in range(height):
+                        for depth in range(min(height, ring_stack_np.shape[-1])):
                             ring_owner = int(ring_stack_np[y, x, depth])
                             if ring_owner > 0:
                                 active_colors.add(ring_owner)
@@ -618,10 +618,14 @@ def compute_territory_batch(
                         # Remove any stacks - use numpy for reading
                         sh = int(stack_height_np[y, x])
                         if sh > 0:
-                            # Track which player lost the rings - use numpy
+                            # Each ring is lost by its own player, buried ones included
+                            rings = state.ring_stack[g, y, x, :sh].cpu().numpy()
+                            for owner in rings[rings > 0].tolist():
+                                state.eliminated_rings[g, owner] += 1
+                            # Rings beyond the recorded depth count for the stack's owner
                             so = int(stack_owner_np[y, x])
                             if so > 0:
-                                state.eliminated_rings[g, so] += sh
+                                state.eliminated_rings[g, so] += sh - int((rings > 0).sum())
                             # Player processing territory CAUSED these eliminations (for victory)
                             state.rings_caused_eliminated[g, player] += sh
                             state.stack_height[g, y, x] = 0
