@@ -42,6 +42,7 @@ from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
+from ..utils.torch_utils import ModelCorruptionError
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
@@ -293,6 +294,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     f"MCTSAI(player={player_number}, difficulty={config.difficulty}): "
                     "neural evaluation enabled"
                 )
+            except ModelCorruptionError:
+                # Never play on as if the wrong file were only missing.
+                raise
             except Exception as e:
                 if self.require_neural_net:
                     raise

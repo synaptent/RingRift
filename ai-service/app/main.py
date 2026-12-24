@@ -106,6 +106,7 @@ from .models import (
 from .models.core import WireGameState
 from .routes import include_all_routes
 from .rules.default_engine import DefaultRulesEngine
+from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
 logging.basicConfig(
@@ -2100,6 +2101,8 @@ async def _get_ai_move(
         if isinstance(e, HTTPException):
             raise
         logger.error("Error generating AI move: %s", str(e), exc_info=True)
+        if isinstance(e, LinkedModelCorruptionError):
+            raise HTTPException(status_code=503, detail="checkpoint_checksum_mismatch") from e
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
 
 
@@ -3504,7 +3507,18 @@ def _create_ai_instance(
             if config.board_type != board_type_value:
                 effective_config = config.model_copy(update={"board_type": board_type_value})
 
-        return MCTSAI(player_number, effective_config)
+        try:
+            return MCTSAI(player_number, effective_config)
+        except LinkedModelCorruptionError:
+            raise
+        except ModelCorruptionError:
+            if os.getenv("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes", "on"}:
+                raise
+            # The level's own network is checked before this point. Only a
+            # request that names MCTS itself gets here: it plays without the
+            # network and the response reports requested_neural_net_unavailable.
+            logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
+            return MCTSAI(player_number, effective_config.model_copy(update={"use_neural_net": False}))
     elif ai_type == AIType.GUMBEL_MCTS:
         from .ai.gumbel_mcts_ai import GumbelMCTSAI
 
