@@ -37,8 +37,6 @@ jobs:
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
-        with:
-          node-version: '22'
 
       - name: Run deployment config validation
         run: npm run validate:deployment
@@ -108,8 +106,6 @@ jobs:
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
-        with:
-          node-version: '22'
 
       - name: Validate YAML syntax
         run: |

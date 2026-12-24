@@ -258,7 +258,7 @@ Prisma 7.0 is a major release with significant breaking changes:
 2. **New prisma.config.ts** - Required for CLI configuration
 3. **Datasource URL changes** - No longer in schema files, must use adapters
 4. **Environment variable loading** - Not loaded by default
-5. **Node.js 20.19+** - Minimum version requirement
+5. **Node.js 22.12+ or 24+** - Minimum version requirement
 6. **Metrics feature removed** - Must use driver adapters instead
 
 **Recommendation:** Defer to a dedicated upgrade task. The current 6.x version is stable and functional. Upgrade when there's a specific need for 7.x features.

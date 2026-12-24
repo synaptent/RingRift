@@ -16,7 +16,7 @@
 #   - Vast.ai instance: Ubuntu with internet access (GPU not required)
 #
 # The script will:
-#   1. Install Node.js 20.x if not present
+#   1. Install Node.js 24.x if not present
 #   2. Install npm dependencies  
 #   3. Install Python dependencies
 #   4. Run generate_canonical_selfplay.py with TS↔Python parity validation
@@ -105,25 +105,25 @@ setup_nodejs() {
         NODE_VERSION=$(node --version)
         log_info "Node.js already installed: $NODE_VERSION"
         
-        # Check if version is adequate (v18+)
+        # Check if version is adequate (v22+)
         MAJOR_VERSION=$(echo $NODE_VERSION | sed 's/v\([0-9]*\).*/\1/')
-        if [ "$MAJOR_VERSION" -ge 18 ]; then
+        if [ "$MAJOR_VERSION" -ge 22 ]; then
             return 0
         fi
-        log_warn "Node.js version < 18, will upgrade"
+        log_warn "Node.js version < 22, will upgrade"
     fi
     
-    log_info "Installing Node.js 20.x..."
+    log_info "Installing Node.js 24.x..."
     
     # Install via NodeSource
     if [ -f /etc/debian_version ]; then
-        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+        curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
         apt-get install -y nodejs
     elif [ -f /etc/redhat-release ]; then
-        curl -fsSL https://rpm.nodesource.com/setup_20.x | bash -
+        curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
         yum install -y nodejs
     else
-        log_error "Unsupported OS. Please install Node.js 20+ manually."
+        log_error "Unsupported OS. Please install Node.js 24 manually."
         exit 1
     fi
     

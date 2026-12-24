@@ -440,7 +440,7 @@ parity-check:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
-        node-version: '20'
+        node-version-file: .nvmrc
     - run: npm install
     - run: |
         python scripts/check_ts_python_replay_parity.py \
