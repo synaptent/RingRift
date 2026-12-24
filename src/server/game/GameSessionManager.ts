@@ -20,6 +20,7 @@ interface SessionEntry {
 
 export class GameSessionManager {
   private draining = false;
+  private readonly openedAt = Date.now();
   private sessions: Map<string, SessionEntry> = new Map();
   private pendingInitializations: Map<string, Promise<GameSession>> = new Map();
   private pythonRulesClient: PythonRulesClient;
@@ -243,6 +244,16 @@ export class GameSessionManager {
     }
     if (resumed || failed) logger.info('Resumed unfinished games', { resumed, failed });
     return failed;
+  }
+
+  /**
+   * Whether a restart interrupted this game, so that the server cannot know who
+   * was there. Games left alone for longer than a session is kept do not count:
+   * nobody may win a forgotten game by opening it. They stay with the clock.
+   */
+  public wasInterrupted(gameId: string): boolean {
+    const session = this.getSession(gameId);
+    return !!session?.wasUnderWay(this.openedAt, GameSessionManager.MAX_SESSION_AGE_MS);
   }
 
   /**
