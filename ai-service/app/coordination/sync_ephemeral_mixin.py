@@ -14,14 +14,19 @@ This mixin provides:
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import sqlite3
 import subprocess
+import tempfile
 import time
-from contextlib import closing, suppress
+import uuid
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +44,99 @@ if TYPE_CHECKING:
     from app.distributed.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
+
+_WAL_LOCK_TIMEOUT = 2.0
+
+
+@contextmanager
+def _jsonl_lock(path: Path) -> Iterator[None]:
+    """Hold flock on a never-deleted sibling lock file; time out quickly."""
+    resolved = path.expanduser().resolve()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved.with_name(f".{resolved.name}-lock")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
+    except PermissionError:
+        fd = os.open(lock_path, os.O_RDONLY)
+    try:
+        deadline = time.monotonic() + _WAL_LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"timed out waiting for lock on {path}") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _jsonl_entry_key(entry: dict[str, Any]) -> str:
+    if isinstance(wal_id := entry.get("wal_id"), str) and wal_id:
+        return f"id:{wal_id}"
+    return "legacy:" + json.dumps([entry.get(k) for k in ("game_id", "db_path", "timestamp", "failed_at")])
+
+
+def _read_jsonl_locked(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    with _jsonl_lock(path), open(path, encoding="utf-8", errors="surrogateescape") as f:
+        for raw in f:
+            with suppress(json.JSONDecodeError):
+                if isinstance(entry := json.loads(raw), dict):
+                    entries.append(entry)
+    return entries
+
+
+def _append_jsonl_locked(path: Path, entry: dict[str, Any]) -> None:
+    entry.setdefault("wal_id", uuid.uuid4().hex)
+    payload = json.dumps(entry).encode("utf-8") + b"\n"
+    with _jsonl_lock(path), open(path, "a+b") as f:
+        f.seek(0, os.SEEK_END)
+        needs_nl = f.tell() > 0 and f.seek(-1, os.SEEK_END) >= 0 and f.read(1) != b"\n"
+        f.seek(0, os.SEEK_END)
+        f.write(b"\n" + payload if needs_nl else payload)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _rewrite_jsonl_locked(
+    path: Path, drop: Sequence[dict[str, Any]], *, add: Sequence[dict[str, Any]] = ()
+) -> None:
+    drop_counts = Counter(_jsonl_entry_key(e) for e in drop)
+    with _jsonl_lock(path):
+        lines: list[str] = []
+        if path.exists():
+            with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                for raw in f:
+                    if not (line := raw.rstrip("\r\n")).strip():
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    key = _jsonl_entry_key(parsed) if isinstance(parsed, dict) else None
+                    if key and drop_counts.get(key, 0) > 0:
+                        drop_counts[key] -= 1
+                    else:
+                        lines.append(line)
+        for e in add:
+            e.setdefault("wal_id", uuid.uuid4().hex)
+            lines.append(json.dumps(e))
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.writelines(f"{line}\n" for line in lines)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise
 
 
 def _database_identity(db_path: Path) -> str | None:
@@ -119,29 +217,13 @@ class SyncEphemeralMixin(SyncMixinBase):
             return
 
         try:
-            if not self._wal_path.exists() or self._wal_path.stat().st_size == 0:
-                return
-
-            loaded_count = 0
-            with open(self._wal_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        if not entry.get("synced", False):
-                            self._pending_games.append(entry)
-                            loaded_count += 1
-                    except json.JSONDecodeError:
-                        continue
-
-            if loaded_count > 0:
-                logger.info(
-                    f"[AutoSyncDaemon] Recovered {loaded_count} pending games from WAL"
-                )
-
-        except (OSError, json.JSONDecodeError) as e:
+            persisted = self.__dict__.setdefault("_wal_persisted", set())
+            entries = [e for e in _read_jsonl_locked(self._wal_path) if not e.get("synced", False)]
+            self._pending_games.extend(entries)
+            persisted.update(id(e) for e in entries)
+            if entries:
+                logger.info(f"[AutoSyncDaemon] Recovered {len(entries)} pending games from WAL")
+        except (OSError, TimeoutError) as e:
             logger.error(f"[AutoSyncDaemon] Failed to load WAL: {e}")
 
     def _append_to_wal(self, game_entry: dict[str, Any]) -> None:
@@ -154,34 +236,29 @@ class SyncEphemeralMixin(SyncMixinBase):
             return
 
         try:
-            with open(self._wal_path, 'a') as f:
-                f.write(json.dumps(game_entry) + '\n')
-                f.flush()
-                os.fsync(f.fileno())  # Force to disk
+            _append_jsonl_locked(self._wal_path, game_entry)
+            self.__dict__.setdefault("_wal_persisted", set()).add(id(game_entry))
+        except (OSError, TimeoutError) as e:
+            logger.error(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
 
-        except OSError as e:
-            logger.debug(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
-
-    def _rewrite_wal(self) -> None:
-        """Write the file anew with the games that still wait. If that fails, the old one stays."""
+    def _rewrite_wal(self, removed: Sequence[dict[str, Any]] = ()) -> None:
+        """Drop only entries removed by this process, keeping all other lines."""
         if not self._wal_initialized or not hasattr(self, "_wal_path"):
             return
 
-        tmp_path = self._wal_path.with_name(f".{self._wal_path.name}.tmp")
+        persisted = self.__dict__.setdefault("_wal_persisted", set())
+        unwritten = [g for g in self._pending_games if id(g) not in persisted]
+        if not removed and not unwritten:
+            return
         try:
-            with open(tmp_path, "w") as f:
-                for entry in self._pending_games:
-                    f.write(json.dumps(entry) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, self._wal_path)
+            _rewrite_jsonl_locked(self._wal_path, removed, add=unwritten)
+            persisted.update(id(g) for g in unwritten)
+            persisted.intersection_update(id(g) for g in self._pending_games)
             logger.debug(
                 f"[AutoSyncDaemon] WAL rewritten with {len(self._pending_games)} waiting games"
             )
-        except OSError as e:
-            with suppress(OSError):
-                tmp_path.unlink(missing_ok=True)
-            logger.debug(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
+        except (OSError, TimeoutError) as e:
+            logger.error(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
 
     def _init_pending_writes_file(self) -> None:
         """Initialize the pending writes retry queue file.
@@ -508,6 +585,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                 logger.warning("[AutoSyncDaemon] No sync targets available")
 
             sent_to: dict[str, str] = {}
+            removed: list[dict[str, Any]] = []
             for db_path in dict.fromkeys(game.get("db_path") for game in games):
                 own = [game for game in games if game.get("db_path") == db_path]
                 target = await self._push_to_first(db_path, targets[:3], force) if db_path else None
@@ -522,6 +600,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                     logger.error(f"[AutoSyncDaemon] Can't send games {ids}: their database ({db_path}) doesn't exist")
                 done = {id(game) for game in own}
                 self._pending_games[:] = [game for game in self._pending_games if id(game) not in done]
+                removed.extend(own)
 
             if sent_to:
                 sent = sum(game.get("db_path") in sent_to for game in games)
@@ -531,7 +610,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                     target_nodes=list(dict.fromkeys(sent_to.values())),
                     db_paths=list(sent_to),
                 )
-            self._rewrite_wal()
+            self._rewrite_wal(removed)
 
             return all(game.get("synced") for game in games)
 
