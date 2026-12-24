@@ -114,7 +114,7 @@ import {
   rebuildSnapshotsFromMoveHistory as rebuildSnapshotsFromMoveHistoryFromManager,
   restoreOpening,
 } from './sandboxHistoryManager';
-import { getSerializedState } from './sandboxStateManager';
+import { getSerializedState, reopenFinishedGame } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1172,7 +1172,11 @@ export class ClientSandboxEngine {
    * Rebuild a loaded game's history and check that it leads to the saved position.
    * Otherwise editing the last placement could erase pieces that are in the save.
    */
-  private rebuildVerifiedHistory(saved: GameState, opening?: GameState): boolean {
+  private rebuildVerifiedHistory(
+    saved: GameState,
+    reopened: boolean,
+    opening?: GameState
+  ): boolean {
     this._initialStateSnapshot = null;
     this._stateSnapshots = [];
     this.rebuildSnapshotsFromMoveHistory(saved, opening);
@@ -1180,7 +1184,8 @@ export class ClientSandboxEngine {
     if (!rebuilt) return false;
     // A host timeout may end a game without a final board action. And a finished game
     // that was saved is opened again as a live one. The pieces must agree either way.
-    const hostDecides = (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
+    const hostDecides =
+      reopened || (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
     const { gameStatus, currentPhase, currentPlayer, winner } = saved;
     const end = hostDecides
       ? { ...rebuilt, gameStatus, currentPhase, currentPlayer, winner }
@@ -1202,6 +1207,7 @@ export class ClientSandboxEngine {
    * @param playerKinds - Player types for each seat (human/ai)
    * @param interactionHandler - Handler for player decisions
    * @param opening - The position before the first move, if it was saved with the game
+   * @param reopen - Open a finished game as a live one, so that it can be played on
    */
   public initFromSerializedState(
     serializedState: SerializedGameState,
@@ -1209,10 +1215,13 @@ export class ClientSandboxEngine {
     interactionHandler: SandboxInteractionHandler,
     aiDifficulties?: number[],
     playback?: RecordedPlayback,
-    opening?: SerializedGameState
+    opening?: SerializedGameState,
+    reopen = false
   ): void {
     // 1. Deserialize the game state using existing utility
     let gameState = playback?.final ?? deserializeGameState(serializedState);
+    const reopened = reopen && ['completed', 'finished'].includes(gameState.gameStatus);
+    if (reopened) gameState = reopenFinishedGame(gameState);
     this.editablePlacement = undefined;
     this._snapshotsRebuiltForLength = -1;
 
@@ -1267,19 +1276,6 @@ export class ClientSandboxEngine {
     // 3. Update the interaction handler
     this.interactionHandler = interactionHandler;
 
-    // 4. Reset internal per-turn state flags
-    // RR-FIX-2026-01-11: Sync _mustMoveFromStackKey from loaded state instead of
-    // resetting to undefined. Fixtures may represent mid-turn states where a ring
-    // was placed and movement is constrained to that position.
-    const loadedMustMove = gameState.mustMoveFromStackKey;
-    this._hasPlacedThisTurn = !!loadedMustMove;
-    this._mustMoveFromStackKey = loadedMustMove;
-    this._selectedStackKey = loadedMustMove;
-    this._ringsPlacedThisTurn = loadedMustMove ? 1 : 0;
-    this._movementInvocationContext = null;
-    this._lastAIMove = null;
-    this._pendingLineRewardElimination = false;
-    this._pendingTerritorySelfElimination = false;
     // 5. Reset LPS tracking state using shared helper
     this._lpsState = createLpsTrackingState();
 
@@ -1294,14 +1290,41 @@ export class ClientSandboxEngine {
       // history cannot be rebuilt, and the actual save stays authoritative.
       const start = opening && restoreOpening(opening, gameState);
       if (
-        !(start && this.rebuildVerifiedHistory(gameState, start)) &&
-        !this.rebuildVerifiedHistory(gameState)
+        !(start && this.rebuildVerifiedHistory(gameState, reopened, start)) &&
+        !this.rebuildVerifiedHistory(gameState, reopened)
       ) {
         this._unverifiedOpening = true;
         this._initialStateSnapshot = null;
         this._stateSnapshots = [];
       }
+      // The moves alone did not end this game: a clock or the round count did. The replay
+      // then knows best whose turn it was and what that player still had to do.
+      const end = this._stateSnapshots[this._stateSnapshots.length - 1];
+      if (reopened && end?.gameStatus === 'active') {
+        const { currentPhase, currentPlayer, mustMoveFromStackKey, chainCapturePosition } = end;
+        gameState = {
+          ...gameState,
+          currentPhase,
+          currentPlayer,
+          mustMoveFromStackKey,
+          chainCapturePosition,
+        };
+      }
     }
+
+    // 5c. Reset internal per-turn state flags
+    // RR-FIX-2026-01-11: Sync _mustMoveFromStackKey from loaded state instead of
+    // resetting to undefined. Fixtures may represent mid-turn states where a ring
+    // was placed and movement is constrained to that position.
+    const loadedMustMove = gameState.mustMoveFromStackKey;
+    this._hasPlacedThisTurn = !!loadedMustMove;
+    this._mustMoveFromStackKey = loadedMustMove;
+    this._selectedStackKey = loadedMustMove;
+    this._ringsPlacedThisTurn = loadedMustMove ? 1 : 0;
+    this._movementInvocationContext = null;
+    this._lastAIMove = null;
+    this._pendingLineRewardElimination = false;
+    this._pendingTerritorySelfElimination = false;
 
     // 6. Clear victory result
     this.victoryResult = null;

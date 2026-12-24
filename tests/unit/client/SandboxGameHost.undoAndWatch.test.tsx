@@ -229,6 +229,85 @@ describe('sandbox undo', () => {
     expect([...game.engine().getGameState().board.stacks.keys()]).toEqual(['0,0']);
   });
 
+  // Two rings of player 2 are in the row where player 1 plays: 2,3 and 4,3.
+  describe.each([
+    ['after placing a ring', 'movement', [0]],
+    ['with a capture on offer after a move', 'capture', [0, 1]],
+    ['between two captures', 'chain_capture', [0, 3]],
+  ] as const)('a game for two that is lost on time %s', (_name, phase, columns) => {
+    it.each([
+      ['a save with its opening', true],
+      ['an older save', false],
+    ])('goes on with the same turn when it is opened again: %s', async (_save, withOpening) => {
+      const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+      const game = await open('You and a friend');
+      const start = game.engine().getSerializedState();
+      for (const x of [2, 4]) {
+        start.board.stacks[`${x},3`] = {
+          position: { x, y: 3 },
+          rings: [2],
+          controllingPlayer: 2,
+          capHeight: 1,
+          stackHeight: 1,
+        };
+        start.players[1].ringsInHand--;
+      }
+      const interactionHandler = { requestChoice: jest.fn() };
+      const saved = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+        interactionHandler,
+      });
+      saved.initFromSerializedState(start, ['human', 'human'], interactionHandler);
+      for (const x of columns) await saved.handleHumanCellClick({ x, y: 3 });
+
+      const position = (engine: ClientSandboxEngine) => {
+        const state = engine.getGameState();
+        return {
+          status: state.gameStatus,
+          winner: state.winner,
+          phase: state.currentPhase,
+          player: state.currentPlayer,
+          stacks: state.board.stacks,
+          hands: state.players.map((p) => p.ringsInHand),
+          played: state.moveHistory.map((m) => m.type),
+          next: engine
+            .getValidMoves(state.currentPlayer)
+            .map(({ type, from, to }) => [type, from, to]),
+        };
+      };
+      const before = position(saved);
+      expect(before).toMatchObject({ status: 'active', phase, player: 1 });
+      const undoIndex = saved.getUndoIndex();
+      expect(saved.forfeitOnTime(1)).toBe(true);
+
+      await act(async () => {
+        modal.mock.calls.at(-1)?.[0].onSelectScenario({
+          id: 'custom_1',
+          name: 'Saved',
+          description: '',
+          category: 'custom',
+          tags: [],
+          boardType: 'square8',
+          playerCount: 2,
+          createdAt: '2026-01-01T00:00:00Z',
+          source: 'custom',
+          state: saved.getSerializedState(),
+          opening: withOpening ? (saved.getSerializedOpening() ?? undefined) : undefined,
+        });
+      });
+      expect(position(game.engine())).toEqual(before);
+      if (withOpening) {
+        expect(game.engine().getUndoIndex()).toBe(undoIndex);
+        expect(game.engine().getPlaybackUntil(undoIndex ?? -1)).not.toBeNull();
+      }
+      if (phase !== 'movement') return;
+
+      // The ring for this turn is on the board already, so this press places no other.
+      await game.press({ x: 5, y: 1 });
+      expect(position(game.engine())).toEqual(before);
+    });
+  });
+
   it('changes the look from inside a game', async () => {
     const game = await open('You and a friend');
     await game.press({ x: 3, y: 4 });

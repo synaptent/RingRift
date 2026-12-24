@@ -45,7 +45,7 @@ function customGame(change?: (start: SerializedGameState) => void) {
   return game;
 }
 
-function load(state: SerializedGameState, opening?: SerializedGameState | null) {
+function load(state: SerializedGameState, opening?: SerializedGameState | null, asLive = false) {
   const next = engine();
   next.initFromSerializedState(
     copy(state),
@@ -53,7 +53,8 @@ function load(state: SerializedGameState, opening?: SerializedGameState | null) 
     handler,
     undefined,
     undefined,
-    opening ? copy(opening) : undefined
+    opening ? copy(opening) : undefined,
+    asLive
   );
   return next;
 }
@@ -126,15 +127,7 @@ async function finishedGame() {
 
 /** The sandbox opens a finished save this way, so that the player can try something else. */
 const reopen = (finished: ClientSandboxEngine) =>
-  load(
-    {
-      ...finished.getSerializedState(),
-      gameStatus: 'active',
-      currentPhase: 'ring_placement',
-      winner: undefined,
-    },
-    finished.getSerializedOpening()
-  );
+  load(finished.getSerializedState(), finished.getSerializedOpening(), true);
 
 describe('the opening saved with a custom sandbox game', () => {
   beforeEach(() => {

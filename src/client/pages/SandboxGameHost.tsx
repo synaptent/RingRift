@@ -631,26 +631,15 @@ export const SandboxGameHost: React.FC = () => {
       const scenarioState = scenario.selfPlayMeta
         ? scenario.state
         : { ...scenario.state, gameId: engine.getGameState().id };
-      const isTerminalStatus =
-        scenarioState.gameStatus === 'completed' || scenarioState.gameStatus === 'finished';
-      const normalizedState =
-        isTerminalStatus && !scenario.selfPlayMeta
-          ? {
-              ...scenarioState,
-              gameStatus: 'active',
-              currentPhase: 'ring_placement',
-              chainCapturePosition: undefined,
-              winner: undefined,
-            }
-          : scenarioState;
 
       engine.initFromSerializedState(
-        normalizedState,
+        scenarioState,
         playerTypes,
         interactionHandler,
         config.aiDifficulties.slice(0, scenario.playerCount),
         playback,
-        scenario.opening
+        scenario.opening,
+        !scenario.selfPlayMeta
       );
       return engine;
     },
