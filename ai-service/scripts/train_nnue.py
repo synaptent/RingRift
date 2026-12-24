@@ -1502,6 +1502,16 @@ class ModelEMA:
         return {k: v.clone() for k, v in self.shadow.items()}
 
 
+def companion_path(save_path: str, suffix: str) -> str:
+    """Name of a second file saved beside the network: net.pt and _ema give net_ema.pt.
+
+    Only the ending of the file name counts. Without .pt or .pth, .pt is added,
+    so that the result is never save_path itself.
+    """
+    root, ending = os.path.splitext(save_path)
+    return f"{root}{suffix}{ending}" if ending in (".pt", ".pth") else f"{save_path}{suffix}.pt"
+
+
 def exported_states(
     model: nn.Module, model_ema: ModelEMA | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
@@ -4960,7 +4970,7 @@ def train_nnue(
 
             # Save best model (only on main process for distributed training)
             if not distributed or is_main_process():
-                os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
                 # Get model state dict (unwrap DDP if needed)
                 raw_model = model.module if distributed and hasattr(model, 'module') else model
                 model_state, ema_state = exported_states(raw_model, model_ema)
@@ -4989,7 +4999,7 @@ def train_nnue(
 
                 # Also save EMA model separately for direct deployment
                 if model_ema is not None:
-                    ema_path = save_path.replace('.pt', '_ema.pt').replace('.pth', '_ema.pth')
+                    ema_path = companion_path(save_path, "_ema")
                     ema_checkpoint = {
                         "model_state_dict": ema_state,
                         "hidden_dim": hidden_dim,
@@ -5033,9 +5043,7 @@ def train_nnue(
             quantized_model = convert_qat_model(raw_model)
 
             # Save quantized model
-            qat_model_path = save_path.replace('.pt', '_qat_int8.pt').replace('.pth', '_qat_int8.pth')
-            if qat_model_path == save_path:
-                qat_model_path = save_path + '_qat_int8.pt'
+            qat_model_path = companion_path(save_path, "_qat_int8")
 
             checkpoint = {
                 "model_state_dict": quantized_model.state_dict(),
@@ -5135,7 +5143,7 @@ def train_nnue(
         pruned_model, prune_stats = pruner.prune_model(model)
 
         # Save pruned model
-        pruned_path = save_path.replace(".pt", "_pruned.pt")
+        pruned_path = companion_path(save_path, "_pruned")
         torch.save({
             "state_dict": pruned_model.state_dict(),
             "feature_dim": get_feature_dim(board_type),
@@ -5307,7 +5315,7 @@ def main(argv: list[str] | None = None) -> int:
 
     model_id = args.model_id or f"nnue_{board_type.value}_{args.num_players}p"
     save_path = args.save_path or str(get_nnue_model_path(board_type, args.num_players))
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
 
     # Count available samples (unless demo mode)
     if not args.demo and db_paths:
