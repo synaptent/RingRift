@@ -40,6 +40,7 @@ interface BoardStats {
   played: number;
   won: number;
   drawn: number;
+  unknown: number;
 }
 
 function resultForPlayer(game: GameSummary, userId: string) {
@@ -152,16 +153,20 @@ function AccountProfile({
         setGamePage(page);
 
         // Compute per-board stats
-        const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
+        const statsMap = new Map<
+          string,
+          Pick<BoardStats, 'played' | 'won' | 'drawn' | 'unknown'>
+        >();
         for (const g of completedGames) {
           const result = resultForPlayer(g, userData.id);
           // Nobody won or lost an abandoned game.
           if (result === 'Abandoned') continue;
           const bt = g.boardType;
-          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
+          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0, unknown: 0 };
           entry.played++;
           if (result === 'Victory') entry.won++;
           if (result === 'Draw') entry.drawn++;
+          if (result === 'Unavailable') entry.unknown++;
           statsMap.set(bt, entry);
         }
         const computed: BoardStats[] = [];
@@ -385,7 +390,8 @@ function AccountProfile({
             )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {boardStats.map((bs) => {
-                const wr = bs.played > 0 ? Math.round((bs.won / bs.played) * 100) : 0;
+                const losses = bs.played - bs.won - bs.drawn - bs.unknown;
+                const counts = `${bs.won}W / ${bs.drawn ? bs.drawn + 'D / ' : ''}${losses}L`;
                 return (
                   <div
                     key={bs.boardType}
@@ -397,11 +403,18 @@ function AccountProfile({
                       <span className="text-xs text-slate-500">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-sm font-semibold text-emerald-400">{wr}%</span>
-                      <span className="text-xs text-slate-500">
-                        win ({bs.won}W / {bs.drawn > 0 && `${bs.drawn}D / `}
-                        {bs.played - bs.won - bs.drawn}L)
-                      </span>
+                      {bs.unknown > 0 ? (
+                        <span className="text-xs text-slate-500">
+                          {counts} / {bs.unknown} unknown
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-sm font-semibold text-emerald-400">
+                            {Math.round((bs.won / bs.played) * 100)}%
+                          </span>
+                          <span className="text-xs text-slate-500">win ({counts})</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

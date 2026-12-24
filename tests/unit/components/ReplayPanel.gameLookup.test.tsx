@@ -440,6 +440,37 @@ describe('completed game browser', () => {
       }
     );
 
+    it.each([
+      { label: 'winning seat', winner: { winnerSeat: 2, outcome: 'draw' }, seat: true },
+      {
+        label: 'winning account',
+        winner: { winnerId: 'player', resultReason: 'draw' },
+        seat: false,
+      },
+    ])(
+      'never labels a $label as a draw when the detailed ending is missing',
+      async ({ winner, seat }) => {
+        const data = rows('legacy', 'plain');
+        Object.assign(data.games[0], winner);
+        data.games[1].outcome = 'draw';
+        const before = JSON.stringify(data);
+        list.mockResolvedValueOnce(data);
+        await act(async () => {
+          render(panel());
+        });
+        const row = screen.getByRole('button', { name: /legacy/ });
+        expect(row).not.toHaveTextContent(/Draw|Stalemate/);
+        if (seat) expect(row).toHaveTextContent('P2 won');
+        else expect(row).not.toHaveTextContent(/P[1-4] won/);
+        expect(screen.getByRole('button', { name: /plain.*Draw/ })).toBeVisible();
+        fireEvent.change(screen.getByLabelText('Filter by outcome'), { target: { value: 'draw' } });
+        expect(screen.queryByText('legacy')).toBeNull();
+        expect(screen.getByText('plain')).toBeVisible();
+        expect(JSON.stringify(data)).toBe(before);
+        expect(list).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it('uses the recorded stalemate reason without confusing plain draws or losing the winner', async () => {
       const data = rows('human', 'bot', 'neutral', 'ordinary', 'details');
       Object.assign(data.games[0], {

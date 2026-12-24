@@ -108,6 +108,8 @@ export interface GameSummary {
   playerCount: number;
   maxPlayers: number;
   winnerId?: string | null;
+  /** Explicit false distinguishes a missing result from a winnerless draw. */
+  outcomeAvailable?: boolean;
   /** A winning AI has a seat but no human account. */
   winnerSeat?: number;
   winnerName?: string | null;
