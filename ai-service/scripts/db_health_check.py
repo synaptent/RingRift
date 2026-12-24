@@ -206,10 +206,17 @@ class DBHealthChecker:
 
         # A program can open the database during the check. A read that ignores its
         # locks may then report damage or a wrong count, so look again with locks.
-        before = _file_state(db_path)
-        checked = self._inspect(db_path)
-        if _file_state(db_path) != before:
-            checked = self._inspect(db_path, in_use=True)
+        try:
+            before = _file_state(db_path)
+            checked = self._inspect(db_path)
+            if _file_state(db_path) != before:
+                checked = self._inspect(db_path, in_use=True)
+        except FileNotFoundError:
+            result["message"] = "Gone during the check"
+            return result
+        except OSError as e:
+            result["message"] = f"Error: {e}"
+            return result
         result.update(checked)
         return result
 

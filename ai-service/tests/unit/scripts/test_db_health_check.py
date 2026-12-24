@@ -222,3 +222,28 @@ def test_unfinished_write_is_not_called_damage(tmp_path: Path) -> None:
     assert result["healthy"] is False
     assert "needs recovery, not checked" in result["message"]
     assert (crashed.read_bytes(), journal.read_bytes()) == before
+
+
+def test_one_unreadable_or_vanished_database_does_not_stop_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "folder.db").mkdir()
+    for name in ("healthy.db", "vanishes.db"):
+        _create_valid_db(tmp_path / name)
+    inspect = db_health_check.DBHealthChecker._inspect
+
+    def inspect_while_a_file_is_moved(self, db_path: Path, **kwargs):
+        checked = inspect(self, db_path, **kwargs)
+        if db_path.name == "vanishes.db":
+            db_path.rename(tmp_path / "moved")
+        return checked
+
+    monkeypatch.setattr(db_health_check.DBHealthChecker, "_inspect", inspect_while_a_file_is_moved)
+
+    results = db_health_check.DBHealthChecker().check_all_databases(tmp_path)
+
+    messages = {Path(path).name: result["message"] for path, result in results.items()}
+    assert messages["folder.db"].startswith("Error: ")
+    assert messages["vanishes.db"] == "Gone during the check"
+    assert messages["healthy.db"].startswith("Healthy (")
+    assert [Path(path).name for path, result in results.items() if result["healthy"]] == ["healthy.db"]
