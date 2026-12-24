@@ -130,10 +130,12 @@ class _Gate(_Node):
 
     def __init__(self, parent):
         self.reached, self.go = threading.Event(), threading.Event()
+        self.threads = set()  # that asked for its children
         super().__init__(parent)
 
     @property
     def children(self):
+        self.threads.add(threading.get_ident())
         self.reached.set()
         self.go.wait(20)  # an end for a test that would hang, not a time limit
         return []
@@ -146,6 +148,7 @@ class _Gate(_Node):
 @pytest.mark.asyncio
 async def test_the_service_answers_while_a_tree_is_taken_apart(players):
     """Not timed: a full collection stops the loop too, for longer the more a process holds."""
+    assert await asyncio.to_thread(tree_cleaner.wait, 20)  # trees of earlier tests
     root = players("old").last_root
     gate = _Gate(root)
     _Node(root)
@@ -160,7 +163,8 @@ async def test_the_service_answers_while_a_tree_is_taken_apart(players):
         gate.go.set()
         timer.cancel()
     assert await asyncio.to_thread(tree_cleaner.wait, 20)
-    assert root.children == []
+    assert root.children == [] and gate.parent is None
+    assert threading.get_ident() not in gate.threads
 
 
 def test_the_service_starts_and_stops_the_timer(players, monkeypatch):
