@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -312,6 +313,40 @@ class TestConsolidateSelfplaySafety:
             assert reader.execute("SELECT COUNT(*) FROM games").fetchone() == (5,)
         finally:
             reader.close()
+
+    def test_damaged_db_with_readable_games_gets_no_new_ones(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Its list of free pages names pages in use, so that new games would overwrite old ones."""
+        canonical_dir = tmp_path / "games"
+        canonical_dir.mkdir()
+        damaged = canonical_dir / "canonical_hex8_2p.db"
+        create_test_db(damaged, num_games=40)
+        with closing(sqlite3.connect(damaged)) as conn, conn:
+            conn.execute("CREATE TABLE gone (value BLOB)")
+            conn.executemany("INSERT INTO gone VALUES (zeroblob(3000))", [()] * 10)
+            conn.execute("DROP TABLE gone")
+        with closing(sqlite3.connect(damaged)) as conn:
+            (page_size,) = conn.execute("PRAGMA page_size").fetchone()
+            used = [page for (page,) in conn.execute("SELECT rootpage FROM sqlite_master ORDER BY rootpage")]
+        data = bytearray(damaged.read_bytes())
+        trunk = (int.from_bytes(data[32:36], "big") - 1) * page_size
+        data[trunk + 8 : trunk + 12] = used[-1].to_bytes(4, "big")
+        damaged.write_bytes(data)
+
+        for config in ("hex8_2p", "square8_2p"):
+            source = tmp_path / "source" / config / "node1"
+            source.mkdir(parents=True)
+            create_test_db(source / "games.db", num_games=3)
+
+        assert consolidate_selfplay.main(base_dir=tmp_path / "source", dest_dir=canonical_dir) == 1
+        assert "it is damaged" in capsys.readouterr().err
+        assert damaged.read_bytes() == data
+        assert not list(canonical_dir.glob("canonical_hex8_2p.db-*"))
+        with closing(sqlite3.connect(damaged)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (40,)
+        with closing(sqlite3.connect(canonical_dir / "canonical_square8_2p.db")) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (3,)
 
     def test_corrupt_db_left_alone_and_connection_closed(
         self,

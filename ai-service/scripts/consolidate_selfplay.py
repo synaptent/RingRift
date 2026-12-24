@@ -64,10 +64,14 @@ def consolidate_config(
             try:
                 existing_conn = sqlite3.connect(f"{dest_db.resolve().as_uri()}?mode=ro", uri=True)
                 existing_count = existing_conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+                # Writing into a damaged database can destroy games that are still readable
+                damage = existing_conn.execute("PRAGMA integrity_check(1)").fetchone()[0]
+                if damage != "ok":
+                    raise sqlite3.DatabaseError(f"it is damaged: {damage}")
                 print(f"{config}: Existing DB has {existing_count} games, will merge new games")
             except (sqlite3.Error, OSError, TypeError, ValueError) as e:
                 print(
-                    f"ERROR: {config}: Failed to count games in existing DB {dest_db}: {e}; "
+                    f"ERROR: {config}: Failed to check existing DB {dest_db}: {e}; "
                     "leaving database and any -wal/-shm files untouched and skipping import",
                     file=sys.stderr,
                 )
