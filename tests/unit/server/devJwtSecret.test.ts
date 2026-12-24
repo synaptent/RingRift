@@ -90,6 +90,33 @@ describe('resolveNonProductionJwtSecret', () => {
     }
   });
 
+  it('replaces the values that the demo script and the load test guide once gave', () => {
+    for (const value of [
+      'dev-jwt-secret-for-local-demo-only-32chars',
+      'dev-refresh-secret-for-local-demo-32chars',
+      'dev-jwt-secret-for-local-testing-only-32chars',
+      'dev-refresh-secret-for-local-testing-32chars',
+    ]) {
+      const resolve = () =>
+        resolveNonProductionJwtSecret({
+          fromEnv: value,
+          kind: 'access',
+          nodeEnv: 'development',
+          dir,
+        });
+      expect(resolve()).not.toBe(value);
+      expect(resolve()).toBe(resolve());
+    }
+  });
+
+  it('the demo script writes no JWT secret', () => {
+    const script = fs.readFileSync(
+      path.join(__dirname, '../../../scripts/play_local_demo.sh'),
+      'utf8'
+    );
+    expect(script).not.toMatch(/^JWT_(REFRESH_)?SECRET=/m);
+  });
+
   it('keeps a real configured secret, fixed test values, and production as configured', () => {
     const real = 'x'.repeat(40);
     expect(

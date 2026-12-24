@@ -21,6 +21,19 @@ const FIXED_TEST_SECRETS: Record<JwtSecretKind, string> = {
   refresh: 'dev-refresh-token-secret',
 };
 
+// Values that our demo script and load test guide once gave for local .env files.
+// A local server replaces them by its own random secret.
+const PUBLISHED_DEMO_SECRETS = new Set([
+  'dev-jwt-secret-for-local-demo-only-32chars',
+  'dev-refresh-secret-for-local-demo-32chars',
+  'dev-jwt-secret-for-local-testing-only-32chars',
+  'dev-refresh-secret-for-local-testing-32chars',
+]);
+
+function isPublished(value: string): boolean {
+  return isPlaceholderSecret(value) || PUBLISHED_DEMO_SECRETS.has(value.trim());
+}
+
 export function defaultDevSecretDir(): string {
   return process.env.RINGRIFT_DEV_SECRET_DIR?.trim() || path.join(os.homedir(), '.ringrift');
 }
@@ -29,7 +42,7 @@ function readOrCreateLocalSecret(kind: JwtSecretKind, dir: string): string {
   const file = path.join(dir, `dev-jwt-${kind}-secret`);
   try {
     const existing = fs.readFileSync(file, 'utf8').trim();
-    if (existing.length >= 32 && !isPlaceholderSecret(existing)) return existing;
+    if (existing.length >= 32 && !isPublished(existing)) return existing;
   } catch {
     // Not created yet.
   }
@@ -59,7 +72,7 @@ export function resolveNonProductionJwtSecret(options: {
 }): string | undefined {
   const { fromEnv, kind, nodeEnv } = options;
   if (nodeEnv === 'production') return fromEnv;
-  if (fromEnv && !isPlaceholderSecret(fromEnv)) return fromEnv;
+  if (fromEnv && !isPublished(fromEnv)) return fromEnv;
   if (nodeEnv === 'test') return fromEnv || FIXED_TEST_SECRETS[kind];
   return readOrCreateLocalSecret(kind, options.dir ?? defaultDevSecretDir());
 }
