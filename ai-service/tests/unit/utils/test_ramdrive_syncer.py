@@ -8,10 +8,13 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from app.utils import ramdrive
 from app.utils.ramdrive import _MARKER_NAME, RamdriveSyncer
 from tests.fixtures.only_inside import only_inside
 
@@ -700,6 +703,185 @@ def test_growing_gz_file_keeps_one_copy(tmp_path: Path) -> None:
 
     assert [p.name for p in dst.iterdir()] == ["games.jsonl.gz"]
     assert (dst / "games.jsonl.gz").read_bytes() == whole
+
+
+def test_two_programs_with_one_ram_folder_do_not_undo_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B must wait while A is between its check of the disk copy and the replacement."""
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\n")
+    first, second = (RamdriveSyncer(source_dir=src, target_dir=dst) for _ in range(2))
+    assert first.sync_now() is True
+    (src / "games.jsonl").write_text("g1\ng2\n")
+
+    real_check = ramdrive._file_continues
+    waiting: list[threading.Thread] = []
+
+    def check_while_another_syncs(*args) -> bool:
+        result = real_check(*args)
+        if not waiting:
+            (src / "games.jsonl").write_text("g1\ng2\ng3\n")
+            waiting.append(threading.Thread(target=second.sync_now))
+            waiting[0].start()
+            waiting[0].join(timeout=0.2)
+            assert waiting[0].is_alive()
+        return result
+
+    monkeypatch.setattr(ramdrive, "_file_continues", check_while_another_syncs)
+    assert first.sync_now() is True
+    waiting[0].join(timeout=10)
+
+    assert [(p.name, p.read_text()) for p in dst.iterdir()] == [("games.jsonl", "g1\ng2\ng3\n")]
+
+
+def test_disk_copy_changed_during_the_check_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\n")
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+    assert syncer.sync_now() is True
+    (src / "games.jsonl").write_text("g1\ng2\n")
+
+    real_check = ramdrive._file_continues
+
+    def check_then_other_program_writes(*args) -> bool:
+        result = real_check(*args)
+        with open(dst / "games.jsonl", "a") as f:
+            f.write("added on disk\n")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ramdrive, "_file_continues", check_then_other_program_writes)
+        assert syncer.sync_now() is False
+    assert [p.read_text() for p in dst.iterdir()] == ["g1\nadded on disk\n"]
+
+    assert syncer.sync_now() is True
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["g1\nadded on disk\n", "g1\ng2\n"]
+
+
+def test_a_shortened_disk_copy_is_copied_again(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "games.jsonl").write_text("g1\ng2\n")
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+    assert syncer.sync_now() is True
+    (dst / "games.jsonl").write_text("g1\n")
+
+    assert syncer.sync_now() is True
+    assert [p.read_text() for p in dst.iterdir()] == ["g1\ng2\n"]
+
+
+@pytest.mark.parametrize("fails", ["marker", "nothing"])
+def test_data_written_into_a_reserved_file_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    (src / "state.json").write_text("ours")
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.json"])
+    real_save = syncer._save_target_map
+
+    def other_program_writes_first(*args) -> None:
+        if not (dst / "state.json").stat().st_size:
+            (dst / "state.json").write_text("theirs")
+            if fails == "marker":
+                raise OSError("disk full")
+        real_save(*args)
+
+    monkeypatch.setattr(syncer, "_save_target_map", other_program_writes_first)
+    assert syncer.sync_now() is False
+    assert [p.read_text() for p in dst.iterdir()] == ["theirs"]
+
+    assert syncer.sync_now() is True
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["ours", "theirs"]
+
+
+RECORD_CASES = {
+    "results made again with fewer rows": (
+        "CREATE TABLE match_history (id INTEGER PRIMARY KEY, timestamp REAL)",
+        "INSERT INTO match_history VALUES (1, 1.0), (2, 2.0)",
+        "DELETE FROM match_history WHERE id = 2",
+    ),
+    "results made again with the same numbers": (
+        "CREATE TABLE match_history (id INTEGER PRIMARY KEY, timestamp REAL)",
+        "INSERT INTO match_history VALUES (1, 1.0)",
+        "UPDATE match_history SET timestamp = 9.0",
+    ),
+    "table gone": (
+        "CREATE TABLE gauntlet_matches (match_id TEXT PRIMARY KEY)",
+        "INSERT INTO gauntlet_matches VALUES ('m')",
+        "DROP TABLE gauntlet_matches",
+    ),
+    "table without a key": (
+        "CREATE TABLE ab_test_games (played_at REAL)",
+        "INSERT INTO ab_test_games VALUES (1.0), (2.0)",
+        "DELETE FROM ab_test_games WHERE played_at = 2.0",
+    ),
+    "same game id, other game": (
+        "CREATE TABLE games (game_id TEXT PRIMARY KEY, created_at TEXT)",
+        "INSERT INTO games VALUES ('seed-1', 'monday')",
+        "UPDATE games SET created_at = 'tuesday'",
+    ),
+    "fewer moves": (
+        "CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_json TEXT, "
+        "PRIMARY KEY (game_id, move_number))",
+        "INSERT INTO game_moves VALUES ('g', 0, 'a'), ('g', 1, 'b')",
+        "DELETE FROM game_moves WHERE move_number = 1",
+    ),
+    "other moves": (
+        "CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_json TEXT, "
+        "PRIMARY KEY (game_id, move_number))",
+        "INSERT INTO game_moves VALUES ('g', 0, 'a')",
+        "UPDATE game_moves SET move_json = 'c'",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", RECORD_CASES)
+def test_database_that_lost_a_record_does_not_replace_its_copy(tmp_path: Path, case: str) -> None:
+    create, insert, lose = RECORD_CASES[case]
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+    with closing(sqlite3.connect(src / "a.db", isolation_level=None)) as conn:
+        conn.execute(create)
+        conn.execute(insert)
+        assert syncer.sync_now() is True
+        before = (dst / "a.db").read_bytes()
+        conn.execute(lose)
+        assert syncer.sync_now() is True
+
+    assert (dst / "a.db").read_bytes() == before
+    assert len(list(dst.iterdir())) == 2
+
+
+def test_later_changes_to_a_game_keep_one_copy(tmp_path: Path) -> None:
+    src = tmp_path / "ram"
+    dst = tmp_path / "disk"
+    src.mkdir()
+    syncer = RamdriveSyncer(source_dir=src, target_dir=dst)
+    with closing(sqlite3.connect(src / "a.db", isolation_level=None)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, created_at TEXT, winner INTEGER)")
+        conn.execute("INSERT INTO games VALUES ('g1', 'monday', NULL)")
+        assert syncer.sync_now() is True
+        # A reader on disk may switch the copy to WAL and close it again
+        with closing(sqlite3.connect(dst / "a.db")) as reader:
+            reader.execute("PRAGMA journal_mode=WAL")
+        conn.execute("UPDATE games SET winner = 2")
+        conn.execute("ALTER TABLE games ADD COLUMN quality_score REAL")
+        conn.execute("INSERT INTO games VALUES ('g2', 'tuesday', 1, 0.5)")
+        assert syncer.sync_now() is True
+
+    assert [p.name for p in dst.iterdir()] == ["a.db"]
+    with closing(sqlite3.connect(dst / "a.db")) as conn:
+        assert conn.execute("SELECT winner FROM games ORDER BY game_id").fetchall() == [(2,), (1,)]
 
 
 def test_overlapping_source_and_target_never_copy_onto_self_or_copies_of_copies(

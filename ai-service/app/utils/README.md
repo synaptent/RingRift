@@ -733,7 +733,7 @@ Memory allocation settings.
 
 RAM disk utilities for fast temporary storage and safe periodic sync to persistent disk.
 
-**File**: `ramdrive.py` (~1070 lines)
+**File**: `ramdrive.py` (~1150 lines)
 
 ```python
 from app.utils.ramdrive import (
@@ -899,7 +899,7 @@ for db_info in dbs:
 | `resource_guard.py`    | 1500  | Resource checking and limits |
 | `game_discovery.py`    | 800   | Database discovery           |
 | `debug_utils.py`       | 600   | Parity debugging             |
-| `ramdrive.py`          | 1070  | RAM disk management          |
+| `ramdrive.py`          | 1150  | RAM disk management          |
 | `torch_utils.py`       | 500   | PyTorch utilities            |
 | `progress_reporter.py` | 500   | Progress reporting           |
 | `env_config.py`        | 300   | Environment configuration    |
