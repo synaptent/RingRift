@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 # depth is reached, we return a heuristic evaluation instead of continuing
 # the descent.
 MAX_SEARCH_DEPTH = 500
+# Scoring that may not fit the time left looks at the clock about this often.
+SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
 
 
 def _env_on(name: str, default: str) -> bool:
@@ -292,6 +294,7 @@ class DescentAI(BaseAI):
         if configured is not None:
             self.turn_win_search = bool(configured)
         self._search_time_limit: float | None = None
+        self._seconds_per_child = 0.0  # pace of the last full scoring call
 
         # 3-4 player value conversion (see multiplayer_value.py): the root
         # player's network value at the search root, the player count, and
@@ -1311,11 +1314,9 @@ class DescentAI(BaseAI):
             if timed_out:
                 return self.evaluate_position(state)
 
-            non_terminal_values = (
-                self._batch_evaluate_positions(non_terminal_states)
-                if non_terminal_states
-                else []
-            )
+            non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+            if non_terminal_values is None:
+                return self.evaluate_position(state)
             if self.use_tt_leaf_reuse and batch_key_to_idx:
                 for c_key, b_idx in batch_key_to_idx.items():
                     if (
@@ -1659,11 +1660,9 @@ class DescentAI(BaseAI):
                 if timed_out:
                     return self._evaluate_mutable(state)
 
-                non_terminal_values = (
-                    self._batch_evaluate_positions(non_terminal_states)
-                    if non_terminal_states
-                    else []
-                )
+                non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+                if non_terminal_values is None:
+                    return self._evaluate_mutable(state)
                 if self.use_tt_leaf_reuse and batch_key_to_idx:
                     for c_key, b_idx in batch_key_to_idx.items():
                         if (
@@ -1825,6 +1824,32 @@ class DescentAI(BaseAI):
                 default=0.0,
             )
             return my_prog - opp_prog
+
+    def _score_children(
+        self, states: list[GameState], depth: int, deadline: float | None
+    ) -> list[float] | None:
+        """Score a new node's children, or None when the time runs out first.
+
+        One network call for all of them took about 3 s on hex8 without a GPU,
+        and it could start just before the deadline. So a call that does not fit
+        the time left, at the pace of the last one, is made in small groups.
+        The root always gets its scores: without them there is no move.
+        """
+        if not states:
+            return []
+        started = time.time()
+        fits = deadline is None or started + self._seconds_per_child * len(states) <= deadline
+        if depth == 0 or fits:
+            values = self._batch_evaluate_positions(states)
+            self._seconds_per_child = (time.time() - started) / len(states)
+            return values
+        group = max(1, int(SECONDS_BETWEEN_CLOCK_CHECKS / max(self._seconds_per_child, 1e-4)))
+        values = []
+        for i in range(0, len(states), group):
+            if time.time() >= deadline:
+                return None
+            values += self._batch_evaluate_positions(states[i:i + group])
+        return values
 
     def _batch_evaluate_positions(
         self, game_states: list[GameState]

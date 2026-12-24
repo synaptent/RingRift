@@ -90,3 +90,66 @@ def test_incremental_expansion_cut_by_deadline_returns_finite_and_is_not_stored(
 
     assert math.isfinite(val)
     assert ai.transposition_table.get(descent_mod.tt_key(state, state.zobrist_hash)) is None
+
+
+class _SlowNetwork:
+    """A clock that only the scoring moves on, by 0.02 s for each position."""
+
+    def __init__(self, ai: DescentAI, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 0.0
+        self.calls: list[int] = []
+        ai.neural_net = object()
+        monkeypatch.setattr(ai, "_batch_evaluate_positions", self.score)
+        monkeypatch.setattr(ai, "_move_probabilities", lambda state, moves: {})
+        monkeypatch.setattr(ai, "evaluate_position", lambda state: 0.5)
+        monkeypatch.setattr(ai, "_evaluate_mutable", lambda state: 0.5)
+        monkeypatch.setattr(descent_mod.time, "time", lambda: self.now)
+
+    def score(self, states) -> list[float]:
+        self.calls.append(len(states))
+        self.now += 0.02 * len(states)
+        return [0.0] * len(states)
+
+
+def _open(ai: DescentAI, incremental: bool, depth: int, deadline: float):
+    state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+    if incremental:
+        mutable = MutableGameState.from_immutable(state)
+        value = ai._descent_iteration_mutable(mutable, depth=depth, deadline=deadline)
+        key = descent_mod.tt_key(mutable, mutable.zobrist_hash)
+    else:
+        value = ai._descent_iteration(state, depth=depth, deadline=deadline)
+        key = ai._get_state_key(state)
+    return value, ai.transposition_table.get(key)
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_scoring_that_does_not_fit_stops_soon_after_the_deadline(incremental, monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.02
+    value, stored = _open(ai, incremental, depth=1, deadline=1.0)
+
+    assert 1.0 <= network.now <= 1.0 + descent_mod.SECONDS_BETWEEN_CLOCK_CHECKS
+    assert value == 0.5 and stored is None
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_root_gets_all_its_scores_even_past_the_deadline(incremental, monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.02
+    _, stored = _open(ai, incremental, depth=0, deadline=1.0)
+
+    assert network.now > 1.0 and len(network.calls) == 1
+    assert len(ai._unpack_tt_entry(stored)[1]) == network.calls[0]
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_scoring_that_fits_stays_one_call(incremental, monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.02
+    _, stored = _open(ai, incremental, depth=1, deadline=60.0)
+
+    assert len(network.calls) == 1 and stored is not None
