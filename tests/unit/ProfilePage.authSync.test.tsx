@@ -131,8 +131,8 @@ describe('ProfilePage username update', () => {
   describe('when a save gets no answer', () => {
     const lost = { code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' };
 
-    async function saveWithoutAnswer() {
-      (authApi.updateProfile as jest.Mock).mockRejectedValueOnce(lost);
+    async function saveWithoutAnswer(error: unknown = lost) {
+      (authApi.updateProfile as jest.Mock).mockRejectedValueOnce(error);
       render(
         <MemoryRouter>
           <ProfilePage />
@@ -158,8 +158,11 @@ describe('ProfilePage username update', () => {
       expect(mockUpdateUser).toHaveBeenCalledWith(saved);
     });
 
-    it('says which name is saved if it is not the new one', async () => {
-      await saveWithoutAnswer();
+    it.each([
+      ['no answer', lost],
+      ['a gateway timeout', { response: { status: 504, data: '' } }],
+    ])('says which name is saved if it is not the new one, after %s', async (_name, error) => {
+      await saveWithoutAnswer(error);
 
       expect(
         screen.getByText('Could not confirm the change. Your saved username is oldname.')

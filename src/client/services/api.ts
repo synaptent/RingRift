@@ -10,7 +10,7 @@ import {
   RulesOptions,
   Move,
 } from '../../shared/types/game';
-import { isUnanswered } from '../utils/errorReporting';
+import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 
@@ -448,7 +448,7 @@ export const gameApi = {
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
-      if (isUnanswered(error)) throw new Error(unconfirmed);
+      if (isUnconfirmed(error)) throw new Error(unconfirmed);
       throw error;
     }
     return confirmedGame<Game>(response.data, unconfirmed);

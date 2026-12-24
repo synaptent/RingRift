@@ -16,7 +16,7 @@ import type { GameResult } from '../../shared/types/game';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
-import { extractErrorMessage, isUnanswered } from '../utils/errorReporting';
+import { extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 import {
@@ -201,7 +201,7 @@ function AccountProfile({
       const updatedUser = await authApi
         .updateProfile({ username: editForm.username })
         .catch((error: unknown) => {
-          if (!isUnanswered(error)) throw error;
+          if (!isUnconfirmed(error)) throw error;
           // The server may have saved the name. Look instead of sending it again.
           unconfirmed = true;
           return readWithDeadline(new AbortController(), 'Profile request timed out.', (signal) =>
