@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import hashlib
 import json
 import os
@@ -58,7 +57,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -69,20 +68,12 @@ sys.path.insert(0, str(ROOT))
 from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
-
-# Jan 13, 2026: Import harness extraction for preserving harness_type in sync
-try:
-    from app.training.composite_participant import extract_harness_type
-except ImportError:
-    # Fallback if import fails (e.g., on minimal nodes)
-    def extract_harness_type(participant_id: str) -> str | None:
-        """Extract harness type from composite participant ID (model:harness:config)."""
-        if not participant_id or ":" not in participant_id:
-            return None
-        parts = participant_id.split(":")
-        if len(parts) >= 2:
-            return parts[1]
-        return None
+from app.training.elo_match_layout import (
+    insert_new_matches,
+    iso_timestamp,
+    normalize_match,
+    table_columns,
+)
 
 DEFAULT_DB_PATH = ROOT / "data" / "unified_elo.db"
 SYNC_STATE_FILE = ROOT / "data" / "elo_sync_state.json"
@@ -458,106 +449,6 @@ def get_db_hash(db_path: Path) -> str:
     return hashlib.md5(f"{count}:{max_ts}".encode()).hexdigest()
 
 
-# ============================================
-# Match History Layouts
-# ============================================
-#
-# Two kinds of match_history are in use, and a push can go from either to either:
-# - EloService: the match id is the text primary key `id`, the players are in the
-#   JSON list `participant_ids`, and `timestamp` is ISO text.
-# - EloDatabase (deprecated, still used by tournaments): the match id is `game_id`,
-#   `id` is a local row number, the players are also in `participant_a` and
-#   `participant_b`, and `timestamp` is in epoch seconds.
-# EloDatabase also adds a `game_id` column to an EloService database that it opens,
-# and leaves it empty. Matches travel in the form that normalize_match() returns.
-
-
-def table_columns(conn: sqlite3.Connection | sqlite3.Cursor, table: str) -> dict[str, str]:
-    """Get the columns of a table and their declared types."""
-    return {row[1]: row[2].upper() for row in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def epoch_seconds(timestamp: float | str) -> float:
-    """Read a timestamp of either layout. ISO text without a zone counts as UTC."""
-    try:
-        return float(timestamp)
-    except ValueError:
-        moment = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return moment.timestamp()
-
-
-def iso_timestamp(seconds: float) -> str:
-    """Write a timestamp the way EloService does."""
-    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
-
-
-def get_participants(row: dict[str, Any]) -> list[str]:
-    """Get the players of a match_history row of either layout."""
-    names = row.get('participant_ids')
-    if isinstance(names, str):
-        names = json.loads(names)
-    if not names:
-        names = [row.get('participant_a'), row.get('participant_b')]
-    if len(names) < 2 or not all(names):
-        raise ValueError(f"match does not name its participants: {row}")
-    return names
-
-
-def get_match_id(row: dict[str, Any]) -> str:
-    """Get the id that a match keeps on every node.
-
-    A numeric `id` is only a row number of one database. The few rows with no
-    other id (migrated ones) are known by their players, board and time.
-    """
-    if row.get('game_id'):
-        return row['game_id']
-    if row.get('id') and isinstance(row['id'], str):
-        return row['id']
-    return '|'.join([
-        *get_participants(row), row['board_type'], str(row['num_players']),
-        f"{epoch_seconds(row['timestamp']):.6f}",
-    ])
-
-
-def normalize_match(row: dict[str, Any]) -> dict[str, Any]:
-    """Give a match_history row of either layout the columns of both.
-
-    The row's own `id` becomes `game_id`, and `timestamp` is in epoch seconds.
-    """
-    match = {name: value for name, value in row.items() if name != 'id'}
-    names = get_participants(row)
-    winner = row.get('winner') or row.get('winner_id')
-    match.update(
-        game_id=get_match_id(row),
-        participant_ids=json.dumps(names),
-        participant_a=row.get('participant_a') or names[0],
-        participant_b=row.get('participant_b') or names[1],
-        winner=winner,
-        winner_id=winner,
-        timestamp=epoch_seconds(row['timestamp']),
-    )
-    # Jan 13, 2026: Extract harness_type from participant_id or use provided value
-    if not match.get('harness_type'):
-        match['harness_type'] = extract_harness_type(match['participant_a'])
-    return match
-
-
-def get_known_match_ids(cursor: sqlite3.Cursor, columns: dict[str, str]) -> set[str]:
-    """Get the ids of all matches in the database."""
-    names = [name for name in (
-        'id', 'game_id', 'participant_ids', 'participant_a', 'participant_b',
-        'board_type', 'num_players', 'timestamp',
-    ) if name in columns]
-    known = set()
-    for row in cursor.execute(f"SELECT {', '.join(names)} FROM match_history"):
-        # A row too damaged to have an id cannot be the one being merged
-        with contextlib.suppress(KeyError, TypeError, ValueError):
-            known.add(get_match_id(dict(zip(names, row, strict=False))))
-    return known
-
-
 def get_new_matches(db_path: Path, since_timestamp: float) -> list[dict]:
     """Get matches added since a timestamp, in the form that normalize_match() returns."""
     conn = sqlite3.connect(db_path)
@@ -626,36 +517,9 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
     try:
         cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
 
-        columns = table_columns(cursor, 'match_history')
         rating_columns = table_columns(cursor, 'elo_ratings')
-        id_is_match_id = columns.get('id') == 'TEXT'
-        if not (id_is_match_id or 'game_id' in columns) or not (
-            {'participant_a', 'participant_ids'} & columns.keys()
-        ):
-            raise ValueError(
-                f"{db_path} has no match_history that this script can merge into; "
-                f"its columns are {sorted(columns)}"
-            )
 
-        known_ids = get_known_match_ids(cursor, columns)
-
-        for match in map(normalize_match, new_matches):
-            match_id = match['game_id']
-            if match_id in known_ids:
-                continue
-
-            # Column names come from the database, never from the sender
-            values = {name: match[name] for name in columns if name in match}
-            if id_is_match_id:
-                values['id'] = match_id
-            if columns['timestamp'] == 'TEXT':
-                values['timestamp'] = iso_timestamp(match['timestamp'])
-            cursor.execute(
-                f"INSERT INTO match_history ({', '.join(values)}) "
-                f"VALUES ({', '.join('?' * len(values))})",
-                tuple(values.values()),
-            )
-
+        for match in insert_new_matches(cursor, new_matches):
             # Update Elo ratings
             p_a, p_b = match['participant_a'], match['participant_b']
             winner = match.get('winner')
@@ -715,7 +579,6 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
                     """, (pid, board_type, num_players))
 
             inserted += 1
-            known_ids.add(match_id)
 
         cursor.execute("COMMIT")
     except Exception as e:

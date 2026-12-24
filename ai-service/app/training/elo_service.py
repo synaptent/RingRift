@@ -69,6 +69,7 @@ from app.training.elo_backend import (
     get_raft_elo_store,
     reset_raft_elo_store_cache,  # noqa: F401
 )
+from app.training.elo_match_layout import insert_match, match_columns, normalize_match
 from app.training.elo_reporting_mixin import EloReportingMixin
 from app.training.elo_types import (
     EloRating,
@@ -1440,30 +1441,24 @@ class EloService(EloReportingMixin):
                 )
 
                 # Record match history in local SQLite for queries
-                # match_history uses a TEXT primary key column named `id`.
+                # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
                 # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
                 with self._transaction() as conn:
-                    conn.execute("""
-                        INSERT INTO match_history
-                        (id, participant_ids, winner_id, game_length, duration_sec,
-                         board_type, num_players, timestamp, elo_before, elo_after,
-                         tournament_id, metadata, harness_type)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        match_id,
-                        json.dumps([participant_a, participant_b]),
-                        winner,
-                        game_length,
-                        duration_sec,
-                        board_type,
-                        num_players,
-                        timestamp,
-                        json.dumps(elo_before),
-                        json.dumps(elo_after),
-                        tournament_id,
-                        json.dumps(metadata) if metadata else None,
-                        harness_type,
-                    ))
+                    insert_match(conn, match_columns(conn), normalize_match({
+                        "id": match_id,
+                        "participant_ids": [participant_a, participant_b],
+                        "winner_id": winner,
+                        "game_length": game_length,
+                        "duration_sec": duration_sec,
+                        "board_type": board_type,
+                        "num_players": num_players,
+                        "timestamp": timestamp,
+                        "elo_before": json.dumps(elo_before),
+                        "elo_after": json.dumps(elo_after),
+                        "tournament_id": tournament_id,
+                        "metadata": json.dumps(metadata) if metadata else None,
+                        "harness_type": harness_type,
+                    }))
 
                 # Emit events (same as SQLite path)
                 self._emit_elo_events(
@@ -1587,29 +1582,23 @@ class EloService(EloReportingMixin):
                         logger.info(f"[EloService] REPLACE succeeded for {pid}")
 
             # Record match with optional metadata (e.g., weight profiles used)
-            # match_history uses a TEXT primary key column named `id`.
+            # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).
             # Jan 11, 2026: Added harness_type column for multi-harness evaluation tracking
-            conn.execute("""
-                INSERT INTO match_history
-                (id, participant_ids, winner_id, game_length, duration_sec,
-                 board_type, num_players, timestamp, elo_before, elo_after,
-                 tournament_id, metadata, harness_type)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                match_id,
-                json.dumps([participant_a, participant_b]),
-                winner,
-                game_length,
-                duration_sec,
-                board_type,
-                num_players,
-                timestamp,
-                json.dumps(elo_before),
-                json.dumps(elo_after),
-                tournament_id,
-                json.dumps(metadata) if metadata else None,
-                harness_type,
-            ))
+            insert_match(conn, match_columns(conn), normalize_match({
+                "id": match_id,
+                "participant_ids": [participant_a, participant_b],
+                "winner_id": winner,
+                "game_length": game_length,
+                "duration_sec": duration_sec,
+                "board_type": board_type,
+                "num_players": num_players,
+                "timestamp": timestamp,
+                "elo_before": json.dumps(elo_before),
+                "elo_after": json.dumps(elo_after),
+                "tournament_id": tournament_id,
+                "metadata": json.dumps(metadata) if metadata else None,
+                "harness_type": harness_type,
+            }))
 
         # Emit events (uses shared helper for both SQLite and Raft paths)
         self._emit_elo_events(

@@ -18,6 +18,7 @@ import pytest
 
 from app.config import cluster_auth
 from app.tournament.unified_elo_db import EloDatabase
+from app.training.elo_match_layout import epoch_seconds
 from app.training.elo_reconciliation import EloReconciler
 from app.training.elo_service import EloService
 from scripts import elo_db_sync
@@ -179,7 +180,7 @@ def test_every_layout_merges_into_every_other(tmp_path, from_kind, to_kind):
     assert list(_results(target.path)) == ids
     assert _results(target.path) == _results(source.path)
     assert _ratings(target.path)["m1"][:4] == (3, 1, 1, 1)
-    assert [elo_db_sync.epoch_seconds(row["timestamp"]) for row in _rows(target.path)] == (
+    assert [epoch_seconds(row["timestamp"]) for row in _rows(target.path)] == (
         pytest.approx([m["timestamp"] for m in matches], abs=1e-6)
     )
     # And back again: the source knows its own matches
@@ -247,7 +248,7 @@ def test_says_so_if_the_layout_is_unknown(tmp_path, worker):
     worker.play("m1", "m2", "m1")
     before = _rows(path)
     assert len(before) == 1
-    with pytest.raises(ValueError, match="no match_history that this script can merge into"):
+    with pytest.raises(ValueError, match="no column for the match id"):
         elo_db_sync.merge_matches_into_db(path, elo_db_sync.get_new_matches(worker.path, 0))
     assert _rows(path) == before
 
