@@ -55,7 +55,11 @@ import { useGameState } from '../hooks/useGameState';
 import { useGameConnection } from '../hooks/useGameConnection';
 import { useGameActions, useChatMessages, type PartialMove } from '../hooks/useGameActions';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
-import { useInvalidMoveFeedback } from '../hooks/useInvalidMoveFeedback';
+import {
+  canPickStacks,
+  missedDropReason,
+  useInvalidMoveFeedback,
+} from '../hooks/useInvalidMoveFeedback';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
 import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
@@ -814,6 +818,21 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           .filter((move) => move.type === 'place_ring')
           .map((move) => move.to)
       : validTargets;
+  const stackDrag =
+    isPlayer &&
+    isMyTurn &&
+    isConnectionActive &&
+    gameState.gameStatus === 'active' &&
+    canPickStacks(gameState.currentPhase) &&
+    !pendingChoice
+      ? {
+          player: gameState.currentPlayer,
+          targets: validTargets,
+          onMiss: (to: Position) =>
+            triggerInvalidMove(to, missedDropReason(gameState.currentPhase, validTargets)),
+        }
+      : undefined;
+
   // Escape puts a picked stack back, except once a ring is down and has to move.
   const canUnpick =
     !!pendingRingPlacement ||
@@ -1048,6 +1067,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 selectedPosition={selected || backendMustMoveFrom}
                 validTargets={showValidTargets ? boardTargets : []}
                 onCellClick={(pos) => handleBackendCellClick(pos, board)}
+                stackDrag={stackDrag}
                 onCellDoubleClick={(pos) => handleBackendCellDoubleClick(pos, board)}
                 onCellContextMenu={(pos) => handleBackendCellContextMenu(pos, board)}
                 onCellLongPress={(pos) => handleBackendCellContextMenu(pos, board)}

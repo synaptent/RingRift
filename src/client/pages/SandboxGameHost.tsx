@@ -27,6 +27,7 @@ import { loadSandboxReview } from '../services/gameReview';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
+import { v4 as uuid } from 'uuid';
 import { ChoiceDialog } from '../components/ChoiceDialog';
 import { VictoryModal, type TrainingSubmissionState } from '../components/VictoryModal';
 import { getReplayService } from '../services/ReplayService';
@@ -44,6 +45,7 @@ import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers } from '../components/game/playerNames';
 import {
   DECLINE_LABEL,
+  describeChain,
   describeLandings,
   describeLastTurn,
   areasOnOffer,
@@ -57,6 +59,7 @@ import { Button } from '../components/ui/Button';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
 import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
+import { WatchControls, WATCH_SPEEDS, type WatchSpeed } from '../components/sandbox/WatchControls';
 import { useFirstTimePlayer } from '../hooks/useFirstTimePlayer';
 import { useTurnHelp } from '../hooks/useTurnHelp';
 import { TeachingOverlay } from '../components/TeachingOverlay';
@@ -74,14 +77,17 @@ import {
   PlayerChoiceResponseFor,
   Position,
   positionToString,
+  stringToPosition,
   RingEliminationChoice,
 } from '../../shared/types/game';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
+import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
 import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
 import {
   toBoardViewModel,
@@ -108,11 +114,11 @@ import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useGameLaunch, type LaunchStage } from '../hooks/useGameLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
-import { useSandboxPersistence } from '../hooks/useSandboxPersistence';
+import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
 import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
 import { useGameSoundEffects } from '../hooks/useGameSoundEffects';
-import { useSandboxClock } from '../hooks/useSandboxClock';
+import { continueClock, useSandboxClock } from '../hooks/useSandboxClock';
 import { useSandboxAITracking } from '../hooks/useSandboxAITracking';
 import { useSandboxAIServiceStatus } from '../hooks/useSandboxAIServiceStatus';
 import { useSandboxBoardSelection } from '../hooks/useSandboxBoardSelection';
@@ -165,6 +171,18 @@ const aiTimings = new WeakMap<
 >();
 // A fresh engine can reuse an ID while the prior diagnostic is still visible.
 const consumedDiagnostics = new WeakSet<object>();
+
+/** After Undo the game goes on in a new engine. Carry over what belongs to the game. */
+function continueGame(from: ClientSandboxEngine, to: ClientSandboxEngine, gameId: string) {
+  // A result that was already counted is not counted again.
+  if (recordedCompletions.has(from)) recordedCompletions.add(to);
+  const time = matchTimes.get(from);
+  if (time) matchTimes.set(to, { ...time, gameId, durationMs: null });
+  const thinking = aiTimings.get(from);
+  if (thinking) aiTimings.set(to, { ...thinking, gameId });
+  continueClock(from, to);
+  continueRecording(from, to, gameId);
+}
 
 // Explicit review requests are separate from automatic recording. Retain only
 // their status with this board, including while its host is off screen.
@@ -307,8 +325,10 @@ export const SandboxGameHost: React.FC = () => {
 
   // Launch Game sits below the fold. Do not retain the setup page's
   // scroll offset when the board replaces it. Ordinary moves keep the view.
+  const resumedEngine = useRef<ClientSandboxEngine | null>(null);
   useEffect(() => {
-    if (sandboxEngine && document.scrollingElement) document.scrollingElement.scrollTop = 0;
+    if (sandboxEngine && sandboxEngine !== resumedEngine.current && document.scrollingElement)
+      document.scrollingElement.scrollTop = 0;
   }, [sandboxEngine]);
 
   // Sandbox clock: time control state via extracted hook
@@ -373,7 +393,11 @@ export const SandboxGameHost: React.FC = () => {
 
   const sound = useSoundOptional();
 
+  // Set further down, once everything a move back has to put right is known.
+  const undoRef = useRef<(() => void) | null>(null);
+
   useGlobalGameShortcuts({
+    onUndo: () => undoRef.current?.(),
     onShowHelp: () => {
       if (!isConfigured || !sandboxEngine) {
         return;
@@ -766,11 +790,21 @@ export const SandboxGameHost: React.FC = () => {
   // segments, populated from the engine after automatic line processing.
   const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
 
+  // With only computers at the board, the person watching sets the pace.
+  const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
+  const [watchPaused, setWatchPaused] = useState(false);
+  const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
+  const [stepping, setStepping] = useState(false);
+  const isPaused = onlyComputers && watchPaused;
+  useEffect(() => setWatchPaused(false), [sandboxEngine]);
+
   const {
     handleCellClick: handleSandboxCellClick,
+    handleMissedDrop: handleSandboxMissedDrop,
     handleCellDoubleClick: handleSandboxCellDoubleClick,
     handleCellContextMenu: handleSandboxCellContextMenu,
     maybeRunSandboxAiIfNeeded,
+    runSandboxAiTurnLoop,
     clearSelection: clearSandboxSelection,
     shakingCellKey: sandboxShakingCellKey,
     invalidMoveMessage,
@@ -788,7 +822,61 @@ export const SandboxGameHost: React.FC = () => {
     validTargets,
     setValidTargets,
     choiceResolverRef: sandboxChoiceResolverRef,
+    aiPaused: isPaused,
+    aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
   });
+
+  const stepComputers = async () => {
+    setStepping(true);
+    try {
+      await runSandboxAiTurnLoop(undefined, 1);
+    } finally {
+      setStepping(false);
+    }
+  };
+
+  const canUndo =
+    !isInReplayMode && !isViewingHistory && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
+
+  /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
+  const undoLastStep = () => {
+    const index = sandboxEngine?.getUndoIndex() ?? null;
+    if (!sandboxEngine || !sandboxGameState || index === null) return;
+    const gameId =
+      sandboxGameState.gameStatus === 'active' ? sandboxGameState.id : `sandbox-${uuid()}`;
+    const earlier = sandboxEngine.getPlaybackUntil(index, gameId);
+    if (!earlier) {
+      toast.error('That move can’t be taken back.');
+      return;
+    }
+    const playerTypes = earlier.final.players.map(
+      (p): LocalPlayerType => (p.type === 'ai' ? 'ai' : 'human')
+    );
+    const interactionHandler = createSandboxInteractionHandler(playerTypes);
+    resetGameUIState();
+    const engine = initLocalSandboxEngine({
+      boardType: earlier.final.boardType,
+      numPlayers: playerTypes.length,
+      playerTypes,
+      interactionHandler,
+    });
+    engine.resumeFrom(sandboxEngine, earlier, interactionHandler);
+    continueGame(sandboxEngine, engine, gameId);
+    resumedEngine.current = engine;
+    // A ring placed this turn is in hand again, as it was right after placing it.
+    const { currentPhase, mustMoveFromStackKey } = earlier.final;
+    if (currentPhase === 'movement' && mustMoveFromStackKey) {
+      const stack = stringToPosition(mustMoveFromStackKey);
+      setSelected(stack);
+      setValidTargets(engine.getValidLandingPositionsForCurrentPlayer(stack));
+    }
+    setSandboxStateVersion((v) => v + 1);
+  };
+  const choosingInDialog =
+    !!sandboxRingPlacementCountPrompt ||
+    !!sandboxRecoveryChoices?.length ||
+    !!sandboxTerritoryRegionPrompt;
+  undoRef.current = canUndo && !choosingInDialog ? undoLastStep : null;
 
   // Game lifecycle: start, reset, rematch, and preset handlers via extracted hook
   const { actions: lifecycleActions } = useSandboxGameLifecycle({
@@ -1533,17 +1621,12 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     // Determine elimination context (territory vs recovery)
-    let territoryEliminationContext: 'territory' | 'recovery' = 'territory';
-    for (let i = moveHistory.length - 1; i >= 0; i--) {
-      const move = moveHistory[i];
-      if (move.player !== currentPlayer) {
-        break;
-      }
-      if (move.type === 'recovery_slide') {
-        territoryEliminationContext = 'recovery';
-        break;
-      }
-    }
+    const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(
+      sandboxGameState,
+      currentPlayer
+    )
+      ? 'recovery'
+      : 'territory';
 
     // Build descriptive prompt from the processed region
     const regionSpaces = lastMove.disconnectedRegions?.[0]?.spaces ?? [];
@@ -1751,6 +1834,21 @@ export const SandboxGameHost: React.FC = () => {
   // take precedence over generic pending choices so that landing/target
   // geometry is always visible while the capture UI is open.
   const activePendingChoice: PlayerChoice | null = sandboxCaptureChoice ?? sandboxPendingChoice;
+
+  const stackDrag =
+    isPersonsTurn &&
+    sandboxGameState?.gameStatus === 'active' &&
+    canPickStacks(sandboxGameState.currentPhase) &&
+    !activePendingChoice &&
+    !sandboxRingPlacementCountPrompt &&
+    sandboxRecoveryChoices.length === 0 &&
+    !sandboxTerritoryRegionPrompt
+      ? {
+          player: sandboxGameState.currentPlayer,
+          targets: selected ? validTargets : [],
+          onMiss: handleSandboxMissedDrop,
+        }
+      : undefined;
 
   // Escape puts a picked stack back, except once a ring is down and has to move.
   const canUnpick =
@@ -2156,6 +2254,7 @@ export const SandboxGameHost: React.FC = () => {
         !placement &&
         placementTargets.some((to) => positionToString(to) === positionToString(selected)),
       mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
+      chain: describeChain(allValidMoves, sandboxGameState.board),
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(activePendingChoice), nameOf),
     });
@@ -2163,7 +2262,15 @@ export const SandboxGameHost: React.FC = () => {
     return (
       <TurnGuidePanel
         phase={phase}
-        guide={{ ...guideText, topic }}
+        guide={
+          isPaused && !stepping
+            ? {
+                title: 'Paused',
+                text: 'Press Play to go on, or Next move to see one move at a time.',
+                topic: null,
+              }
+            : { ...guideText, topic }
+        }
         warning={humanToAct ? invalidMoveMessage : null}
         lastTurn={
           humanToAct && !selected
@@ -2204,7 +2311,17 @@ export const SandboxGameHost: React.FC = () => {
             </Button>
           </div>
         )}
-        {thinkingAi && (
+        {onlyComputers && (
+          <WatchControls
+            paused={isPaused}
+            onPausedChange={setWatchPaused}
+            onStep={() => void stepComputers()}
+            stepping={stepping}
+            speed={watchSpeed}
+            onSpeedChange={setWatchSpeed}
+          />
+        )}
+        {thinkingAi && (!isPaused || stepping) && (
           <AIThinkTimeProgress
             isAiThinking={aiTrackingState.aiThinkingStartedAt !== null}
             thinkingStartedAt={aiTrackingState.aiThinkingStartedAt}
@@ -2354,14 +2471,31 @@ export const SandboxGameHost: React.FC = () => {
     <div className="min-h-screen bg-ground text-ink">
       <GameTopBar title={boardDisplayLabel} onShowControls={() => setShowBoardControls(true)}>
         {lastLoadedScenario && (
-          <Button variant="ghost" size="sm" className="min-h-11!" onClick={handleResetScenario}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+            onClick={handleResetScenario}
+          >
             Reset
+          </Button>
+        )}
+        {!onlyComputers && !isInReplayMode && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+            title="Take back your last move (Ctrl+Z or ⌘Z)"
+            disabled={!canUndo}
+            onClick={undoLastStep}
+          >
+            Undo
           </Button>
         )}
         <Button
           variant="secondary"
           size="sm"
-          className="min-h-11!"
+          className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
           onClick={() => {
             if (launchStage === 'checking') launch.cancel();
             resetSandboxEngine();
@@ -2504,6 +2638,7 @@ export const SandboxGameHost: React.FC = () => {
                   }}
                   decisionHighlights={decisionHighlights}
                   onCellClick={handleSandboxCellClick}
+                  stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
                   onCellLongPress={handleSandboxCellContextMenu}

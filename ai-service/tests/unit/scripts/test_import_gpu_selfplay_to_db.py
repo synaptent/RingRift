@@ -90,6 +90,40 @@ def test_no_placement_turn_is_applied_once():
     assert [m.type for m in moves[:2]] == [MoveType.NO_PLACEMENT_ACTION, MoveType.MOVE_STACK]
 
 
+@pytest.mark.parametrize(("recorded", "paid"), [(("6,6",), "6,6"), (("1,5",), "1,5"), (None, "1,5")])
+def test_recovery_is_paid_from_the_recorded_stack(recorded, paid):
+    """Files from before 23 Dec 2026 do not name the stack and get the engine's first choice."""
+    state = _state(GamePhase.MOVEMENT)
+    _marker(state, 3, 3, owner=1)
+    for x, y in [(1, 5), (6, 6)]:
+        _stack(state, x, y, owner=2)
+        state.board.stacks[f"{x},{y}"].rings = [1, 2]
+        state.board.stacks[f"{x},{y}"].stack_height = 2
+    slide = _move(MoveType.RECOVERY_SLIDE, to=(3, 4), frm=(3, 3)).model_copy(update={"extraction_stacks": recorded})
+
+    moves, final = importer.expand_gpu_jsonl_moves_to_canonical([slide], state)
+
+    assert moves[0].extraction_stacks == (paid,)
+    assert final.board.stacks[paid].rings == [2]
+
+
+def test_no_territory_record_before_forced_elimination_is_skipped():
+    """The simulator records an empty territory phase that the engine passes over."""
+    state = _state(GamePhase.FORCED_ELIMINATION)
+    for player in state.players:
+        player.rings_in_hand = 0
+    for x, y in [(1, 0), (0, 1), (1, 1)]:
+        state.board.collapsed_spaces[f"{x},{y}"] = 2
+    _stack(state, 0, 0, owner=1)
+    _stack(state, 5, 5, owner=2)
+
+    moves, _ = importer.expand_gpu_jsonl_moves_to_canonical(
+        [_move(MoveType.NO_TERRITORY_ACTION), _move(MoveType.FORCED_ELIMINATION, to=(0, 0))], state
+    )
+
+    assert moves[0].type == MoveType.FORCED_ELIMINATION
+
+
 @pytest.mark.parametrize("cell", [(0, 0), (1, 0), (0, 1)])
 def test_region_matches_by_any_of_its_cells(cell):
     """The corner region is (0,0), (1,0), (0,1), closed off by player 2's markers."""

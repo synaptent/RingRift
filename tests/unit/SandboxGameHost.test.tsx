@@ -143,6 +143,7 @@ describe('SandboxGameHost', () => {
       handleCellClick: jest.fn(),
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: jest.fn(),
     } as any);
   });
@@ -250,6 +251,7 @@ describe('SandboxGameHost', () => {
         mockedUseSandboxInteractions.mockReturnValue({
           handleCellClick: jest.fn(),
           clearSelection: jest.fn(),
+          recoveryChoices: [],
           maybeRunSandboxAiIfNeeded: jest.fn(),
         } as any);
         render(
@@ -1022,7 +1024,7 @@ describe('SandboxGameHost', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole('radio', { name: /The computer/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /You and the computer/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: /Small square/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start the guided game' })).toBeEnabled();
   });

@@ -12,6 +12,8 @@ Cost Model (Option 1 / Option 2):
 - Overlength lines: Player chooses:
   - Option 1: Collapse all markers, cost = 1 buried ring
   - Option 2: Collapse exactly lineLength consecutive markers, cost = 0 (free)
+- Two or more lines completed at once: the player chooses which one to collapse,
+  and collapse_positions records the choice for both options.
 
 **Important:** Recovery moves use buried ring extraction, NOT stack cap elimination.
 This is intentionally cheaper than normal territory processing which requires
@@ -390,30 +392,26 @@ def _count_markers_in_line_through(
     return len(positions), positions
 
 
-def _would_complete_line_at(
+def _completed_lines_at(
     board: BoardState,
     player: int,
     to_pos: Position,
     line_length: int,
     exclude_pos: Position | None = None,
-) -> tuple[bool, int, list[Position]]:
+) -> list[list[Position]]:
     """
-    Check if placing a marker at to_pos would complete a line of at least line_length.
-
-    Returns (completes_line, markers_count, line_positions).
+    Every line of at least line_length that a marker at to_pos completes, in
+    BoardManager._get_line_directions order. Mirrors TS getCompletedLines.
 
     When ``exclude_pos`` is given, that coordinate is treated as empty without
     mutating ``board.markers`` (safe for hex 2D/3D keys and read-only enumeration).
-
-    When two crossing lines are completed, the longest is returned, as TS
-    getFormedLineInfo does. The first direction wins between equal lengths.
 
     RR-PARITY-FIX-2025-12-22: Uses _get_marker_with_fallback for hex key parity.
     """
     directions = BoardManager._get_line_directions(board.type)
     ex_x = exclude_pos.x if exclude_pos is not None else None
     ex_y = exclude_pos.y if exclude_pos is not None else None
-    best: list[Position] = []
+    lines: list[list[Position]] = []
 
     for direction in directions:
         positions = [to_pos]
@@ -463,10 +461,42 @@ def _would_complete_line_at(
             positions.insert(0, prev_pos)
             current = prev_pos
 
-        if len(positions) >= line_length and len(positions) > len(best):
-            best = positions
+        if len(positions) >= line_length:
+            lines.append(positions)
 
-    return bool(best), len(best), best
+    return lines
+
+
+def _choose_recovery_line(
+    lines: list[list[Position]],
+    line_length: int,
+    option: RecoveryOption | None,
+    collapse_positions: tuple[Position, ...] | list[Position] | None,
+) -> list[Position] | None:
+    """
+    The completed line a recovery move collapses (RR-CANON-R112/R115).
+
+    With one line there is nothing to choose. With several, collapse_positions
+    names the choice: the whole line for Option 1, a segment of an overlength
+    line for Option 2. Returns None when it names none of them.
+
+    Records made before the choice existed have no collapse_positions on
+    Option 1. They collapsed the first line in direction order, so replay
+    keeps doing that. Mirrors TS chooseRecoveryLine.
+    """
+    if not lines:
+        return None
+    if len(lines) == 1 or not collapse_positions:
+        return lines[0]
+
+    # x and y identify a cell on every board; hex records may omit z.
+    chosen = {(p.x, p.y) for p in collapse_positions}
+    for line in lines:
+        if len(line) <= line_length if option == 2 else len(line) != len(chosen):
+            continue
+        if chosen <= {(p.x, p.y) for p in line}:
+            return line
+    return None
 
 
 # NOTE: _would_cause_territory_disconnection() was removed per RR-CANON-R112(b) update.
@@ -616,26 +646,21 @@ def enumerate_recovery_slide_targets(
             if _get_marker_with_fallback(board, to_pos) is not None:
                 continue
 
-            # Check if sliding marker_pos -> to_pos completes a line (no board mutation)
-            completes, markers_count, line_positions = _would_complete_line_at(
+            # One target per line the slide marker_pos -> to_pos completes
+            # (R112(a), no board mutation)
+            for line_positions in _completed_lines_at(
                 board, player, to_pos, line_length, exclude_pos=marker_pos
-            )
-
-            if completes:
-                is_overlength = markers_count > line_length
+            ):
+                is_overlength = len(line_positions) > line_length
 
                 # For exact-length: need 1 buried ring (Option 1 only)
                 # For overlength: Option 2 is free, so always legal
-                can_use_option1 = buried_ring_count >= 1
-                can_use_option2 = is_overlength  # Option 2 is free but only for overlength
-
-                # At least one option must be available
-                if can_use_option1 or can_use_option2:
+                if buried_ring_count >= 1 or is_overlength:
                     targets.append(
                         RecoverySlideTarget(
                             from_pos=marker_pos,
                             to_pos=to_pos,
-                            markers_in_line=markers_count,
+                            markers_in_line=len(line_positions),
                             is_overlength=is_overlength,
                             option1_cost=1,
                             option2_available=is_overlength,
@@ -718,29 +743,23 @@ def enumerate_expanded_recovery_targets(
             # has no marker and no stack)
             all_valid_slides.append((marker_pos, to_pos))
 
-            # Check for line formation (condition a) without mutating board.markers
-            completes, markers_count, line_positions = _would_complete_line_at(
+            # Condition (a): one target per line completed, without mutating board.markers
+            for line_positions in _completed_lines_at(
                 board, player, to_pos, line_length, exclude_pos=marker_pos
-            )
-
-            if completes:
-                is_overlength = markers_count > line_length
+            ):
+                is_overlength = len(line_positions) > line_length
                 # For exact-length: need 1 buried ring (Option 1 only)
                 # For overlength: Option 2 is free, so always legal
-                can_use_option1 = buried_ring_count >= 1
-                can_use_option2 = is_overlength
-
-                if can_use_option1 or can_use_option2:
-                    min_cost = 0 if can_use_option2 else 1
+                if buried_ring_count >= 1 or is_overlength:
                     targets.append(
                         ExpandedRecoveryTarget(
                             from_pos=marker_pos,
                             to_pos=to_pos,
                             recovery_mode="line",
-                            markers_in_line=markers_count,
+                            markers_in_line=len(line_positions),
                             is_overlength=is_overlength,
                             line_positions=line_positions,
-                            min_cost=min_cost,
+                            min_cost=0 if is_overlength else 1,
                         )
                     )
                     has_line_recovery = True
@@ -982,7 +1001,8 @@ def validate_recovery_slide(
 
     # Check line without mutating board.markers
     line_length = get_effective_line_length(board.type, len(state.players))
-    completes, markers_count, line_positions = _would_complete_line_at(
+    requested_option = getattr(move, "recovery_option", None)
+    lines = _completed_lines_at(
         board,
         player,
         move.to,
@@ -990,18 +1010,26 @@ def validate_recovery_slide(
         exclude_pos=move.from_pos,
     )
 
-    if not completes:
+    if not lines:
         return RecoveryValidationResult(
             valid=False,
             reason=f"Move does not complete a line (need {line_length} markers)",
         )
 
+    line_positions = _choose_recovery_line(
+        lines, line_length, requested_option, move.collapse_positions
+    )
+    if line_positions is None:
+        return RecoveryValidationResult(
+            valid=False,
+            reason="Collapse positions do not name one of the lines this slide completes",
+        )
+    markers_count = len(line_positions)
+
     # Option 1/2 cost model (RR-CANON-R113)
     is_overlength = markers_count > line_length
     buried_rings = count_buried_rings(board, player)
 
-    # Determine requested option if provided
-    requested_option = getattr(move, "recovery_option", None)
     option_used: RecoveryOption
     cost: int
 
@@ -1223,11 +1251,14 @@ def apply_recovery_slide(
         else:
             # Line mode: find and collapse the completed line
             line_length = get_effective_line_length(board.type, len(state.players))
-            _, markers_count, line_positions = _would_complete_line_at(
-                board, player, move.to, line_length
+            line_positions = _choose_recovery_line(
+                _completed_lines_at(board, player, move.to, line_length),
+                line_length,
+                move.recovery_option,
+                collapse_positions,
             )
 
-            is_overlength = markers_count > line_length
+            is_overlength = len(line_positions) > line_length
 
             if option is not None:
                 effective_option = option
@@ -1400,6 +1431,13 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
     for target in targets:
         mode = target.recovery_mode
         key = f"recovery-{mode}-{target.from_pos.to_key()}-{target.to_pos.to_key()}-{move_number}"
+        # R112/R115: a slide can complete several lines. Each is its own choice.
+        same_slide = [
+            t for t in targets if t.from_pos is target.from_pos and t.to_pos is target.to_pos
+        ]
+        several_lines = len(same_slide) > 1
+        if several_lines:
+            key += f"-line-{next(i for i, t in enumerate(same_slide, 1) if t is target)}"
         base_kwargs = {
             "type": MoveType.RECOVERY_SLIDE,
             "player": player,
@@ -1422,6 +1460,7 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
             moves.append(Move(
                 id=f"{key}-pay-{payment.position_key}",
                 recoveryOption=1 if mode == "line" else None,
+                collapsePositions=tuple(target.line_positions) if several_lines else None,
                 extractionStacks=(payment.position_key,), **base_kwargs,
             ))
 

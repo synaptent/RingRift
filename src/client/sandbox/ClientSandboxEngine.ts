@@ -23,6 +23,7 @@
  */
 
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
@@ -223,6 +224,17 @@ export interface ClientSandboxEngineOptions {
 interface ClientSandboxEngineTestAugmented {
   assertBoardInvariants(context: string): void;
 }
+
+/** The steps a person can take back to. Everything else follows from one of these. */
+const UNDO_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
+  'swap_sides',
+  'place_ring',
+  'move_stack',
+  'overtaking_capture',
+  'continue_capture_segment',
+  'skip_capture',
+  'recovery_slide',
+]);
 
 export class ClientSandboxEngine {
   private gameState: GameState;
@@ -1001,6 +1013,69 @@ export class ClientSandboxEngine {
   }
 
   /**
+   * How many moves remain when a person takes back their last step: what the
+   * computers did since goes too. Null when no person has done anything yet.
+   *
+   * It never stops halfway through a line or territory choice. Those questions
+   * are asked while the move that raised them is being played, so the player
+   * makes that move again.
+   */
+  public getUndoIndex(): number | null {
+    const { moveHistory, players } = this.gameState;
+    let people = players.filter((p) => p.type === 'human').map((p) => p.playerNumber);
+    for (let i = moveHistory.length - 1; i >= 0; i--) {
+      const { type, player } = moveHistory[i];
+      // Seats before a swap are the other way round.
+      if (type === 'swap_sides') people = people.map((seat) => 3 - seat);
+      if (!people.includes(player) || !UNDO_STEPS.has(type)) continue;
+      const before = moveHistory[i - 1];
+      return before?.type === 'skip_placement' && before.player === player ? i - 1 : i;
+    }
+    return null;
+  }
+
+  /** This game up to a move, ready for resumeFrom on a fresh engine. */
+  public getPlaybackUntil(moveIndex: number, gameId = this.gameState.id): RecordedPlayback | null {
+    const { moveHistory, history } = this.gameState;
+    const states: GameState[] = [];
+    for (let n = 0; n <= moveIndex; n++) {
+      const state = this.getStateAtMoveIndex(n);
+      if (!state) return null;
+      states.push({
+        ...state,
+        id: gameId,
+        // A state saved with its move can predate the move's own record.
+        moveHistory: moveHistory.slice(0, n),
+        history:
+          history.length === moveHistory.length
+            ? history.slice(0, n)
+            : state.history.slice(0, Math.min(n, state.history.length)),
+      });
+    }
+    return { initial: states[0], snapshots: states.slice(1), final: states[moveIndex] };
+  }
+
+  /** Go on from an earlier point of another engine's game, against the same opponents. */
+  public resumeFrom(
+    source: ClientSandboxEngine,
+    playback: RecordedPlayback,
+    interactionHandler: SandboxInteractionHandler
+  ): void {
+    const { players } = playback.final;
+    this.initFromSerializedState(
+      getSerializedState(playback.final),
+      players.map((p) => (p.type === 'ai' ? 'ai' : 'human')),
+      interactionHandler,
+      players.map((p) => p.aiDifficulty ?? source.getAIDifficulty(p.playerNumber) ?? 4),
+      playback
+    );
+    this.opponents = source.opponents?.continueOn(
+      () => this.gameState.moveHistory.length,
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+    );
+  }
+
+  /**
    * Rebuild state snapshots from a game's move history.
    *
    * When loading a fixture/saved state that has move history, this method
@@ -1667,7 +1742,7 @@ export class ClientSandboxEngine {
       lastMoveAt: move.timestamp,
     };
 
-    this.appendHistoryEntry(before, move);
+    this.appendHistoryEntry(before, move, { skipMoveHistory: true });
     return true;
   }
 
@@ -3088,20 +3163,9 @@ export class ClientSandboxEngine {
       if (outcome.pendingSelfElimination && actualTerritoryGain > 0) {
         pendingSelfElimination = true;
 
-        const territoryEliminationContext = ((): 'territory' | 'recovery' => {
-          // Recovery-context territory self-elimination (RR-CANON-R114) applies
-          // when the current turn included a recovery_slide.
-          for (let i = state.moveHistory.length - 1; i >= 0; i--) {
-            const prior = state.moveHistory[i];
-            if (prior.player !== movingPlayer) {
-              break;
-            }
-            if (prior.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+        const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, movingPlayer)
+          ? 'recovery'
+          : 'territory';
 
         const shouldPromptElimination =
           !!this.interactionHandler && isHumanPlayer && !this.traceMode;
@@ -3337,18 +3401,9 @@ export class ClientSandboxEngine {
     // - Territory: any controlled stack (including height-1), eliminate entire cap
     const eliminationContext = pendingLineReward
       ? 'line'
-      : (() => {
-          for (let i = this.gameState.moveHistory.length - 1; i >= 0; i--) {
-            const move = this.gameState.moveHistory[i];
-            if (move.player !== movingPlayer) {
-              break;
-            }
-            if (move.type === 'recovery_slide') {
-              return 'recovery';
-            }
-          }
-          return 'territory';
-        })();
+      : didCurrentTurnIncludeRecoverySlide(this.gameState, movingPlayer)
+        ? 'recovery'
+        : 'territory';
     return enumerateTerritoryEliminationMoves(this.gameState, movingPlayer, { eliminationContext });
   }
 
@@ -4211,8 +4266,7 @@ export class ClientSandboxEngine {
       // returned it to match Python's GameEngine.apply_move semantics. In
       // normal sandbox UX we still auto-process to a terminal shape.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS (one player
-        // has all material) without needing to advance phases further.
+        // First, check victory immediately, before advancing phases further.
         this.checkAndApplyVictory();
 
         // PARITY FIX: In traceMode, do NOT advance phases after the last move.
@@ -4310,7 +4364,7 @@ export class ClientSandboxEngine {
       // End-game phase completion for no-change moves (same logic as changed branch).
       // PARITY FIX: In traceMode, skip phase advancement after last move.
       if (!nextMove && this.gameState.gameStatus === 'active') {
-        // First, check victory immediately - this catches Early LPS.
+        // First, check victory immediately.
         this.checkAndApplyVictory();
 
         // In traceMode, do NOT advance phases after the last move for parity with Python.

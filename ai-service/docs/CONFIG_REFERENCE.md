@@ -141,6 +141,7 @@ These flags are read directly by runtime modules and bypass `unified_config`. De
 | `RINGRIFT_EARLY_TERM_THRESHOLD` | Early termination threshold (0 = disabled)          | `0`     |
 | `RINGRIFT_EARLY_TERM_MIN_MOVES` | Min moves before early termination                  | `20`    |
 | `RINGRIFT_USE_PARALLEL_EVAL`    | Enable parallel eval                                | `false` |
+| `RINGRIFT_TURN_GUARD`           | Whole-turn checks at 2p square8/hex8 levels 2-10    | `1`     |
 | `RINGRIFT_PARALLEL_WORKERS`     | Worker count (0 = auto)                             | `0`     |
 | `RINGRIFT_PARALLEL_MIN_MOVES`   | Min moves to use parallel eval                      | `50`    |
 | `RINGRIFT_EVAL_WORKERS`         | Parallel eval workers (auto = cpu_count - 1, min 1) | `auto`  |

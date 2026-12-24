@@ -36,6 +36,30 @@ Any other address, `0.0.0.0` included, is refused unless
 
 - Raft messages (port 4321) are encrypted with the same token.
 
+## Other services that use the token
+
+These listen on loopback and the node's Tailscale addresses only, with no
+override. Without Tailscale they listen on loopback until it comes up.
+
+| Service                      | Port | Open without the token | Needs the token                 |
+| ---------------------------- | ---- | ---------------------- | ------------------------------- |
+| Daemon manager health server | 8790 | `/health`, `/ready`    | `/status`, `/metrics`, `/event` |
+| Unified data sync API        | 8772 | `/health`              | `/status`, `/hosts`, `/trigger` |
+| Data server                  | 8766 | `GET /health`          | Everything else                 |
+| Gossip data sync             | 8771 | Nothing                | Every connection                |
+
+If no token is configured, the HTTP services answer health checks only and
+gossip sync does not start. A gossip connection proves that both sides hold the
+token without sending it (`app/distributed/gossip_channel.py`). Nodes from before
+this change cannot gossip with newer ones, so update them together.
+
+The data server (`scripts/aria2_data_sync.py serve`) sends game databases, models,
+prepared data sets and Elo databases to other nodes. It serves regular files in
+those folders only. A link to a file outside its folder is neither listed nor
+served. The clients in this repository send the token themselves, so update the
+server and its clients together. Torrents cannot carry a token, so data servers
+are not added to them as web seeds.
+
 ## Token sources (priority order)
 
 1. CLI: `--auth-token`
@@ -128,10 +152,10 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 
 ### Authentication Arguments
 
-| Argument         | Description              | Default |
-| ---------------- | ------------------------ | ------- |
-| `--require-auth` | No effect; always on     | -       |
-| `--auth-token`   | Bearer token value       | -       |
+| Argument         | Description          | Default |
+| ---------------- | -------------------- | ------- |
+| `--require-auth` | No effect; always on | -       |
+| `--auth-token`   | Bearer token value   | -       |
 
 ### Network Resilience Arguments
 

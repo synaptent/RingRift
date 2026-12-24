@@ -124,6 +124,10 @@ class BaseAI(ABC):
         self.rng: random.Random = random.Random(self.rng_seed)
         # Lazy swap evaluator for pie-rule decisions (used by search AIs).
         self._swap_evaluator_cache: SwapEvaluator | None = None
+        # Set by turn_guard: the position being decided and the moves allowed
+        # there, and what the guard did for the last move.
+        self.root_choice: tuple[GameState, list[Move]] | None = None
+        self.last_guard: str | None = None
 
     @abstractmethod
     def select_move(self, game_state: GameState) -> Move | None:
@@ -176,6 +180,8 @@ class BaseAI(ABC):
         Returns:
             A list of legal :class:`Move` objects for ``self.player_number``.
         """
+        if self.root_choice is not None and self.root_choice[0] is game_state:
+            return list(self.root_choice[1])
         return self.rules_engine.get_valid_moves(
             game_state,
             self.player_number,

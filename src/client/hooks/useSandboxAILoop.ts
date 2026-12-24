@@ -28,6 +28,10 @@ import { FreezeDebugger } from '../utils/freezeDebugger';
 export interface UseSandboxAILoopOptions {
   setSelected: (pos: Position | undefined) => void;
   setValidTargets: (cells: Position[]) => void;
+  /** Hold the computers after the move on the board until play resumes. */
+  paused?: boolean;
+  /** Show each computer move for at least this long before the next one. */
+  minMoveMs?: number;
 }
 
 export interface UseSandboxAILoopReturn {
@@ -36,7 +40,7 @@ export interface UseSandboxAILoopReturn {
   /** Check if AI should run and start the loop if needed */
   maybeRunSandboxAiIfNeeded: (engineOverride?: ClientSandboxEngine) => void;
   /** Run the AI turn loop (internal, exposed for testing) */
-  runSandboxAiTurnLoop: (engineOverride?: ClientSandboxEngine) => Promise<void>;
+  runSandboxAiTurnLoop: (engineOverride?: ClientSandboxEngine, moves?: number) => Promise<void>;
 }
 
 /**
@@ -48,6 +52,8 @@ export interface UseSandboxAILoopReturn {
 export function useSandboxAILoop({
   setSelected,
   setValidTargets,
+  paused = false,
+  minMoveMs = 0,
 }: UseSandboxAILoopOptions): UseSandboxAILoopReturn {
   const {
     sandboxEngine,
@@ -55,6 +61,10 @@ export function useSandboxAILoop({
     setSandboxStallWarning,
     setSandboxStateVersion,
   } = useSandbox();
+
+  // The loop outlives the render that started it.
+  const pace = useRef({ paused, minMoveMs });
+  pace.current = { paused, minMoveMs };
 
   // Ownership follows the actual board. A previous turn may resolve after a
   // replacement game has already started, including during inter-move delays.
@@ -89,7 +99,7 @@ export function useSandboxAILoop({
   }, [setSandboxStateVersion]);
 
   const runSandboxAiTurnLoop = useCallback(
-    async (engineOverride?: ClientSandboxEngine) => {
+    async (engineOverride?: ClientSandboxEngine, moves = Infinity) => {
       const engine = engineOverride ?? sandboxEngine;
       if (!engine) return;
 
@@ -111,7 +121,7 @@ export function useSandboxAILoop({
         const isModeratelyComplex = stackCount > 30 || isLargeBoard;
 
         // Reduce batch size on complex boards to give browser more breathing room
-        const batchSize = isVeryComplex ? 4 : isModeratelyComplex ? 8 : 32;
+        const batchSize = Math.min(moves, isVeryComplex ? 4 : isModeratelyComplex ? 8 : 32);
 
         // Allow a bounded number of consecutive AI turns per batch to avoid
         // accidental infinite loops, but drive progression one visible move at a
@@ -158,10 +168,11 @@ export function useSandboxAILoop({
           setSelected(undefined);
           setValidTargets([]);
           bumpSandboxTurn();
-          setSandboxLastProgressAt(Date.now());
+          setSandboxLastProgressAt(pace.current.paused ? null : Date.now());
           setSandboxStallWarning(null);
 
           safetyCounter += 1;
+          if (safetyCounter >= moves) return;
 
           // RR-FIX-2026-01-12: Adaptive delay based on board complexity to prevent
           // browser freeze. The key insight is that move enumeration complexity is
@@ -189,13 +200,15 @@ export function useSandboxAILoop({
 
           // Small delay between moves so AI-only games progress in a smooth
           // sequence rather than a single visual burst of many moves.
-          await new Promise((resolve) => window.setTimeout(resolve, baseDelay));
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, Math.max(baseDelay, pace.current.minMoveMs))
+          );
         }
 
         // If the game is still active and the next player is an AI, schedule
         // another batch so AI-vs-AI games continue advancing without manual
         // clicks. The safety counter above still bounds each batch.
-        if (active.current !== loop) return;
+        if (active.current !== loop || pace.current.paused) return;
         const finalState = engine.getGameState();
         const next = finalState.players.find((p) => p.playerNumber === finalState.currentPlayer);
         if (finalState.gameStatus === 'active' && next && next.type === 'ai') {
@@ -224,7 +237,7 @@ export function useSandboxAILoop({
   const maybeRunSandboxAiIfNeeded = useCallback(
     (engineOverride?: ClientSandboxEngine) => {
       const engine = engineOverride ?? sandboxEngine;
-      if (!engine) return;
+      if (!engine || pace.current.paused) return;
 
       const state = engine.getGameState();
       const current = state.players.find((p) => p.playerNumber === state.currentPlayer);
@@ -234,6 +247,27 @@ export function useSandboxAILoop({
     },
     [sandboxEngine, runSandboxAiTurnLoop]
   );
+
+  // Pausing drops a move in progress, and playing on asks for it again.
+  const wasPaused = useRef(paused);
+  useEffect(() => {
+    if (wasPaused.current === paused) return;
+    wasPaused.current = paused;
+    if (paused) {
+      if (sandboxEngine) stop(sandboxEngine);
+      setSandboxLastProgressAt(null);
+      setSandboxStallWarning(null);
+    } else {
+      maybeRunSandboxAiIfNeeded();
+    }
+  }, [
+    paused,
+    sandboxEngine,
+    stop,
+    maybeRunSandboxAiIfNeeded,
+    setSandboxLastProgressAt,
+    setSandboxStallWarning,
+  ]);
 
   return {
     bumpSandboxTurn,

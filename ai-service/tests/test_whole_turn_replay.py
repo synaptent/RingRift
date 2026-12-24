@@ -48,6 +48,12 @@ def test_whole_turn(game: dict, trace: bool) -> None:
                 else GamePhase.LINE_PROCESSING
             )
             assert state.current_phase == phase
+    if game["seed"] == 4034:
+        # Seat 4 is the last with rings here, and still needs three rounds (R172).
+        assert (state.game_status, state.winner) == (GameStatus.ACTIVE, None)
+        assert state.current_phase == GamePhase.RING_PLACEMENT
+        assert state.current_player == game["winner"]
+        return
     assert state.game_status == GameStatus.COMPLETED
     assert state.current_phase == GamePhase.GAME_OVER
     assert state.current_player == state.winner == game["winner"]

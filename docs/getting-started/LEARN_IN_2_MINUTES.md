@@ -1,6 +1,6 @@
 # Learn RingRift in 2 Minutes
 
-> **TL;DR:** Place rings, move stacks, leave markers, form lines, claim territory. First to eliminate enough rings or control enough territory wins.
+> **TL;DR:** Place rings, move stacks, leave markers, form lines, claim territory. First to eliminate enough rings or control enough territory wins, or be the last player able to play.
 
 ---
 
@@ -37,6 +37,9 @@ BEFORE                    AFTER
 - Move in a straight line (min distance = stack height)
 - You **always leave a marker** where you started
 - Land on a marker? It's removed and your **top ring is eliminated**
+- Pass over an opponent's marker: it becomes yours. Pass over your own: that space becomes your territory
+- You can't cross stacks or territory
+- Placed rings this turn? Move **that** stack
 
 ### 3. Lines & Territory
 
@@ -49,25 +52,27 @@ BEFORE                    AFTER
 ```
 
 - **4+ markers in a row** = line (3+ in 3–4p on 8×8/hex8)
-- Costs: you must **eliminate 1 ring** from any stack you control
+- Costs: you must **eliminate 1 ring** from the top of any stack you control
+- Longer line? You may collapse just the required length and pay nothing
+- Sealed-off region that some player has no stack in? You may claim it by eliminating **all your top rings** of one stack outside it
 - Territory is **permanent** and counts toward victory
 
 ---
 
 ## Victory (Pick One)
 
-| Path                  | What You Need                               |
-| --------------------- | ------------------------------------------- |
-| **Ring Elimination**  | Eliminate enough rings (18 on 8×8 2-player) |
-| **Territory Control** | Own more territory than opponents combined  |
-| **Last Standing**     | Be the only one who can still move          |
+| Path                  | What You Need                                                                                             |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| **Ring Elimination**  | Eliminate enough rings (18 on 8×8 2-player), yours or an opponent's                                       |
+| **Territory Control** | Own at least floor(spaces ÷ players) + 1 spaces (33 on 8×8 2-player) and more than all opponents combined |
+| **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                               |
 
 ---
 
 ## Captures (Bonus Mechanic)
 
 ```
-Jump over enemy stack → take their top ring
+Jump over a stack → take their top ring
 
 BEFORE                      AFTER
   A     B     C               A     B     C
@@ -78,9 +83,14 @@ BEFORE                      AFTER
                                        └───┘
 ```
 
-- **Overtake** = jump over adjacent stack, land beyond
+- **Overtake** = jump in a straight line over one stack, yours or an opponent's, near or far. Your cap must be at least as tall as its cap, and you must land at least your stack's height from where you started
 - Captured ring goes to **bottom** of your stack (stays in play)
 - **Chain captures** are mandatory once started
+
+## If You Get Stuck
+
+- **You have stacks but can't place, move or capture:** eliminate all your top rings of one of your stacks
+- **You have no stacks:** if you have a marker and a ring buried in some stack, you may come back by sliding a marker
 
 ---
 
@@ -92,7 +102,7 @@ BEFORE                      AFTER
 | **Marker**    | Colored dot left when you move              |
 | **Territory** | Collapsed space; permanent, blocks movement |
 | **Cap**       | Consecutive top rings of same color         |
-| **Overtake**  | Capture by jumping over opponent stack      |
+| **Overtake**  | Capture by jumping over a stack             |
 
 ---
 

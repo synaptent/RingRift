@@ -30,15 +30,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import http.server
 import json
+import os
 import shutil
+import socket
 import socketserver
 import sqlite3
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -46,13 +49,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 from urllib.error import URLError
-from urllib.parse import urljoin
-from urllib.request import urlopen
+from urllib.parse import unquote
+from urllib.request import Request, urlopen
 
 # Add ai-service to path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app.config.cluster_auth import load_cluster_auth_token
+from app.config.cluster_listener import PrivateListener, is_cluster_authorization
+from app.distributed.aria2_transport import (
+    aria2_input_entry,
+    data_server_headers,
+    is_safe_relative_path,
+)
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("aria2_data_sync")
@@ -212,8 +222,6 @@ def get_file_checksum(path: Path, quick: bool = True) -> str:
 
 def build_local_inventory() -> NodeDataInventory:
     """Build inventory of local data files."""
-    import socket
-
     inventory = NodeDataInventory(
         url=f"http://localhost:{DEFAULT_DATA_PORT}",
         hostname=socket.gethostname(),
@@ -306,69 +314,93 @@ def count_games_in_db(db_path: Path) -> int:
 # HTTP Server for Data Serving
 # ============================================
 
-class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
-    """HTTP handler that serves data directory with inventory endpoint."""
+def find_data_file(path: str) -> Path | None:
+    """Return the real location of a file the data server may send, or None.
 
-    def __init__(self, *args, data_root: Path = ROOT, **kwargs):
-        self.data_root = data_root
-        super().__init__(*args, directory=str(data_root), **kwargs)
+    Args:
+        path: "<category>/<name>", as listed in the inventory
+
+    Only regular files inside the category's own folders qualify. The check is
+    made on the resolved path, so a link that leads elsewhere does not qualify.
+    """
+    category, _, name = path.partition("/")
+    if category == "elo":
+        candidates = [p for p in ELO_DB_PATHS if p.name == name]
+        folders = [p.parent for p in candidates]
+    else:
+        folders = {
+            "games": GAMES_DIRS,
+            "models": [MODELS_DIR],
+            "training": [TRAINING_DIR],
+            "torrents": [TORRENT_DIR],
+        }.get(category, [])
+        candidates = [folder / name for folder in folders]
+
+    try:
+        real_folders = [folder.resolve() for folder in folders]
+        for candidate in candidates:
+            real = candidate.resolve()
+            if real.is_file() and any(real.is_relative_to(folder) for folder in real_folders):
+                return real
+    except (OSError, ValueError, RuntimeError):
+        pass  # A NUL byte, a name that is too long, or a loop of links
+    return None
+
+
+class DataHTTPHandler(http.server.BaseHTTPRequestHandler):
+    """Serves the inventory and the files in it to other cluster nodes.
+
+    Everything except a plain ``GET /health`` needs the cluster token.
+    """
+
+    timeout = 60  # Seconds a silent client may hold a connection
+
+    def parse_request(self) -> bool:
+        """Refuse a request without the token before any handler sees it."""
+        if not super().parse_request():
+            return False
+        is_health_check = self.command == "GET" and self.path == "/health"
+        if is_health_check or is_cluster_authorization(self.headers.get("Authorization", "")):
+            return True
+        self.close_connection = True
+        self.send_error(401)
+        return False
 
     def do_GET(self):
-        if self.path == "/inventory.json":
-            self.send_inventory()
-        elif self.path == "/health":
+        path = unquote(self.path.partition("?")[0]).removeprefix("/")
+        if path == "health":
             self.send_health()
-        # Pre-transfer checksum endpoint (December 2025)
-        elif self.path.startswith("/checksum/"):
-            self.send_checksum(self.path[10:])
-        # BitTorrent endpoints for resilient P2P sync
-        elif self.path == "/torrents.json":
+        elif path == "inventory.json":
+            self.send_inventory()
+        elif path == "torrents.json":
             self.send_torrents_inventory()
-        elif self.path.startswith("/torrents/"):
-            # Serve .torrent files for BitTorrent downloads
-            self.serve_file([TORRENT_DIR], self.path[10:])
-        elif self.path.startswith("/games/"):
-            # Serve from games directory
-            self.serve_file(GAMES_DIRS, self.path[7:])
-        elif self.path.startswith("/models/"):
-            # Serve from models directory
-            self.serve_file([MODELS_DIR], self.path[8:])
-        elif self.path.startswith("/training/"):
-            # Serve from training directory
-            self.serve_file([TRAINING_DIR], self.path[10:])
-        elif self.path.startswith("/elo/"):
-            self.serve_elo_file(self.path[5:])
-        elif self.path == "/unified_elo.db":
-            self.serve_elo_file("unified_elo.db")
+        # Pre-transfer checksum endpoint (December 2025)
+        elif path.startswith("checksum/"):
+            self.send_checksum(path.removeprefix("checksum/"))
+        elif path == "unified_elo.db":  # Legacy path
+            self.serve_file("elo/unified_elo.db")
         else:
-            super().do_GET()
+            self.serve_file(path)
 
-    def serve_file(self, base_dirs: list[Path], filename: str):
-        """Serve a specific file from a directory."""
-        for base_dir in base_dirs:
-            filepath = base_dir / filename
-            if filepath.exists() and filepath.is_file():
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(filepath.stat().st_size))
-                self.end_headers()
-                with open(filepath, "rb") as f:
-                    shutil.copyfileobj(f, self.wfile)
-                return
-        self.send_error(404, f"File not found: {filename}")
-
-    def serve_elo_file(self, filename: str):
-        """Serve the unified ELO database (supports /elo/ and legacy path)."""
-        for elo_path in ELO_DB_PATHS:
-            if elo_path.exists() and elo_path.name == filename:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(elo_path.stat().st_size))
-                self.end_headers()
-                with open(elo_path, "rb") as f:
-                    shutil.copyfileobj(f, self.wfile)
-                return
-        self.send_error(404, f"File not found: {filename}")
+    def serve_file(self, path: str):
+        """Send a data file, named as in the inventory."""
+        # Error replies never repeat the requested name: once decoded it can
+        # contain line breaks.
+        filepath = find_data_file(path)
+        if filepath is None:
+            self.send_error(404)
+            return
+        try:
+            f = open(filepath, "rb")  # noqa: SIM115 - closed by the with below
+        except OSError:
+            self.send_error(404)
+            return
+        with f:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
 
     # Checksum cache to avoid recomputing for frequently requested files
     _checksum_cache: dict[str, tuple[str, int, float]] = {}
@@ -387,34 +419,15 @@ class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
 
         Path format: /checksum/games/myfile.db or /checksum/training/data.npz
         """
-        # Determine which directory to look in based on path prefix
-        if filepath.startswith("games/"):
-            base_dirs = GAMES_DIRS
-            filename = filepath[6:]
-        elif filepath.startswith("models/"):
-            base_dirs = [MODELS_DIR]
-            filename = filepath[7:]
-        elif filepath.startswith("training/"):
-            base_dirs = [TRAINING_DIR]
-            filename = filepath[9:]
-        elif filepath.startswith("elo/"):
-            base_dirs = [p.parent for p in ELO_DB_PATHS if p.exists()]
-            filename = filepath[4:]
+        if filepath.startswith(("games/", "models/", "training/", "elo/")):
+            target_path = find_data_file(filepath)
         else:
-            # Try all directories
-            base_dirs = GAMES_DIRS + [MODELS_DIR, TRAINING_DIR]
-            filename = filepath
-
-        # Find the file
-        target_path = None
-        for base_dir in base_dirs:
-            candidate = base_dir / filename
-            if candidate.exists() and candidate.is_file():
-                target_path = candidate
-                break
+            # No category given: try them in turn
+            matches = (find_data_file(f"{c}/{filepath}") for c in ("games", "models", "training"))
+            target_path = next((match for match in matches if match), None)
 
         if not target_path:
-            self.send_error(404, f"File not found: {filepath}")
+            self.send_error(404)
             return
 
         try:
@@ -451,7 +464,8 @@ class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps(response).encode())
 
         except Exception as e:
-            self.send_error(500, f"Error computing checksum: {e}")
+            logger.debug(f"Error computing checksum: {e}")
+            self.send_error(500)
 
     def _compute_file_checksum(self, path: Path) -> str:
         """Compute SHA256 checksum of a file using streaming read."""
@@ -472,6 +486,8 @@ class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
         files_map: dict[str, dict[str, Any]] = {}
 
         for path, f in inventory.files.items():
+            if find_data_file(path) is None:
+                continue  # Listed locally, but a link out of the folder: not served
             entry = {
                 "name": f.name,
                 "path": f.path,
@@ -522,6 +538,8 @@ class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
         torrents = []
         if TORRENT_DIR.exists():
             for torrent_file in sorted(TORRENT_DIR.glob("*.torrent")):
+                if find_data_file(f"torrents/{torrent_file.name}") is None:
+                    continue
                 try:
                     stat = torrent_file.stat()
                     # Parse torrent to get info_hash and magnet link
@@ -619,36 +637,93 @@ class DataHTTPHandler(http.server.SimpleHTTPRequestHandler):
         logger.debug(f"HTTP: {args[0]}")
 
 
-def run_data_server(port: int = DEFAULT_DATA_PORT):
-    """Run HTTP server to serve data files."""
-    def handler(*args, **kwargs):
-        return DataHTTPHandler(*args, data_root=ROOT, **kwargs)
+class _DataServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """One listening socket. Threads keep a slow download from blocking health checks."""
 
-    with socketserver.TCPServer(("0.0.0.0", port), handler) as httpd:
-        logger.info(f"Data server running on port {port}")
-        logger.info(f"Inventory: http://0.0.0.0:{port}/inventory.json")
-        logger.info(f"Health: http://0.0.0.0:{port}/health")
+    allow_reuse_address = True
+    daemon_threads = True
 
-        inventory = build_local_inventory()
+    def __init__(self, host: str, port: int):
+        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        super().__init__((host, port), DataHTTPHandler)
+
+    def handle_error(self, request, client_address):
+        # A client that hangs up is normal. The default prints a traceback to
+        # stderr, which is a pipe nobody reads when the coordinator started us.
+        logger.debug(f"Request from {client_address} failed: {sys.exc_info()[1]}")
+
+
+async def _serve_data(port: int) -> None:
+    servers: list[_DataServer] = []
+
+    async def start_on(host: str) -> None:
+        server = _DataServer(host, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+
+    listener = PrivateListener("Data server", start_on)
+    try:
+        await listener.bind()
+        logger.info(f"Data server listening on {listener.hosts}, port {port}")
+        if not load_cluster_auth_token():
+            logger.warning("No cluster auth token configured: only /health will answer")
+
+        inventory = await asyncio.to_thread(build_local_inventory)
         logger.info(f"Serving {len(inventory.files)} files ({inventory.total_size_mb:.1f} MB)")
 
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            logger.info("Server stopped")
+        while True:
+            await asyncio.sleep(60)
+            await listener.bind()  # Tailscale may come up after this process
+    finally:
+        for server in servers:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+
+
+def run_data_server(port: int = DEFAULT_DATA_PORT):
+    """Serve data files on loopback and this node's Tailscale addresses."""
+    try:
+        asyncio.run(_serve_data(port))
+    except KeyboardInterrupt:
+        logger.info("Server stopped")
 
 
 # ============================================
 # Node Discovery
 # ============================================
 
+# What build_local_inventory() lists in each category
+_INVENTORY_SUFFIXES = {
+    "games": (".db",),
+    "models": (".pth", ".onnx"),
+    "training": (".npz",),
+    "elo": (".db",),
+}
+
+
+def _is_inventory_path(path: str) -> bool:
+    """Whether a path from another node looks like what build_local_inventory() lists.
+
+    The path becomes part of a URL that gets the token, and of a local path, so
+    the other node must not be able to pick any other folder or kind of file.
+    """
+    category, _, name = path.partition("/")
+    return (
+        "/" not in name
+        and is_safe_relative_path(name)
+        and Path(name).suffix in _INVENTORY_SUFFIXES.get(category, ())
+    )
+
+
 def check_data_node(url: str, timeout: int = 10) -> NodeDataInventory | None:
     """Check if a data node is reachable and get its inventory."""
     inventory = NodeDataInventory(url=url)
 
     try:
-        inv_url = urljoin(url.rstrip("/") + "/", "inventory.json")
-        with urlopen(inv_url, timeout=timeout) as response:
+        request = Request(f"{url.rstrip('/')}/inventory.json")
+        for name, value in data_server_headers(url).items():
+            request.add_unredirected_header(name, value)
+        with urlopen(request, timeout=timeout) as response:
             data = json.loads(response.read().decode())
             inventory.reachable = True
             inventory.hostname = data.get("hostname", "")
@@ -656,13 +731,18 @@ def check_data_node(url: str, timeout: int = 10) -> NodeDataInventory | None:
             inventory.total_size_mb = data.get("total_size_mb", 0)
 
             for path, info in data.get("files", {}).items():
+                if not _is_inventory_path(path):
+                    logger.warning(f"Ignoring unexpected path from {url}: {path!r}")
+                    continue
+                # Take these from the checked path, not from what the node claims
+                category, _, name = path.partition("/")
                 inventory.files[path] = DataFile(
-                    name=info.get("name", path),
+                    name=name,
                     path=path,
                     size_bytes=info.get("size_bytes", 0),
                     mtime=info.get("mtime", 0),
-                    category=info.get("category", "unknown"),
-                    sources=[urljoin(url.rstrip("/") + "/", path)],
+                    category=category,
+                    sources=[f"{url.rstrip('/')}/{path}"],
                 )
 
     except (URLError, TimeoutError, json.JSONDecodeError) as e:
@@ -717,7 +797,7 @@ def aggregate_sources(inventories: dict[str, NodeDataInventory]) -> dict[str, Da
                     sources=[],
                 )
 
-            source_url = urljoin(url.rstrip("/") + "/", path)
+            source_url = f"{url.rstrip('/')}/{path}"
             if source_url not in all_files[path].sources:
                 all_files[path].sources.append(source_url)
 
@@ -768,16 +848,18 @@ def download_with_aria2(
         "--auto-file-renaming", "false",
         "--allow-overwrite", "true",
         "--continue", "true",
-        "--dir", str(full_output_dir),
-        "--out", output_file,
         "--quiet", "true",
+        # The token goes through standard input, not the process list
+        "--input-file", "-",
     ]
-
-    cmd.extend(sources)
+    entry = aria2_input_entry(
+        sources, output_file, directory=full_output_dir, headers=data_server_headers(*sources)
+    )
 
     try:
         result = subprocess.run(
             cmd,
+            input=entry,
             capture_output=True,
             text=True,
             timeout=600,
@@ -796,49 +878,35 @@ def download_with_aria2(
         return False, str(e)[:200]
 
 
-def generate_aria2_input_file(
-    files: list[DataFile],
-    output_path: Path,
-    base_dir: Path,
-) -> int:
-    """Generate aria2 input file for batch download."""
-    lines = []
+def generate_aria2_input(files: list[DataFile], base_dir: Path) -> str:
+    """Build the aria2c input list for a batch download.
 
-    for f in files:
-        if not f.sources:
-            continue
-
-        # First line: primary source
-        lines.append(f.sources[0])
-
-        # Output path
-        rel_path = Path(f.path)
-        out_dir = base_dir / rel_path.parent
-        lines.append(f"  dir={out_dir}")
-        lines.append(f"  out={rel_path.name}")
-
-        # Additional sources as mirrors
-        for source in f.sources[1:]:
-            lines.append(f"  {source}")
-
-        lines.append("")  # Blank line between entries
-
-    output_path.write_text("\n".join(lines))
-    return len(files)
+    It contains the cluster token, so do not write it to disk or log it.
+    """
+    return "".join(
+        aria2_input_entry(
+            f.sources,
+            Path(f.path).name,
+            directory=base_dir / Path(f.path).parent,
+            headers=data_server_headers(*f.sources),
+        )
+        for f in files
+        if f.sources
+    )
 
 
 def batch_download_aria2(
-    input_file: Path,
+    input_list: str,
     connections: int = ARIA2_CONNECTIONS,
     max_concurrent: int = 5,
 ) -> tuple[int, int]:
-    """Run batch download using aria2c input file."""
-    if not input_file.exists():
+    """Run a batch download from an aria2c input list."""
+    if not input_list:
         return 0, 0
 
     cmd = [
         "aria2c",
-        "--input-file", str(input_file),
+        "--input-file", "-",
         "--max-connection-per-server", str(connections),
         "--split", str(ARIA2_SPLIT),
         "--max-concurrent-downloads", str(max_concurrent),
@@ -851,6 +919,7 @@ def batch_download_aria2(
     try:
         result = subprocess.run(
             cmd,
+            input=input_list,
             capture_output=True,
             text=True,
             timeout=3600,
@@ -959,17 +1028,8 @@ def sync_data(
         logger.info("Nothing to sync")
         return 0, 0
 
-    # Generate aria2 input file
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        input_file = Path(f.name)
-
-    generate_aria2_input_file(plan.files_to_download, input_file, ROOT)
-
     logger.info(f"Starting download of {len(plan.files_to_download)} files...")
-    success, failure = batch_download_aria2(input_file)
-
-    # Cleanup
-    input_file.unlink(missing_ok=True)
+    success, failure = batch_download_aria2(generate_aria2_input(plan.files_to_download, ROOT))
 
     logger.info(f"Sync complete: {success} succeeded, {failure} failed")
     return success, failure

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Any, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from app.rules.lps_counts import LpsCount
 
 
 class BoardType(str, Enum):
@@ -350,6 +352,8 @@ class Move(BaseModel):
     # Recovery mode: which success criterion was met (RR-CANON-R112)
     # "line" (a), "fallback" (b1), or "stack_strike" (b2)
     recovery_mode: Optional[str] = Field(None, alias="recoveryMode")
+    # Option 2: the markers to collapse. Option 1: the whole chosen line, only when
+    # the slide completes several (RR-CANON-R112).
     collapse_positions: Optional[tuple[Position, ...]] = Field(
         default=None, alias="collapsePositions"
     )
@@ -574,6 +578,10 @@ class GameState(BaseModel):
         None,
         alias="lpsConsecutiveExclusivePlayer",
     )
+    # One count of last-player-standing rounds per starting seat (RR-CANON-R172):
+    # seat -> app.rules.lps_counts.LpsCount. The single-value lps_* fields above
+    # report one of them.
+    lps_counts: dict[int, LpsCount] = Field(default_factory=dict, alias="lpsCounts")
     # RR-CANON-R172 evidence, present only in explicit-v2 recordings.
     turn_evidence: Optional[list[tuple[StrictInt, StrictInt, StrictInt, StrictInt, StrictInt, StrictInt]]] = Field(
         None, alias="turnEvidence"
@@ -723,6 +731,14 @@ class AIConfig(BaseModel):
         "default - minimax, descent and MCTS use apply_move (equal-time wins "
         "against make/unmake, Dec 2026: level 4 76-44, level 6 15-6, level 7 "
         "36-21)."
+    )
+    turn_guard: Optional[Literal["win", "full"]] = Field(
+        None,
+        alias="turnGuard",
+        description="Whole-turn checks in front of any method "
+        "(app/ai/turn_guard.py). win: play a win that needs the rest of this "
+        "turn. full: also leave out moves that let the opponent win next turn. "
+        "None: off.",
     )
     turn_tactics: Optional[bool] = Field(
         default=None,

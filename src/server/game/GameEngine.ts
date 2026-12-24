@@ -1,4 +1,5 @@
 import {
+  isLastPlayerWithRings,
   startsNextTurn,
   trackTurnStartLps,
   hasRealActionAtTurnStart,
@@ -199,6 +200,8 @@ export class GameEngine {
    */
   private readonly replayMode: boolean;
   private recovering = false;
+  /** Recorded moves still to come during recovery. */
+  private recordedMovesLeft = 0;
   private resolvingBlockedMoves = false;
 
   /**
@@ -1007,6 +1010,10 @@ export class GameEngine {
 
       // Check for game end - victoryResult is set if game is over
       if (result.victoryResult) {
+        // The winning turn may have begun with a capture chain. Saving it as
+        // still open would disagree with the replay when the game is reopened.
+        this.chainCaptureState = undefined;
+
         // Game is over - update the player who made the final move's time (for accurate final state)
         // but don't touch clocks while recovering and always stop all timers on live victory.
         if (!this.recovering) {
@@ -1110,7 +1117,8 @@ export class GameEngine {
       // had real actions for the required number of full rounds.
       if (startsNextTurn(this.gameState, fullMove)) {
         const lpsWinner = this.lastPlayerStandingWinnerAtTurnStart();
-        if (lpsWinner !== undefined) {
+        // An older recording may go on past a win: see isLastPlayerWithRings.
+        if (lpsWinner !== undefined && this.recordedMovesLeft === 0) {
           const elapsed = this.recovering
             ? 0
             : this.clockManager.stopTimerAndGetElapsed(fullMove.player);
@@ -1263,11 +1271,15 @@ export class GameEngine {
   /** Older checkpoints omit some checks and include lossy JSON caches.
    * Never replace validated engine state with the serialized object. */
   public verifyInternalStateAfterReplay(
-    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>
+    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>,
+    finished = false
   ): void {
     const actual = this.getInternalStateForPersistence();
     for (const key of Object.keys(actual) as (keyof typeof actual)[]) {
       if (snapshot[key] === undefined) continue;
+      // Games won in the turn of a capture chain used to be saved with that chain
+      // still open. In a finished game nothing can follow from it, so ignore it.
+      if (finished && key === 'chainCaptureState' && !actual[key]) continue;
       let saved = snapshot[key];
       if (key === 'chainCaptureState' && snapshot.chainCaptureState) {
         const { playerNumber, startPosition, currentPosition, segments } =
@@ -1311,6 +1323,7 @@ export class GameEngine {
           move.player !== this.gameState.currentPlayer
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
+        this.recordedMovesLeft = moves.length - index - 1;
         const result = await this.makeMove(move);
         if (!result.success || this.gameState.moveHistory.length !== index + 1) {
           throw new Error(
@@ -1323,6 +1336,7 @@ export class GameEngine {
       }
     } finally {
       this.recovering = false;
+      this.recordedMovesLeft = 0;
     }
     return terminal;
   }
@@ -1343,7 +1357,9 @@ export class GameEngine {
       if (s.winner !== result.winner || replayed.winner !== result.winner)
         throw new Error('Recorded winner disagrees with replay');
     } else {
-      if (!['timeout', 'resignation', 'abandonment'].includes(result.reason))
+      const olderLastPlayerWin =
+        result.reason === 'last_player_standing' && isLastPlayerWithRings(s, result.winner);
+      if (!olderLastPlayerWin && !['timeout', 'resignation', 'abandonment'].includes(result.reason))
         throw new Error('Recorded result requires a terminal replay');
       if (result.reason !== 'abandonment' && result.winner === undefined)
         throw new Error('Missing winner for host result');

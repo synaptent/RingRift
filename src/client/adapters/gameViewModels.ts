@@ -721,6 +721,26 @@ function toPlayerViewModel(
 // Victory Progress
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** The stalemate tiebreak order (RR-CANON-R173). */
+const STALEMATE_BODY =
+  'Nobody can play on. The most territory wins, then the most rings out (rings still in hand count), then the most markers, then the tied player who last completed a turn action.';
+
+/**
+ * True when a single player owns every ring that is still in hand or on the board.
+ * Such a game still needs three rounds (RR-CANON-R172), except under the
+ * explicit-v2 recording rules and in games saved before December 2026.
+ */
+function onlyOnePlayerHasRings(gameState: GameState): boolean {
+  const owners = new Set<number>();
+  for (const player of gameState.players) {
+    if (player.ringsInHand > 0) owners.add(player.playerNumber);
+  }
+  for (const stack of gameState.board.stacks.values()) {
+    for (const ring of stack.rings) owners.add(ring);
+  }
+  return owners.size === 1;
+}
+
 const DEFAULT_LPS_ROUNDS_REQUIRED = 3;
 
 function getLpsRoundsRequired(gameState: GameState | undefined): number {
@@ -1117,7 +1137,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       weirdState = {
         type: 'structural-stalemate',
         title: 'Stalemate',
-        body: 'Nobody can move! The board is locked. Final scores are based on territory and eliminated rings.',
+        body: STALEMATE_BODY,
         tone: 'critical',
       };
     } else if (
@@ -1129,9 +1149,9 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       weirdState = {
         type: 'last-player-standing',
         title: 'Last Player Standing',
-        body: key.startsWith('game_end.lps.with_anm_fe')
-          ? `Only one player could still make real moves for ${getLpsRoundsRequired(gameState)} consecutive full rounds. Everyone else was blocked — the last player standing wins!`
-          : `Only one player could still make real moves for ${getLpsRoundsRequired(gameState)} consecutive full rounds of turns — they win!`,
+        body: onlyOnePlayerHasRings(gameState)
+          ? 'Nobody else has any rings left — the last player standing wins!'
+          : `For ${getLpsRoundsRequired(gameState)} full rounds in a row, only one player could place, move or capture — the last player standing wins!`,
         tone: 'warning',
       };
     }
@@ -1146,8 +1166,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
           type: weird.type,
           title: isUser ? 'You have no moves this turn' : `${label} has no moves`,
           body: isUser
-            ? 'You have stacks but nowhere to go this turn. Rings will be removed from the top of your stacks until you can move again.'
-            : `${label} has stacks but nowhere to go. Rings will be removed from the top of their stacks until they can move again.`,
+            ? 'You have stacks but nowhere to go this turn. Unless you can claim an area, you must choose one of your stacks and give up all your rings on top of it.'
+            : `${label} has stacks but nowhere to go. Unless they can claim an area, they must choose one of their stacks and give up all their rings on top of it.`,
           tone: 'warning',
         };
         break;
@@ -1176,12 +1196,10 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
         const { label, isUser } = resolvePlayerLabel(weird.playerNumber);
         weirdState = {
           type: weird.type,
-          title: isUser
-            ? 'Your stacks are being sacrificed'
-            : `${label}'s stacks are being sacrificed`,
+          title: isUser ? 'You have to give up rings' : `${label} has to give up rings`,
           body: isUser
-            ? 'You have stacks but no moves available. Rings are being removed from the top of your stacks each turn. Each removed ring is permanently eliminated.'
-            : `${label} has stacks but no moves available. Rings are being removed from the top of their stacks each turn. Each removed ring is permanently eliminated.`,
+            ? 'You have stacks but no moves available. Choose one of your stacks: all your rings on top of it leave the game. They count towards your rings out.'
+            : `${label} has stacks but no moves available. They must choose one of their stacks: all their rings on top of it leave the game and count towards their rings out.`,
           tone: 'warning',
         };
         break;
@@ -1190,7 +1208,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
         weirdState = {
           type: weird.type,
           title: 'Stalemate',
-          body: 'Nobody can move! The board is locked. Final scores are based on territory and eliminated rings.',
+          body: STALEMATE_BODY,
           tone: 'critical',
         };
         break;

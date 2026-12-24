@@ -35,6 +35,7 @@ export type GameEndTiebreakKind =
   | 'territory_spaces'
   | 'eliminated_rings'
   | 'markers'
+  /** The tied player who most recently completed a turn action (RR-CANON-R173). */
   | 'last_real_action';
 
 export interface GameEndPlayerScoreBreakdown {

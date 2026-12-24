@@ -125,6 +125,10 @@ The HealthServer daemon exposes these endpoints on port 8790:
 | `/metrics` | Prometheus metrics | OpenMetrics format            |
 | `/status`  | Detailed status    | JSON with full health details |
 
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](../infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
+
 ## Health Check Result Protocol
 
 All health checks return a standardized result:

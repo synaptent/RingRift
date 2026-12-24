@@ -62,3 +62,34 @@ export function trackTurnStartLps(
   });
   return result.isVictory ? result.winner : undefined;
 }
+
+/**
+ * Older recordings may end by last player standing at another point than R172
+ * does now. Their three rounds were counted from one seat only, so a win could
+ * come a round later, and the last player with rings won at once.
+ *
+ * Readers therefore play on past a win while recorded actions remain, and
+ * accept the recorded winner after the last action if this returns true.
+ */
+export function isLastPlayerWithRings(
+  state: GameState,
+  player: number | null | undefined
+): boolean {
+  return (
+    state.gameStatus === 'active' &&
+    state.currentPhase === 'ring_placement' &&
+    state.players.every(
+      (p) => playerHasMaterial(state, p.playerNumber) === (p.playerNumber === player)
+    )
+  );
+}
+
+/** The finished position an older host saved for such a win, or `state` itself. */
+export function asOlderLastPlayerWin(
+  state: GameState,
+  result: { reason: string; winner?: number | undefined } | null | undefined
+): GameState {
+  if (result?.reason !== 'last_player_standing' || !isLastPlayerWithRings(state, result.winner))
+    return state;
+  return { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner: result.winner };
+}

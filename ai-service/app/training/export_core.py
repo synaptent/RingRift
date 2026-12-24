@@ -271,6 +271,28 @@ def merge_policy_targets(
     return np.fromiter(merged, dtype=np.int32, count=len(merged)), probabilities
 
 
+def finish_if_last_with_rings(state: GameState, seat: int | None) -> GameState | None:
+    """The finished game if only ``seat`` has rings left, else None.
+
+    Older records end at that point. That player now needs three more rounds
+    first (R172), so the replay itself is still active there.
+    """
+    from app.models import GamePhase, GameStatus
+    from app.rules.core import count_rings_in_play_for_player
+
+    # A pending move or capture can still change the result.
+    if state.game_status != GameStatus.ACTIVE or state.current_phase not in (
+        GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING, GamePhase.RING_PLACEMENT,
+    ):
+        return None
+    with_rings = [
+        p.player_number for p in state.players if count_rings_in_play_for_player(state, p.player_number) > 0
+    ]
+    if with_rings != [seat]:
+        return None
+    return state.model_copy(update={"game_status": GameStatus.COMPLETED, "winner": seat})
+
+
 def _finish_turn_if_won(state: GameState, seat: int) -> GameState | None:
     """The finished game if ``seat`` has won with only end-of-turn steps left, else None."""
     from app.game_engine import GameEngine
@@ -327,7 +349,7 @@ def resolve_multiplayer_outcome(
     if stopped_by is not None:
         return None, stopped_by
     if stored_winner is not None and state.game_status == GameStatus.ACTIVE:
-        finished = _finish_turn_if_won(state, stored_winner)
+        finished = finish_if_last_with_rings(state, stored_winner) or _finish_turn_if_won(state, stored_winner)
         if finished is not None:
             return finished, None
     return None, "undecided"

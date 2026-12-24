@@ -259,6 +259,15 @@ function Challenge({
           board={state.board}
           boardType={state.boardType}
           onCellClick={attempt}
+          stackDrag={
+            finished
+              ? undefined
+              : {
+                  player,
+                  targets,
+                  onMiss: (to) => say('That stack cannot land on ' + pos(to) + '.'),
+                }
+          }
           onClearSelection={clear}
           onShowKeyboardHelp={() => setHelp(true)}
           selectedPosition={selected}

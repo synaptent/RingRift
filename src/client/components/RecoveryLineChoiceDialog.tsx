@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
+  positionsEqual,
   stringToPosition,
   type Position,
   type Move,
@@ -8,6 +9,7 @@ import {
 } from '../../shared/types/game';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 
 export interface RecoveryLineChoiceDialogProps {
   boardType: BoardType;
@@ -27,6 +29,9 @@ export function RecoveryLineChoiceDialog({
     (a, b) => Number(b.recoveryOption === 2) - Number(a.recoveryOption === 2)
   );
   const { from, to } = ordered[0];
+  // A paid choice names its line only when the slide completes several (R112).
+  const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
+  const all = eachSpaceOnce(ordered.map((c) => c.collapsePositions));
 
   return (
     <Dialog
@@ -44,37 +49,53 @@ export function RecoveryLineChoiceDialog({
         </h2>
         <p id="recovery-choice-description" className="text-soft">
           {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
+          {severalLines ? 'This slide makes more than one line. Pick one to claim. ' : ''}
           {ordered[0].recoveryOption === 2
-            ? 'Claim part of the line for free, or all of it for one of your buried rings.'
-            : 'It costs one of your buried rings. Pick the stack to take it from.'}
+            ? severalLines
+              ? 'Part of a longer line is free. A whole line costs one of your buried rings.'
+              : 'Claim part of the line for free, or all of it for one of your buried rings.'
+            : 'It costs one of your buried rings. Pick the stack to take it from.'}{' '}
+          If this also seals off an area, claiming it costs a buried ring from outside it.
         </p>
       </div>
       <div className="grid gap-3">
         {ordered.map((choice, index) => {
           const free = choice.recoveryOption === 2;
           const stack = choice.extractionStacks?.[0];
+          const payer = stack ? stringToPosition(stack) : undefined;
+          const strikeLosses = !payer
+            ? ''
+            : positionsEqual(payer, choice.to)
+              ? ` ${coord(choice.to)} loses two rings in all.`
+              : ` ${coord(choice.to)} and ${coord(payer)} each lose one ring.`;
           const effect =
             choice.recoveryMode === 'stack_strike'
-              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.`
+              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.${strikeLosses}`
               : choice.recoveryMode === 'fallback'
                 ? 'Your marker moves. No line is made.'
-                : 'The whole line becomes your territory.';
+                : choice.collapsePositions?.length
+                  ? `Claim the whole line: ${choice.collapsePositions.map(coord).join(', ')}.`
+                  : 'The whole line becomes your territory.';
           return (
             <button
               key={choice.id}
               type="button"
               onClick={() => onChoose(choice)}
               ref={index === 0 ? firstRef : undefined}
-              className={'rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent'}
+              className="flex items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
             >
-              <span className="block font-bold">
-                {free
-                  ? `Claim ${choice.collapsePositions?.map(coord).join(', ')} for free`
-                  : 'Pay one buried ring' +
-                    (stack ? ` from ${coord(stringToPosition(stack))}` : '')}
-              </span>
-              <span className="mt-1 block text-sm text-soft">
-                {free ? 'You keep all your buried rings.' : effect}
+              {severalLines && choice.collapsePositions && (
+                <SpacesPicture spaces={choice.collapsePositions} all={all} />
+              )}
+              <span>
+                <span className="block font-bold">
+                  {free
+                    ? `Claim ${choice.collapsePositions?.map(coord).join(', ')} for free`
+                    : 'Pay one buried ring' + (payer ? ` from ${coord(payer)}` : '')}
+                </span>
+                <span className="mt-1 block text-sm text-soft">
+                  {free ? 'This line costs no buried ring.' : effect}
+                </span>
               </span>
             </button>
           );

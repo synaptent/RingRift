@@ -22,6 +22,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from .gpu_game_types import HEX_DIRECTIONS, get_board_cell_count, is_hex_board
+from .gpu_move_generation import refresh_stack_metadata
+
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
 
@@ -30,14 +33,8 @@ if TYPE_CHECKING:
 # Territory Processing (RR-CANON-R140-R146)
 # =============================================================================
 
-# Neighbor offsets for different board types
-# Square boards: 4-connectivity (von Neumann)
+# Square boards: 4-connectivity (von Neumann). Hex boards use HEX_DIRECTIONS.
 SQUARE_DIRECTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-
-# Hexagonal boards in offset coordinates (odd-r layout):
-# Even rows have different neighbor offsets than odd rows
-HEX_EVEN_ROW_DIRECTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, 1), (1, 1)]
-HEX_ODD_ROW_DIRECTIONS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1)]
 
 
 def _get_neighbors(
@@ -57,11 +54,7 @@ def _get_neighbors(
     Returns:
         List of (ny, nx) neighbor positions within board bounds
     """
-    if is_hex:
-        # Hexagonal boards use offset coordinates with row-dependent neighbors
-        directions = HEX_EVEN_ROW_DIRECTIONS if y % 2 == 0 else HEX_ODD_ROW_DIRECTIONS
-    else:
-        directions = SQUARE_DIRECTIONS
+    directions = HEX_DIRECTIONS if is_hex else SQUARE_DIRECTIONS
 
     neighbors = []
     for dy, dx in directions:
@@ -69,15 +62,6 @@ def _get_neighbors(
         if 0 <= ny < board_size and 0 <= nx < board_size:
             neighbors.append((ny, nx))
     return neighbors
-
-
-def _is_hex_board(board_size: int) -> bool:
-    """Check if board size indicates a hexagonal board.
-
-    Hexagonal boards use sizes 25 (canonical hex) or 9 (hex8).
-    Square boards use sizes 8 or 19.
-    """
-    return board_size in (25, 9)
 
 
 def _find_eligible_territory_cap(
@@ -147,7 +131,7 @@ def _find_all_regions(
 
     December 2025: Fixed to use proper neighbor connectivity:
     - Square boards: 4-connectivity (von Neumann)
-    - Hexagonal boards: 6-connectivity with row-dependent offsets
+    - Hexagonal boards: 6-connectivity
 
     Optimized 2025-12-13: Use deque for O(1) queue ops and numpy for visited tracking.
 
@@ -160,7 +144,7 @@ def _find_all_regions(
     """
     board_size = state.board_size
     g = game_idx
-    is_hex = _is_hex_board(board_size)
+    is_hex = is_hex_board(board_size)
 
     # Non-collapsed cells are those that are not territory (collapsed spaces)
     non_collapsed = ~state.is_collapsed[g].cpu().numpy()
@@ -219,7 +203,7 @@ def _find_regions_with_border_color(
     """
     board_size = state.board_size
     g = game_idx
-    is_hex = _is_hex_board(board_size)
+    is_hex = is_hex_board(board_size)
 
     # Pre-extract numpy arrays
     non_collapsed = ~state.is_collapsed[g].cpu().numpy()
@@ -286,7 +270,7 @@ def _is_physically_disconnected(
     """
     board_size = state.board_size
     g = game_idx
-    is_hex = _is_hex_board(board_size)
+    is_hex = is_hex_board(board_size)
 
     # Pre-extract all numpy arrays at once
     non_collapsed = ~state.is_collapsed[g].cpu().numpy()
@@ -420,7 +404,7 @@ def _is_color_disconnected(
                 height = stack_height_np[y, x]
                 if height > 0:
                     # Check all rings in the stack (bottom to top)
-                    for depth in range(int(height)):
+                    for depth in range(min(int(height), ring_stack_np.shape[-1])):
                         ring_owner = ring_stack_np[y, x, depth]
                         if ring_owner > 0:
                             active_colors.add(int(ring_owner))
@@ -512,7 +496,7 @@ def compute_territory_batch(
     region_positions: dict[int, tuple[int, int]] = {}  # Last region position per game
     batch_size = state.batch_size
     board_size = state.board_size
-    is_hex = _is_hex_board(board_size)
+    is_hex = is_hex_board(board_size)
 
     if game_mask is None:
         game_mask = state.get_active_mask()
@@ -554,7 +538,7 @@ def compute_territory_batch(
                 for x in range(board_size):
                     height = int(stack_height_np[y, x])
                     if height > 0:
-                        for depth in range(height):
+                        for depth in range(min(height, ring_stack_np.shape[-1])):
                             ring_owner = int(ring_stack_np[y, x, depth])
                             if ring_owner > 0:
                                 active_colors.add(ring_owner)
@@ -634,14 +618,19 @@ def compute_territory_batch(
                         # Remove any stacks - use numpy for reading
                         sh = int(stack_height_np[y, x])
                         if sh > 0:
-                            # Track which player lost the rings - use numpy
+                            # Each ring is lost by its own player, buried ones included
+                            rings = state.ring_stack[g, y, x, :sh].cpu().numpy()
+                            for owner in rings[rings > 0].tolist():
+                                state.eliminated_rings[g, owner] += 1
+                            # Rings beyond the recorded depth count for the stack's owner
                             so = int(stack_owner_np[y, x])
                             if so > 0:
-                                state.eliminated_rings[g, so] += sh
+                                state.eliminated_rings[g, so] += sh - int((rings > 0).sum())
                             # Player processing territory CAUSED these eliminations (for victory)
                             state.rings_caused_eliminated[g, player] += sh
                             state.stack_height[g, y, x] = 0
                             state.stack_owner[g, y, x] = 0
+                            state.ring_stack[g, y, x, :] = 0
                             # Update local numpy copy for consistency
                             stack_height_np[y, x] = 0
                             stack_owner_np[y, x] = 0
@@ -696,7 +685,7 @@ def compute_territory_batch(
                     # Check for territory victory AFTER region collapse but BEFORE self-elimination
                     # Per RR-CANON-R171/R062: territory victory if player has >= min AND > all opponents
                     # If victory achieved, skip self-elimination - game ends immediately (matches CPU)
-                    total_spaces = board_size * board_size
+                    total_spaces = get_board_cell_count(board_size)
                     min_threshold = total_spaces // state.num_players + 1
                     # Use pre-extracted territory_count_np to avoid .item() calls (Dec 2025 optimization)
                     player_territory = int(territory_count_np[player])
@@ -788,6 +777,11 @@ def compute_territory_batch(
                 if found_processable:
                     break
 
+            if found_processable:
+                # The region's stacks are gone and the cap that paid for it may have
+                # uncovered another player's rings: work out control from the rings.
+                refresh_stack_metadata(state, torch.tensor([g], device=state.device))
+
             if not found_processable or won:
                 break  # Nothing left to process, or the game is over
 
@@ -797,6 +791,8 @@ def compute_territory_batch(
             stack_owner_np = state.stack_owner[g].cpu().numpy()
             is_collapsed_np = state.is_collapsed[g].cpu().numpy()
             marker_owner_np = state.marker_owner[g].cpu().numpy() if hasattr(state, 'marker_owner') else None
+            ring_under_cap_np = state.ring_under_cap[g].cpu().numpy() if hasattr(state, 'ring_under_cap') else None
+            buried_at_np = state.buried_at[g].cpu().numpy() if hasattr(state, 'buried_at') else None
 
             # RR-CANON-R142 fix: Compute ActiveColors correctly (ALL rings, not just controlling)
             # Empty regions can still be color-disconnected even with 1 controlling player

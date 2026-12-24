@@ -11,6 +11,8 @@ import { Server as SocketIOServer } from 'socket.io';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { GameSession } from '../../src/server/game/GameSession';
 import { hashGameStateSHA256 } from '../../src/shared/engine/core';
+import { scorePosition } from '../../src/shared/engine/finalScore';
+import { isLastPlayerWithRings } from '../../src/shared/engine/turnStartLps';
 import type { GameState } from '../../src/shared/types/game';
 
 // Mock database
@@ -498,6 +500,138 @@ describe('GameSession restore after restart', () => {
       conflict.terminate();
     }
   });
+  describe('finished games', () => {
+    /** Plays random legal moves, captures first, until `stop` or the game ends. */
+    async function play(seed: number, stop: (state: GameState) => boolean = () => false) {
+      const game = { ...record('finished'), rngSeed: seed };
+      mockGameFindUnique.mockResolvedValue(game);
+      const session = new GameSession(game.id, createMockIo(), {} as never, new Map());
+      await session.initialize();
+      const engine = (session as any).gameEngine;
+      engine.interactionManager = undefined;
+      let state = session.getGameState();
+      let result;
+      let lastType;
+      let next = seed;
+      for (let step = 0; step < 300; step++) {
+        if (state.gameStatus !== 'active' || stop(state)) break;
+        const moves = session.getValidMoves(state.currentPlayer);
+        const captures = moves.filter((m) => /capture/.test(m.type));
+        const options = captures.length ? captures : moves;
+        next = (Math.imul(1664525, next) + 1013904223) >>> 0;
+        const { id, timestamp, moveNumber, ...data } = options[next % options.length];
+        const applied = await engine.makeMove(data);
+        expect(applied.error).toBeUndefined();
+        lastType = data.type;
+        result = applied.gameResult;
+        state = session.getGameState();
+      }
+      const internal = engine.getInternalStateForPersistence();
+      session.terminate();
+      return { game, state, result, internal, lastType };
+    }
+
+    /** The database row a host writes when `final` is the finished position. */
+    function saved(game: ReturnType<typeof record>, final: GameState, result: any, internal: any) {
+      return {
+        ...game,
+        status: 'completed',
+        winnerId: 'player-' + result.winner,
+        outcome: result.reason,
+        moves: final.moveHistory.map((m) => ({
+          moveNumber: m.moveNumber,
+          moveType: m.type,
+          timestamp: m.timestamp,
+          id: m.id,
+          playerId: 'player-' + m.player,
+          position: { from: m.from, to: m.to },
+          moveData: JSON.parse(JSON.stringify(m)),
+        })),
+        gameState: JSON.stringify({
+          players: final.players,
+          result,
+          _stateHashVersion: 2,
+          _stateHash: hashGameStateSHA256(final),
+          _checkpoint: final.moveHistory.length,
+          _internalState: internal,
+        }),
+      };
+    }
+
+    async function reopen(row: ReturnType<typeof saved>) {
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession(row.id, createMockIo(), {} as never, new Map());
+      try {
+        await session.initialize();
+        return session.getGameState();
+      } finally {
+        session.terminate();
+      }
+    }
+
+    it('reopens a game won in the turn of a capture chain', async () => {
+      const { game, state, result, internal, lastType } = await play(25);
+      expect(lastType).toBe('continue_capture_segment');
+      expect(state.moveHistory.at(-1)?.type).not.toBe('continue_capture_segment');
+      expect(state.gameStatus).toBe('completed');
+      expect(internal.chainCaptureState).toBeUndefined();
+      const row = saved(game, state, result, internal);
+      const reopened = await reopen(row);
+      expect(reopened).toMatchObject({ gameStatus: 'completed', winner: state.winner });
+      expect(boardKey(reopened)).toBe(boardKey(state));
+
+      // Earlier hosts saved the chain as still open.
+      const chain = {
+        playerNumber: state.winner,
+        startPosition: { x: 0, y: 0 },
+        currentPosition: { x: 2, y: 0 },
+        segments: [],
+      };
+      const older = saved(game, state, result, { ...internal, chainCaptureState: chain });
+      expect((await reopen(older)).winner).toBe(state.winner);
+      // The rest of the saved position must still agree.
+      await expect(
+        reopen(saved(game, state, result, { ...internal, hasPlacedThisTurn: true }))
+      ).rejects.toThrow(/hasPlacedThisTurn/);
+    });
+
+    it('reopens a last-player win that an earlier host ended before three solo rounds', async () => {
+      const { game, state, internal } = await play(
+        41,
+        (s) => isLastPlayerWithRings(s, 1) || isLastPlayerWithRings(s, 2)
+      );
+      expect(state.gameStatus).toBe('active');
+      const winner = isLastPlayerWithRings(state, 1) ? 1 : 2;
+      const finish = (seat: number) => {
+        const final: GameState = {
+          ...state,
+          gameStatus: 'completed',
+          currentPhase: 'game_over',
+          winner: seat,
+        };
+        const result = {
+          winner: seat,
+          reason: 'last_player_standing',
+          finalScore: scorePosition(state),
+        };
+        return saved(game, final, result, internal);
+      };
+      const reopened = await reopen(finish(winner));
+      expect(reopened).toMatchObject({
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner,
+      });
+      expect(boardKey(reopened)).toBe(boardKey(state));
+
+      await expect(reopen(finish(3 - winner))).rejects.toThrow(/Checkpoint/);
+      await expect(reopen({ ...finish(winner), status: 'active' })).rejects.toThrow(/Checkpoint/);
+      const row = finish(winner);
+      row.gameState = row.gameState.replace(/"_stateHash":"[0-9a-f]+"/, '"_stateHash":"0"');
+      await expect(reopen(row)).rejects.toThrow(/Checkpoint/);
+    });
+  });
+
   it('recovers an external completion without a fake move or another clock', async () => {
     const result = {
       reason: 'resignation',

@@ -3,7 +3,7 @@ import type {
   LoadableScenario,
 } from '../../src/client/sandbox/scenarioTypes';
 import { SCENARIO_RULES_CONCEPTS } from '../../src/client/sandbox/scenarioTypes';
-import curatedBundle from '../../public/scenarios/curated.json';
+import curatedBundle from '../../src/client/public/scenarios/curated.json';
 
 const curatedScenarios = (curatedBundle as unknown as CuratedScenarioBundle)
   .scenarios as LoadableScenario[];

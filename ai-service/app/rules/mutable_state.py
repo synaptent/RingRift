@@ -24,6 +24,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,7 @@ class MoveUndo:
     prev_lps_exclusive_player: int | None = None
     prev_lps_consecutive_exclusive_rounds: int = 0
     prev_lps_consecutive_exclusive_player: int | None = None
+    prev_lps_counts: dict = field(default_factory=dict)
 
     # === Optional for chain captures ===
     chain_capture_stack: list["MoveUndo"] | None = None
@@ -456,6 +458,7 @@ class MutableGameState:
         self._lps_exclusive_player_for_completed_round: int | None = None
         self._lps_consecutive_exclusive_rounds: int = 0
         self._lps_consecutive_exclusive_player: int | None = None
+        self._lps_counts: dict = {}  # replaced on change, never edited in place
         self._lps_rounds_required: int = 3  # Configurable LPS threshold
 
         # Immutable reference fields (for context and conversion back)
@@ -539,6 +542,7 @@ class MutableGameState:
         mutable._lps_consecutive_exclusive_player = (
             state.lps_consecutive_exclusive_player
         )
+        mutable._lps_counts = state.lps_counts
         mutable._lps_rounds_required = getattr(state, 'lps_rounds_required', 3)
 
         # Copy immutable reference fields
@@ -609,6 +613,7 @@ class MutableGameState:
         clone._lps_exclusive_player_for_completed_round = self._lps_exclusive_player_for_completed_round
         clone._lps_consecutive_exclusive_rounds = self._lps_consecutive_exclusive_rounds
         clone._lps_consecutive_exclusive_player = self._lps_consecutive_exclusive_player
+        clone._lps_counts = self._lps_counts
         clone._lps_rounds_required = self._lps_rounds_required
 
         # Copy immutable reference fields (shallow - these don't change)
@@ -716,6 +721,7 @@ class MutableGameState:
             lpsExclusivePlayerForCompletedRound=lps_exclusive,
             lpsConsecutiveExclusiveRounds=self._lps_consecutive_exclusive_rounds,
             lpsConsecutiveExclusivePlayer=self._lps_consecutive_exclusive_player,
+            lpsCounts=self._lps_counts,
             lpsRoundsRequired=self._lps_rounds_required,
         )
 
@@ -845,6 +851,11 @@ class MutableGameState:
         return self._lps_rounds_required
 
     @property
+    def lps_counts(self) -> dict:
+        """Last-player-standing rounds per starting seat."""
+        return self._lps_counts
+
+    @property
     def lps_round_index(self) -> int:
         """Current LPS round index."""
         return self._lps_round_index
@@ -956,6 +967,7 @@ class MutableGameState:
         undo.prev_move_history_len = len(self._move_history)
 
         # Capture LPS state
+        undo.prev_lps_counts = self._lps_counts
         undo.prev_lps_round_index = self._lps_round_index
         undo.prev_lps_actor_mask = dict(self._lps_current_round_actor_mask)
         undo.prev_lps_current_round_first_player = (
@@ -1104,6 +1116,7 @@ class MutableGameState:
         self._move_history = self._move_history[:undo.prev_move_history_len]
 
         # Restore LPS state
+        self._lps_counts = undo.prev_lps_counts
         self._lps_round_index = undo.prev_lps_round_index
         self._lps_current_round_actor_mask = dict(undo.prev_lps_actor_mask)
         self._lps_current_round_first_player = (
@@ -1591,8 +1604,11 @@ class MutableGameState:
         """Check if game has ended.
 
         Game ends when:
-        - Only one player remains (has rings)
         - GameStatus is COMPLETED
+        - No stacks remain and the last player with rings cannot place one
+
+        The last player with rings has not won yet: they still need three
+        rounds (RR-CANON-R172), which this view does not count.
 
         Returns:
             True if game has ended, False otherwise.
@@ -1604,10 +1620,8 @@ class MutableGameState:
         if len(active_players) > 1:
             return False
         # A lone player who can still place on a bare board is not done yet.
-        return bool(
-            self._stacks
-            or not active_players
-            or not self._has_any_legal_placement_on_bare_board(active_players[0])
+        return not self._stacks and not (
+            active_players and self._has_any_legal_placement_on_bare_board(active_players[0])
         )
 
     def get_winner(self) -> int | None:
@@ -1623,11 +1637,7 @@ class MutableGameState:
         if not self.is_game_over():
             return None
 
-        active_players = self._get_active_player_numbers()
-        if len(active_players) == 1:
-            return active_players[0]
-
-        return None
+        return self._resolve_stalemate_tiebreak()
 
     def _check_victory_conditions(self) -> bool:
         """Check if victory conditions are met and update state.
@@ -1639,8 +1649,7 @@ class MutableGameState:
         Victory conditions checked (in order, matching VictoryAggregate.ts):
         1. Ring elimination threshold (RR-CANON-R061)
         2. Territory victory (RR-CANON-R062-v2)
-        3. Last player standing (all others eliminated)
-        4. Bare-board stalemate (RR-CANON-R173), when nobody can place
+        3. Bare-board stalemate (RR-CANON-R173), when nobody can place
 
         Seat departures (R185) need no handling: they exist only under
         ``explicit-v2``, which ``from_immutable`` refuses.
@@ -1677,16 +1686,10 @@ class MutableGameState:
                     self._game_status = GameStatus.COMPLETED
                     return True
 
-        # 3. Early last player standing: applies only while stacks remain.
         if self._stacks:
-            active_players = self._get_active_player_numbers()
-            if len(active_players) == 1:
-                self._winner = active_players[0]
-                self._game_status = GameStatus.COMPLETED
-                return True
             return False
 
-        # 4. Bare board: a stalemate unless a player holding rings can place
+        # 3. Bare board: a stalemate unless a player holding rings can place
         # one. Rings nobody can place count as eliminated.
         holders = [pn for pn, ps in self._players.items() if ps.rings_in_hand > 0]
         if any(self._has_any_legal_placement_on_bare_board(pn) for pn in holders):
@@ -2017,7 +2020,11 @@ class MutableGameState:
 
         # For line recovery, collapse markers
         if recovery_mode not in ("fallback", "stack_strike"):
-            collapse_positions = getattr(move, 'collapse_positions', None)
+            # A paid move that completes one line does not name it (R115).
+            collapse_positions = (
+                getattr(move, 'collapse_positions', None)
+                or self._completed_recovery_line(move.to, player)
+            )
             if collapse_positions:
                 for pos in collapse_positions:
                     pos_key = pos.to_key()
@@ -2091,6 +2098,22 @@ class MutableGameState:
                             break
                         except ValueError:
                             pass
+
+    def _completed_recovery_line(self, to: Position, player: int) -> list[Position]:
+        """The first line completed at ``to``, as the rules engine picks it."""
+        from app.rules.recovery import _completed_lines_at
+
+        # The helper only reads these board fields.
+        board = SimpleNamespace(
+            type=self._board_type,
+            size=self._board_size,
+            markers=self._markers,
+            stacks=self._stacks,
+            collapsed_spaces=self._collapsed,
+        )
+        line_length = get_effective_line_length(self._board_type, self._max_players)
+        lines = _completed_lines_at(board, player, to, line_length)
+        return lines[0] if lines else []
 
     def _make_process_line(self, move: Move, undo: MoveUndo) -> None:
         """Apply line processing move (PROCESS_LINE, CHOOSE_LINE_OPTION, etc.).

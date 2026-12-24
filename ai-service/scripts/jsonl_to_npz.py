@@ -579,7 +579,7 @@ def _gpu_selfplay_scalar_value(
 
 def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int) -> GameState:
     """Assign labels only from the replay, never from an unverified stored snapshot."""
-    from app.training.export_core import resolve_multiplayer_outcome
+    from app.training.export_core import finish_if_last_with_rings, resolve_multiplayer_outcome
 
     stored = record.get("winner")
     if type(seats) is not int or seats not in (2, 3, 4):
@@ -594,7 +594,10 @@ def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int
             raise ValueError(f"No usable multiplayer result: {reason}")
         return resolved
     if state.game_status != GameStatus.COMPLETED:
-        raise ValueError("No completed two-player result")
+        finished = finish_if_last_with_rings(state, stored)
+        if finished is None:
+            raise ValueError("No completed two-player result")
+        return finished
     return state
 
 
@@ -1296,6 +1299,15 @@ class ConversionError(ValueError):
 
 def _publish(output: Path, columns: dict[str, Any]) -> None:
     """Stage beside the destination so a failed write preserves the last good dataset."""
+    from app.training.training_exclusions import check_original, is_reserved_id
+
+    check_original(output)
+    if output.name.startswith(("experimental_", "legacy_")):
+        columns = dict(columns, analysis_only=np.asarray(True))
+    if "game_ids" in columns and any(
+        is_reserved_id(k.decode() if isinstance(k, bytes) else str(k)) for k in columns["game_ids"]
+    ):
+        raise ConversionError("Reserved evaluation game in JSONL export")
     rows = len(columns["features"])
     for name in ("globals", "values", "values_mp", "num_players", "policy_indices", "policy_values",
                  "move_numbers", "total_game_moves", "phases", "heuristics", "game_ids"):
@@ -1583,9 +1595,58 @@ class CheckpointManager:
             logger.warning("Could not retire checkpoint files: %s", exc)
 
 
+def _split_facts(record: dict[str, Any]) -> tuple[set[str], bool]:
+    from app.training.export_source_policy import _is_truthy_db_value
+    from app.training.training_exclusions import ID_FIELDS, has_reserved_id, source_is_reserved
+
+    identifiers = set()
+    excluded = False
+    for row in (record, record.get("metadata"), record.get("metadata_json")):
+        if isinstance(row, str):
+            try:
+                row = json.loads(row)
+            except ValueError as exc:
+                raise ConversionError("Malformed JSONL source metadata") from exc
+        if not isinstance(row, dict):
+            continue
+        for key in ID_FIELDS:
+            value = row.get(key)
+            if type(value) in (str, int) and str(value).strip():
+                identifiers.add(str(value).strip().lower())
+        if (source_is_reserved(row.get("source")) or has_reserved_id(row)
+                or _is_truthy_db_value(row.get("excluded_from_training"))):
+            excluded = True
+    return identifiers or {_game_id(record)}, excluded
+
+
+def _check_split(record: dict[str, Any], reserved: set[str] | None = None) -> None:
+    identifiers, excluded = _split_facts(record)
+    if excluded or (reserved and not identifiers.isdisjoint(reserved)):
+        raise ConversionError("Reserved evaluation game in JSONL input")
+
+
+def _reserved_members(inputs: list[Path]) -> set[str]:
+    """A later copy can disqualify a selected row even past a cap or checkpoint."""
+    reserved = set()
+    for source in inputs:
+        with open(source) as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # normal conversion still reports malformed selected rows
+                if isinstance(row, dict):
+                    identifiers, excluded = _split_facts(row)
+                    if excluded:
+                        reserved.update(identifiers)
+    return reserved
+
+
 def _game_id(record: dict[str, Any]) -> str:
     """Keep copies of an unlabelled replay together across files and checkpoints."""
-    for name in ("game_id", "gameId", "id"):
+    from app.training.training_exclusions import ID_FIELDS
+
+    for name in ID_FIELDS:
         identifier = record.get(name)
         if isinstance(identifier, str) and identifier.strip():
             return identifier
@@ -1610,6 +1671,7 @@ def process_jsonl_file(
     include_heuristics: bool = False,
     *,
     row_game_ids: list[str] | None = None,
+    reserved: set[str] | None = None,
 ) -> tuple[
     list[np.ndarray],  # features
     list[np.ndarray],  # globals
@@ -1671,6 +1733,8 @@ def process_jsonl_file(
             if players_filter and num_players != players_filter:
                 stats.games_skipped_filter += 1
                 continue
+
+            _check_split(record, reserved)
 
             # Check required data
             initial_state_dict = record.get("initial_state")
@@ -1959,11 +2023,12 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=4, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=6, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,
                    min_moves=os.environ.get("RINGRIFT_MIN_MOVES", "6"))
+    reserved = _reserved_members(input_paths)
     total_stats = checkpoint_mgr.restore(resume, job)
 
     all_features = []
@@ -2005,6 +2070,7 @@ def convert_jsonl_to_npz(
             history_length=history_length,
             current_games=total_stats.games_processed,
             row_game_ids=all_game_ids,
+            reserved=reserved,
             gpu_selfplay_mode=gpu_selfplay_mode,
             include_heuristics=include_heuristics,
         )

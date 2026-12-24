@@ -61,11 +61,11 @@ The following states are considered “weird” or high‑confusion from a UX pe
    - Game ends via tie‑break ladder (territory → eliminated rings → markers → last actor) per [`RR‑CANON‑R173`](../../RULES_CANONICAL_SPEC.md).
 
 4. **LPS‑Early‑Win** – **Last‑Player‑Standing** early victory:
-   - Exactly one player has “real actions” (placements, moves, captures) over a full round,
+   - Exactly one player has “real actions” (placements, moves, captures) available for three consecutive full rounds,
    - Others are permanently stuck or only have FE,
    - Canonical rules treat this as a distinct victory condition ([`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md); ANM‑SCEN‑07).
 
-This document defines dedicated **reason codes** and UX for these six categories. Additional territory chain‑reaction or line‑+‑territory cascades are visually dramatic but largely covered by standard victory copy; they are **not** treated as separate weird‑state reasons here.
+This document defines dedicated **reason codes** and UX for these four categories. Additional territory chain‑reaction or line‑+‑territory cascades are visually dramatic but largely covered by standard victory copy; they are **not** treated as separate weird‑state reasons here.
 
 ---
 
@@ -82,7 +82,7 @@ Each reason code is intended to be stable across hosts (backend, sandbox, Python
 
 #### RWS‑001 ANM_MOVEMENT_FE_BLOCKED
 
-- **Description:** Current player has turn‑material (stacks and/or rings in hand) but **no legal placements, movements, or captures** in the movement family phases; forced elimination will remove caps until a legal move exists or stacks are gone. In canonical recordings this always appears as one or more explicit `forced_elimination` moves in the dedicated `forced_elimination` phase, not as a silent side effect.
+- **Description:** Current player has at least one stack but **no legal placements, movements, or captures** in the movement family phases; the player must choose one of their stacks and eliminate its whole cap, once per blocked turn. In canonical recordings this always appears as one or more explicit `forced_elimination` moves in the dedicated `forced_elimination` phase, not as a silent side effect.
 - **Rules references:**
   - [`RR‑CANON‑R072`](../../RULES_CANONICAL_SPEC.md) (forced‑elimination entry).
   - [`RR‑CANON‑R100`](../../RULES_CANONICAL_SPEC.md) (forced elimination when blocked).
@@ -110,11 +110,11 @@ Each reason code is intended to be stable across hosts (backend, sandbox, Python
 
 #### RWS‑004 LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS
 
-- **Description:** **Last‑Player‑Standing** victory: requires **three consecutive complete rounds** where exactly one player has real actions (placements, moves, captures) and all others have none (only FE or nothing). In the first round, the exclusive player must have and take at least one real action. After the second and third rounds complete with the same condition, that player wins by LPS.
+- **Description:** **Last‑Player‑Standing** victory: requires **three consecutive complete rounds** where exactly one player has real actions (placements, moves, captures) and all others have none (only FE or nothing). The exclusive player must have at least one real action available on each of their turns, taken or not. The win is declared at the start of that player’s next turn.
 - **Rules references:**
   - [`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md) (Last‑Player‑Standing).
   - ANM‑SCEN‑07 in [`ACTIVE_NO_MOVES_BEHAVIOUR.md`](../rules/ACTIVE_NO_MOVES_BEHAVIOUR.md).
-  - CCE‑006 in [`RULES_CONSISTENCY_EDGE_CASES.md`](../supplementary/RULES_CONSISTENCY_EDGE_CASES.md) (implementation compromise).
+  - CCE‑006 in [`RULES_CONSISTENCY_EDGE_CASES.md`](../supplementary/RULES_CONSISTENCY_EDGE_CASES.md) (resolved).
 - **Canonical `rules_context`:** `last_player_standing`.
 
 ---
@@ -133,9 +133,9 @@ This section defines UX copy blocks per reason code. Where possible, it builds d
 - **HUD title (other player):**  
   `"<Name> has no legal moves"`
 - **HUD body (local player):**  
-  `"You control stacks but have no legal placements, movements, or captures. A cap will be removed from one of your stacks until a real move becomes available, following the forced-elimination rules."`
+  `"You control stacks but have no legal placements, movements, or captures. You must choose one of your stacks and eliminate its whole cap."`
 - **HUD body (other player):**  
-  `"<Name> controls stacks but has no legal placements, movements, or captures. A cap will be removed from one of their stacks until a real move becomes available, following the forced-elimination rules."`
+  `"<Name> controls stacks but has no legal placements, movements, or captures. They must choose one of their stacks and eliminate its whole cap."`
 
 These refine and specialise the general ANM and FE banners in [`UX_RULES_COPY_SPEC.md`](UX_RULES_COPY_SPEC.md).
 
@@ -165,7 +165,7 @@ Used when the local player has seen multiple successive FE events in a short per
 - **HUD title:**  
   `"Forced elimination is shrinking your stacks"`
 - **HUD body:**  
-  `"Because you control stacks but have no legal placements or moves on some turns, forced elimination repeatedly removes caps from your stacks. Each removal permanently eliminates rings and counts toward Ring Elimination."`
+  `"Because you control stacks but have no legal placements, movements or captures on some turns, you have to eliminate the whole cap of one of your stacks on each of those turns. Each elimination permanently eliminates rings and counts toward Ring Elimination."`
 
 #### RWS‑005 STRUCTURAL_STALEMATE_TIEBREAK
 
@@ -173,11 +173,11 @@ Used when the local player has seen multiple successive FE events in a short per
 - **HUD title:**  
   `"Structural stalemate"`
 - **HUD body:**  
-  `"No players have any legal placements, movements, captures, or forced eliminations left. The game ends here and the final score is computed from territory and eliminated rings."`
+  `"No players have any legal placements, movements, captures, or forced eliminations left. The game ends here and the final score is decided by territory, then eliminated rings (rings in hand count), then markers, then who most recently completed a turn action."`
 
 #### RWS‑006 LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS
 
-Displayed when the game ends by LPS (once engines fully implement [`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md)).
+Displayed when the game ends by LPS ([`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md)).
 
 - **HUD badge label:** `"Last Player Standing"`
 - **HUD title (winner local):**
@@ -185,7 +185,7 @@ Displayed when the game ends by LPS (once engines fully implement [`RR‑CANON�
 - **HUD title (winner other):**
   `"<Name> is the last player with real moves"`
 - **HUD body:**
-  `"For THREE consecutive complete rounds, only one player had any real moves available (placements, movements, or captures). In the first round they took at least one real action while all others had none; in the second and third rounds the condition persisted. The game ends by Last Player Standing."`
+  `"For THREE consecutive complete rounds, only one player had any real moves available (placements, movements, or captures). The game ends by Last Player Standing."`
 
 ---
 
@@ -199,21 +199,21 @@ Typically used as a **sub‑section** within a longer VictoryModal explanation w
 
 - **Title:** `"Forced Elimination on your turns"`
 - **Body:**  
-  `"Several of your turns reached a state where you controlled stacks but had no legal placements, movements, or captures. In those moments the forced-elimination rule removed caps from your stacks, permanently eliminating rings until a real move became available or your stacks ran out. These eliminations counted toward Ring Elimination and may have contributed to the final result."`
+  `"Several of your turns reached a state where you controlled stacks but had no legal placements, movements, or captures. On each of those turns you had to eliminate the whole cap of one of your stacks. These eliminations counted toward Ring Elimination and may have contributed to the final result."`
 - **Doc anchor:** [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §4.4 _Forced Elimination When Blocked_; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) R100.
 
 #### RWS‑005 STRUCTURAL_STALEMATE_TIEBREAK (Terminal reason)
 
 - **Title:** `"Structural stalemate – final score from territory and rings"`
 - **Body:**  
-  `"The game reached a structural stalemate: no player had any legal placements, movements, captures, or forced eliminations left. At that point the rules convert any rings in hand to eliminated rings and compute the final score in four steps: first by total Territory spaces, then by eliminated rings (including rings in hand), then by markers, and finally by who took the last real action. The winner is the player highest on this ladder."`
+  `"The game reached a structural stalemate: no player had any legal placements, movements, captures, or forced eliminations left. At that point the rules convert any rings in hand to eliminated rings and compute the final score in four steps: first by total Territory spaces, then by eliminated rings (including rings in hand), then by markers, and finally by the tied player who most recently completed a turn action. The winner is the player highest on this ladder."`
 - **Doc anchor:** [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §13.4 _End of Game "Stalemate" Resolution_; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) R173.
 
 #### RWS‑006 LAST_PLAYER_STANDING_EXCLUSIVE_REAL_ACTIONS (Terminal reason)
 
 - **Title:** `"Last Player Standing – only one player had real moves for three rounds"`
 - **Body:**
-  `"The game ended by Last Player Standing. For THREE consecutive complete rounds, only one player had any real actions available at the start of their turns – real actions meaning placements, non-capture movements, or overtaking captures. In the first round, this player had and took at least one real action while all others had none. In the second and third rounds, the same condition persisted. After the third round completed, the remaining active player won by Last Player Standing."`
+  `"The game ended by Last Player Standing. For THREE consecutive complete rounds, only one player had any real actions available at the start of their turns – real actions meaning placements, non-capture movements, or overtaking captures. The win was declared at the start of that player’s next turn."`
 - **Doc anchor:** [`../rules/COMPLETE_RULES.md`](../rules/COMPLETE_RULES.md) §13.3 _Last Player Standing_; [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) R172.
 
 ---
@@ -264,9 +264,9 @@ Ensure that topic clearly enumerates the four‑step tiebreak ladder used in [`R
 Route to `teaching.victory_stalemate` as well, but with a distinct sub‑section titled `"Last Player Standing"` that:
 
 - Emphasises the difference between:
-  - LPS (one player retains real actions over a full round), and
+  - LPS (one player retains real actions for three consecutive full rounds), and
   - Structural stalemate (no moves or FE for anyone).
-- Clarifies that FE and automatic processing do **not** count as real actions.
+- Clarifies that FE, recovery and automatic processing do **not** count as real actions.
 
 ---
 
@@ -377,7 +377,7 @@ This section defines **scenario‑level expectations** for Code‑mode tests. Sc
   - P1 controls several stacks with legal moves.
   - P2 owns buried rings inside P1’s mixed stacks but has no legal placements, movements, or captures (only FE, or none).
   - P3 has no stacks and no rings in hand.
-  - Over one full round of turns:
+  - Over three consecutive full rounds of turns:
     - At the start of P1’s turns, `getValidRealMoves(P1)` is non‑empty.
     - At the start of P2’s and P3’s turns, `getValidRealMoves(P2/3)` is empty (no placements, no moves/captures).
 - **Expected behaviour:**

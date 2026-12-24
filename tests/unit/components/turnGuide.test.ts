@@ -1,12 +1,19 @@
 import {
   areasOnOffer,
+  describeChain,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
   whyClaimable,
   type TurnGuideInput,
 } from '../../../src/client/components/game/turnGuide';
-import type { Move, PlayerChoice, Position, RingStack } from '../../../src/shared/types/game';
+import type {
+  BoardState,
+  Move,
+  PlayerChoice,
+  Position,
+  RingStack,
+} from '../../../src/shared/types/game';
 
 const base: TurnGuideInput = {
   phase: 'ring_placement',
@@ -74,6 +81,24 @@ describe('getTurnGuide', () => {
       'You can jump a stack'
     );
     expect(getTurnGuide({ ...base, phase: 'chain_capture' }).title).toBe('Keep jumping');
+  });
+
+  it('names the stack that has to jump again and what it can jump', () => {
+    const jump = (x: number, y: number) =>
+      ({
+        type: 'continue_capture_segment',
+        from: { x: 7, y: 2 },
+        captureTarget: { x, y },
+        to: { x: 0, y: 0 },
+      }) as Move;
+    const board = { type: 'square8' } as BoardState;
+    const text = (moves: Move[]) =>
+      getTurnGuide({ ...base, phase: 'chain_capture', chain: describeChain(moves, board) }).text;
+    expect(text([jump(4, 5), jump(4, 5)])).toBe(
+      'Your stack on h6 has to jump again, over e3. Press a marked space to land there.'
+    );
+    expect(text([jump(4, 5), jump(7, 5)])).toContain('over e3 or h3.');
+    expect(describeChain([], board)).toBeNull();
   });
 
   it.each([

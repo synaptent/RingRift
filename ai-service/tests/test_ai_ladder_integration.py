@@ -248,10 +248,8 @@ def test_ai_move_threads_ladder_neural_settings(monkeypatch) -> None:
     assert captured["board_type"] == BoardType.SQUARE8
 
 
-@pytest.mark.timeout(30)
-@pytest.mark.parametrize(("difficulty", "expected"), [(5, None), (6, True)])
-def test_ai_move_threads_the_ladder_turn_win_search(monkeypatch, difficulty, expected) -> None:
-    """The real square8 2p ladder asks for the win search at level 6, not 5."""
+def _config_for_square8_2p(monkeypatch, difficulty: int) -> Any:
+    """The settings /ai/move hands to the player at this level of the real ladder."""
     client = TestClient(main_mod.app)
     monkeypatch.setattr(main_mod, "_should_cache_ai", lambda *_args, **_kwargs: False)
     captured: dict[str, Any] = {}
@@ -283,4 +281,25 @@ def test_ai_move_threads_the_ladder_turn_win_search(monkeypatch, difficulty, exp
     )
     # Only the settings handed to the player are checked: without the model
     # files in the checkout the service may refuse the finished move.
-    assert captured["config"].turn_tactics is expected
+    return captured["config"]
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(("difficulty", "expected"), [(5, None), (6, True)])
+def test_ai_move_threads_the_ladder_turn_win_search(monkeypatch, difficulty, expected) -> None:
+    """The real square8 2p ladder asks for the win search at level 6, not 5."""
+    assert _config_for_square8_2p(monkeypatch, difficulty).turn_tactics is expected
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("difficulty", "setting", "expected"),
+    [(1, None, None), (2, None, "win"), (3, None, "full"), (10, None, "full"), (2, "0", None), (10, "0", None)],
+)
+def test_ai_move_threads_the_ladder_turn_guard(monkeypatch, difficulty, setting, expected) -> None:
+    """Level 2 takes wins, 3 and up also avoid losing turns, and
+    RINGRIFT_TURN_GUARD=0 on the server switches the checks off."""
+    monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("RINGRIFT_TURN_GUARD", setting)
+    assert _config_for_square8_2p(monkeypatch, difficulty).turn_guard == expected

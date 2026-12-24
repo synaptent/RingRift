@@ -859,7 +859,7 @@ python -c "from app.coordination.daemon_registry import get_startup_order; print
 python -c "from app.coordination.daemon_registry import DAEMON_REGISTRY; print(DAEMON_REGISTRY[DaemonType.MY_DAEMON].depends_on)"
 
 # Verify event subscriptions
-curl -s http://localhost:8790/status | jq '.event_subscriptions'
+curl -s -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status | jq '.event_subscriptions'
 ```
 
 ### 13.6 Adding New Dependencies
@@ -1009,7 +1009,7 @@ scheduler.boost_config_priority("hex8_2p", multiplier=1.5, duration_hours=4)
 **Health endpoint:**
 
 ```bash
-curl -s http://localhost:8790/status | jq '.feedback_loop'
+curl -s -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status | jq '.feedback_loop'
 # Returns: last_event, pending_actions, backpressure_active, etc.
 ```
 

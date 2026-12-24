@@ -36,9 +36,9 @@ Semantics must always match:
 **Global elimination threshold (R060–R061)**
 
 - Per RR-CANON-R061, the victory threshold is calculated as: `round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))`.
-- For 2-player games, threshold = `ringsPerPlayer`: 18 (8×8), 72 (19×19), 96 (hexagonal).
-- For 3-player games, threshold increases: 24 (8×8), 96 (19×19), 128 (hexagonal).
-- For 4-player games, threshold increases further: 30 (8×8), 120 (19×19), 160 (hexagonal).
+- For 2-player games, threshold = `ringsPerPlayer`: 18 (8×8 and hex8), 72 (19×19), 96 (hexagonal).
+- For 3-player games, threshold increases: 24 (8×8 and hex8), 96 (19×19), 128 (hexagonal).
+- For 4-player games, threshold increases further: 30 (8×8 and hex8), 120 (19×19), 160 (hexagonal).
 - A player wins by **Ring Elimination** when their credited eliminated rings reach or exceed this threshold.
 
 **Territory threshold (R062-v2, R140–R145)**
@@ -52,8 +52,8 @@ Semantics must always match:
 **Real moves vs forced elimination (R070–R072, R170–R173)**
 
 - _Real moves_ are placements, movements, and captures.
-- Forced elimination and automatic line/territory processing are **not** real moves for LPS.
-- Last‑Player‑Standing is determined only by availability of real moves across a full round.
+- Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
+- Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 
@@ -112,8 +112,8 @@ Short description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_eliminatio
 **Tooltip (multi‑line)**
 
 - Line 1: `"Territory spaces are collapsed cells you permanently own."`
-- Line 2: `"Territory victory requires two conditions: (1) control at least your fair share of the board (1/N of spaces in an N-player game), AND (2) control more territory than all opponents combined."`
-- Line 3: `"Claiming a region usually requires eliminating rings from a stack you control outside that region (mandatory self‑elimination cost)."`
+- Line 2: `"Territory victory requires two conditions: (1) control at least floor(spaces ÷ players) + 1 spaces, AND (2) control more territory than all opponents combined."`
+- Line 3: `"Claiming a region requires eliminating the entire cap of a stack you control outside that region (mandatory self‑elimination cost)."`
 
 **TeachingOverlay victory topic – territory**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../../src/client/components/TeachingOverlay.tsx)):
@@ -150,6 +150,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 - The path cannot pass through other stacks or collapsed territory spaces; markers do not block movement.
 - The landing cell must not contain a stack or collapsed territory; it may contain a marker.
 - If you land on a marker, the top ring of your moving stack is eliminated and credited to you.
+- Passing over an opponent’s marker flips it to your colour. Passing over your own marker collapses that space into your territory.
 
 **TeachingOverlay – Stack Movement description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
@@ -165,9 +166,9 @@ Used in [`SandboxGameHost.PHASE_COPY.movement.summary`](../../src/client/pages/S
 
 **Basic overtaking capture (R101–R102)**
 
-- Capture is always a **jump** over exactly one target stack along a straight line to a landing cell.
+- Capture is always a **jump** over exactly one target stack (any owner, including your own) along a straight line to a landing cell.
 - Your stack’s cap height must be ≥ the target stack’s cap height.
-- The path from origin to landing may not cross other stacks or collapsed territory spaces (other than the single target stack).
+- The path from origin to landing may not cross other stacks or collapsed territory spaces (other than the single target stack). The whole distance must be at least your stack’s height.
 - The landing cell must be empty or contain markers (no stack, no collapsed territory).
 - You remove the **top ring** from the target stack and place it on the **bottom** of your stack: captured rings stay in play.
 
@@ -192,7 +193,7 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.chain_capture`](../../src/client/comp
 Used in [`SandboxGameHost.PHASE_COPY.capture`](../../src/client/pages/SandboxGameHost.tsx) and [`SandboxGameHost.PHASE_COPY.chain_capture`](../../src/client/pages/SandboxGameHost.tsx):
 
 - Capture phase label: `"Capture"`
-- Capture summary: `"Start an overtaking capture by jumping over an adjacent stack and landing on an empty or marker space beyond it."`
+- Capture summary: `"Start an overtaking capture by jumping in a straight line over a stack whose cap is no taller than yours, landing on an empty or marker space beyond it, at least your stack's height from where you started."`
 - Chain Capture label: `"Chain Capture"`
 - Chain Capture summary: `"Continue the capture chain: you must keep jumping while any capture exists, but you choose which capture direction to take next."`
 
@@ -219,19 +220,19 @@ The cards say how long a line has to be in the game being played, what a longer 
 **Curated scenarios – line‑focused rulesSnippet template**
 For scenarios like `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`](../../src/client/public/scenarios/curated.json):
 
-- `"When a contiguous line of your markers reaches the minimum scoring length, it immediately becomes a line to resolve. You choose how to reward each completed line: collapse markers into permanent Territory, and on many boards pay a small ring‑elimination cost from one of your stacks. Rings are never returned to hand as a line reward."`
+- `"When a contiguous line of your markers reaches the minimum scoring length, it becomes a line to resolve after your move. A line of exactly that length collapses into permanent Territory and costs one ring from the top of any stack you control. For a longer line, you may instead collapse just the required length and pay nothing. Rings are never returned to hand as a line reward."`
 
 ## 7. Territory and disconnected regions
 
 **Core semantics (R140–R145)**
 
-- Territory processing examines **disconnected regions** of stacks and markers for each player.
-- When you process a region you control:
+- Territory processing examines **disconnected regions**: regions walled off by collapsed spaces, board edges and markers of one colour, in which at least one player with rings on the board has no stack.
+- On your turn you may process any such region if you control a stack outside it:
   - All spaces in that region become your Territory spaces (collapsed).
   - All rings in the region are eliminated and credited to you.
   - You must pay the **territory elimination cost** from a stack you control **outside** the region.
 - **Territory elimination cost:** Eliminate the **entire cap** from any controlled stack outside the region, including height-1 standalone rings. Per RR-CANON-R022/R145, all controlled stacks are eligible.
-- Territory victory is checked whenever territory processing completes and your territory spaces exceed the threshold.
+- Territory victory is checked at the end of the turn: you need the minimum number of spaces and more than all opponents combined.
 
 **TeachingOverlay – Territory description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.territory`](../../src/client/components/TeachingOverlay.tsx):
@@ -248,15 +249,15 @@ Used in [`SandboxGameHost.PHASE_COPY.territory_processing.summary`](../../src/cl
 The canonical short summaries used in [`SandboxGameHost.PHASE_COPY`](../../src/client/pages/SandboxGameHost.tsx):
 
 - **Ring Placement – label**: `"Ring Placement"`
-  - summary: `"Place new rings or add to existing stacks while keeping at least one real move available for your next turn."`
+  - summary: `"Place new rings or add to existing stacks. The stack you place on must be able to move, and you must move it this turn."`
 - **Movement – label**: `"Movement"`
   - summary: `"Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not)."`
 - **Capture – label**: `"Capture"`
-  - summary: `"Start an overtaking capture by jumping over an adjacent stack and landing on an empty or marker space beyond it."`
+  - summary: `"Start an overtaking capture by jumping in a straight line over a stack whose cap is no taller than yours, landing on an empty or marker space beyond it, at least your stack's height from where you started."`
 - **Chain Capture – label**: `"Chain Capture"`
   - summary: `"Continue the capture chain: you must keep jumping while any capture exists, but you choose which capture direction to take next."`
 - **Line Processing – label**: `"Line Completion"`
-  - summary: `"Resolve completed marker lines into Territory and choose whether to take or skip any ring‑elimination reward."`
+  - summary: `"Resolve completed marker lines into Territory and pay one ring for each. A longer line may be taken short to avoid the cost."`
 - **Territory Processing – label**: `"Territory Claim"`
   - summary: `"Evaluate disconnected regions, collapse them into Territory, and pay any required self‑elimination cost; territory wins are checked here."`
 
@@ -299,7 +300,7 @@ This section ties each text block in this spec to its implementation surface.
 - `scenario.learn.capture.chain.rulesSnippet` → `learn.capture.chain` in [`curated.json`](../../src/client/public/scenarios/curated.json).
 - `scenario.learn.lines.formation.rulesSnippet` → `learn.lines.formation.Rules_11_2_Q7_Q20` in [`curated.json`](../../src/client/public/scenarios/curated.json).
 
-**Curated sandbox rules‑concept mapping (runtime `public/scenarios/curated.json`)**
+**Curated sandbox rules‑concept mapping (`src/client/public/scenarios/curated.json`)**
 
 Each curated sandbox scenario loaded by [`loadCuratedScenarios()`](../../src/client/sandbox/scenarioLoader.ts) declares a `rulesConcept` and optional `uxSpecAnchor`:
 
@@ -365,7 +366,7 @@ HUD banner text (used by [`HUDWeirdStateViewModel`](../../src/client/adapters/ga
 - **Title (other player)**
   `"<Name> has no legal moves"`
 - **Body (both)**
-  `"You have no legal placements, movements, or captures this turn. Forced elimination will now resolve automatically according to the rulebook."`
+  `"You have no legal placements, movements, or captures this turn. Choose one of your stacks. Its whole cap is eliminated."`
 
 Semantics reference:
 
@@ -411,9 +412,9 @@ HUD banner (movement‑family phases where FE is available but no real moves exi
 - **Title**
   `"Forced Elimination"`
 - **Body (local player)**
-  `"You control stacks but have no legal placements, movements, or captures. A cap will be removed from one of your stacks until a legal move becomes available, following the forced-elimination rules."`
+  `"You control stacks but have no legal placements, movements, or captures. You must choose one of your stacks and eliminate its whole cap."`
 - **Body (other player)**
-  `"<Name> controls stacks but has no legal placements, movements, or captures. A cap will be removed from one of their stacks until a legal move becomes available, following the forced-elimination rules."`
+  `"<Name> controls stacks but has no legal placements, movements, or captures. They must choose one of their stacks and eliminate its whole cap."`
 
 Semantics reference:
 
@@ -432,7 +433,7 @@ HUD banner (when the game ends by plateau / structural stalemate):
 - **Title**
   `"Structural stalemate"`
 - **Body**
-  `"No legal placements, movements, captures, or forced eliminations remain for any player. The game ends by structural stalemate and the winner is chosen by the tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) Who made the last real action."`
+  `"No legal placements, movements, captures, or forced eliminations remain for any player. The game ends by structural stalemate and the winner is chosen by the tiebreak ladder: 1) Territory spaces, 2) Eliminated rings (including rings in hand), 3) Markers, 4) The tied player who most recently completed a turn action."`
 
 The result dialog and the text beside the board come from [`describeGameResult()`](../../src/client/utils/gameResultText.ts):
 

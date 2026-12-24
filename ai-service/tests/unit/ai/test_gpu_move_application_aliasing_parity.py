@@ -99,12 +99,12 @@ def test_capture_batch_vec_target_cap_transfer_no_cpu_double_decrement() -> None
     st_cpu.cap_height[0, 2, 2] = 2
     st_cpu.ring_stack[0, 2, 2, 0:2] = 1
 
-    # Target at (2, 4): P2 cap=1, P1 buried under cap (buried_at[1]=1, height=3)
+    # Target at (2, 4): P2 cap=1 over two buried P1 rings (height=3)
     st_cpu.stack_owner[0, 2, 4] = 2
     st_cpu.stack_height[0, 2, 4] = 3
     st_cpu.cap_height[0, 2, 4] = 1
     st_cpu.ring_under_cap[0, 2, 4] = 1
-    st_cpu.buried_at[0, 1, 2, 4] = 1
+    st_cpu.buried_at[0, 1, 2, 4] = 2
     st_cpu.buried_rings[0, 1] = 2
     st_cpu.ring_stack[0, 2, 4, 0] = 1
     st_cpu.ring_stack[0, 2, 4, 1] = 1
@@ -116,8 +116,10 @@ def test_capture_batch_vec_target_cap_transfer_no_cpu_double_decrement() -> None
     apply_capture_moves_batch_vectorized(st_cpu, torch.tensor([0]), mv_cpu)
 
     # On CPU before fix: buried_at became -1 and cap_height became 0!
+    # Both P1 rings are uncovered, so they form a cap of two (RR-CANON-R022).
     assert int(st_cpu.buried_at[0, 1, 2, 4].item()) == 0
-    assert int(st_cpu.cap_height[0, 2, 4].item()) == 1
+    assert int(st_cpu.buried_rings[0, 1].item()) == 0
+    assert int(st_cpu.cap_height[0, 2, 4].item()) == 2
     assert int(st_cpu.stack_owner[0, 2, 4].item()) == 1
 
     if st_mps is not None:
@@ -140,7 +142,7 @@ def test_recovery_vec_normal_extraction_no_cpu_double_decrement() -> None:
     st_cpu.stack_height[0, 4, 4] = 3
     st_cpu.cap_height[0, 4, 4] = 1
     st_cpu.ring_under_cap[0, 4, 4] = 1
-    st_cpu.buried_at[0, 1, 4, 4] = 1
+    st_cpu.buried_at[0, 1, 4, 4] = 2
     st_cpu.buried_rings[0, 1] = 2
     st_cpu.ring_stack[0, 4, 4, 0] = 1
     st_cpu.ring_stack[0, 4, 4, 1] = 1
@@ -151,8 +153,9 @@ def test_recovery_vec_normal_extraction_no_cpu_double_decrement() -> None:
     mv_cpu = _make_single_move(torch.device("cpu"), MoveType.RECOVERY_SLIDE, 1, 1, 1, 2)
     apply_recovery_moves_vectorized(st_cpu, torch.tensor([0]), mv_cpu, torch.tensor([True]))
 
-    # On CPU before fix: buried_at became -1!
-    assert int(st_cpu.buried_at[0, 1, 4, 4].item()) == 0
+    # On CPU before fix the count dropped twice; one of the two rings is still there.
+    assert int(st_cpu.buried_at[0, 1, 4, 4].item()) == 1
+    assert int(st_cpu.buried_rings[0, 1].item()) == 1
     assert int(st_cpu.stack_height[0, 4, 4].item()) == 2
 
     if st_mps is not None:
@@ -201,7 +204,8 @@ def test_recovery_vec_stack_strike_cpu_vs_mps_parity() -> None:
 
     _assert_states_equal(st_cpu, st_mps)
     assert int(st_cpu.buried_at[0, 1, 4, 4].item()) == 0
-    assert int(st_cpu.cap_height[0, 4, 4].item()) == 2
+    # The strike uncovers both rings and one of them pays (RR-CANON-R112, R113)
+    assert int(st_cpu.cap_height[0, 4, 4].item()) == 1
 
 
 # =============================================================================

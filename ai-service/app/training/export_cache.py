@@ -882,9 +882,19 @@ def merge_npz_files(
     if not new_samples_path.exists():
         raise FileNotFoundError(f"New samples NPZ file not found: {new_samples_path}")
 
+    from tempfile import TemporaryDirectory
+
+    from app.training.training_exclusions import check_original, check_training_input
+
+    check_original(output_path)
+    for shard in (existing_path, new_samples_path):
+        check_training_input(shard)
+
     # Load both files
     with np.load(existing_path, allow_pickle=True) as existing:
         with np.load(new_samples_path, allow_pickle=True) as new:
+            if any({"data_checksums", "metadata"}.intersection(shard.files) for shard in (existing, new)):
+                raise ValueError("Use the serial replay append path to rebuild checksums and metadata")
             merged = {}
             new_sample_count = 0
 
@@ -892,8 +902,15 @@ def merge_npz_files(
             concat_keys = [
                 "features", "globals", "values",
                 "policy_indices", "policy_values",
-                "heuristics", "sample_weights", "quality_scores",
+                "heuristics", "sample_weights", "quality_scores", "game_ids",
+                "values_mp", "move_numbers", "player_numbers", "num_players",
+                "total_game_moves", "phases", "move_types", "engine_modes", "quality_score",
+                "victory_types", "opponent_elo", "generator_elo", "opponent_types", "timestamps",
             ]
+            for key in concat_keys:
+                if (key in existing.files) != (key in new.files):
+                    raise ValueError(f"Incomplete per-sample column: {key}")
+            lengths = len(existing["features"]), len(new["features"])
 
             for key in existing.files:
                 existing_arr = existing[key]
@@ -901,7 +918,9 @@ def merge_npz_files(
                 if key in new.files:
                     new_arr = new[key]
 
-                    if key in concat_keys and len(existing_arr.shape) > 0:
+                    if key in concat_keys and (existing_arr.ndim or new_arr.ndim):
+                        if not (existing_arr.ndim and new_arr.ndim) or (len(existing_arr), len(new_arr)) != lengths:
+                            raise ValueError(f"Misaligned per-sample column: {key}")
                         # Concatenate along first axis
                         if key == "features":
                             # Validate shapes match (except first axis)
@@ -933,9 +952,11 @@ def merge_npz_files(
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Save to temp file first, then rename (atomic)
-            temp_path = output_path.with_suffix(".tmp.npz")
-            np.savez_compressed(temp_path, **merged)
-            temp_path.rename(output_path)
+            with TemporaryDirectory(dir=output_path.parent) as temporary:
+                temp_path = Path(temporary) / "payload.npz"
+                np.savez_compressed(temp_path, **merged)
+                check_training_input(temp_path)
+                temp_path.replace(output_path)
 
             total_samples = len(merged.get("values", []))
             logger.info(

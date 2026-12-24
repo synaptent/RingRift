@@ -145,6 +145,22 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
   }
 }
 
+/** Why a stack that was dragged to a space did not land there. */
+export function missedDropReason(
+  phase: GameState['currentPhase'],
+  landings: readonly Position[]
+): InvalidMoveReason {
+  if (phase === 'chain_capture') return 'chain_capture_must_continue';
+  return landings.length > 0 ? 'out_of_range' : 'no_valid_moves_from_here';
+}
+
+/** Phases in which pressing a stack picks it up. */
+export const canPickStacks = (phase: GameState['currentPhase']): boolean =>
+  phase === 'ring_placement' ||
+  phase === 'movement' ||
+  phase === 'capture' ||
+  phase === 'chain_capture';
+
 /**
  * Analyze game state to determine why a position would be an invalid move
  */

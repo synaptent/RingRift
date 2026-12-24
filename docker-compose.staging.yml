@@ -253,6 +253,8 @@ services:
       dockerfile: Dockerfile
     environment:
       - PYTHON_ENV=production
+      # 0 switches off the AI levels' whole-turn checks (ai-service/app/ai/turn_guard.py).
+      - RINGRIFT_TURN_GUARD=${RINGRIFT_TURN_GUARD:-1}
       - LOG_LEVEL=${AI_LOG_LEVEL:-INFO}
       - AI_SERVICE_PORT=8001
       # Canonical ladder resources (models + CMA-ES heuristic overrides)
