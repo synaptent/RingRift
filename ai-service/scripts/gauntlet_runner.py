@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 os.chdir(str(Path(__file__).parent.parent))
+Path("logs").mkdir(exist_ok=True)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -306,7 +307,6 @@ def push_result(config_key: str, result: dict):
 
 def main():
     logger.info("Gauntlet runner starting...")
-    Path("logs").mkdir(exist_ok=True)
 
     while running:
         for board_type, num_players in CONFIGS:

@@ -58,7 +58,8 @@ finished() {
   if [ "$status" != 0 ] && [ "$status" != 5 ]; then
     return 1
   fi
-  if grep -qE '^!+ .* !+$' "$log"; then
+  # The notice of pytest.exit() spans several lines when its message does.
+  if grep -qE '^!+ (.*Exit:|.* !+$)' "$log"; then
     echo "pytest stopped before the last test." >> "$log"
     return 1
   fi
