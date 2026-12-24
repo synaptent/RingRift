@@ -8,7 +8,7 @@
 # cannot affect another. On GitHub each also gets an empty /tmp and a network with
 # only loopback, because app code keeps shared state at fixed paths under /tmp.
 # Tests in ai-service/tests/known_failures.txt are left out by name; the rest of
-# their file still runs.
+# their file still runs. They run separately, and one that passes gives a warning.
 set -euo pipefail
 
 part=$1 parts=$2
@@ -24,29 +24,47 @@ isolated() {
     return
   fi
   # Making a namespace needs root; setpriv then goes back to the normal user.
+  # The folder is on disk, since tests check for free space. This sudo has no -E.
+  local -a environment
+  mapfile -d '' environment < <(env -0)
   # shellcheck disable=SC2016
-  sudo -E env "PATH=$PATH" "HOME=$HOME" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" unshare --mount --net \
-    sh -c 'mount -t tmpfs tmpfs /tmp && ip link set lo up &&
+  sudo env "${environment[@]}" "PRIVATE_TMP=$(mktemp -d)" unshare --mount --net \
+    sh -c 'mount --bind "$PRIVATE_TMP" /tmp && ip link set lo up &&
       exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups "$@"' sh "$@"
 }
 export -f isolated
 
+run_pytest() {
+  isolated timeout -k 5 300 python -m pytest -q -p no:cacheprovider "$@" < /dev/null
+}
+export -f run_pytest
+
 run_file() {
-  local file=$1 log="$LOGS/${1//\//__}" status=0 started=$SECONDS id
-  local -a skip=()
-  while read -r id _; do
-    [ "$id" = "$file" ] && return # The whole file is listed.
-    [[ $id == "$file::"* ]] && skip+=("--deselect=$id")
+  local file=$1 log="$LOGS/${1//\//__}" status=0 started=$SECONDS id note whole=
+  local -a skip=() recheck=()
+  while read -r id note; do
+    [[ $id == "$file" || $id == "$file::"* ]] || continue
+    [ "$id" = "$file" ] && whole=1 # The whole file is listed.
+    skip+=("--deselect=$id")
+    [ "$note" = random ] || recheck+=("$id")
   done < "$KNOWN"
-  isolated timeout -k 5 300 python -m pytest "$file" -q -p no:cacheprovider \
-    -m "not slow and not integration and not gpu and not mcts" \
-    ${skip[@]+"${skip[@]}"} > "$log" 2>&1 < /dev/null || status=$?
+
+  if [ -z "$whole" ]; then
+    run_pytest "$file" -m "not slow and not integration and not gpu and not mcts" \
+      ${skip[@]+"${skip[@]}"} > "$log" 2>&1 || status=$?
+  fi
   # 5 means that every test in the file was left out by its marker or by name.
   if [ "$status" = 0 ] || [ "$status" = 5 ]; then
     echo "ok   $((SECONDS - started))s $file"
   else
     echo "FAIL $((SECONDS - started))s $file (exit $status)"
     mv "$log" "$log.failed"
+  fi
+
+  # Say so when a listed test starts to pass, so that the list shrinks.
+  if [ ${#recheck[@]} -gt 0 ]; then
+    { run_pytest -rp --tb=no "${recheck[@]}" 2>&1 || true; } | sed -n \
+      's|^PASSED \(.*\)|::warning file=ai-service/tests/known_failures.txt::\1 passes now. Delete its line.|p'
   fi
 }
 export -f run_file

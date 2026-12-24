@@ -1,8 +1,11 @@
 # Tests that fail on main, measured on GitHub's Ubuntu machines on 24 Dec 2026.
 #
 # scripts/run-python-unit-tests.sh leaves these out of the required "Python Unit
-# Tests" job. Each line is a test and why it fails. When you fix one, delete its
-# line. Please do not add a test here to get a pull request through.
+# Tests" job, but still runs them and warns when one passes. To take a test off the
+# list, fix it and delete its line in the same pull request; the job then requires
+# it to pass. Please do not add a test here to get a pull request through.
+#
+# "random" after a test means that it sometimes passes, so no warning is given.
 
 # Written for planned code: app.distributed.registries does not exist.
 tests/unit/distributed/pending/test_registries.py
@@ -23,8 +26,8 @@ tests/unit/training/test_train_data.py::TestDataLoaderConfig::test_default_creat
 
 # Fail at random. Without a GPU the job manager picks a CPU engine by weighted chance, even for a
 # worker whose policy asks for Gumbel games. The monitor test allows only 0.25 s for two cycles.
-tests/unit/p2p/managers/test_job_manager.py::TestSelfplayJobLifecycle::test_policy_profile_coerces_mixed_mode_to_gumbel
-tests/unit/coordination/test_quality_monitor_daemon.py::TestMonitorLoop::test_monitor_loop_handles_errors
+tests/unit/p2p/managers/test_job_manager.py::TestSelfplayJobLifecycle::test_policy_profile_coerces_mixed_mode_to_gumbel random
+tests/unit/coordination/test_quality_monitor_daemon.py::TestMonitorLoop::test_monitor_loop_handles_errors random
 
 # The training guard now refuses input files named experimental_*, and these tests use such names.
 tests/unit/training/test_shared_policy_slots.py::test_streaming_loader_adds_shared_slots
@@ -53,8 +56,9 @@ tests/unit/tournament/test_package_init.py::test_app_tournament_import_avoids_un
 # The "neural-mcts" arm expects level 8 to use a different engine from the one the ladder now gives it.
 tests/unit/scripts/test_qualify_search.py::test_model_pinning_and_board_specific_candidate_names
 
-# CAUSE NOT FOUND. One saved game now also reports "illegal move" for seat 2.
+# The saved move is still legal. Since the region scan got faster (21 Dec 2026) a region lists the
+# same squares in another order, and this check compares the first one: now 4,4 instead of 5,3.
 tests/unit/scripts/test_qualify_search.py::test_saved_clock_files_retain_the_same_verdict[square8-79-v3]
 
-# CAUSE NOT FOUND. The heuristic score of this hex8 position differs from the recorded one, on macOS too.
+# The recorded hash holds an old fault: threats and lines always scored 0 on hex8. Fixed on 21 Dec 2026.
 tests/unit/ai/test_heuristic_line_perf_parity.py::test_heuristic_breakdown_bit_exact_golden_sha256[hex8_2p_mid]
