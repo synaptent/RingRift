@@ -46,6 +46,7 @@ from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
+from .position_history import begin_search, earlier_frames, search_key
 from .tt_key import tt_key
 from .mcts_tree import (
     MCTSNode,
@@ -773,6 +774,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
+        begin_search(self.neural_net, game_state)
         if num_players <= 2 or self.neural_net is None:
             return True
         use_hex_nn = (
@@ -1293,7 +1295,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         for state, index, value, policy in zip(states, indices, scores, rows, strict=True):
             values[index], policies[index] = value, policy
-            self.transposition_table.put(tt_key(state, state.zobrist_hash or 0), (value, policy))
+            self.transposition_table.put(self._search_key(state), (value, policy))
 
     def _evaluate_leaves_legacy(
         self,
@@ -1313,7 +1315,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 uncached_states: list[GameState] = []
 
                 for i, state in enumerate(states):
-                    state_hash = tt_key(state, state.zobrist_hash or 0)
+                    state_hash = self._search_key(state)
                     cached = self.transposition_table.get(state_hash)
                     if cached is not None:
                         cached_results.append((i, cached[0], cached[1]))
@@ -1479,7 +1481,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         uncached_states: list[GameState] = []
 
         for i, state in enumerate(states):
-            state_hash = tt_key(state, state.zobrist_hash or 0)
+            state_hash = self._search_key(state)
             cached = self.transposition_table.get(state_hash)
             if cached is not None:
                 cached_results.append((i, cached[0], cached[1]))
@@ -1670,7 +1672,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         uncached_states: list[GameState] = []
 
         for i, state in enumerate(states):
-            state_hash = tt_key(state, state.zobrist_hash or 0)
+            state_hash = self._search_key(state)
             cached = self.transposition_table.get(state_hash)
             if cached is not None:
                 cached_results.append((i, cached[0], cached[1]))
@@ -1846,6 +1848,10 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     curr_node = parent
                     depth_idx = parent_depth
 
+    def _search_key(self, state: GameState) -> int:
+        """``tt_key``, plus the earlier positions when the network is given them."""
+        return search_key(self.neural_net, state, tt_key(state, state.zobrist_hash or 0))
+
     def _evaluate_hex_batch(
         self, states: list[GameState]
     ) -> tuple[list[float], list[Any]]:
@@ -1903,6 +1909,14 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 feats, globs = nn._extract_features(s, with_frame_stacking=True)
                 feature_batches.append(feats)
                 globals_batches.append(globs)
+
+        # The encoder repeats the position now in the earlier frames.
+        frames = getattr(self.neural_net, "history_length", 3) + 1
+        for i, s in enumerate(states):
+            now = np.array(feature_batches[i][: feature_batches[i].shape[0] // frames])
+            earlier = earlier_frames(self.neural_net, s, now)
+            if earlier is not None:
+                feature_batches[i] = np.concatenate([now, *earlier], axis=0)
 
         hex_model = cast(HexNeuralNet_v2, self.hex_model)
         # Inputs must match the model's device and dtype: production hex models
@@ -2524,7 +2538,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 uncached_states: list[GameState] = []
 
                 for i, state in enumerate(states):
-                    state_hash = tt_key(state, state.zobrist_hash or 0)
+                    state_hash = self._search_key(state)
                     cached = self.transposition_table.get(state_hash)
                     if cached is not None:
                         cached_results.append((i, cached[0], cached[1]))

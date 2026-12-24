@@ -3298,6 +3298,7 @@ class NeuralNetAI(BaseAI):
         self.feature_version = int(getattr(config, "feature_version", 1) or 1)
         # Dict[str, List[np.ndarray]] - Keyed by game_id
         self.game_history = {}
+        self._position_history: Any = None  # app/ai/position_history.py
 
         # Track which board type we're initialized for
         self._initialized_board_type: BoardType | None = None
@@ -5887,6 +5888,39 @@ class NeuralNetAI(BaseAI):
         values, _ = self.evaluate_batch([game_state])
         return values[0] if values else 0.0
 
+    def _history_mode(self, state: Any) -> str | None:
+        from app.ai.position_history import history_mode
+
+        return history_mode(self.config, state.board_type, len(state.players))
+
+    def begin_search(self, state: GameState) -> None:
+        """Note the position a search starts from (app/ai/position_history.py)."""
+        if self._history_mode(state) == "real":
+            self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
+            self._history().begin(state)
+
+    def _history(self) -> Any:
+        if self._position_history is None:
+            from app.ai.position_history import PositionHistory
+
+            self._position_history = PositionHistory(self._extract_features, self.history_length)
+        return self._position_history
+
+    def earlier_frames(self, state: GameState, frame: np.ndarray) -> list[np.ndarray] | None:
+        """Frames before ``state``, newest first; None leaves the caller's own filling."""
+        mode = self._history_mode(state)
+        if mode is None:
+            return None
+        if mode == "real":
+            return self._history().frames(state, frame)
+        from app.ai.position_history import fill
+
+        return fill(frame, self.history_length, mode)
+
+    def history_signature(self, state: Any) -> tuple | None:
+        """What tells apart two inputs with the same position now; None if nothing does."""
+        return self._history().signature(state) if self._history_mode(state) == "real" else None
+
     def evaluate_batch(
         self,
         game_states: list[GameState],
@@ -5941,8 +5975,8 @@ class NeuralNetAI(BaseAI):
 
                 # Try to get history
                 game_id = state.id
-                history: list[np.ndarray] = []
-                if game_id in self.game_history:
+                history: list[np.ndarray] = self.earlier_frames(state, features) or []
+                if not history and game_id in self.game_history:
                     # History list is [oldest, ..., newest]; we want
                     # newest-first for stacking.
                     hist_list = self.game_history[game_id][::-1]
