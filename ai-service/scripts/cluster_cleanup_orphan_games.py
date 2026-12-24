@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Cluster-wide cleanup of orphan games (games without move data).
 
-This script removes games that have metadata but no corresponding move data
-across all cluster nodes, S3 buckets, and the OWC external drive.
+For local and downloaded SQLite files, only completed games claiming moves
+without any recorded play are candidates. Short games with moves are kept.
+Files are not compacted. Cluster nodes run their own installed cleanup script
+and must be updated separately.
 
 January 2026: Created as part of data integrity enforcement initiative.
 
@@ -39,18 +41,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from scripts.cleanup_games_without_moves import cleanup_orphan_games
 
 logging.basicConfig(
     level=logging.INFO,
@@ -58,9 +59,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("cluster_cleanup")
 
-
-# Minimum moves required for a game to be useful
-MIN_MOVES_REQUIRED = 5
 
 # S3 bucket and prefix for game databases
 S3_BUCKET = "ringrift-training-data"
@@ -167,148 +165,45 @@ def find_local_databases(base_dir: Path) -> list[Path]:
     return list(set(databases))
 
 
+def _inspect(db_path: Path, dry_run: bool) -> tuple[int, int]:
+    """Return candidates and the pre-cleanup total from the same transaction."""
+    result = cleanup_orphan_games(db_path, dry_run=dry_run)
+    if result.error is not None or result.total_games is None:
+        raise sqlite3.DatabaseError(f"{db_path}: {result.error or 'missing game count'}")
+    return len(result.orphan_games), result.total_games
+
+
 def count_orphan_games(db_path: Path) -> tuple[int, int]:
-    """Count orphan games and total games in a database.
-
-    Returns:
-        Tuple of (orphan_count, total_games)
-    """
-    try:
-        conn = sqlite3.connect(str(db_path))
-
-        # Check if tables exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-        )
-        if not cursor.fetchone():
-            conn.close()
-            return 0, 0
-
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        has_moves = cursor.fetchone() is not None
-
-        # Count total games
-        total = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-
-        if not has_moves:
-            # All games are orphans if no moves table
-            conn.close()
-            return total, total
-
-        # Count orphan games (games with fewer than MIN_MOVES_REQUIRED moves)
-        orphan_count = conn.execute(f"""
-            SELECT COUNT(*) FROM games g
-            LEFT JOIN (
-                SELECT game_id, COUNT(*) as move_count
-                FROM game_moves
-                GROUP BY game_id
-            ) m ON g.game_id = m.game_id
-            WHERE m.move_count IS NULL OR m.move_count < {MIN_MOVES_REQUIRED}
-        """).fetchone()[0]
-
-        conn.close()
-        return orphan_count, total
-
-    except sqlite3.Error as e:
-        logger.debug(f"Error counting orphans in {db_path}: {e}")
-        return 0, 0
+    """Count candidates and all games without opening the database for writes."""
+    return _inspect(db_path, dry_run=True)
 
 
 def cleanup_database(db_path: Path, dry_run: bool = True) -> tuple[int, int]:
-    """Clean up orphan games from a database.
-
-    Args:
-        db_path: Path to the database
-        dry_run: If True, don't actually delete
-
-    Returns:
-        Tuple of (orphans_removed, games_remaining)
-    """
-    try:
-        conn = sqlite3.connect(str(db_path))
-
-        # Check if tables exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        if not cursor.fetchone():
-            conn.close()
-            return 0, 0
-
-        # Find orphan game IDs
-        cursor = conn.execute(f"""
-            SELECT g.game_id FROM games g
-            LEFT JOIN (
-                SELECT game_id, COUNT(*) as move_count
-                FROM game_moves
-                GROUP BY game_id
-            ) m ON g.game_id = m.game_id
-            WHERE m.move_count IS NULL OR m.move_count < {MIN_MOVES_REQUIRED}
-        """)
-        orphan_ids = [row[0] for row in cursor.fetchall()]
-
-        if not orphan_ids:
-            games_remaining = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-            conn.close()
-            return 0, games_remaining
-
-        if not dry_run:
-            # Delete in batches to avoid SQL variable limit
-            batch_size = 500
-            for i in range(0, len(orphan_ids), batch_size):
-                batch = orphan_ids[i:i + batch_size]
-                placeholders = ",".join("?" * len(batch))
-
-                # Delete from all related tables first
-                for table in ["game_moves", "game_initial_state", "game_state_snapshots",
-                              "game_players", "game_choices", "game_history_entries"]:
-                    try:
-                        conn.execute(f"DELETE FROM {table} WHERE game_id IN ({placeholders})", batch)
-                    except sqlite3.Error:
-                        pass  # Table might not exist
-
-                # Delete from games table
-                conn.execute(f"DELETE FROM games WHERE game_id IN ({placeholders})", batch)
-
-            conn.commit()
-
-            # VACUUM to reclaim space
-            try:
-                conn.execute("VACUUM")
-            except sqlite3.Error:
-                pass  # VACUUM might fail in some cases
-
-        games_remaining = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-        conn.close()
-
-        return len(orphan_ids), games_remaining
-
-    except sqlite3.Error as e:
-        logger.error(f"Error cleaning {db_path}: {e}")
-        return 0, 0
+    """Return actual deletions and games that would survive cleanup."""
+    candidates, total = _inspect(db_path, dry_run)
+    return (0 if dry_run else candidates), total - candidates
 
 
 def cleanup_local(base_dir: Path, dry_run: bool = True) -> CleanupStats:
     """Clean up orphan games from local databases."""
     stats = CleanupStats(location="local", dry_run=dry_run)
-
     databases = find_local_databases(base_dir)
     logger.info(f"Found {len(databases)} local databases")
 
     for db_path in databases:
-        orphan_count, total = count_orphan_games(db_path)
-        if orphan_count > 0:
-            logger.info(f"  {db_path.name}: {orphan_count}/{total} orphans")
-            removed, remaining = cleanup_database(db_path, dry_run)
-            stats.orphans_found += orphan_count
-            stats.orphans_removed += removed
-            stats.games_preserved += remaining
-            stats.databases_processed += 1
-        else:
-            stats.databases_processed += 1
-            stats.games_preserved += total
+        try:
+            candidates, total = _inspect(db_path, dry_run)
+        except sqlite3.DatabaseError as exc:
+            stats.errors.append(str(exc))
+            continue
+
+        if candidates:
+            logger.info(f"  {db_path.name}: {candidates}/{total} orphans")
+        stats.orphans_found += candidates
+        if not dry_run:
+            stats.orphans_removed += candidates
+        stats.games_preserved += total - candidates
+        stats.databases_processed += 1
 
     return stats
 
@@ -523,18 +418,20 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
     return stats
 
 
-async def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Cluster-wide cleanup of orphan games",
+        allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--dry-run",
         action="store_true",
         help="Preview what would be cleaned (default)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--execute",
         action="store_true",
         help="Actually perform cleanup (required to modify data)",
@@ -551,7 +448,11 @@ async def main():
         action="store_true",
         help="Verbose output",
     )
-    args = parser.parse_args()
+    return parser
+
+
+async def main():
+    args = build_parser().parse_args()
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -607,6 +508,11 @@ async def main():
         print(f"  Games preserved: {stats.games_preserved}")
         if stats.errors:
             print(f"  Errors: {len(stats.errors)}")
+            # Identify local files that need review. Remote exceptions may
+            # contain service details or raw command output.
+            if stats.location == "local":
+                for error in stats.errors:
+                    print(f"    {error!r}")
 
         total_orphans_found += stats.orphans_found
         total_orphans_removed += stats.orphans_removed
@@ -622,6 +528,13 @@ async def main():
         print(f"  Orphans removed: {total_orphans_removed}")
     print(f"  Games preserved: {total_preserved}")
     print(f"  Errors: {total_errors}")
+
+    if total_errors:
+        if dry_run:
+            print("Preview incomplete. Resolve the errors before cleanup.")
+        else:
+            print("Cleanup incomplete. Review the errors and any changes already made.")
+        sys.exit(1)
 
     if dry_run and total_orphans_found > 0:
         print("\n" + "=" * 60)
