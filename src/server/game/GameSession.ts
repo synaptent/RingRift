@@ -88,6 +88,7 @@ import {
   AIRequestCancelReason,
 } from '../../shared/stateMachines/aiRequest';
 import { runWithTimeout } from '../../shared/utils/timeout';
+import { PASS_MOVE_TYPES } from '../../shared/validation/schemas';
 import { createCancellationSource } from '../../shared/utils/cancellation';
 import { getAIServiceClient, type AIServiceRequestOptions } from '../services/AIServiceClient';
 
@@ -1124,6 +1125,13 @@ export class GameSession {
         throw new Error('Invalid or ambiguous recovery choice. Select the exact recovery move.');
       }
       result = await this.rulesFacade.applyMoveById(player.playerNumber, choices[0].id);
+    } else if ((PASS_MOVE_TYPES as readonly MoveType[]).includes(moveData.moveType)) {
+      // Never take the sender's word that there is nothing to do.
+      const pass = this.gameEngine
+        .getValidMoves(player.playerNumber)
+        .find((m) => m.type === moveData.moveType);
+      if (!pass) throw new Error('This step cannot be passed now');
+      result = await this.rulesFacade.applyMoveById(player.playerNumber, pass.id);
     } else {
       result = await this.rulesFacade.applyMove(engineMove);
     }
