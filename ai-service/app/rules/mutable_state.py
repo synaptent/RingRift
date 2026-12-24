@@ -24,6 +24,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -2017,7 +2018,11 @@ class MutableGameState:
 
         # For line recovery, collapse markers
         if recovery_mode not in ("fallback", "stack_strike"):
-            collapse_positions = getattr(move, 'collapse_positions', None)
+            # A paid move that completes one line does not name it (R115).
+            collapse_positions = (
+                getattr(move, 'collapse_positions', None)
+                or self._completed_recovery_line(move.to, player)
+            )
             if collapse_positions:
                 for pos in collapse_positions:
                     pos_key = pos.to_key()
@@ -2091,6 +2096,22 @@ class MutableGameState:
                             break
                         except ValueError:
                             pass
+
+    def _completed_recovery_line(self, to: Position, player: int) -> list[Position]:
+        """The first line completed at ``to``, as the rules engine picks it."""
+        from app.rules.recovery import _completed_lines_at
+
+        # The helper only reads these board fields.
+        board = SimpleNamespace(
+            type=self._board_type,
+            size=self._board_size,
+            markers=self._markers,
+            stacks=self._stacks,
+            collapsed_spaces=self._collapsed,
+        )
+        line_length = get_effective_line_length(self._board_type, self._max_players)
+        lines = _completed_lines_at(board, player, to, line_length)
+        return lines[0] if lines else []
 
     def _make_process_line(self, move: Move, undo: MoveUndo) -> None:
         """Apply line processing move (PROCESS_LINE, CHOOSE_LINE_OPTION, etc.).
