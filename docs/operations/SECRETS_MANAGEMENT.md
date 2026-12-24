@@ -102,7 +102,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 The application validates secrets at startup. In production, it will:
 
 1. **Fail fast** if required secrets are missing
-2. **Reject placeholder values** from `.env.example` or `docker-compose.yml`
+2. **Reject placeholder values** from our example files (`.env*.example`, `docker-compose.yml`) or guides
 3. **Enforce minimum length** for JWT secrets (32+ characters)
 4. **Validate URL format** for service URLs
 
@@ -315,7 +315,7 @@ For zero-downtime JWT rotation, implement key versioning:
 
 ### "JWT secrets must not use placeholder values"
 
-**Cause:** You're running in production mode with placeholder secrets from `.env.example`.
+**Cause:** You're running in production mode with placeholder secrets from one of our example files or guides.
 
 **Solution:** Generate new, unique secrets:
 
