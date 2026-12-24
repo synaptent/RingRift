@@ -1,4 +1,5 @@
 import React from 'react';
+import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
@@ -40,11 +41,12 @@ jest.mock('../../../src/client/sandbox/sandboxRulesUxTelemetry', () => ({
 const stack = { x: 5, y: 4 };
 const cell = { x: 3, y: 2 };
 
-function setup(numPlayers = 2) {
+function setup(numPlayers = 2, renderBoard = false) {
   jest.mocked(checkOpponents).mockReset().mockResolvedValue('service');
   const lifetime = jest.spyOn(lifecycle, 'useSandboxGameLifecycle');
   const interact = jest.spyOn(interactions, 'useSandboxInteractions');
-  const surface = jest.spyOn(board, 'SandboxBoardSection').mockReturnValue(null);
+  const surface = jest.spyOn(board, 'SandboxBoardSection');
+  if (!renderBoard) surface.mockReturnValue(null);
   const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
   const readClock = clock.useSandboxClock;
   let flagged = false;
@@ -532,6 +534,50 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(game.engine().getGameState().totalRingsEliminated).toBe(2);
       expect(answered).not.toHaveBeenCalled();
       expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
+
+  it.each(['Change setup', 'Play again'])(
+    'accepts the first placement after %s while looking back',
+    async (path) => {
+      const game = setup(2, true);
+      const first = game.engine();
+      const place = async () => {
+        await act(async () => {
+          fireEvent.click(getSquareCell(cell.x, cell.y));
+        });
+        expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+      };
+      await place();
+      await act(async () => {
+        fireEvent.click(getSquareCell(cell.x + 1, cell.y));
+      });
+      expect(first.getGameState().moveHistory.length).toBeGreaterThan(0);
+      await act(async () => {
+        if (!screen.queryByLabelText('Move scrubber')) fireEvent.click(screen.getByText('More'));
+        fireEvent(screen.getByTestId('sandbox-advanced-sidebar-panels'), new Event('toggle'));
+      });
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
+      expect(game.view().isInReplayMode).toBe(true);
+
+      if (path === 'Change setup') {
+        game.changeSetup();
+        fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+      } else {
+        act(() => {
+          expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+          game.state().setSandboxStateVersion((v) => v + 1);
+        });
+        const again = await screen.findByRole('button', { name: 'Play again' });
+        await act(async () => {
+          fireEvent.click(again);
+        });
+      }
+      await screen.findByTestId('board-view');
+      expect(game.engine()).not.toBe(first);
+      expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+      await place();
+      expect(game.view().isInReplayMode).toBe(false);
     }
   );
 

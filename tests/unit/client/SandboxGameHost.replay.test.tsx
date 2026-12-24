@@ -401,6 +401,54 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     mockGameSyncSubscribeCallback = null;
   });
 
+  it('keeps past boards read-only without losing the live selection on return', () => {
+    const opening = createSandboxGameState({ currentPhase: 'ring_placement' });
+    const live = createSandboxGameState({
+      currentPhase: 'movement',
+      moveHistory: [
+        { type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+      ] as GameState['moveHistory'],
+    });
+    live.players[0].ringsInHand = 17;
+    const engine = {
+      getGameState: jest.fn(() => live),
+      getStateAtMoveIndex: (index: number) => (index === 0 ? opening : live),
+      getVictoryResult: jest.fn(() => null),
+      getGameEndExplanation: jest.fn(() => null),
+    };
+    mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const seek = (value: string) =>
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value } });
+    fireEvent.click(getSquareCell(0, 0));
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 0, y: 0 });
+    expect(lastBoardViewProps.stackDrag).toBeDefined();
+    seek('0');
+    expect(lastBoardViewProps.board).toBe(opening.board);
+    fireEvent.click(getSquareCell(2, 2));
+    seek('1');
+    expect(lastBoardViewProps.board).toBe(live.board);
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 0, y: 0 });
+
+    seek('0');
+    expect(lastBoardViewProps.selectedPosition).toBeUndefined();
+    expect(lastBoardViewProps.validTargets).toEqual([]);
+    expect(lastBoardViewProps.viewModel).toBeUndefined();
+    expect(lastBoardViewProps.stackDrag).toBeUndefined();
+    expect(lastBoardViewProps.onCellClick).toBeUndefined();
+    expect(lastBoardViewProps.onCellDoubleClick).toBeUndefined();
+    expect(lastBoardViewProps.onCellContextMenu).toBeUndefined();
+    expect(lastBoardViewProps.onCellLongPress).toBeUndefined();
+    seek('1');
+    fireEvent.click(getSquareCell(3, 3));
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 3, y: 3 });
+  });
+
   it('toggles board controls overlay with "?" and Escape keyboard shortcuts during an active sandbox game', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
