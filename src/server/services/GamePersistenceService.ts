@@ -1048,7 +1048,7 @@ export class GamePersistenceService {
   /**
    * Get active games (for server restart recovery)
    */
-  static async getActiveGames(): Promise<string[]> {
+  static async getActiveGames(changedSince?: Date): Promise<string[]> {
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
@@ -1058,6 +1058,7 @@ export class GamePersistenceService {
       const games = await prisma.game.findMany({
         where: {
           status: 'active' as PrismaGameStatus,
+          ...(changedSince && { updatedAt: { gte: changedSince } }),
         },
         select: { id: true },
       });

@@ -87,6 +87,53 @@ describe('file-only scenario export', () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
+  describe('the opening position of a game', () => {
+    const opening = getSerializedState({ ...game, moveHistory: [] });
+    const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+
+    it('is saved, and survives an import', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Custom', opening });
+      expect(JSON.parse(localStorage.getItem(key) ?? 'null')[0].opening).toEqual(
+        JSON.parse(JSON.stringify(opening))
+      );
+      const loaded = await importScenarioFromFile(file(saved));
+      expect(loaded.opening).toEqual(JSON.parse(JSON.stringify(opening)));
+    });
+
+    it('is not needed to import an older file', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Older' });
+      expect(saved).not.toHaveProperty('opening');
+      expect(await importScenarioFromFile(file(saved))).not.toHaveProperty('opening');
+    });
+
+    it.each([
+      ['cannot be read', { players: [] }],
+      [
+        'has moves of its own',
+        {
+          moveHistory: [
+            {
+              id: 'm1',
+              type: 'place_ring',
+              player: 1,
+              to: { x: 0, y: 0 },
+              moveNumber: 1,
+              thinkTime: 0,
+              timestamp: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      ],
+    ])('is left out if it %s, and the saved position still opens', async (_reason, damage) => {
+      const saved = saveCurrentGameState(game, { name: 'Damaged' });
+      const loaded = await importScenarioFromFile(
+        file({ ...saved, opening: { ...opening, ...damage } })
+      );
+      expect(loaded).not.toHaveProperty('opening');
+      expect(loaded.state).toEqual(JSON.parse(JSON.stringify(saved.state)));
+    });
+  });
+
   describe('fixture round trip', () => {
     const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
     const fromDownload = async () => {

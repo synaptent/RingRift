@@ -57,4 +57,5 @@ fi
 
 # Start the AI service
 cd /home/ubuntu/RingRift/ai-service
-exec python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+# Keep idle connections longer than the game server does (5 seconds).
+exec python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --timeout-keep-alive 75

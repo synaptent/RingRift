@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { deletedAccountData, rememberDeletedUser, REPLACED_EMAIL } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
 
 // ============================================================================
@@ -10,18 +11,18 @@ import { logger } from '../utils/logger';
  * All periods are configurable to comply with GDPR and organizational policies.
  */
 export interface RetentionConfig {
-  /** Soft-deleted users: days until hard delete (GDPR: typically 30 days) */
-  deletedUserRetentionDays: number;
-  /** Inactive users: days until marking inactive (typically 1 year) */
-  inactiveUserThresholdDays: number;
-  /** Unverified accounts: days until soft deletion (typically 7 days) */
-  unverifiedAccountRetentionDays: number;
-  /** Game data: months to retain (typically 24 months / 2 years) */
-  gameDataRetentionMonths: number;
-  /** Session data: hours to retain (typically 24 hours) */
-  sessionDataRetentionHours: number;
-  /** Refresh tokens: days to retain expired/revoked tokens (typically 7 days) */
-  expiredTokenRetentionDays: number;
+  /** Soft-deleted users: days until hard delete (GDPR: typically 30 days), or null when disabled */
+  deletedUserRetentionDays: number | null;
+  /** Inactive users: days until marking inactive (typically 1 year), or null when disabled */
+  inactiveUserThresholdDays: number | null;
+  /** Unverified accounts: days until soft deletion (typically 7 days), or null when disabled */
+  unverifiedAccountRetentionDays: number | null;
+  /** Game data: months to retain (typically 24 months / 2 years), or null when disabled */
+  gameDataRetentionMonths: number | null;
+  /** Session data: hours to retain (typically 24 hours), or null when disabled */
+  sessionDataRetentionHours: number | null;
+  /** Refresh tokens: days to retain expired/revoked tokens (typically 7 days), or null when disabled */
+  expiredTokenRetentionDays: number | null;
 }
 
 /**
@@ -86,7 +87,7 @@ export const DEFAULT_RETENTION: RetentionConfig = {
  * ```
  */
 function validateRetentionConfig(config: RetentionConfig): void {
-  const entries: Array<[keyof RetentionConfig, number]> = [
+  const entries: Array<[keyof RetentionConfig, number | null]> = [
     ['deletedUserRetentionDays', config.deletedUserRetentionDays],
     ['inactiveUserThresholdDays', config.inactiveUserThresholdDays],
     ['unverifiedAccountRetentionDays', config.unverifiedAccountRetentionDays],
@@ -96,13 +97,31 @@ function validateRetentionConfig(config: RetentionConfig): void {
   ];
 
   for (const [key, value] of entries) {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-      throw new RangeError(`Invalid retention period for ${key}: expected positive finite number`);
+    if (value === null) {
+      continue;
+    }
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      throw new RangeError(`Invalid retention period for ${key}: expected positive integer`);
     }
   }
 }
 
-function parsePositiveIntEnv(envName: string, raw: string | undefined): number | undefined {
+function computeCutoffDate(retentionDays: number): Date | null {
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
+  if (Number.isNaN(cutoffDate.getTime())) {
+    return null;
+  }
+  return cutoffDate;
+}
+
+/**
+ * Parse a DATA_RETENTION_* environment variable.
+ * - Missing or empty/blank returns `undefined` (use default).
+ * - Any non-empty value that is not a positive safe integer logs an error with the
+ *   variable name and returns `null` to disable only that cleanup task.
+ */
+function parsePositiveIntEnv(envName: string, raw: string | undefined): number | null | undefined {
   if (raw === undefined) {
     return undefined;
   }
@@ -111,19 +130,22 @@ function parsePositiveIntEnv(envName: string, raw: string | undefined): number |
     return undefined;
   }
   if (!/^\d+$/.test(trimmed)) {
-    logger.warn('Invalid data retention environment variable; falling back to default', {
+    logger.error('Invalid data retention environment variable; disabling corresponding cleanup', {
       envName,
       raw,
     });
-    return undefined;
+    return null;
   }
   const parsed = Number(trimmed);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    logger.warn('Out-of-range data retention environment variable; falling back to default', {
-      envName,
-      raw,
-    });
-    return undefined;
+    logger.error(
+      'Out-of-range data retention environment variable; disabling corresponding cleanup',
+      {
+        envName,
+        raw,
+      }
+    );
+    return null;
   }
   return parsed;
 }
@@ -164,6 +186,7 @@ export class DataRetentionService {
         this.hardDeleteExpiredUsers(),
         this.cleanupExpiredTokens(),
         this.cleanupUnverifiedAccounts(),
+        this.freeNamesOfDeletedAccounts(),
       ]);
 
       const durationMs = Date.now() - startTime;
@@ -204,8 +227,24 @@ export class DataRetentionService {
    * @returns Number of users permanently deleted
    */
   async hardDeleteExpiredUsers(): Promise<number> {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - this.config.deletedUserRetentionDays);
+    if (this.config.deletedUserRetentionDays === null) {
+      logger.error(
+        'Skipping expired user hard deletion: disabled due to invalid DATA_RETENTION_DELETED_USERS_DAYS',
+        { envName: 'DATA_RETENTION_DELETED_USERS_DAYS' }
+      );
+      return 0;
+    }
+    const cutoffDate = computeCutoffDate(this.config.deletedUserRetentionDays);
+    if (!cutoffDate) {
+      logger.error(
+        'Skipping expired user hard deletion: retention period exceeds valid Date range',
+        {
+          envName: 'DATA_RETENTION_DELETED_USERS_DAYS',
+          retentionDays: this.config.deletedUserRetentionDays,
+        }
+      );
+      return 0;
+    }
 
     logger.debug('Hard deleting expired users', {
       cutoffDate: cutoffDate.toISOString(),
@@ -244,8 +283,21 @@ export class DataRetentionService {
    * @returns Number of tokens deleted
    */
   async cleanupExpiredTokens(): Promise<number> {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - this.config.expiredTokenRetentionDays);
+    if (this.config.expiredTokenRetentionDays === null) {
+      logger.error(
+        'Skipping expired token cleanup: disabled due to invalid DATA_RETENTION_EXPIRED_TOKEN_DAYS',
+        { envName: 'DATA_RETENTION_EXPIRED_TOKEN_DAYS' }
+      );
+      return 0;
+    }
+    const cutoffDate = computeCutoffDate(this.config.expiredTokenRetentionDays);
+    if (!cutoffDate) {
+      logger.error('Skipping expired token cleanup: retention period exceeds valid Date range', {
+        envName: 'DATA_RETENTION_EXPIRED_TOKEN_DAYS',
+        retentionDays: this.config.expiredTokenRetentionDays,
+      });
+      return 0;
+    }
 
     logger.debug('Cleaning up expired refresh tokens', {
       cutoffDate: cutoffDate.toISOString(),
@@ -286,8 +338,9 @@ export class DataRetentionService {
    *
    * Accounts that haven't verified their email within the retention period
    * (default: 7 days) of being sent the confirmation email are marked as
-   * deleted. They will be hard deleted after the soft-delete retention period
-   * passes. Accounts that were never sent one (email was not set up, or sending
+   * deleted, and their email address and username can be used again at once.
+   * They will be hard deleted after the soft-delete retention period passes.
+   * Accounts that were never sent one (email was not set up, or sending
    * failed) had no way to verify and are kept.
    *
    * This prevents accumulation of abandoned registrations while still
@@ -296,8 +349,24 @@ export class DataRetentionService {
    * @returns Number of accounts soft-deleted
    */
   async cleanupUnverifiedAccounts(): Promise<number> {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - this.config.unverifiedAccountRetentionDays);
+    if (this.config.unverifiedAccountRetentionDays === null) {
+      logger.error(
+        'Skipping unverified account cleanup: disabled due to invalid DATA_RETENTION_UNVERIFIED_DAYS',
+        { envName: 'DATA_RETENTION_UNVERIFIED_DAYS' }
+      );
+      return 0;
+    }
+    const cutoffDate = computeCutoffDate(this.config.unverifiedAccountRetentionDays);
+    if (!cutoffDate) {
+      logger.error(
+        'Skipping unverified account cleanup: retention period exceeds valid Date range',
+        {
+          envName: 'DATA_RETENTION_UNVERIFIED_DAYS',
+          retentionDays: this.config.unverifiedAccountRetentionDays,
+        }
+      );
+      return 0;
+    }
 
     logger.debug('Cleaning up unverified accounts', {
       cutoffDate: cutoffDate.toISOString(),
@@ -308,26 +377,76 @@ export class DataRetentionService {
     // - Not yet verified
     // - Sent the confirmation email before the cutoff date (null never matches)
     // - Not already deleted
-    const result = await this.prisma.user.updateMany({
-      where: {
+    const count = await this.releaseAccounts(
+      {
         emailVerified: false,
         verificationEmailSentAt: { lt: cutoffDate },
         deletedAt: null,
       },
-      data: {
-        deletedAt: new Date(),
-        isActive: false,
-      },
-    });
+      { deletedAt: new Date() }
+    );
 
-    if (result.count > 0) {
-      logger.info(`Soft-deleted ${result.count} unverified accounts`, {
-        count: result.count,
+    if (count > 0) {
+      logger.info(`Soft-deleted ${count} unverified accounts`, {
+        count,
         cutoffDate: cutoffDate.toISOString(),
       });
     }
 
-    return result.count;
+    return count;
+  }
+
+  /**
+   * Free the email address and username of accounts that an earlier version of
+   * the cleanup marked as deleted without replacing them. `deletedAt` stays, so
+   * they are still hard deleted on the same day.
+   *
+   * @returns Number of accounts changed
+   */
+  async freeNamesOfDeletedAccounts(): Promise<number> {
+    const count = await this.releaseAccounts({
+      deletedAt: { not: null },
+      NOT: { email: REPLACED_EMAIL },
+    });
+
+    if (count > 0) {
+      logger.info(`Freed the email address and username of ${count} deleted accounts`, { count });
+    }
+
+    return count;
+  }
+
+  /**
+   * Apply `deletedAccountData` to every matching account, one at a time because
+   * the placeholders contain the id. The update repeats the conditions, so an
+   * account that is confirmed in the meantime is left alone.
+   */
+  private async releaseAccounts(
+    where: Prisma.UserWhereInput,
+    mark: { deletedAt?: Date } = {}
+  ): Promise<number> {
+    const accounts = await this.prisma.user.findMany({ where, select: { id: true } });
+    let count = 0;
+    for (const { id } of accounts) {
+      const { email, username, ...fields } = deletedAccountData(id);
+      const update = (data: Prisma.UserUpdateManyMutationInput) =>
+        this.prisma.user.updateMany({ where: { ...where, id }, data: { ...data, ...mark } });
+      let changed = 0;
+      try {
+        changed = (await update({ ...fields, email, username })).count;
+      } catch (error) {
+        // P2002: another account already uses a placeholder. Mark this one anyway;
+        // the next run tries again to free its names.
+        if ((error as { code?: unknown } | null)?.code !== 'P2002') throw error;
+        logger.error('Could not free the email address and username of an account', {
+          userId: id,
+        });
+        if (mark.deletedAt) changed = (await update(fields)).count;
+      }
+      if (changed > 0) rememberDeletedUser(id);
+      count += changed;
+    }
+    return count;
   }
 
   // ==========================================================================

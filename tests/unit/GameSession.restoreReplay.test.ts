@@ -913,6 +913,35 @@ describe('A paused online opponent across process restarts', () => {
       session.terminate();
     }
   });
+  it('a game saved with an AI type that is now refused opens and goes on with a local opponent', async () => {
+    const { game, metadata } = await pausedGame();
+    const saved: Record<string, any> = { ...metadata, _pendingAI: undefined };
+    saved.aiOpponents = { count: 1, difficulty: [8], aiType: 'policy_only' };
+    game.gameState = JSON.stringify(saved);
+    jest.spyOn(GamePersistenceService, 'saveOpponentDecision').mockResolvedValue();
+    const session = new GameSession(game.id, createMockIo(), {} as never, new Map()) as any;
+    try {
+      await session.initialize();
+      expect(session.getGameState().players[1].aiProfile.aiType).toBe('policy_only');
+      // The AI service refuses the type.
+      session.getAIMoveResultWithTimeout = jest.fn().mockResolvedValue({
+        move: null,
+        telemetry: { fallbackUsed: true, fallbackReason: 'client_error' },
+      });
+      await session.maybePerformAITurn();
+      const offer = session.getAIFallbackMeta();
+      expect(offer).toMatchObject({ playerNumber: 2, reason: 'client_error' });
+      expect(offer.retryOnly).toBeUndefined();
+      session.maybePerformAITurn = jest.fn();
+      expect(await session.respondToAIFallback('player-1', offer.offerId, 'local')).toBe(true);
+      const { aiProfile } = session.getGameState().players[1];
+      expect(aiProfile.mode).toBe('local_heuristic');
+      expect(session.maybePerformAITurn).toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      session.terminate();
+    }
+  });
   it.each(['checkpoint', 'host', 'player', 'tier', 'calibration'])(
     'rejects an offer with changed %s',
     async (field) => {

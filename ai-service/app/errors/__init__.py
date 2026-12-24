@@ -394,6 +394,14 @@ class DataQualityError(TrainingError):
     code = ErrorCode.DATA_QUALITY_LOW
 
 
+class NetworkRequiredError(Exception):
+    """A network was asked for and there are no usable trained weights.
+
+    Not a RuntimeError, OSError or ValueError on purpose: several game loops
+    catch those and let another player move under this player's name.
+    """
+
+
 class InvalidGameError(DataQualityError):
     """Game data integrity violation.
 
@@ -627,6 +635,7 @@ __all__ = [
     "TrainingError",
     "DataQualityError",
     "InvalidGameError",
+    "NetworkRequiredError",
     "ModelLoadError",
     "CheckpointCorruptError",
     "ConvergenceError",

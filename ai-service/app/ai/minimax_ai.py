@@ -134,7 +134,8 @@ class MinimaxAI(HeuristicAI):
         should_use_nnue = (
             config.difficulty >= 4 and
             (use_nn_config if use_nn_config is not None else True) and
-            not disable_nn_env
+            not disable_nn_env and
+            not config.race_scoring
         )
 
         self.nnue_evaluator: NNUEEvaluator | None = None
@@ -165,6 +166,8 @@ class MinimaxAI(HeuristicAI):
         self.policy_model: RingRiftNNUEWithPolicy | None = None
         self.use_policy_ordering: bool = False
         self._pending_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         use_policy_config = getattr(config, "use_policy_ordering", None)
         should_use_policy = (
@@ -269,6 +272,8 @@ class MinimaxAI(HeuristicAI):
                 )
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
+        if not self.use_policy_ordering:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def evaluate_position(self, game_state: GameState) -> float:
         """
@@ -296,6 +301,13 @@ class MinimaxAI(HeuristicAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 100.0 * value
 
         # Full-rules minimax calls this path for ordering and search leaves.
         # The evaluator already combines perspectives on its own score scale.

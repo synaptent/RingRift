@@ -106,6 +106,25 @@ export function useBackendBoardSelection(
   // Valid target positions for the current selection
   const [validTargets, setValidTargets] = useState<Position[]>([]);
 
+  // A press on an already selected stack can spend a ring. Reset before
+  // committing handlers for a new decision, even if a missed round brings
+  // the same player back to the same phase. Clock updates keep the selection.
+  const decision = gameState
+    ? [
+        gameState.id,
+        gameState.gameStatus,
+        gameState.currentPlayer,
+        gameState.currentPhase,
+        gameState.moveHistory?.length,
+      ].join(':')
+    : null;
+  const [selectionDecision, setSelectionDecision] = useState(decision);
+  if (selectionDecision !== decision) {
+    setSelectionDecision(decision);
+    setSelected(undefined);
+    setValidTargets([]);
+  }
+
   // Clear all selection state
   const clearSelection = useCallback(() => {
     setSelected(undefined);
@@ -190,7 +209,9 @@ export function useBackendBoardSelection(
   const currentPhase = gameState?.currentPhase;
 
   useEffect(() => {
-    if (!gameState || currentPhase !== 'ring_placement') return;
+    // A picked stack or pending placement owns its landing cells. Replacing
+    // those with placement cells can turn a missed drag into a ring placement.
+    if (!gameState || currentPhase !== 'ring_placement' || selected) return;
 
     if (Array.isArray(validMoves) && validMoves.length > 0) {
       const placementTargets = validMoves
@@ -206,7 +227,7 @@ export function useBackendBoardSelection(
       // Only clear if not already empty, avoiding unnecessary re-renders
       setValidTargets((prev) => (prev.length === 0 ? prev : []));
     }
-  }, [currentPhase, validMoves, gameState]);
+  }, [currentPhase, validMoves, gameState, selected]);
 
   // Auto-select mustMoveFrom stack and highlight valid targets during movement phase.
   // This provides the same UX as the sandbox where the player can immediately
@@ -245,11 +266,14 @@ export function useBackendBoardSelection(
       }
       return landings;
     });
-  }, [isMovementPhase, hasMustMoveFrom, mustMoveFrom, validMoves]);
+  }, [decision, isMovementPhase, hasMustMoveFrom, mustMoveFrom, validMoves]);
 
   return {
     selected,
-    validTargets,
+    // A refresh may briefly withdraw the move list. Hide the marks while
+    // waiting without discarding the selection's landing distances.
+    validTargets:
+      currentPhase === 'ring_placement' && selected && !validMoves?.length ? [] : validTargets,
     mustMoveFrom,
     chainCapturePath,
     setSelected,

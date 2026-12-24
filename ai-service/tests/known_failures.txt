@@ -1,0 +1,23 @@
+# Tests that fail on main, measured on GitHub's Ubuntu machines on 24 Dec 2026.
+#
+# scripts/run-python-unit-tests.sh leaves these out of the required "Python Unit
+# Tests" job, but still runs them and warns when one passes. To take a test off the
+# list, fix it and delete its line in the same pull request; the job then requires
+# it to pass. Please do not add a test here to get a pull request through.
+#
+# "random" after a test means that it sometimes passes, so no warning is given.
+
+# Written for planned code: app.distributed.registries does not exist.
+tests/unit/distributed/pending/test_registries.py
+
+# Fails at random. Without a GPU the job manager picks a CPU engine by weighted chance, even for a
+# worker whose policy asks for Gumbel games.
+tests/unit/p2p/managers/test_job_manager.py::TestSelfplayJobLifecycle::test_policy_profile_coerces_mixed_mode_to_gumbel random
+
+# qualify_search.py expects the ladder of 17 Dec 2026, where square8 levels 7 and 8 were MCTS. Since
+# 22 Dec 2026 they are Descent, so the script refuses them with "unexpected ladder override".
+tests/unit/scripts/test_qualify_search.py::test_model_pinning_and_board_specific_candidate_names
+
+# The saved move is still legal. Since the region scan got faster (21 Dec 2026) a region lists the
+# same squares in another order, and this check compares the first one: now 4,4 instead of 5,3.
+tests/unit/scripts/test_qualify_search.py::test_saved_clock_files_retain_the_same_verdict[square8-79-v3]

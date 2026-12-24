@@ -199,7 +199,8 @@ def main() -> None:
         limit = args.limit_games_per_db or len(games_all)
         games = games_all[:limit]
 
-        has_good = False
+        # A game that can't be read may still be recovered, so its database is never useless
+        has_good = has_unreadable = False
         structure_counts: dict[str, int] = {}
         for meta in games:
             game_id = meta["game_id"]
@@ -207,13 +208,17 @@ def main() -> None:
                 structure, _ = classify_game_structure(db, game_id)
             except Exception as exc:  # pragma: no cover - defensive
                 print(f"[cleanup-useless-replay-dbs] {db_path} game {game_id}: classification error ({exc})")
+                has_unreadable = True
                 continue
             structure_counts[structure] = structure_counts.get(structure, 0) + 1
             if structure == "good":
                 has_good = True
                 break
 
-        if not has_good:
+        if has_unreadable and not has_good:
+            print(f"[cleanup-useless-replay-dbs] {db_path} has games that can't be read -> kept")
+            marked_useless = False
+        elif not has_good:
             print(
                 f"[cleanup-useless-replay-dbs] {db_path} has no structurally good games "
                 f"in first {limit} inspected -> marked useless"

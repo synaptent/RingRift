@@ -7,7 +7,9 @@
  * - Clear error functionality
  */
 
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, render, screen, fireEvent } from '@testing-library/react';
+import { InlineAlert } from '@/client/components/ui/InlineAlert';
+import { QueueStatus } from '@/client/components/QueueStatus';
 import { useMatchmaking } from '@/client/hooks/useMatchmaking';
 import type { MatchmakingPreferences } from '@/shared/types/websocket';
 
@@ -503,6 +505,223 @@ describe('useMatchmaking', () => {
       });
       afterEach(() => {
         jest.useRealTimers();
+      });
+
+      function Search() {
+        const { error, joinQueue, isConnecting, inQueue } = useMatchmaking();
+        return (
+          <>
+            {error && <InlineAlert variant="error">{error}</InlineAlert>}
+            <button
+              disabled={isConnecting || inQueue}
+              onClick={() => joinQueue(createPreferences())}
+            >
+              Find Match
+            </button>
+          </>
+        );
+      }
+
+      it.each([
+        ['error', { event: 'matchmaking:join', message: 'Please wait.' }, 'Please wait.'],
+        [
+          'error',
+          { event: 'matchmaking:leave', message: 'Check your queue.' },
+          'Check your queue.',
+        ],
+        ['connect_error', new Error('Offline'), 'Connection error: Offline'],
+      ] as const)('keeps the message from %s %j', (event, payload, text) => {
+        render(<Search />);
+        fireEvent.click(screen.getByRole('button'));
+        act(() => eventHandlers[event](payload));
+        expect(screen.getByRole('alert').textContent).toBe(text);
+      });
+
+      const invalid = [undefined, null, '', '   ', 7, { internal: 'details' }, ['details']];
+      it.each(invalid.map((message) => ({ message })))(
+        'offers an explicit retry after a queue failure with message $message',
+        ({ message }) => {
+          const io = jest.requireMock<{ io: jest.Mock }>('socket.io-client').io;
+          const { unmount } = render(<Search />);
+          const button = screen.getByRole('button', { name: 'Find Match' });
+          fireEvent.click(button);
+          const old = { ...eventHandlers };
+          act(() => old.error({ event: 'matchmaking:join', message }));
+          expect(screen.getByRole('alert').textContent).toBe(
+            'Could not confirm matchmaking. Check your games before searching again.'
+          );
+          expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+          expect(jest.getTimerCount()).toBe(0);
+          expect(io).toHaveBeenCalledTimes(1);
+          expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+          fireEvent.click(button);
+          act(() => {
+            old.error({ event: 'matchmaking:leave', message: 'Old search' });
+            old.connect_error(new Error('Old connection'));
+            old.error(null);
+            old.connect_error();
+          });
+          expect(button.hasAttribute('disabled')).toBe(true);
+          expect(screen.queryByRole('alert')).toBeNull();
+          expect(io).toHaveBeenCalledTimes(2);
+          expect(mockSocket.emit).toHaveBeenCalledTimes(2);
+          expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:join', {
+            preferences: createPreferences(),
+          });
+          unmount();
+          eventHandlers.error();
+          eventHandlers.connect_error(null);
+        }
+      );
+
+      it.each([null, undefined, ...invalid.map((message) => ({ message }))])(
+        'ends a failed handshake safely on %j',
+        (payload) => {
+          render(<Search />);
+          fireEvent.click(screen.getByRole('button'));
+          act(() => eventHandlers.connect_error(payload));
+          expect(screen.getByRole('alert').textContent).toBe(
+            'Connection failed. Check your games before searching again.'
+          );
+          expect(screen.getByRole('button').hasAttribute('disabled')).toBe(false);
+          expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+          expect(jest.getTimerCount()).toBe(0);
+        }
+      );
+
+      it('ignores unrelated failures while joining and after confirmation', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        const unrelated = () => {
+          for (const payload of [null, undefined, 3, {}, { event: 1 }, { event: 'join_game' }]) {
+            eventHandlers.error(payload);
+          }
+        };
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => jest.advanceTimersByTime(29_999));
+        act(unrelated);
+        expect(result.current).toMatchObject({ isConnecting: true, error: null });
+        act(() => jest.advanceTimersByTime(1));
+        expect(result.current.error).toMatch(/confirm matchmaking/i);
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 2 }));
+        act(unrelated);
+        expect(result.current).toMatchObject({ inQueue: true, queuePosition: 2, error: null });
+        act(() => eventHandlers.error({ event: 'matchmaking:leave', message: {} }));
+        expect(result.current.error).toMatch(/check your games/i);
+        expect(result.current.inQueue).toBe(false);
+      });
+
+      it.each([null, undefined, 'joined', {}, { inQueue: 'false' }, { inQueue: 1 }])(
+        'keeps the original confirmation deadline after invalid status %j',
+        (status) => {
+          const { result } = renderHook(() => useMatchmaking());
+          act(() => result.current.joinQueue(createPreferences()));
+          act(() => jest.advanceTimersByTime(15_000));
+          act(() => eventHandlers['matchmaking-status'](status));
+          act(() => jest.advanceTimersByTime(14_999));
+          expect(result.current).toMatchObject({ isConnecting: true, inQueue: false, error: null });
+          act(() => jest.advanceTimersByTime(1));
+          expect(result.current.error).toMatch(/could not confirm matchmaking/i);
+          expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+          expect(mockSocket.emit).toHaveBeenCalledTimes(2);
+          expect(mockSocket.emit).toHaveBeenNthCalledWith(1, 'matchmaking:join', {
+            preferences: createPreferences(),
+          });
+          expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+        }
+      );
+
+      it('keeps a confirmed search and later destination after an unusable notice', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        const status = eventHandlers['matchmaking-status'];
+        const valid = {
+          inQueue: true,
+          queuePosition: 3,
+          estimatedWaitTime: 12_000,
+          searchCriteria: createPreferences(),
+        };
+        act(() => status(valid));
+        act(() => status({ queuePosition: 1 }));
+        expect(result.current).toMatchObject(valid);
+        expect(mockSocket.disconnect).not.toHaveBeenCalled();
+        act(() => status({ ...valid, queuePosition: 2 }));
+        expect(result.current.queuePosition).toBe(2);
+        act(() => eventHandlers['match-found']({ gameId: currentGame }));
+        expect(mockNavigate).toHaveBeenCalledWith(`/game/${currentGame}`);
+        expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([undefined, {}, { ratingRange: null }, { ratingRange: { min: '1000', max: {} } }])(
+        'keeps Cancel usable without a position or usable criteria (%j)',
+        (criteria) => {
+          const { result } = renderHook(() => useMatchmaking());
+          act(() => result.current.joinQueue(createPreferences()));
+          act(() =>
+            eventHandlers['matchmaking-status']({
+              inQueue: true,
+              estimatedWaitTime: 10_000,
+              ...(criteria === undefined ? {} : { searchCriteria: criteria }),
+            })
+          );
+          render(<QueueStatus {...result.current} onLeaveQueue={result.current.leaveQueue} />);
+          expect(screen.queryByText('#undefined')).toBeNull();
+          expect(screen.getByText('~10s')).toBeTruthy();
+          expect(result.current).toMatchObject({
+            isConnecting: false,
+            inQueue: true,
+            queuePosition: null,
+            searchCriteria: null,
+          });
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+          expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+          expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each([
+        [0, Infinity],
+        [-1, -1],
+        [1.5, NaN],
+        [{}, '5000'],
+      ])(
+        'clears invalid position %j and wait %j independently of criteria',
+        (queuePosition, estimatedWaitTime) => {
+          const { result } = renderHook(() => useMatchmaking());
+          const searchCriteria = createPreferences({ ratingRange: { min: 0, max: 400 } });
+          act(() => result.current.joinQueue(searchCriteria));
+          act(() =>
+            eventHandlers['matchmaking-status']({
+              inQueue: true,
+              queuePosition,
+              estimatedWaitTime,
+              searchCriteria,
+            })
+          );
+          act(() => jest.advanceTimersByTime(30_000));
+          expect(result.current).toMatchObject({
+            inQueue: true,
+            searchCriteria,
+            queuePosition: null,
+            estimatedWaitTime: null,
+          });
+        }
+      );
+
+      it('accepts a bare confirmation and a negative status with junk details', () => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        act(() => eventHandlers['matchmaking-status']({ inQueue: true }));
+        expect(result.current).toMatchObject({
+          inQueue: true,
+          queuePosition: null,
+          estimatedWaitTime: null,
+          searchCriteria: null,
+        });
+        act(() => eventHandlers['matchmaking-status']({ inQueue: false, searchCriteria: {} }));
+        expect(result.current).toMatchObject({ inQueue: false, isConnecting: false });
+        expect(result.current.error).toMatch(/search ended/i);
+        expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
       });
 
       it.each([true, false])(

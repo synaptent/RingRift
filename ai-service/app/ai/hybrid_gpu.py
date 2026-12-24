@@ -985,6 +985,7 @@ class HybridNNValuePlayer:
         prefer_gpu: bool = True,
         model_path: str | None = None,
         rng_seed: int | None = None,
+        allow_fresh_weights: bool = False,
     ):
         """Initialize hybrid player.
 
@@ -995,9 +996,16 @@ class HybridNNValuePlayer:
             top_k: Number of top moves to consider from heuristic
             temperature: Selection temperature (0=greedy, higher=more random)
             prefer_gpu: Prefer GPU if available
-            model_path: Optional path to trained model
+            model_path: Path to trained model (default: the board's usual one)
+            allow_fresh_weights: Accept random weights when there is no trained
+                model. For tests only.
+
+        Raises an error when the network cannot be loaded, here or on the first
+        move: without it this player is only the heuristic.
         """
         from app.models import AIConfig
+
+        from .neural_net import NeuralNetAI
 
         self.board_type = board_type
         self.num_players = num_players
@@ -1028,25 +1036,13 @@ class HybridNNValuePlayer:
         )
 
         # Create neural net for value evaluation
-        self.neural_net = None
-        try:
-            from .neural_net import NeuralNetAI
-
-            config = AIConfig(
-                difficulty=1,  # Required field
-                nn_model_id=model_path,
-                allow_fresh_weights=True,
-                num_players=num_players,
-            )
-            self.neural_net = NeuralNetAI(player_number, config)
-            logger.info(
-                f"HybridNNValuePlayer: loaded neural net for value evaluation"
-            )
-        except Exception as e:
-            logger.warning(
-                f"HybridNNValuePlayer: failed to load neural net ({e}), "
-                "falling back to heuristic-only"
-            )
+        config = AIConfig(
+            difficulty=1,  # Required field
+            nn_model_id=model_path,
+            allow_fresh_weights=allow_fresh_weights,
+            num_players=num_players,
+        )
+        self.neural_net = NeuralNetAI(player_number, config)
 
         # Statistics
         self.moves_selected = 0
@@ -1205,68 +1201,64 @@ class HybridNNValuePlayer:
             top_moves = valid_moves[:self.top_k]
 
         # Step 2: Use NN value to re-rank top candidates (BATCHED)
-        if self.neural_net is not None and len(top_moves) > 1:
-            try:
-                # Apply all moves at once to get next states
-                next_states = []
-                valid_top_moves = []
-                for move in top_moves:
-                    try:
-                        next_state = GameEngine.apply_move(game_state, move)
-                        next_states.append(next_state)
-                        valid_top_moves.append(move)
-                    except (ValueError, TypeError, AttributeError, KeyError):
-                        continue
+        if len(top_moves) > 1:
+            # Apply all moves at once to get next states
+            next_states = []
+            valid_top_moves = []
+            for move in top_moves:
+                try:
+                    next_state = GameEngine.apply_move(game_state, move)
+                    next_states.append(next_state)
+                    valid_top_moves.append(move)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue
 
-                if next_states:
-                    # BATCH NN evaluation - one call for all states
-                    values = self.own_values(next_states, root_state=game_state)
-                    self.nn_evals += len(next_states)
+            if next_states:
+                # BATCH NN evaluation - one call for all states
+                values = self.own_values(next_states, root_state=game_state)
+                self.nn_evals += len(next_states)
 
-                    # Pair moves with their values, sanitizing non-finite values
-                    nn_values = [
-                        (m, float(v) if math.isfinite(float(v)) else float("-inf"))
-                        for m, v in zip(valid_top_moves, values, strict=False)
-                    ]
-                    nn_values.sort(key=lambda x: x[1], reverse=True)
+                # Pair moves with their values, sanitizing non-finite values
+                nn_values = [
+                    (m, float(v) if math.isfinite(float(v)) else float("-inf"))
+                    for m, v in zip(valid_top_moves, values, strict=False)
+                ]
+                nn_values.sort(key=lambda x: x[1], reverse=True)
+                if not math.isfinite(nn_values[0][1]):
+                    raise RuntimeError("HybridNNValuePlayer: the network gave no usable value for any move")
 
-                    effective_temp = (
-                        float(self.temperature)
-                        if isinstance(self.temperature, (int, float))
-                        and not isinstance(self.temperature, bool)
-                        and math.isfinite(self.temperature)
-                        and self.temperature > 0
-                        else 0.0
+                effective_temp = (
+                    float(self.temperature)
+                    if isinstance(self.temperature, (int, float))
+                    and not isinstance(self.temperature, bool)
+                    and math.isfinite(self.temperature)
+                    and self.temperature > 0
+                    else 0.0
+                )
+                if effective_temp <= 0:
+                    # Greedy selection
+                    best_move = nn_values[0][0]
+                else:
+                    # Numerically stable temperature-based sampling
+                    vals = np.array([v for _, v in nn_values], dtype=np.float64)
+                    finite_mask = np.isfinite(vals)
+                    max_val = float(np.max(vals[finite_mask]))
+                    scaled = np.where(
+                        finite_mask,
+                        (vals - max_val) / effective_temp,
+                        -np.inf,
                     )
-                    if effective_temp <= 0 or not math.isfinite(nn_values[0][1]):
-                        # Greedy selection
+                    probs = np.exp(scaled)
+                    prob_sum = float(probs.sum())
+                    if not math.isfinite(prob_sum) or prob_sum <= 0.0:
                         best_move = nn_values[0][0]
                     else:
-                        # Numerically stable temperature-based sampling
-                        vals = np.array([v for _, v in nn_values], dtype=np.float64)
-                        finite_mask = np.isfinite(vals)
-                        max_val = float(np.max(vals[finite_mask]))
-                        scaled = np.where(
-                            finite_mask,
-                            (vals - max_val) / effective_temp,
-                            -np.inf,
-                        )
-                        probs = np.exp(scaled)
-                        prob_sum = float(probs.sum())
-                        if not math.isfinite(prob_sum) or prob_sum <= 0.0:
-                            best_move = nn_values[0][0]
-                        else:
-                            probs = probs / prob_sum
-                            idx = int(self._np_rng.choice(len(nn_values), p=probs))
-                            best_move = nn_values[idx][0]
-                else:
-                    best_move = top_moves[0]
-
-            except Exception as e:
-                logger.warning(f"NN value evaluation failed: {e}, using heuristic")
+                        probs = probs / prob_sum
+                        idx = int(self._np_rng.choice(len(nn_values), p=probs))
+                        best_move = nn_values[idx][0]
+            else:
                 best_move = top_moves[0]
         else:
-            # No NN, use heuristic ranking
             best_move = top_moves[0]
 
         self.moves_selected += 1
@@ -1312,9 +1304,8 @@ class HybridNNAI(BaseAI):
             prefer_gpu=True,
             model_path=getattr(config, "nn_model_id", None),
             rng_seed=self.rng_seed,
+            allow_fresh_weights=bool(getattr(config, "allow_fresh_weights", False)),
         )
-
-        self._heuristic_fallback = None
 
     def select_move(self, game_state, valid_moves=None):
         if valid_moves is None:
@@ -1329,21 +1320,10 @@ class HybridNNAI(BaseAI):
         return move
 
     def evaluate_position(self, game_state) -> float:
-        if self._hybrid.neural_net is not None:
-            try:
-                val = self._hybrid.own_values([game_state])[0]
-                if math.isfinite(val):
-                    return val
-            except (RuntimeError, IndexError, TypeError, ValueError):
-                pass
-
-        # Fallback: use the standard HeuristicAI evaluation.
-        if self._heuristic_fallback is None:
-            from .heuristic_ai import HeuristicAI
-
-            self._heuristic_fallback = HeuristicAI(self.player_number, self.config)
-
-        return float(self._heuristic_fallback.evaluate_position(game_state))
+        val = self._hybrid.own_values([game_state])[0]
+        if not math.isfinite(val):
+            raise RuntimeError("HybridNNAI: the network gave no usable value for this position")
+        return val
 
     def get_stats(self) -> dict:
         stats = self._hybrid.get_stats()

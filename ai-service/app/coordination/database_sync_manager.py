@@ -543,7 +543,7 @@ class DatabaseSyncManager(SyncManagerBase):
                             atomic_copy(tmp_path, self.db_path)
                             result = True
 
-                        tmp_path.unlink()
+                        tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
                         return result
 
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
@@ -701,6 +701,7 @@ class DatabaseSyncManager(SyncManagerBase):
         remote_path: str,
         ssh_port: int = 22,
         timeout: float = 60.0,
+        source: Path | None = None,
     ) -> bool:
         """Push local database to remote host via rsync.
 
@@ -709,17 +710,20 @@ class DatabaseSyncManager(SyncManagerBase):
             remote_path: Path to database on remote host
             ssh_port: SSH port number
             timeout: Operation timeout in seconds
+            source: Send this file to remote_path instead of the database
 
         Returns:
             True if push succeeded
         """
         try:
-            if not self.db_path.exists():
-                logger.warning(f"[{self.db_type}] Local database not found: {self.db_path}")
+            path = source or self.db_path
+            if not path.exists():
+                logger.warning(f"[{self.db_type}] Local database not found: {path}")
                 return False
 
             # Dec 2025: Checkpoint WAL before push to ensure all data is in main .db file
-            checkpoint_database(str(self.db_path))
+            if source is None:
+                checkpoint_database(str(path))
 
             # Build rsync command (Dec 2025: use centralized timeout)
             from app.config.thresholds import RSYNC_TIMEOUT
@@ -735,8 +739,8 @@ class DatabaseSyncManager(SyncManagerBase):
             )
 
             # Dec 2025: Include WAL files (.db-wal, .db-shm) to prevent data loss
-            db_name = self.db_path.name
-            parent_dir = str(self.db_path.parent) + "/"
+            db_name = path.name
+            parent_dir = str(path.parent) + "/"
             remote_dir = str(Path(remote_path).parent) + "/"
 
             # Dec 29, 2025: Added --checksum for data integrity verification during transfer
@@ -755,6 +759,10 @@ class DatabaseSyncManager(SyncManagerBase):
                 parent_dir,
                 f"{ssh_user}@{host}:{remote_dir}",
             ]
+
+            if source is not None:
+                # One file, so that the remote folder keeps its own permissions
+                rsync_cmd[-2:] = [str(source), f"{ssh_user}@{host}:{remote_path}"]
 
             # Run rsync
             proc = await asyncio.create_subprocess_exec(
@@ -916,6 +924,7 @@ class DatabaseSyncManager(SyncManagerBase):
         timeout: float = 60.0,
         max_retries: int = 3,
         verify: bool = True,
+        source: Path | None = None,
     ) -> bool:
         """Push local database with exponential backoff retry.
 
@@ -929,6 +938,7 @@ class DatabaseSyncManager(SyncManagerBase):
             timeout: Per-attempt timeout in seconds
             max_retries: Maximum retry attempts (uses PUSH_RETRY_CONFIG if default)
             verify: Whether to verify checksum after push
+            source: Send this file to remote_path instead of the database
 
         Returns:
             True if push succeeded (and verified if verify=True)
@@ -948,7 +958,7 @@ class DatabaseSyncManager(SyncManagerBase):
 
         for attempt in retry_config.attempts():
             try:
-                success = await self._rsync_push(host, remote_path, ssh_port, timeout)
+                success = await self._rsync_push(host, remote_path, ssh_port, timeout, source)
 
                 if success:
                     # Verify the transfer if requested

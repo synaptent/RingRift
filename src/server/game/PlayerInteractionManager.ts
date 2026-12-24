@@ -1,4 +1,8 @@
-import { PlayerChoice, PlayerChoiceResponse, PlayerChoiceResponseFor } from '../../shared/types/game';
+import {
+  PlayerChoice,
+  PlayerChoiceResponse,
+  PlayerChoiceResponseFor,
+} from '../../shared/types/game';
 
 /**
  * PlayerInteractionHandler is the bridge between the pure game engine and the outside world.
@@ -31,10 +35,26 @@ export class PlayerInteractionManager {
       TChoice['options'][number]
     >;
 
-    // Basic sanity check: ensure the responding player matches the choice target.
+    if (!response || typeof response !== 'object') {
+      throw new Error(`PlayerInteractionManager: invalid response for choice ${choice.id}`);
+    }
+
+    // Basic sanity checks: ensure responding player, choice ID, and choiceType match.
     if (response.playerNumber !== choice.playerNumber) {
       throw new Error(
         `PlayerInteractionManager: response.playerNumber (${response.playerNumber}) does not match choice.playerNumber (${choice.playerNumber})`
+      );
+    }
+
+    if (response.choiceId !== choice.id) {
+      throw new Error(
+        `PlayerInteractionManager: response.choiceId (${String(response.choiceId)}) does not match choice.id (${choice.id})`
+      );
+    }
+
+    if (response.choiceType !== undefined && response.choiceType !== choice.type) {
+      throw new Error(
+        `PlayerInteractionManager: response.choiceType (${String(response.choiceType)}) does not match choice.type (${choice.type})`
       );
     }
 
@@ -42,7 +62,7 @@ export class PlayerInteractionManager {
     // downstream discriminated-union style handling.
     const enriched: PlayerChoiceResponseFor<TChoice> = {
       ...(response as PlayerChoiceResponse<TChoice['options'][number]>),
-      choiceType: response.choiceType ?? choice.type
+      choiceType: response.choiceType ?? choice.type,
     } as PlayerChoiceResponseFor<TChoice>;
 
     return enriched;

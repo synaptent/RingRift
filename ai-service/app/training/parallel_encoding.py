@@ -173,6 +173,7 @@ class GameEncodingResult:
     game_id: str
     samples: list[EncodedSample]
     error: str | None = None
+    left_out: str | None = None  # Why the replay filter left the game out. Not an error.
 
 
 def _validate_move_data(move: Any, move_idx: int, game_id: str) -> tuple[bool, str | None]:
@@ -233,7 +234,9 @@ def _encode_single_game(
     4. Optionally extracting heuristic features for v5_heavy models
 
     Args:
-        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'
+        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'.
+            A stored game also has 'db_paths', the databases with a copy of it. The first
+            copy that passes the replay filter is used.
         board_type_str: Board type as string (e.g., "hexagonal")
         num_players: Number of players
         encoder_version: "v2" or "v3" for hex boards
@@ -250,6 +253,7 @@ def _encode_single_game(
     from app.game_engine import GameEngine
     from app.models import BoardType, GameStatus
     from app.training.export_core import resolve_multiplayer_outcome
+    from app.training.replay_filter import first_good_copy, with_right_board_size
 
     game_id = game_data.get("game_id", "unknown")
 
@@ -265,14 +269,14 @@ def _encode_single_game(
         board_type = BoardType(board_type_str)
         is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
 
-        # Fix board.size if incorrect (common issue with older JSONL data)
-        # Hex boards should have bounding box size, not radius
-        correct_sizes = {"hex8": 9, "hexagonal": 25, "square8": 8, "square19": 19}
-        expected_size = correct_sizes.get(board_type_str, initial_state.board.size)
-        if initial_state.board.size != expected_size:
-            # Create corrected board and state
-            corrected_board = initial_state.board.model_copy(update={"size": expected_size})
-            initial_state = initial_state.model_copy(update={"board": corrected_board})
+        initial_state = with_right_board_size(initial_state)
+
+        # A stored game must replay completely under today's rules and end as recorded
+        if "db_paths" in game_data:
+            problem, initial_state, moves = first_good_copy(game_data["db_paths"], game_id, initial_state, moves)
+            if problem is not None:
+                return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)
+            game_data = {**game_data, "winner": None}  # The replay gives the winner of the copy used
 
         # Get appropriate encoder
         if is_hex:
@@ -642,6 +646,9 @@ class ParallelEncoder:
             num_workers = min(num_workers, 2)
         self.num_workers = max(1, num_workers)
 
+        # Stored games that failed the replay filter, by reason
+        self.games_left_out: Counter[str] = Counter()
+
         # Create process pool
         self._executor: ProcessPoolExecutor | None = None
 
@@ -723,6 +730,8 @@ class ParallelEncoder:
                 for result in results:
                     if result.samples:
                         all_samples.extend(result.samples)
+                    if result.left_out:
+                        self.games_left_out[result.left_out] += 1
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
 

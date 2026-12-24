@@ -11,6 +11,7 @@ import type {
   RematchRequestPayload,
   RematchResponsePayload,
   PositionEvaluationPayload,
+  PlayerJoinedPayload,
   PlayerDisconnectedPayload,
   PlayerReconnectedPayload,
 } from '../../shared/types/websocket';
@@ -59,6 +60,8 @@ export interface GameEventHandlers {
   onRematchResponse?: (payload: RematchResponsePayload) => void;
   /** Optional handler for AI position evaluation events (analysis mode). */
   onPositionEvaluation?: (payload: PositionEvaluationPayload) => void;
+  /** Ordinary room joins can include a player returning after the grace period. */
+  onPlayerJoined?: (payload: PlayerJoinedPayload) => void;
   /** Optional handler for when another player in the game disconnects. */
   onPlayerDisconnected?: (payload: PlayerDisconnectedPayload) => void;
   /** Optional handler for when a disconnected player reconnects. */

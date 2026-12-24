@@ -6,6 +6,7 @@ import { createError } from '../../middleware/errorHandler';
 import { readGameSnapshot } from '../../services/replayMetadata';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
+import { toGameReply } from './gameReply';
 import { refreshSeatsBestEffort } from './seatRefresh';
 
 type JoinKey = { id: string } | { inviteCode: string };
@@ -45,7 +46,18 @@ export async function joinGame(
   }
 
   // AI seats are built by GameSession and have no player column in Prisma.
-  const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = readGameSnapshot(game.gameState);
+  } catch (error) {
+    logger.warn('Refusing join for waiting game with unreadable gameState', {
+      gameId: game.id,
+      userId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw createError('Game state is unavailable and cannot be joined', 409, 'GAME_NOT_JOINABLE');
+  }
+  const ai = snapshot.aiOpponents as { count?: number } | undefined;
   const rawReserved = ai?.count;
   const reserved =
     typeof rawReserved === 'number' && Number.isFinite(rawReserved)
@@ -137,5 +149,9 @@ export async function joinGame(
     }
   }
   httpLogger.info(req, 'Player joined game', { gameId, userId, playerSlot, invited });
-  res.json({ success: true, data: { game: updatedGame }, message: 'Joined game successfully' });
+  res.json({
+    success: true,
+    data: { game: toGameReply(updatedGame) },
+    message: 'Joined game successfully',
+  });
 }

@@ -147,10 +147,10 @@ setup_ringrift() {
 
     cd "$RINGRIFT_DIR/ai-service"
 
-    # Install Python dependencies if requirements.txt exists
-    if [ -f requirements.txt ]; then
+    # Install Python dependencies if requirements-dev.txt exists
+    if [ -f requirements-dev.txt ]; then
         echo "[$(date)] Installing Python dependencies..."
-        pip install -q -r requirements.txt 2>/dev/null || true
+        pip install -q -r requirements-dev.txt 2>/dev/null || true
     fi
 
     # Create log directories

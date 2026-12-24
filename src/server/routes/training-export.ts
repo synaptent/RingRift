@@ -9,7 +9,7 @@ import { httpLogger } from '../utils/logger';
 
 const router = Router();
 const repo = new GameRecordRepository();
-router.use(authenticate, authorize(['admin']), (_req, res, next) => {
+router.use(authenticate, authorize(['ADMIN']), (_req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Training-Eligible', 'false');
   next();
@@ -88,36 +88,60 @@ router.get('/human-games', async (req, res) => {
   try {
     const count = await repo.countHumanVsAiGames(filter);
     const iterator = repo.exportHumanVsAiGamesAsJsonl(filter)[Symbol.asyncIterator]();
-    // Advance once before committing streaming headers so immediate exporter
-    // errors still return a clean HTTP 500 JSON response instead of resetting
-    // the socket via pipeline().
-    const first = await iterator.next();
-    res.setHeader('Content-Type', 'application/x-ndjson');
-    res.setHeader('X-Total-Count', String(count));
-    if (first.done) {
-      res.status(200).end();
-      return;
-    }
-    const firstRow = first.value;
-    const formatLine = (row: string): string => (row.endsWith('\n') ? row : row + '\n');
-    async function* lines() {
-      try {
-        yield formatLine(firstRow);
-        for (;;) {
-          const next = await iterator.next();
-          if (next.done) break;
-          yield formatLine(next.value);
-        }
-      } finally {
-        if (typeof iterator.return === 'function') {
+    let iteratorClosed = false;
+    const closeIterator = async (): Promise<void> => {
+      if (iteratorClosed) return;
+      iteratorClosed = true;
+      if (typeof iterator.return === 'function') {
+        try {
           await iterator.return();
+        } catch {
+          // Ignore cleanup errors so primary failure reporting is never masked.
         }
       }
+    };
+    try {
+      // Advance once before committing streaming headers so immediate exporter
+      // errors still return a clean HTTP 500 JSON response instead of resetting
+      // the socket via pipeline().
+      const first = await iterator.next();
+      if (first.done) {
+        iteratorClosed = true;
+        res.setHeader('Content-Type', 'application/x-ndjson');
+        res.setHeader('X-Total-Count', String(count));
+        res.status(200).end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/x-ndjson');
+      res.setHeader('X-Total-Count', String(count));
+      if (res.destroyed || res.writableEnded) {
+        return;
+      }
+      const firstRow = first.value;
+      const formatLine = (row: string): string => (row.endsWith('\n') ? row : row + '\n');
+      async function* lines() {
+        try {
+          yield formatLine(firstRow);
+          for (;;) {
+            const next = await iterator.next();
+            if (next.done) {
+              iteratorClosed = true;
+              break;
+            }
+            yield formatLine(next.value);
+          }
+        } finally {
+          await closeIterator();
+        }
+      }
+      await pipeline(lines(), res);
+    } finally {
+      await closeIterator();
     }
-    await pipeline(lines(), res);
   } catch {
     httpLogger.error(req, 'Human game review failed');
     if (!res.headersSent && !res.destroyed) {
+      res.removeHeader('Content-Type');
       res.removeHeader('X-Total-Count');
       res.status(500).json({ error: 'Review failed' });
     }

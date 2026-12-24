@@ -706,7 +706,8 @@ function toPlayerViewModel(
   player: Player,
   gameState: GameState,
   currentUserId?: string,
-  colorVisionMode?: ColorVisionMode
+  colorVisionMode?: ColorVisionMode,
+  territorySpaces = player.territorySpaces ?? 0
 ): PlayerViewModel {
   const colors = getPlayerColors(player.playerNumber, colorVisionMode);
   // Inactive snapshots retain the seat number even when nobody can act.
@@ -721,7 +722,7 @@ function toPlayerViewModel(
     isUserPlayer: player.id === currentUserId,
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
-    territorySpaces: player.territorySpaces ?? 0,
+    territorySpaces,
     timeRemaining: player.timeRemaining,
     clockRunning: isCurrentPlayer && player.type !== 'ai',
     ...(departure && { departure }),
@@ -763,6 +764,24 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
   );
 }
 
+// A restored player counter can lag behind the board. Share one count
+// between the player panels and the leader, as in the victory check.
+function territoryBySeat(gameState: GameState): Map<number, number> {
+  const collapsed = gameState.board?.collapsedSpaces;
+  const territoryByPlayer = new Map<number, number>();
+  if (collapsed instanceof Map) {
+    for (const owner of collapsed.values()) {
+      if (typeof owner === 'number' && owner > 0) {
+        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
+      }
+    }
+  } else {
+    for (const p of gameState.players ?? [])
+      territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
+  }
+  return territoryByPlayer;
+}
+
 /**
  * Progress toward the two threshold victories, using the game's own targets:
  * - Ring elimination: GameState.victoryThreshold (RR-CANON-R061), e.g. 18 / 24 / 30
@@ -773,6 +792,13 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
  * Territory counts come from board.collapsedSpaces, as in the victory check.
  */
 export function computeVictoryProgress(gameState: GameState): HUDViewModel['victoryProgress'] {
+  return victoryProgressFor(gameState, territoryBySeat(gameState));
+}
+
+function victoryProgressFor(
+  gameState: GameState,
+  territoryByPlayer: ReadonlyMap<number, number>
+): HUDViewModel['victoryProgress'] {
   const players = gameState.players ?? [];
   const numPlayers = players.length;
   if (numPlayers === 0) return undefined;
@@ -787,18 +813,6 @@ export function computeVictoryProgress(gameState: GameState): HUDViewModel['vict
   const territoryThreshold =
     gameState.territoryVictoryMinimum ??
     computeTerritoryVictoryMinimum(boardConfig?.totalSpaces ?? 64, numPlayers);
-
-  const collapsed = gameState.board?.collapsedSpaces;
-  const territoryByPlayer = new Map<number, number>();
-  if (collapsed instanceof Map) {
-    for (const owner of collapsed.values()) {
-      if (typeof owner === 'number' && owner > 0) {
-        territoryByPlayer.set(owner, (territoryByPlayer.get(owner) ?? 0) + 1);
-      }
-    }
-  } else {
-    for (const p of players) territoryByPlayer.set(p.playerNumber, p.territorySpaces ?? 0);
-  }
 
   const pct = (value: number, target: number) =>
     target > 0 ? Math.round((value / target) * 100) : 0;
@@ -923,8 +937,15 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   const isConnectionStale = isServerQuiet(connectionStatus, lastHeartbeatAt);
 
   let phase = toPhaseViewModel(gameState.currentPhase);
+  const territory = territoryBySeat(gameState);
   const players = gameState.players.map((p) =>
-    toPlayerViewModel(p, gameState, currentUserId, options.colorVisionMode)
+    toPlayerViewModel(
+      p,
+      gameState,
+      currentUserId,
+      options.colorVisionMode,
+      territory.get(p.playerNumber) ?? 0
+    )
   );
 
   // Precompute choice view model (if any) so we can reuse it for both HUD phase
@@ -1241,7 +1262,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     weirdState,
     lpsTracking: lpsTracking ?? gameState.lpsTracking,
     lpsRoundsRequired: getLpsRoundsRequired(gameState),
-    victoryProgress: computeVictoryProgress(gameState),
+    victoryProgress: victoryProgressFor(gameState, territory),
   };
 }
 

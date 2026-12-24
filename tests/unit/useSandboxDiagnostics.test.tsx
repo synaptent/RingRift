@@ -14,6 +14,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { toast } from 'react-hot-toast';
 import type { GameState } from '../../src/shared/types/game';
+import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
 import defaultExport, { useSandboxDiagnostics } from '../../src/client/hooks/useSandboxDiagnostics';
 import {
   buildTestFixtureFromGameState,
@@ -503,6 +504,14 @@ describe('exportScenarioJson', () => {
     expect(exportToFile.mock.calls[0]).toHaveLength(2);
     expect(exportToFile.mock.calls[0][0]).toBe(state);
     expect(exportToFile.mock.calls[0][1]).toBe('Sandbox Scenario - Turn 4');
+  });
+
+  it('exports the opening position too when it is known', () => {
+    const state = makeState(3);
+    const opening = { gameId: 'opening' } as SerializedGameState; // only passed on
+    const { result } = renderHook(() => useSandboxDiagnostics(state, () => opening));
+    act(() => result.current.actions.exportScenarioJson());
+    expect(exportToFile).toHaveBeenCalledWith(state, 'Sandbox Scenario - Turn 4', opening);
   });
 
   it('logs the error and toasts failure, without success, when the export throws', () => {

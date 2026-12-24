@@ -225,6 +225,17 @@ class TestAICacheKeyIncludesBudget:
             "reuse the full-budget cached instance"
         )
 
+    def test_race_scoring_changes_the_key(self):
+        """Players that value positions differently must not share an instance."""
+        from app.main import _ai_cache_key
+        from app.models import AIType
+        gs = self._build_game_state()
+        keys = {
+            _ai_cache_key(gs, 1, AIType.MINIMAX, self._build_config(race_scoring=on))
+            for on in (False, True)
+        }
+        assert len(keys) == 2
+
     def test_same_budget_same_key(self):
         """Sanity: matching budgets still produce matching keys."""
         from app.main import _ai_cache_key

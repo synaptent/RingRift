@@ -991,6 +991,15 @@ describe('RGN names the exact line that was collapsed', () => {
       const { finalState, moves } = replayFrom(recoveryPosition(c), `1. ${token}`);
       expect(collapsed(finalState)).toEqual(move.collapsePositions!.map(positionToString).sort());
       expect(serializeMoveToken(moves[0], c.board as BoardType)).toBe(token);
+
+      // The paying stack may also be written as raw coordinates.
+      if (move.extractionStacks?.length) {
+        const stacks = move.extractionStacks.map((key) => `(${key})`).join(',');
+        const raw = token.replace(/@\([^)]*\)/, `@(${stacks})`);
+        expect(raw).not.toBe(token);
+        const again = replayFrom(recoveryPosition(c), `1. ${raw}`);
+        assertStateParity(again.finalState, finalState);
+      }
     }
 
     // Older recordings name the payment but not the line. The engine has a rule for them.

@@ -488,7 +488,6 @@ Operational note:
 | `ai-service/scripts/audit_parity_compliance.py`               | training   | y   | 2025-12-20    |  199 |
 | `ai-service/scripts/audit_stale_elo.py`                       | training   | y   | 2026-01-12    |  441 |
 | `ai-service/scripts/auto_export_training_data.py`             | training   | y   | 2026-02-26    |  458 |
-| `ai-service/scripts/backfill_elo_ratings.py`                  | training   | y   | 2026-01-14    |  286 |
 | `ai-service/scripts/backfill_generation_tracking.py`          | training   | y   | 2026-03-03    |  238 |
 | `ai-service/scripts/backfill_heuristics.py`                   | training   | y   | 2026-01-12    |  452 |
 | `ai-service/scripts/backfill_snapshots.py`                    | training   | y   | 2025-12-20    |  320 |
@@ -536,7 +535,6 @@ Operational note:
 | `ai-service/scripts/distill_cnn_to_nnue.py`                   | training   | y   | 2026-01-12    |  514 |
 | `ai-service/scripts/distill_to_nnue.py`                       | training   | y   | 2025-12-26    |  733 |
 | `ai-service/scripts/elo_metrics_exporter.py`                  | training   | y   | 2025-12-26    |  463 |
-| `ai-service/scripts/ensemble_gauntlet.py`                     | training   | y   | 2026-01-18    |  216 |
 | `ai-service/scripts/ensemble_models.py`                       | training   | y   | 2025-12-24    |  276 |
 | `ai-service/scripts/estimate_elo.py`                          | training   | y   | 2025-12-21    |  366 |
 | `ai-service/scripts/eval_canonical_models.py`                 | training   | y   | 2026-01-04    |  145 |

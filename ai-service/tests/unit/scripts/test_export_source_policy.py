@@ -31,6 +31,8 @@ def row(name, source="selfplay", **fields):
 @pytest.fixture
 def select(tmp_path):
     class Reader:
+        unreadable_games = {}
+
         def __init__(self, path):
             self.rows = inputs[path]
 

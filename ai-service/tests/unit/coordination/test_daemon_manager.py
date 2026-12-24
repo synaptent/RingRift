@@ -1260,6 +1260,70 @@ class TestShutdown:
         assert manager._health_task.done() or manager._health_task.cancelled()
 
     @pytest.mark.asyncio
+    async def test_shutdown_is_prompt_when_a_check_swallows_the_cancel(self):
+        """The health loop should not sleep a whole interval after shutdown()."""
+        manager = DaemonManager(DaemonManagerConfig(health_check_interval=3600))
+        checking = asyncio.Event()
+
+        async def check_that_swallows_the_cancel():
+            checking.set()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                pass
+
+        manager._check_health = check_that_swallows_the_cancel
+        await manager._ensure_health_loop_running()
+        await asyncio.wait_for(checking.wait(), timeout=10)
+
+        shutdown = asyncio.create_task(manager.shutdown())
+        done, _ = await asyncio.wait({shutdown}, timeout=10)
+        shutdown.cancel()
+
+        assert done, "shutdown() waited for the health loop's sleep"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lock_is_free", [True, False])
+    async def test_cancel_is_not_lost_while_taking_the_lock(self, lock_is_free):
+        """A cancel at any moment should stop the wait and leave the lock free."""
+        manager = DaemonManager()
+        cancelled_at = []
+
+        for steps in range(12):  # Turns of the event loop before the cancel
+            if not lock_is_free:
+                await manager._lock.acquire()
+            waiter = asyncio.create_task(manager._acquire_lock_with_timeout(30))
+            if not lock_is_free:
+                await asyncio.sleep(0.01)
+                manager._lock.release()
+            for _ in range(steps):
+                await asyncio.sleep(0)
+
+            if waiter.cancel():
+                await asyncio.wait({waiter})
+                assert waiter.cancelled(), f"cancel lost after {steps} steps"
+                cancelled_at.append(steps)
+                await asyncio.sleep(0)
+            else:
+                assert waiter.result() is True
+                manager._lock.release()
+            assert not manager._lock.locked(), f"lock left taken after {steps} steps"
+
+        assert 1 < len(cancelled_at) < 12  # Both sides of the critical moment
+
+    @pytest.mark.asyncio
+    async def test_lock_timeout_leaves_the_lock_usable(self):
+        """Giving up on a busy lock should not keep a place in its queue."""
+        manager = DaemonManager()
+        await manager._lock.acquire()
+
+        assert await manager._acquire_lock_with_timeout(0.01) is False
+
+        manager._lock.release()
+        assert await manager._acquire_lock_with_timeout(10) is True
+        manager._lock.release()
+
+    @pytest.mark.asyncio
     async def test_shutdown_sets_not_running(self):
         """shutdown() should set _running to False."""
         manager = DaemonManager()
@@ -2162,6 +2226,50 @@ class TestCheckHealth:
             info.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await info.task
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("during, stopped, started", [("stop", 1, 0), ("start", 1, 1)])
+    async def test_shutdown_ends_a_round_of_restarts(self, during, stopped, started):
+        """Once shutdown() has begun, _check_health() should start nothing more."""
+        config = DaemonManagerConfig(enable_coordination_wiring=False, auto_restart_failed=True)
+        manager = DaemonManager(config)
+        manager._factories.clear()
+        manager._daemons.clear()
+
+        async def factory():
+            await asyncio.sleep(3600)
+
+        tasks = []
+        for daemon_type in (DaemonType.EVENT_ROUTER, DaemonType.MODEL_SYNC):
+            manager.register_factory(daemon_type, factory)
+            info = manager._daemons[daemon_type]
+            info.state = DaemonState.RUNNING
+            info.task = asyncio.create_task(asyncio.sleep(3600))
+            info.start_time = time.time() - 120
+            info.startup_grace_period = 0.0
+            info.instance = MagicMock()
+            tasks.append(info.task)
+
+        async def unhealthy(daemon_type, *_args, **_kwargs):
+            return daemon_type, {"healthy": False, "message": "Unhealthy"}
+
+        async def shutdown_begins(_daemon_type):
+            manager._shutdown_event.set()
+
+        manager._check_single_daemon_health = unhealthy
+        manager.stop = AsyncMock()
+        manager.start = AsyncMock()
+        getattr(manager, during).side_effect = shutdown_begins
+
+        try:
+            await manager._check_health()
+
+            assert manager.stop.await_count == stopped
+            assert manager.start.await_count == started
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # =============================================================================

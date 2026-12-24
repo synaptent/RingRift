@@ -10,6 +10,7 @@ import { AuthenticatedRequest, getAuthUserId } from '../../middleware/auth';
 import { createError, asyncHandler } from '../../middleware/errorHandler';
 import { consumeRateLimit } from '../../middleware/rateLimiter';
 import { httpLogger, logger } from '../../utils/logger';
+import { p2002Target } from '../../utils/prismaErrors';
 import { CreateGameSchema, CreateGameInput } from '../../../shared/validation/schemas';
 import { AiOpponentsConfig, GameState } from '../../../shared/types/game';
 import { generateGameSeed } from '../../../shared/utils/rng';
@@ -114,14 +115,11 @@ function isInviteCodeUniqueCollision(error: unknown): boolean {
   if (code !== 'P2002') {
     return false;
   }
-  const target = (error as { meta?: { target?: unknown } }).meta?.target;
-  if (Array.isArray(target)) {
-    return target.some((entry) => String(entry).includes('inviteCode'));
-  }
-  if (typeof target === 'string') {
-    return target.includes('inviteCode');
-  }
-  return false;
+  const targets = p2002Target((error as { meta?: unknown }).meta);
+  return targets.some((entry) => {
+    const normalized = entry.toLowerCase();
+    return normalized.includes('invitecode') || normalized.includes('invite_code');
+  });
 }
 
 function setRetryAfterHeader(res: Response, retryAfter: unknown): void {

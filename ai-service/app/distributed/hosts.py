@@ -395,8 +395,8 @@ def get_local_memory_gb() -> tuple[int, int]:
 
         return total_gb, available_gb
 
-    except (subprocess.SubprocessError, ValueError, IndexError, KeyError, AttributeError):
-        pass
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, KeyError, AttributeError):
+        pass  # Linux has no vm_stat
 
     try:
         # Linux: read /proc/meminfo

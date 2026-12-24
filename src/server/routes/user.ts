@@ -16,6 +16,13 @@ import {
   userSearchRateLimiter,
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
+import { p2002Target } from '../utils/prismaErrors';
+import {
+  deletedAccountData,
+  getDisplayUsername,
+  rememberDeletedUser,
+  withDisplayNames,
+} from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -32,6 +39,14 @@ import { RatingService } from '../services/RatingService';
 import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
+import { toGameReply } from './game/gameReply';
+
+export {
+  DELETED_USER_DISPLAY_NAME,
+  DELETED_USER_PREFIX,
+  getDisplayUsername,
+  isDeletedUserUsername,
+} from '../utils/deletedUsers';
 
 // Module-level reference to the WebSocket server for session termination
 let wsServer: WebSocketServer | null = null;
@@ -54,30 +69,6 @@ const OUTCOMES_WITH_A_WINNER: ReadonlySet<string> = new Set([
   'timeout',
   'resignation',
 ]);
-
-/**
- * Field names or constraint name behind a Prisma P2002, as a string list.
- * Classic engine: `meta.target` (array of fields, or a constraint name).
- * Driver adapters (PrismaPg): `meta.driverAdapterError.cause.constraint` is
- * `{ fields: [...] }` or `{ index: '<constraint name>' }`, and there is no target.
- * Returns [] when the meta has none of these shapes.
- */
-function p2002Target(meta: unknown): string[] {
-  const m = meta as
-    | {
-        target?: unknown;
-        driverAdapterError?: { cause?: { constraint?: { fields?: unknown; index?: unknown } } };
-      }
-    | null
-    | undefined;
-  const rawTarget = m?.target;
-  if (Array.isArray(rawTarget)) return rawTarget.map(String);
-  if (rawTarget) return [String(rawTarget)];
-  const constraint = m?.driverAdapterError?.cause?.constraint;
-  if (Array.isArray(constraint?.fields)) return constraint.fields.map(String);
-  if (typeof constraint?.index === 'string') return [constraint.index];
-  return [];
-}
 
 /**
  * @openapi
@@ -449,7 +440,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
         },
         orderBy: { endedAt: 'desc' },
         take: 10,
@@ -615,7 +606,9 @@ router.get(
       ],
     };
 
-    if (status) {
+    if (status === PrismaGameStatus.completed) {
+      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
+    } else if (status) {
       whereClause.status = status;
     }
 
@@ -638,7 +631,7 @@ router.get(
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data;
+    const games = gamesResult.data.map(toGameReply);
 
     const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
 
@@ -778,56 +771,6 @@ router.get(
     });
   })
 );
-
-/**
- * Placeholder username prefix for deleted users.
- * Used to identify anonymized accounts in game history displays.
- */
-export const DELETED_USER_PREFIX = 'DeletedPlayer_';
-
-/**
- * Display name shown in UI for deleted/anonymized users.
- */
-export const DELETED_USER_DISPLAY_NAME = 'Deleted Player';
-
-function anonymizedEmail(user: { id: string; email: string }): string {
-  return `deleted+${user.id}@example.invalid`;
-}
-
-/**
- * Anonymised username for a deleted account: `DeletedPlayer_` + the last eight
- * characters of the user id.
- *
- * The tail is used, not the head, because ids are Prisma cuid values whose first
- * characters are a millisecond timestamp: accounts created within a few tens of
- * milliseconds share their first eight characters, and `User.username` is unique.
- * The tail is the random block, which differs between accounts.
- */
-function anonymizedUsername(user: { id: string; username: string }): string {
-  return `${DELETED_USER_PREFIX}${user.id.slice(-8)}`;
-}
-
-/**
- * Check if a username represents a deleted/anonymized user.
- */
-export function isDeletedUserUsername(username: string): boolean {
-  return username.startsWith(DELETED_USER_PREFIX);
-}
-
-/**
- * Get a user-friendly display name, showing "Deleted Player" for anonymized users.
- * @param username The username to format
- * @returns The display-friendly name
- */
-export function getDisplayUsername(username: string | null | undefined): string {
-  if (!username) {
-    return DELETED_USER_DISPLAY_NAME;
-  }
-  if (isDeletedUserUsername(username)) {
-    return DELETED_USER_DISPLAY_NAME;
-  }
-  return username;
-}
 
 /**
  * Format a player object for display, handling deleted users.
@@ -1247,7 +1190,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
           allowSpectators: true,
         },
         orderBy: { endedAt: 'desc' },
@@ -1269,6 +1212,9 @@ router.get(
       httpLogger.warn(req, 'Public recent games unavailable');
       return { success: false } as const;
     });
+    if (recentGamesResult.success) {
+      recentGamesResult.data = recentGamesResult.data.map(withDisplayNames);
+    }
 
     // Rating history (last 30 entries)
     let ratingHistory: Array<{ date: Date; rating: number; change: number }> = [];
@@ -1350,9 +1296,8 @@ router.get(
  *
  *       **Game History Preservation:**
  *       Game records are preserved with the user's player slot intact (player1Id, etc.)
- *       but the User record is anonymized. When games are displayed, the anonymized
- *       username ("DeletedPlayer_xxx") is shown, which the UI should display as
- *       "Deleted Player" for a user-friendly experience.
+ *       but the User record is anonymized. Game history and public profiles show the
+ *       player as "Deleted Player", not by the anonymized username ("DeletedPlayer_xxx").
  *
  *       This approach ensures:
  *       - Opponents can still see their complete game history
@@ -1417,24 +1362,15 @@ router.delete(
       // moves contain no PII (just game positions and actions).
       await tx.user.update({
         where: { id: userId },
-        data: {
-          isActive: false,
-          deletedAt: new Date(),
-          tokenVersion: {
-            increment: 1,
-          },
-          verificationToken: null,
-          verificationTokenExpires: null,
-          passwordResetToken: null,
-          passwordResetExpires: null,
-          email: anonymizedEmail(user),
-          username: anonymizedUsername(user),
-        },
+        data: { ...deletedAccountData(userId), deletedAt: new Date() },
       });
 
       // Best-effort cleanup of any persisted refresh tokens for this user.
       await tx.refreshToken.deleteMany({ where: { userId } });
     });
+
+    // Before the sockets close, because that sends the player's name to the opponents.
+    rememberDeletedUser(userId);
 
     // Terminate any active WebSocket connections for the deleted user.
     // This is done outside the transaction to ensure the DB changes are committed

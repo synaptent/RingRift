@@ -14,7 +14,10 @@
  */
 
 import React from 'react';
-import { render, renderHook, act, waitFor } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { render, renderHook, act, waitFor, screen } from '@testing-library/react';
+import { ChoiceDialog } from '../../src/client/components/ChoiceDialog';
+import { useBackendDecisionUI } from '../../src/client/hooks/useBackendDecisionUI';
 import { EvaluationPanel } from '../../src/client/components/EvaluationPanel';
 import { useAutoAdvancePhases } from '../../src/client/hooks/useAutoAdvancePhases';
 import { useChatMessages } from '../../src/client/hooks/useGameActions';
@@ -872,6 +875,37 @@ describe('GameContext', () => {
         expect(result.current.choiceDeadline).toEqual(expect.any(Number));
       });
 
+      it('clears only the returning opponent on a late join without announcing a reconnect', async () => {
+        const result = await changeRoom();
+        const other = { id: 'third', username: 'Opponent' };
+        const joined = (gameId: string, id: string) =>
+          capturedHandlers?.onPlayerJoined?.({
+            type: 'player_joined',
+            data: { gameId, player: { id, username: 'Opponent' } },
+            timestamp,
+          });
+        act(() => {
+          lost('b');
+          capturedHandlers?.onPlayerDisconnected?.({
+            type: 'player_disconnected',
+            data: { gameId: 'b', player: other },
+            timestamp,
+          });
+          joined('a', player.id);
+          joined('b', 'spectator');
+          joined('b', '');
+        });
+        expect(result.current.disconnectedOpponents).toMatchObject([player, other]);
+        act(() => {
+          joined('b', player.id);
+          joined('b', player.id);
+        });
+        expect(result.current.disconnectedOpponents).toMatchObject([other]);
+        expect(mockToast.success).not.toHaveBeenCalled();
+        act(() => lost('b'));
+        expect(result.current.disconnectedOpponents).toMatchObject([other, player]);
+      });
+
       it('ignores a disconnect in another game without notifying the player', async () => {
         const result = await changeRoom();
         act(() => lost('a'));
@@ -1244,6 +1278,47 @@ describe('GameContext', () => {
           act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: newer.id }));
           expect(result.current.rematchGameId).toBe(nextGame);
           expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each(['accepted', 'declined', 'expired'] as const)(
+        'does not revive an unseen %s offer after its delayed lookup returns',
+        async (status) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.({ ...accepted, status });
+            capturedHandlers?.onRematchRequested?.(request);
+          });
+          expect(result.current.pendingRematchRequest).toEqual(newer);
+          expect(result.current.rematchGameId).toBeNull();
+          expect(result.current.rematchLastStatus).toBeNull();
+          expect(mockToast).not.toHaveBeenCalled();
+          expect(mockToast.success).not.toHaveBeenCalled();
+          act(() => result.current.acceptRematch(newer.id));
+          expect(mockRespondToRematch).toHaveBeenCalledWith(newer.id, true);
+
+          act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: newer.id }));
+          expect(result.current.rematchGameId).toBe(nextGame);
+          expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each([
+        { ...accepted, gameId: 'another-room' },
+        { ...accepted, newGameId: 'not a game' },
+        { ...accepted, newGameId: request.gameId },
+        { ...accepted, status: 'pending' },
+      ])(
+        'does not retire an unseen offer on an unrelated or invalid response %#',
+        async (event) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.(event as typeof accepted);
+            capturedHandlers?.onRematchRequested?.(request);
+          });
+          expect(result.current.pendingRematchRequest).toEqual(request);
         }
       );
 
@@ -1810,6 +1885,57 @@ describe('GameContext', () => {
         timestamp: '2026-01-01T00:00:00Z',
         data: { gameId, gameState: createMockGameState({ id: gameId }), validMoves: [] },
       });
+
+    it('keeps a reissued line choice clickable when the old button races the new snapshot', async () => {
+      function Prompt() {
+        const { pendingChoice, choiceDeadline, respondToChoice } = useBackendDecisionUI();
+        return (
+          <ChoiceDialog
+            choice={pendingChoice}
+            deadline={choiceDeadline}
+            onSelectOption={respondToChoice}
+          />
+        );
+      }
+      const { result } = renderHook(useGame, {
+        wrapper: ({ children }) => (
+          <GameProvider>
+            {children}
+            <Prompt />
+          </GameProvider>
+        ),
+      });
+      await act(async () => result.current.connectToGame('a'));
+      const question: PlayerChoice = {
+        ...offer,
+        type: 'line_order',
+        options: [0, 1].map((y) => ({
+          lineId: String(y),
+          markerPositions: [0, 1, 2, 3].map((x) => ({ x, y })),
+          moveId: 'line-' + y,
+        })),
+      };
+      act(() => {
+        board('a');
+        capturedHandlers?.onChoiceRequired(question);
+      });
+      const previous = screen.getAllByRole('option')[1]!;
+      const reissued = { ...question, timeoutMs: 1500 };
+      act(() => {
+        // The live ref has changed but the old button is still on screen.
+        board('a');
+        capturedHandlers?.onChoiceRequired(reissued);
+        previous.click();
+      });
+      expect(mockRespondToChoice).not.toHaveBeenCalled();
+      expect(result.current.pendingChoice).toBe(reissued);
+      const [first, second] = screen.getAllByRole('option');
+      expect(first).toBeEnabled();
+      expect(first).toHaveFocus();
+      act(() => second!.click());
+      expect(mockRespondToChoice.mock.calls).toEqual([[reissued, reissued.options[1]]]);
+      expect(result.current.pendingChoice).toBeNull();
+    });
 
     async function openPrompt() {
       const { result } = renderHook(useGame, { wrapper: GameProvider });

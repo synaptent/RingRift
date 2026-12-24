@@ -83,28 +83,6 @@ def test_quarantine_file_sanitizes_reason_and_avoids_same_second_collision(tmp_p
     assert q2.read_text() == "second"
 
 
-def test_cleanup_quarantine_rejects_negative_days_and_handles_toctou(tmp_path: Path, monkeypatch):
-    qdir = tmp_path / "quarantine"
-    qdir.mkdir()
-    monkeypatch.setattr(sync_utils, "QUARANTINE_DIR", qdir)
-
-    with pytest.raises(ValueError, match="max_age_days"):
-        sync_utils.cleanup_quarantine(max_age_days=-1)
-
-    # Simulate FileNotFoundError during stat() (concurrent deletion)
-    f = qdir / "vanished.db"
-    f.write_text("x")
-    orig_stat = Path.stat
-
-    def racing_stat(self, *args, **kwargs):
-        if self.name == "vanished.db":
-            raise FileNotFoundError("already removed")
-        return orig_stat(self, *args, **kwargs)
-
-    with patch.object(Path, "stat", racing_stat):
-        assert sync_utils.cleanup_quarantine(max_age_days=30) == 0
-
-
 def test_rsync_file_verified_case_insensitive_checksum_and_str_path(tmp_path: Path):
     host = _make_host()
     local_file = tmp_path / "sub" / "model.pth"

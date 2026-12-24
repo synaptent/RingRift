@@ -1,7 +1,8 @@
-"""Start the real service with the image's own command and stop it during a move."""
+"""Start the real service with the image's own command, use it and stop it during a move."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -21,6 +22,7 @@ from app.training.initial_state import create_initial_state
 
 AI_SERVICE = Path(__file__).resolve().parents[2]
 DOCKER_STOP_LIMIT = 10
+GAME_SERVER_IDLE_LIMIT = 5  # Node's default agent drops idle connections after this.
 
 
 @pytest.fixture
@@ -95,3 +97,19 @@ def test_stops_by_itself_during_a_move(
     assert response.status_code == status, response.text
     if status == 503:
         assert response.json()["detail"] == "ai_service_stopping"
+
+
+@pytest.mark.timeout(120)
+def test_keeps_idle_connections_longer_than_the_game_server(
+    service: tuple[subprocess.Popen[bytes], str],
+) -> None:
+    # If this side closed first, a move sent at that moment would be lost.
+    connection = http.client.HTTPConnection(service[1].removeprefix("http://"), timeout=5)
+    connection.request("GET", "/health")
+    connection.getresponse().read()
+    used = connection.sock
+    time.sleep(GAME_SERVER_IDLE_LIMIT + 2)
+    connection.request("GET", "/health")
+    assert connection.getresponse().status == 200
+    assert connection.sock is used
+    connection.close()
