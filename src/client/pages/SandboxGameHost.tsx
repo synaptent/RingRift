@@ -1406,12 +1406,9 @@ export const SandboxGameHost: React.FC = () => {
 
   // When in replay mode, show the replay state instead of the sandbox state
   // When viewing history (for fixtures), show the historical state
-  const displayGameState =
-    isInReplayMode && replayState
-      ? replayState
-      : isViewingHistory && historyState
-        ? historyState
-        : playback.shown;
+  const reviewPosition =
+    (isInReplayMode && replayState) || (isViewingHistory && historyState) || null;
+  const displayGameState = reviewPosition ?? playback.shown;
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
@@ -2105,6 +2102,25 @@ export const SandboxGameHost: React.FC = () => {
     if (playback.playing) sandboxHudVM = withShownTotals(sandboxHudVM, playback.shown);
   }
 
+  // The live decision handlers still belong to the sandbox. Mirror the
+  // board snapshot in the panels without borrowing its viewer or clocks.
+  let tableHud = sandboxHudVM;
+  let nearSeat = humanSeat;
+  if (reviewPosition) {
+    const snapshot = toHUDViewModel(reviewPosition, {
+      connectionStatus: 'connected',
+      lastHeartbeatAt: null,
+      isSpectator: true,
+      colorVisionMode,
+    });
+    const humans = reviewPosition.players.filter((p) => p.type === 'human');
+    nearSeat = !isInReplayMode && humans.length === 1 ? humans[0].playerNumber : undefined;
+    tableHud = {
+      ...snapshot,
+      players: namePlayers(snapshot.players, nearSeat).map(({ timeRemaining: _time, ...p }) => p),
+    };
+  }
+
   const canSkipTerritoryProcessing =
     !!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order';
 
@@ -2670,11 +2686,11 @@ export const SandboxGameHost: React.FC = () => {
         }}
       />
 
-      {sandboxHudVM && (
+      {tableHud && (
         <main id="main-content">
           <GameTable
-            viewModel={sandboxHudVM}
-            nearPlayer={humanSeat ?? 1}
+            viewModel={tableHud}
+            nearPlayer={nearSeat ?? 1}
             board={
               sandboxBoardState &&
               sandboxBoardViewModel && (
@@ -2730,8 +2746,8 @@ export const SandboxGameHost: React.FC = () => {
                   isBeginnerMode={isBeginnerMode}
                   developerToolsEnabled={developerToolsEnabled}
                   boardName={boardDisplayLabel}
-                  ringGoal={sandboxHudVM?.victoryProgress?.ringElimination.threshold}
-                  territoryGoal={sandboxHudVM?.victoryProgress?.territory.threshold}
+                  ringGoal={tableHud?.victoryProgress?.ringElimination.threshold}
+                  territoryGoal={tableHud?.victoryProgress?.territory.threshold}
                   overlays={overlays}
                   isInReplayMode={isInReplayMode}
                   isViewingHistory={isViewingHistory}
