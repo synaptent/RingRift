@@ -105,7 +105,20 @@ WHERE CASE WHEN json_valid(move_json)
 GROUP BY game_id"
 ```
 
-Other moves, such as `skip_placement`, may have no destination and still be correct.
+Other moves, such as `skip_placement`, may have no destination and still be correct. A move that was stored as
+JSON inside JSON is listed too, although it can be read.
+
+Then list the games that have no moves at all. The query above can't see them:
+
+```bash
+sqlite3 -csv -header "$COPY" "
+SELECT game_id, created_at FROM games
+WHERE NOT EXISTS (SELECT 1 FROM game_moves WHERE game_moves.game_id = games.game_id)"
+```
+
+A game that had just started when you made the copy can be in this list. Two empty lists don't prove that the
+database is fine: a move without an id is in neither, nor is a move that is only `null`, unless it is a ring
+placement.
 
 ### Common Corruption Patterns
 
@@ -126,7 +139,7 @@ Best for small numbers of corrupted games. This makes a list and stops there. Th
 
 1. Make the copy (`$COPY`) as shown under [Identify Corruption Pattern](#identify-corruption-pattern), and
    keep it.
-2. Save the result of the query there to a file with a name of its own:
+2. Save the results of the two queries there, each to a file with a name of its own:
 
    ```bash
    LIST="${COPY%.copy.db}.corrupted_games.csv"
@@ -137,12 +150,18 @@ Best for small numbers of corrupted games. This makes a list and stops there. Th
               THEN move_type = 'place_ring' AND json_extract(move_json, '\$.to') IS NULL
               ELSE 1 END
    GROUP BY game_id" > "$LIST"
-   wc -l "$LIST"
+
+   NO_MOVES="${COPY%.copy.db}.games_without_moves.csv"
+   sqlite3 -csv -header "$COPY" "
+   SELECT game_id, created_at FROM games
+   WHERE NOT EXISTS (SELECT 1 FROM game_moves WHERE game_moves.game_id = games.game_id)" > "$NO_MOVES"
+
+   wc -l "$LIST" "$NO_MOVES"  # a file with games has one line more than games, for the header
    ```
 
-3. Stop. Give the owner the list and the copy. What happens to these games is their decision.
+3. Stop. Give the owner the lists and the copy. What happens to these games is their decision.
 
-Don't put the list into `orphaned_games`, and never delete games because they are in that table. A game listed
+Don't put the lists into `orphaned_games`, and never delete games because they are in that table. A game listed
 there only had no rows in `game_moves` when it was scanned.
 
 ### Option 2: Regenerate Database

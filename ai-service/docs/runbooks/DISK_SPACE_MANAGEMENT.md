@@ -201,29 +201,20 @@ for db in Path('data/games').glob('*.db'):
 
 ## Automated Cleanup
 
-### DiskSpaceManagerDaemon
+### DiskSpaceManagerDaemon and CoordinatorDiskManager
 
-**Don't start this daemon, or trigger its cleanup, where the only copy of any game is stored.** It can delete
-game files by itself, for example old databases in `data/games/owc_imports` and everything old in
-`data/quarantine`.
+**Don't start either of them, or trigger their cleanup, where the only copy of any game is stored.** They delete
+game files by themselves, for example old databases in `data/games/owc_imports`, however full the disk is, and
+everything in `data/quarantine`, however new it is. `scripts/launch_coordinator_disk_manager.py` starts the
+second one, a variant of the first for coordinator nodes.
 
 ```bash
 # Check daemon status
 python scripts/launch_daemons.py --status | grep DISK_SPACE
 ```
 
-### CoordinatorDiskManager
-
-For coordinator nodes (macOS), use specialized cleanup:
-
-```bash
-# Start coordinator disk manager
-python scripts/launch_coordinator_disk_manager.py
-
-# Manual sync to OWC
-rsync -avz data/games/ /Volumes/RingRift-Data/games/
-rsync -avz data/training/ /Volumes/RingRift-Data/training/
-```
+To copy games to the external drive, use [step 3](#step-3-copy-games-to-external-storage) below. An older version
+of this page used plain `rsync`, which replaces a database of the same name on the drive, even one with more games.
 
 ---
 
@@ -282,8 +273,11 @@ done
 find data/training -name "*.npz" -mtime +14 -exec mv -n {} "$ARCHIVE/" \;
 ```
 
-Give the owner this output. Removing an original is their decision, also when it says `COPIED`. If the disk is
-still too full, keep selfplay paused.
+Give the owner this output. Removing an original is their decision, also when it says `COPIED`. That word holds
+only for the moment of copying: a program can still add games, and the date of the `.db` file doesn't show it.
+Before anyone removes an original, stop every program that uses it and compare the number of games again.
+
+If the disk is still too full, keep selfplay paused.
 
 ### Step 4: Resume Operations
 
@@ -365,11 +359,9 @@ Monitor via `/metrics` endpoint:
 
 ## Prevention
 
-1. **Configure DiskSpaceManagerDaemon** on all training nodes
-2. **Enable proactive cleanup** at 60% threshold
-3. **Set up external archival** to OWC drive
-4. **Monitor DISK_SPACE_LOW events** in alerting
-5. **Regular consolidation** of scattered databases
+1. **Set up external archival** to OWC drive
+2. **Monitor DISK_SPACE_LOW events** in alerting
+3. **Regular consolidation** of scattered databases
 
 ---
 

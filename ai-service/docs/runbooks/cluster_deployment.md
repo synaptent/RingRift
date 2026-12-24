@@ -871,13 +871,17 @@ ssh worker-node "sqlite3 ~/ringrift/ai-service/data/games/selfplay.db 'PRAGMA in
 ssh worker-node "
 cd ~/ringrift/ai-service/data/games
 sqlite3 selfplay.db .recover | sqlite3 selfplay.recovered.db
-sqlite3 selfplay.recovered.db 'PRAGMA integrity_check; SELECT COUNT(*) FROM games;'
+sqlite3 selfplay.recovered.db 'PRAGMA integrity_check; SELECT COUNT(*) FROM games; SELECT COUNT(*) FROM game_moves;'
+sqlite3 selfplay.recovered.db .tables
 "
 
 # Or fetch the copy of another node, under a name of its own
 ssh worker-node-2 "cd ~/ringrift/ai-service/data/games && sqlite3 selfplay.db \".backup 'selfplay.node2.db'\""
 rsync -avz --ignore-existing worker-node-2:~/ringrift/ai-service/data/games/selfplay.node2.db data/games/
 ```
+
+`ok` and the right number of games are not enough: the moves can be missing all the same. The third line is the
+number of moves. If it is too low, or a table `lost_and_found` is listed, moves were not put back in their place.
 
 Keep the damaged database: the two may hold different games. Which one to use is the owner's decision. An older
 version of this page rebuilt it from `.dump`, which can end in an empty database, and wrote the other node's
