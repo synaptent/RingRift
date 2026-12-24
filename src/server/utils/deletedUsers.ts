@@ -1,11 +1,11 @@
-/**
- * Placeholder username prefix for deleted users.
- * Used to identify anonymized accounts in game history displays.
- */
-export const DELETED_USER_PREFIX = 'DeletedPlayer_';
+import {
+  DELETED_EMAIL_DOMAIN,
+  DELETED_EMAIL_PREFIX,
+  DELETED_USER_PREFIX,
+} from '../../shared/validation/schemas';
 
-const DELETED_EMAIL_PREFIX = 'deleted+';
-const DELETED_EMAIL_DOMAIN = '@example.invalid';
+// Used to identify anonymized accounts in game history displays.
+export { DELETED_USER_PREFIX };
 
 /** Matches accounts whose email address was already replaced by `deletedAccountData`. */
 export const REPLACED_EMAIL = {
