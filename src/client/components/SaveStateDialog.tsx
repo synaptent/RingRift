@@ -101,7 +101,7 @@ function SaveStateForm({ onClose, gameState, onSaved }: Omit<SaveStateDialogProp
       </h2>
       {position && !pendingExport && (
         <p className="mb-4 text-sm text-slate-300">
-          This saves the live position you selected. To include later moves, reopen this dialog.
+          This saves the game as it was when you opened this window.
         </p>
       )}
 

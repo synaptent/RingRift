@@ -230,7 +230,7 @@ describe('SaveStateDialog', () => {
       rerender(dialog(start));
       expect(screen.queryByRole('alert')).toBeNull();
       rerender(dialog(later));
-      expect(screen.getByText(/To include later moves, reopen this dialog/)).toBeInTheDocument();
+      expect(screen.getByText(/as it was when you opened this window/)).toBeInTheDocument();
       save();
       expect(mockSaveCurrentGameState).toHaveBeenCalledWith(start, { name: 'Before reply' });
     });
