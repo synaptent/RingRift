@@ -754,6 +754,18 @@ def test_a_lock_that_is_never_released_ends_the_pass(tmp_path: Path, monkeypatch
     assert syncer.sync_now() is True
 
 
+def test_a_worker_forked_meanwhile_does_not_keep_the_lock(tmp_path: Path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    lock_path = tmp_path / "lock"
+    with ramdrive._locked(lock_path) as fd:
+        copy_in_worker = os.dup(fd)  # Shares the lock, as the copy in a forked process does
+    try:
+        with open(lock_path, "ab") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(copy_in_worker)
+
+
 @pytest.mark.parametrize("kind", ["link", "pipe"])
 def test_prepared_lock_file_is_refused(tmp_path: Path, kind: str) -> None:
     src = tmp_path / "ram"

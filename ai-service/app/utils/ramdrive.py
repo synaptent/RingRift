@@ -266,7 +266,7 @@ _BACKUP_TIMEOUT = 30.0  # Seconds to wait for a locked database
 _STATE_SUFFIXES = (".json", ".npz", ".pt")
 # Tables whose rows are the record of something played, and what identifies a row besides its key
 _RECORD_TABLES = (
-    "games", "game_moves", "game_initial_state", "game_records", "orphaned_games", "games_quarantined",
+    "games", "game_moves", "game_initial_state", "game_records", "games_quarantined",
     "holdout_games", "match_history", "ai_type_match_history", "gauntlet_results", "gauntlet_matches",
     "ab_test_games", "experiment_results",
 )  # fmt: skip
@@ -386,10 +386,10 @@ def _disk_state(path: Path) -> tuple:
 
 
 @contextmanager
-def _locked(path: Path) -> Iterator[None]:
+def _locked(path: Path) -> Iterator[int | None]:
     """Wait until no other program copies from the same RAM folder."""
     if fcntl is None:
-        yield
+        yield None
         return
     # Every user may write to /dev/shm, so do not follow a link that someone put there
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -405,7 +405,11 @@ def _locked(path: Path) -> Iterator[None]:
                 if time.monotonic() > deadline:
                     raise OSError(f"another program held {path} for {_LOCK_TIMEOUT:.0f} seconds") from None
                 time.sleep(0.05)
-        yield
+        try:
+            yield fd
+        finally:
+            # A worker process forked meanwhile has a copy of fd, so closing it would not be enough
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
