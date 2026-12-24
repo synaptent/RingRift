@@ -28,6 +28,7 @@ from __future__ import annotations
 import time
 
 from ..models import GameState, GameStatus, Move, MoveType
+from . import fast_turn_search
 
 
 class _Stop(Exception):
@@ -123,6 +124,8 @@ def _search_turn(
 
     Returns (True, line) when a win is found, (False, []) when the whole
     turn was searched without one, (None, []) when the limits ran out.
+    Uses the compiled search (fast_turn_search.py) when it is available and
+    covers the state, else the Python search below.
     """
     from app.game_engine import GameEngine
 
@@ -155,6 +158,9 @@ def _search_turn(
 
     if state.game_status != GameStatus.ACTIVE or state.current_player != player:
         return False, []
+    fast = fast_turn_search.search(state, player, deadline, node_limit, ordered)
+    if fast is not None:
+        return fast[0], fast[1]
     try:
         line = rec(state)
     except _Stop:
