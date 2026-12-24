@@ -1297,6 +1297,14 @@ class ConversionError(ValueError):
     """Input or output integrity failed. No final dataset was published."""
 
 
+# "source" of games written by the GPU simulator.
+SIMULATOR_SOURCES = frozenset({"run_gpu_selfplay.py", "gpu_canonical_export.py"})
+SIMULATOR_ROUTE = (
+    "This is a GPU simulator game. Its records need the importer's translation: run "
+    "scripts/import_gpu_selfplay_to_db.py, then scripts/export_replay_dataset.py"
+)
+
+
 def _publish(output: Path, columns: dict[str, Any]) -> None:
     """Stage beside the destination so a failed write preserves the last good dataset."""
     from app.training.training_exclusions import check_original, is_reserved_id
@@ -1924,6 +1932,8 @@ def process_jsonl_file(
                 for column, start in zip(columns, starts):
                     del column[start:]
                 stats.positions_extracted = previous_count
+                if record.get("source") in SIMULATOR_SOURCES:
+                    raise ConversionError(f"{filepath.name}: {e}. {SIMULATOR_ROUTE}. No dataset published") from e
                 stats.games_skipped_error += 1
                 if stats.games_skipped_error <= 3:
                     import traceback
@@ -2291,7 +2301,10 @@ def main():
     parser.add_argument(
         "--gpu-selfplay",
         action="store_true",
-        help="Enable GPU selfplay mode: auto-inject phase transitions for simplified move format",
+        help=(
+            "Replay records as written, without phase checks. Not for run_gpu_selfplay.py games: "
+            "use import_gpu_selfplay_to_db.py, then export_replay_dataset.py"
+        ),
     )
     parser.add_argument(
         "--encoder-version",
