@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
@@ -13,6 +14,7 @@ import {
 } from '../services/api';
 import { User } from '../../shared/types/user';
 import type { GameResult } from '../../shared/types/game';
+import { DeleteAccountDialog } from '../components/DeleteAccountDialog';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
@@ -58,10 +60,18 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user, updateUser } = useAuth();
+  const { user, updateUser, logout } = useAuth();
   // Keep loaded data, edit drafts and pending saves within one account.
   return user ? (
-    <AccountProfile key={user.id} userId={user.id} onUserUpdated={updateUser} />
+    <AccountProfile
+      key={user.id}
+      userId={user.id}
+      onUserUpdated={updateUser}
+      onAccountDeleted={() => {
+        logout();
+        toast.success('Your account has been deleted.', { duration: 10_000 });
+      }}
+    />
   ) : (
     <ProfileSkeleton />
   );
@@ -70,9 +80,11 @@ export default function ProfilePage() {
 function AccountProfile({
   userId,
   onUserUpdated,
+  onAccountDeleted,
 }: {
   userId: string;
   onUserUpdated?: (userData: Partial<User>) => void;
+  onAccountDeleted: () => void;
 }) {
   const [profile, setProfile] = useState<User | null>(null);
 
@@ -89,6 +101,7 @@ function AccountProfile({
   const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
@@ -607,6 +620,25 @@ function AccountProfile({
             );
           })}
         </div>
+      )}
+
+      <section aria-labelledby="account-heading" className="mt-10 border-t border-line pt-6">
+        <h2 id="account-heading" className="text-xl font-bold text-ink">
+          Your account
+        </h2>
+        <p className="mt-2 mb-4 text-soft">
+          You can delete your account. You first see what happens and have to confirm.
+        </p>
+        <Button variant="outline" onClick={() => setIsDeleteOpen(true)}>
+          Delete my account
+        </Button>
+      </section>
+      {isDeleteOpen && (
+        <DeleteAccountDialog
+          username={profile.username}
+          onClose={() => setIsDeleteOpen(false)}
+          onDeleted={onAccountDeleted}
+        />
       )}
     </div>
   );

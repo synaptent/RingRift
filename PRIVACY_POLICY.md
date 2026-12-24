@@ -146,7 +146,7 @@ We will provide your data in a machine-readable format (JSON) within 30 days.
 
 You can delete your account and associated data by:
 
-- Using the "Delete Account" feature in Settings, OR
+- Using "Delete my account" at the end of your profile page, OR
 - Contacting us at [your-email@example.com]
 
 Account deletion is permanent and cannot be undone.
