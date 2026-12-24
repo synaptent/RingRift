@@ -53,12 +53,12 @@ def test_actions_are_refused_in_an_app_without_an_admin_check(daemon, method, ur
 
 
 def test_only_the_actions_ask_for_the_key():
-    # Read from the mounted routes: asking the reports would contact the P2P daemon.
+    # The API description of the service: asking the reports would contact the P2P daemon.
     guarded = {
-        (method, route.path): any(d.call is main.verify_admin_api_key for d in route.dependant.dependencies)
-        for route in main.app.routes
-        if route.path.startswith("/api/cluster")
-        for method in route.methods
+        (method.upper(), url): any(p["name"].lower() == "x-admin-key" for p in operation.get("parameters", []))
+        for url, operations in main.app.openapi()["paths"].items()
+        if url.startswith("/api/cluster")
+        for method, operation in operations.items()
     }
     assert {action for action, admin in guarded.items() if admin} == set(ACTIONS)
     assert len(guarded) == len(cluster.router.routes) + len(ACTIONS)
