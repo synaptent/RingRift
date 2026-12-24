@@ -104,9 +104,12 @@ def _append_jsonl_locked(path: Path, entry: dict[str, Any]) -> None:
 
 
 def _rewrite_jsonl_locked(
-    path: Path, drop: Sequence[dict[str, Any]], *, add: Sequence[dict[str, Any]] = ()
+    path: Path, drop: Sequence[dict[str, Any]], *, replace: Sequence[dict[str, Any]] = (), add: Sequence[dict[str, Any]] = ()
 ) -> None:
     drop_counts = Counter(_jsonl_entry_key(e) for e in drop)
+    updates: dict[str, list[dict[str, Any]]] = {}
+    for e in replace:
+        updates.setdefault(_jsonl_entry_key(e), []).append(e)
     with _jsonl_lock(path):
         lines: list[str] = []
         if path.exists():
@@ -121,6 +124,8 @@ def _rewrite_jsonl_locked(
                     key = _jsonl_entry_key(parsed) if isinstance(parsed, dict) else None
                     if key and drop_counts.get(key, 0) > 0:
                         drop_counts[key] -= 1
+                    elif key and updates.get(key):
+                        lines.append(json.dumps(updates[key].pop(0)))
                     else:
                         lines.append(line)
         for e in add:
@@ -289,13 +294,13 @@ class SyncEphemeralMixin(SyncMixinBase):
                 "failed_at": time.time(),
                 "retry_count": 0,
             }
-            with open(self._pending_writes_file, "a") as f:
-                f.write(json.dumps(entry) + "\n")
+            entry.pop("wal_id", None)
+            _append_jsonl_locked(self._pending_writes_file, entry)
             logger.info(
                 f"[AutoSyncDaemon] Persisted failed write for game {game_entry.get('game_id')} "
                 "to retry queue"
             )
-        except OSError as e:
+        except (OSError, TimeoutError) as e:
             logger.error(f"[AutoSyncDaemon] Failed to persist write to retry queue: {e}")
 
     async def _push_with_retry(
@@ -375,28 +380,17 @@ class SyncEphemeralMixin(SyncMixinBase):
                 if not self._pending_writes_file.exists():
                     continue
 
-                # Read pending writes
-                pending_writes: list[dict[str, Any]] = []
-                remaining_writes: list[dict[str, Any]] = []
-
                 try:
-                    with open(self._pending_writes_file) as f:
-                        for line in f:
-                            line = line.strip()
-                            if not line:
-                                continue
-                            try:
-                                entry = json.loads(line)
-                                pending_writes.append(entry)
-                            except json.JSONDecodeError:
-                                continue
-                except OSError as e:
-                    logger.debug(f"[AutoSyncDaemon] Failed to read pending writes: {e}")
+                    pending_writes = _read_jsonl_locked(self._pending_writes_file)
+                except (OSError, TimeoutError) as e:
+                    logger.error(f"[AutoSyncDaemon] Failed to read pending writes: {e}")
                     continue
 
                 if not pending_writes:
                     continue
 
+                dropped: list[dict[str, Any]] = []
+                remaining_writes: list[dict[str, Any]] = []
                 logger.info(
                     f"[AutoSyncDaemon] Processing {len(pending_writes)} pending writes"
                 )
@@ -409,16 +403,20 @@ class SyncEphemeralMixin(SyncMixinBase):
                             f"[AutoSyncDaemon] Abandoning stale pending write "
                             f"(age > 24h): {entry.get('game_id')}"
                         )
+                        dropped.append(entry)
                         continue
 
                     # Try to push
                     success = await self._push_with_retry(entry, max_attempts=2)
-                    if not success:
+                    if success:
+                        dropped.append(entry)
+                    else:
                         # Increment retry count and keep in queue
                         entry["retry_count"] = entry.get("retry_count", 0) + 1
                         if entry["retry_count"] < 5:  # Max 5 retry cycles
                             remaining_writes.append(entry)
                         else:
+                            dropped.append(entry)
                             logger.error(
                                 f"[AutoSyncDaemon] Permanently failed to sync game "
                                 f"{entry.get('game_id')} after 5 retry cycles"
@@ -435,10 +433,8 @@ class SyncEphemeralMixin(SyncMixinBase):
 
                 # Rewrite the file with remaining writes
                 try:
-                    with open(self._pending_writes_file, "w") as f:
-                        for entry in remaining_writes:
-                            f.write(json.dumps(entry) + "\n")
-                except OSError as e:
+                    _rewrite_jsonl_locked(self._pending_writes_file, dropped, replace=remaining_writes)
+                except (OSError, TimeoutError) as e:
                     logger.error(
                         f"[AutoSyncDaemon] Failed to update pending writes file: {e}"
                     )

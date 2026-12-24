@@ -338,3 +338,100 @@ def test_lock_timeout_and_no_locks_keep_game_in_memory_and_log_error(
         assert asyncio.run(daemon_fail.on_game_complete({"game_id": "nolock-mem"}, db_path)) is False
     assert [g["game_id"] for g in daemon_fail._pending_games] == ["nolock-mem"]
     assert "Failed to append to WAL" in caplog.text
+
+
+def test_pending_writes_two_processes_keeps_concurrent_append_and_damaged_line(tmp_path: Path) -> None:
+    """_process_pending_writes keeps another process's concurrent append, updates retries, and keeps damaged lines."""
+    pending_file = tmp_path / "ephemeral_pending_writes.jsonl"
+    wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
+    db_ok = str(tmp_path / "ok.db")
+    db_fail = str(tmp_path / "fail.db")
+    db_b = str(tmp_path / "b.db")
+
+    seed = _make_ephemeral(tmp_path, wal_path, {})
+    seed._pending_writes_file = pending_file
+    seed._persist_failed_write({"game_id": "pw-ok", "db_path": db_ok})
+    seed._persist_failed_write({"game_id": "pw-retry", "db_path": db_fail})
+    with open(pending_file, "a", encoding="utf-8") as f:
+        f.write("damaged pending line\n")
+
+    mid_r, mid_w = os.pipe()
+    b_done_r, b_done_w = os.pipe()
+
+    def proc_a() -> None:
+        os.close(mid_r)
+        os.close(b_done_w)
+        daemon = _make_ephemeral(tmp_path, wal_path, {})
+        daemon._pending_writes_file = pending_file
+        daemon._running = True
+
+        async def fake_sleep(_seconds: float) -> None:
+            daemon._running = False
+
+        async def fake_push(entry: dict[str, object], max_attempts: int = 2) -> bool:
+            if entry.get("game_id") == "pw-ok":
+                os.write(mid_w, b"1")
+                assert os.read(b_done_r, 1) == b"1"
+                return True
+            return False
+
+        daemon._push_with_retry = AsyncMock(side_effect=fake_push)  # type: ignore[method-assign]
+        orig_sleep = sync_ephemeral_mixin.asyncio.sleep
+        sync_ephemeral_mixin.asyncio.sleep = fake_sleep  # type: ignore[assignment]
+        try:
+            asyncio.run(daemon._process_pending_writes())
+        finally:
+            sync_ephemeral_mixin.asyncio.sleep = orig_sleep
+            os.close(mid_w)
+            os.close(b_done_r)
+
+    def proc_b() -> None:
+        os.close(mid_w)
+        os.close(b_done_r)
+        assert os.read(mid_r, 1) == b"1"
+        daemon = _make_ephemeral(tmp_path, wal_path, {})
+        daemon._pending_writes_file = pending_file
+        daemon._persist_failed_write({"game_id": "pw-from-b", "db_path": db_b})
+        os.write(b_done_w, b"1")
+        os.close(mid_r)
+        os.close(b_done_w)
+
+    ctx = multiprocessing.get_context("fork")
+    pa = ctx.Process(target=proc_a)
+    pb = ctx.Process(target=proc_b)
+    pa.start()
+    pb.start()
+    for fd in (mid_r, mid_w, b_done_r, b_done_w):
+        os.close(fd)
+    try:
+        pa.join(timeout=15)
+        pb.join(timeout=15)
+        assert pa.exitcode == 0
+        assert pb.exitcode == 0
+    finally:
+        for proc in (pa, pb):
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=5)
+
+    lines = pending_file.read_text().splitlines()
+    assert "damaged pending line" in lines
+    entries = {json.loads(line)["game_id"]: json.loads(line) for line in lines if line != "damaged pending line"}
+    assert set(entries) == {"pw-retry", "pw-from-b"}
+    assert entries["pw-retry"]["retry_count"] == 1
+    assert entries["pw-from-b"]["retry_count"] == 0
+
+
+def test_pending_writes_unfinished_last_line_does_not_glue(tmp_path: Path) -> None:
+    """_persist_failed_write starts on a new line if ephemeral_pending_writes.jsonl ended mid-line."""
+    pending_file = tmp_path / "ephemeral_pending_writes.jsonl"
+    pending_file.write_text('{"game_id": "truncated')
+    daemon = _make_ephemeral(tmp_path, tmp_path / "wal.jsonl", {})
+    daemon._pending_writes_file = pending_file
+    daemon._persist_failed_write({"game_id": "fresh-pw", "db_path": str(tmp_path / "x.db")})
+
+    lines = pending_file.read_text().splitlines()
+    assert len(lines) == 2
+    assert lines[0] == '{"game_id": "truncated'
+    assert json.loads(lines[1])["game_id"] == "fresh-pw"
+
