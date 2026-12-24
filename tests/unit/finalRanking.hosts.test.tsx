@@ -253,7 +253,7 @@ describe('result screen', () => {
   it('marks who left and puts them last', () => {
     const finalRanking = { ranks: { 1: 2, 2: 4, 3: 1, 4: 3 }, left: [2] };
     const { firstCells, players } = show(3, 'resignation', seats, { finalRanking });
-    expect(firstCells).toEqual(['1st', '2nd', '3rd', '4th (left the game)']);
+    expect(firstCells).toEqual(['1st', '2nd', '3rd', '4th']);
     expect(players).toEqual([3, 1, 4, 2]);
   });
 

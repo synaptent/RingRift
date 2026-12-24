@@ -224,9 +224,7 @@ function FinalScores({
       <tbody>
         {rows.map((stat) => (
           <tr key={stat.player.playerNumber} className="border-b border-slate-700 last:border-0">
-            {showPlaces && (
-              <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>
-            )}
+            {showPlaces && <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>}
             <th scope="row" className="py-2 text-left font-medium text-slate-100">
               <span className="flex items-center gap-2">
                 <svg viewBox="-18 -18 36 36" className="w-6 shrink-0" aria-hidden="true">

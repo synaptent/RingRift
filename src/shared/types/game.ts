@@ -232,8 +232,13 @@ export interface AiOpponentsConfig {
 export interface RulesOptions {
   /** Opt-in qualification protocol only. Absent on historical games and public defaults. */
   turnProtocol?: 'explicit-v2';
-  /** Private recorded seat departures. Never generated as interactive choices. */
-  departureProtocol?: 'r185-v1';
+  /**
+   * How a player leaving is recorded. 'play-on-v1' (RR-CANON-R185): in games of
+   * three or four the others play on. Hosts set it on every such new game. Absent
+   * on older games, which ended at the first departure. 'r185-v1' is private to
+   * explicit-v2 studies. A departure is never offered as an interactive choice.
+   */
+  departureProtocol?: 'r185-v1' | 'play-on-v1';
   /**
    * When true, enables the 2-player pie rule (swap_sides meta-move)
    * for this game. Hosts are expected to only expose this for

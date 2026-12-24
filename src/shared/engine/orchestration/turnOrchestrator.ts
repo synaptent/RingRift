@@ -38,6 +38,7 @@ import {
   getWeirdStateReasonForGameResult,
   getTeachingTopicForReason,
 } from '../weirdStateReasons';
+import { playsOnAfterDeparture } from '../departures';
 import { recordedDeparture, applyRecordedDeparture } from '../recordedDeparture';
 import { recordExplicitAction } from '../completedTurns';
 import { currentTurnMoves, didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
@@ -1569,9 +1570,24 @@ export function processTurn(
   }
   const move = replayCompatibility ? normalizeLegacyMove(rawMove) : rawMove;
   if (recordedDeparture(state, move.type)) {
-    const nextState = applyRecordedDeparture(state, move);
-    const victoryResult: VictoryState | undefined =
-      nextState.gameStatus === 'completed'
+    let nextState = applyRecordedDeparture(state, move);
+    // R185: the leaver's rings may have been the last ones that could still move.
+    // The stalemate tiebreaks (R173) then decide among the players who stayed.
+    const stalemate =
+      nextState.gameStatus === 'active' && playsOnAfterDeparture(nextState)
+        ? toVictoryState(nextState, move)
+        : undefined;
+    if (stalemate?.isGameOver) {
+      nextState = {
+        ...nextState,
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: stalemate.winner,
+      };
+    }
+    const victoryResult: VictoryState | undefined = stalemate?.isGameOver
+      ? stalemate
+      : nextState.gameStatus === 'completed'
         ? {
             isGameOver: true,
             winner: nextState.winner,

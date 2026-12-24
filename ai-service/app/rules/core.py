@@ -556,6 +556,11 @@ def legacy_game_fingerprint(state: GameState) -> str:
         if (state.rules_options or {}).get("departureProtocol") == "r185-v1":
             meta += ":r185:" + ",".join(f"{m.player}-{m.type.value}" for m in state.move_history
                                          if m.type.value in ("resign", "timeout"))
+    elif (getattr(state, "rules_options", None) or {}).get("departureProtocol") == "play-on-v1" and len(state.players) > 2:
+        # Who left decides who can still win, and nothing on the board shows it.
+        left = [f"{m.player}-{m.type.value}" for m in state.move_history if m.type.value in ("resign", "timeout")]
+        if left:
+            meta += ":left:" + ",".join(left)
 
     return "#".join(
         [

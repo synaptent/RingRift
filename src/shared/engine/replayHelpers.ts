@@ -1,3 +1,4 @@
+import { recordsDepartures } from './departures';
 import { recordedDeparture } from './recordedDeparture';
 import { createLpsTrackingState } from './lpsTracking';
 import { isLastPlayerWithRings, startsNextTurn, trackTurnStartLps } from './turnStartLps';
@@ -318,11 +319,7 @@ function applyRecordedMoves(
           `Cannot replay move ${moves.length}. Recorded score disagrees with the board.`
         );
       const external = ['timeout', 'resignation', 'abandonment'].includes(record.outcome);
-      if (
-        external &&
-        state.rulesOptions?.departureProtocol === 'r185-v1' &&
-        state.gameStatus !== 'completed'
-      )
+      if (external && recordsDepartures(state) && state.gameStatus !== 'completed')
         throw new Error('Missing effective departure event for recorded outcome.');
       if (
         external &&

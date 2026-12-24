@@ -345,7 +345,7 @@ export const ZodSerializedGameStateSchema = z
         ringsPerPlayer: z.number().int().positive().optional(),
         lpsRoundsRequired: z.number().int().positive().optional(),
         turnProtocol: z.enum(['explicit-v2']).optional(),
-        departureProtocol: z.enum(['r185-v1']).optional(),
+        departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),
       })
       .optional(),
     board: ZodSerializedBoardStateSchema,

@@ -47,6 +47,7 @@ from app.models import (
     TimeControl,
 )
 from app.rules.core import get_effective_line_length
+from app.rules.recorded_departure import departed_seats
 
 # =============================================================================
 # Helper Classes
@@ -444,6 +445,7 @@ class MutableGameState:
         self._chain_capture_state: ChainCaptureState | None = None
         self._pending_line_reward_elimination = False
         self._rules_options: dict[str, object] | None = None
+        self._departed: frozenset[int] = frozenset()  # seats that left cannot win (R185)
         self._must_move_from_stack_key: str | None = None
 
         # Aggregate tracking
@@ -519,6 +521,7 @@ class MutableGameState:
         mutable._chain_capture_state = state.chain_capture_state
         mutable._pending_line_reward_elimination = state.pending_line_reward_elimination
         mutable._rules_options = None if state.rules_options is None else dict(state.rules_options)
+        mutable._departed = frozenset(departed_seats(state))
         mutable._must_move_from_stack_key = state.must_move_from_stack_key
 
         # Copy aggregate tracking
@@ -599,6 +602,7 @@ class MutableGameState:
         clone._chain_capture_state = self._chain_capture_state
         clone._pending_line_reward_elimination = self._pending_line_reward_elimination
         clone._rules_options = None if self._rules_options is None else dict(self._rules_options)
+        clone._departed = self._departed
         clone._must_move_from_stack_key = self._must_move_from_stack_key
 
         # Copy aggregate tracking
@@ -1650,15 +1654,15 @@ class MutableGameState:
         2. Territory victory (RR-CANON-R062-v2)
         3. Bare-board stalemate (RR-CANON-R173), when nobody can place
 
-        Seat departures (R185) need no handling: they exist only under
-        ``explicit-v2``, which ``from_immutable`` refuses.
+        Seats that left (R185) cannot win, but their territory still counts.
+        A search never makes a player leave, so the set is fixed.
 
         Returns:
             True if game is over, False otherwise.
         """
         # 1. Ring Elimination Victory (RR-CANON-R061)
         for ps in self._players.values():
-            if ps.eliminated_rings >= self._victory_threshold:
+            if ps.eliminated_rings >= self._victory_threshold and ps.player_number not in self._departed:
                 self._winner = ps.player_number
                 self._game_status = GameStatus.COMPLETED
                 return True
@@ -1675,7 +1679,7 @@ class MutableGameState:
             territory_minimum = self._state_territory_minimum()
 
             for pn, player_territory in territory_counts.items():
-                if player_territory < territory_minimum:
+                if player_territory < territory_minimum or pn in self._departed:
                     continue
                 opponent_territory = sum(
                     tc for op, tc in territory_counts.items() if op != pn
@@ -1730,6 +1734,7 @@ class MutableGameState:
         scores = {
             pn: (territory[pn], ps.eliminated_rings + ps.rings_in_hand, markers[pn])
             for pn, ps in self._players.items()
+            if pn not in self._departed
         }
         if not scores:
             return None

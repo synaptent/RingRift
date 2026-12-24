@@ -1025,6 +1025,24 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Highest rank wins.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
+### 8.4 Players Who Leave
+
+- **[RR-CANON-R185] Leaving a game.**
+  - A player **leaves** by resigning, by running out of time, or by being removed (for example after staying disconnected). Leaving is final. A player who is already permanently eliminated has no part left to give up, so closing the game then is not a departure.
+  - **Two players.** The game ends at once and the other player wins.
+  - **Three or four players: the others play on.** (Decision of 23 December 2026.)
+    1. **When it takes effect.** On the leaver's own turn, at once, even in the middle of the turn. What was already completed in that turn stands, and nothing further is processed for it. On another player's turn, as soon as that turn is complete, or at once if that player has not acted yet. If that turn ends the game, nobody has to leave it any more.
+    2. **The leaver's rings come off.** Remove every ring of the leaver's colour from hand and from every stack, including rings buried under or lying between other rings. The remaining rings keep their order. A stack that still has rings belongs to the owner of its new top ring, and an emptied stack is gone.
+    3. **Nobody is credited.** These rings are removed from the game, not eliminated. They count towards no player's victory and no player's score.
+    4. **Everything else stays.** The leaver's markers and collapsed spaces remain on the board and keep their colour. The spaces still count as an opponent's Territory in RR-CANON-R171. The victory thresholds stay as they were at the start.
+    5. **The leaver cannot win** under any victory condition, including the stalemate tiebreaks of RR-CANON-R173. They take no more turns.
+    6. **Whose turn it is.** After a departure on the leaver's own turn, the next player in seat order with any rings in the game starts a new turn. After any other departure, the player whose turn was about to start still starts it.
+    7. **Last-player-standing starts again.** The three rounds of RR-CANON-R172 are counted afresh from the next turn, because removing rings can free or block the players who remain.
+  - **When only one player has not left,** that player wins at once. This is the only case in which leaving ends the game by itself. A player who did not leave but has no rings still counts as having stayed.
+  - **When nobody who stayed has a legal action,** the game is decided by RR-CANON-R173 among the players who stayed.
+  - **Ranking.** Players who left are ranked by the first step of RR-CANON-R177.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.5; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.7; [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.6.
+
 ### 8.5 Player Ranking
 
 - **[RR-CANON-R175] Turn-material, temporary elimination, and permanent elimination definitions.**
@@ -1049,8 +1067,9 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Territory-control victory (RR-CANON-R171).
     - Last-player-standing victory (RR-CANON-R172).
     - Global stalemate (RR-CANON-R173).
-  - The winner is always the player who met the victory condition, or in a global stalemate the player chosen by the RR-CANON-R173 tiebreaks. The cascade orders only the **other** players. The two ladders share their first three steps. They differ in the fourth: R173 must name a single winner, so it uses the most recent turn action; R177 may leave players tied.
-  - Leaving the game is not a victory condition, but it affects the ranking: see the first step of RR-CANON-R177.
+    - Everyone else left (RR-CANON-R185).
+  - The winner is always the player who met the victory condition, in a global stalemate the player chosen by the RR-CANON-R173 tiebreaks, or the only player who has not left. The cascade orders only the **other** players. The two ladders share their first three steps. They differ in the fourth: R173 must name a single winner, so it uses the most recent turn action; R177 may leave players tied.
+  - Leaving the game affects the ranking whoever wins: see the first step of RR-CANON-R177.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.2.
 
 - **[RR-CANON-R177] Ranking tiebreaker cascade.**
@@ -1143,14 +1162,15 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Forced elimination strictly increases E.
     - No rule ever decreases C or E.
   - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
-  - So `S + C` strictly increases on every board-changing action except a placement. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
+  - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
+  - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---
 
 ## 10. Optional / Variant Rules and Version Differences
 
-> Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+> Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. It ends the game as soon as only one player has rings, which RR-CANON-R185 does not. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
 The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. The one optional rule is the pie rule:
 
@@ -1284,10 +1304,10 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 ### 12.7 Known differences between the engines and these rules
 
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
-- **Final ranking (RR-CANON-R175–R179).** Implemented for games of three and four players that have a winner. Three limits remain:
+- **Final ranking (RR-CANON-R175–R179).** Implemented for games of three and four players that have a winner. Two limits remain:
   - The elimination turn is not part of the game state. It is found by replaying the moves, and only when a tie needs it. If the moves are missing or do not lead to the final position, the tied players share a place and the result says that their order is unknown.
-  - These rules do not say who wins when a player leaves a game of three or four. In online and local games the whole game ends at that moment, and the first remaining player in seat order is the winner, whatever the position. The others are then ranked by RR-CANON-R177.
   - Games that were cut off without a winner have no final ranking. Tools that still need an order for them use their own.
+- **Leaving a game of three or four (RR-CANON-R185).** Online and local games follow the rule since 23 December 2026 and store `departureProtocol: "play-on-v1"` with the game. Before that the whole game ended at the first departure, and the first remaining player in seat order won whatever the position. Those older games keep the result they were given.
 
 ### 12.8 Deliberate trade-offs
 
