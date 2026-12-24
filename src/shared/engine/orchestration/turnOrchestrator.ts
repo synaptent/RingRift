@@ -633,9 +633,8 @@ function createForcedEliminationDecision(state: GameState): PendingDecision | un
         capHeight,
         totalHeight: stack.stackHeight,
       },
-      // Deterministic placeholders for orchestrator-driven decisions; hosts
-      // are free to override timestamp/thinkTime/moveNumber as needed.
-      timestamp: new Date(0),
+      // Hosts record the chosen option as it is, so it needs a real date.
+      timestamp: new Date(),
       thinkTime: 0,
       moveNumber: state.moveHistory.length + 1,
     } as Move;
