@@ -23,12 +23,14 @@ Example:
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import sqlite3
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -46,14 +48,17 @@ OUTPUT_SCHEMA_VERSION = 9
 
 def get_db_schema_version(conn: sqlite3.Connection) -> Optional[str]:
     """Get the schema version of a database."""
-    try:
-        cursor = conn.execute(
-            "SELECT value FROM metadata WHERE key = 'schema_version'"
-        )
-        row = cursor.fetchone()
-        return row[0] if row else None
-    except sqlite3.OperationalError:
-        return None
+    for table in ("schema_metadata", "metadata"):
+        try:
+            cursor = conn.execute(
+                f"SELECT value FROM {table} WHERE key = 'schema_version'"
+            )
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+        except sqlite3.OperationalError:
+            continue
+    return None
 
 
 def get_game_count(conn: sqlite3.Connection) -> int:
@@ -178,12 +183,20 @@ def validate_game(game_row: tuple, moves: List[tuple]) -> Tuple[bool, str]:
     if not moves:
         return False, "No moves"
 
-    # Sanity checks
-    if num_players < 2 or num_players > 4:
-        return False, f"Invalid player count: {num_players}"
+    # Sanity checks (reject None/bool/non-int before numeric range check)
+    if not isinstance(num_players, int) or isinstance(num_players, bool) or num_players < 2 or num_players > 4:
+        return False, f"Invalid player count: {num_players!r}"
 
     if board_type not in ("square8", "square19", "hexagonal", "hex8"):
-        return False, f"Unknown board type: {board_type}"
+        return False, f"Unknown board type: {board_type!r}"
+
+    if winner_id is not None and (
+        not isinstance(winner_id, int)
+        or isinstance(winner_id, bool)
+        or winner_id < 0  # chunked_jsonl_converter.py stores 0 when nobody won
+        or winner_id > num_players
+    ):
+        return False, f"Invalid winner: {winner_id!r} for {num_players}p"
 
     return True, "ok"
 
@@ -328,7 +341,9 @@ def aggregate_database(
     input_path: Path,
     output_conn: sqlite3.Connection,
     seen_hashes: Set[str],
-    stats: Dict[str, int]
+    stats: Dict[str, int],
+    *,
+    include_excluded: bool = False,
 ) -> Dict[str, int]:
     """Aggregate games from a single input database.
 
@@ -336,6 +351,7 @@ def aggregate_database(
     outputting in GameReplayDB-compatible format.
     """
     source_name = input_path.name
+    stats.setdefault("games_skipped_excluded", 0)
 
     try:
         input_conn = sqlite3.connect(str(input_path))
@@ -368,17 +384,31 @@ def aggregate_database(
         # Build flexible query based on available columns
         game_id_col = 'game_id' if 'game_id' in games_columns else 'id'
         status_col = 'game_status' if 'game_status' in games_columns else 'status'
-        winner_col = 'winner' if 'winner' in games_columns else 'winner_id'
-        moves_col = 'total_moves' if 'total_moves' in games_columns else 'move_count'
+        winner_col = 'winner' if 'winner' in games_columns else (
+            'winner_id' if 'winner_id' in games_columns else 'NULL'
+        )
+        moves_col = 'total_moves' if 'total_moves' in games_columns else (
+            'move_count' if 'move_count' in games_columns else 'NULL'
+        )
         # Handle ended_at vs completed_at schema difference
         ended_col = 'ended_at' if 'ended_at' in games_columns else (
-            'completed_at' if 'completed_at' in games_columns else 'created_at'
+            'completed_at' if 'completed_at' in games_columns else (
+                'created_at' if 'created_at' in games_columns else 'NULL'
+            )
         )
+        created_col = 'created_at' if 'created_at' in games_columns else 'NULL'
+        victory_col = 'victory_type' if 'victory_type' in games_columns else 'NULL'
+        termination_col = 'termination_reason' if 'termination_reason' in games_columns else 'NULL'
+        excluded_col = 'excluded_from_training' if 'excluded_from_training' in games_columns else '0'
 
         query = f"""
             SELECT {game_id_col} as game_id, board_type, num_players,
                    {status_col} as status, {winner_col} as winner,
-                   created_at, {ended_col} as ended_at, {moves_col} as move_count
+                   {created_col} as created_at, {ended_col} as ended_at,
+                   {moves_col} as move_count,
+                   {victory_col} as victory_type,
+                   {termination_col} as termination_reason,
+                   {excluded_col} as excluded_from_training
             FROM games
             WHERE {status_col} IN ('completed', 'finished', 'abandoned')
         """
@@ -388,9 +418,18 @@ def aggregate_database(
         added = 0
         skipped_dup = 0
         skipped_invalid = 0
+        skipped_excluded = 0
+
+        # One transaction per database; without it, every savepoint below is its own commit
+        if not output_conn.in_transaction:
+            output_conn.execute("BEGIN")
 
         for game_row in games_cursor:
             game_id = game_row['game_id']
+            excluded_flag = 1 if game_row['excluded_from_training'] else 0
+            if excluded_flag and not include_excluded:
+                skipped_excluded += 1
+                continue
 
             # Get moves using format-aware function
             moves = get_moves_from_db(input_conn, game_id, db_format)
@@ -425,44 +464,63 @@ def aggregate_database(
                 skipped_dup += 1
                 continue
 
-            seen_hashes.add(game_hash)
-
             # Generate new ID
             new_game_id = f"agg_{game_hash}"
+            initial_state = get_initial_state_from_db(input_conn, game_id)
+            actual_total_moves = len(moves)
 
-            # Insert game (GameReplayDB-compatible format)
-            output_conn.execute("""
-                INSERT INTO games
-                (game_id, original_id, source_db, board_type, num_players,
-                 game_status, winner, created_at, ended_at, total_moves, game_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                new_game_id, game_id, source_name,
-                game_row['board_type'], game_row['num_players'],
-                game_row['status'], game_row['winner'],
-                game_row['created_at'], game_row['ended_at'],
-                game_row['move_count'], game_hash
-            ))
-
-            # Insert moves (GameReplayDB-compatible format)
-            for m in moves:
+            # Wrap per-game writes in a savepoint so a bad move row rolls back
+            # cleanly without leaving partial rows or poisoning seen_hashes.
+            try:
+                output_conn.execute("SAVEPOINT agg_game")
                 output_conn.execute("""
-                    INSERT INTO game_moves
-                    (game_id, move_number, turn_number, player, phase, move_type, move_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO games
+                    (game_id, original_id, source_db, board_type, num_players,
+                     game_status, winner, termination_reason, created_at, ended_at,
+                     total_moves, game_hash, victory_type, excluded_from_training)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    new_game_id, m['move_number'], m['turn_number'],
-                    m['player'], m['phase'], m['move_type'], m['move_json']
+                    new_game_id, game_id, source_name,
+                    game_row['board_type'], game_row['num_players'],
+                    game_row['status'], game_row['winner'],
+                    game_row['termination_reason'],
+                    game_row['created_at'], game_row['ended_at'],
+                    actual_total_moves, game_hash,
+                    game_row['victory_type'], excluded_flag,
                 ))
 
-            # Copy initial state if available
-            initial_state = get_initial_state_from_db(input_conn, game_id)
-            if initial_state:
-                output_conn.execute("""
-                    INSERT INTO game_initial_state (game_id, state_json)
-                    VALUES (?, ?)
-                """, (new_game_id, initial_state))
+                for m in moves:
+                    if m['move_type'] is None or m['move_json'] is None or m['player'] is None:
+                        raise sqlite3.IntegrityError(f"Null required move field in {game_id}")
+                    output_conn.execute("""
+                        INSERT INTO game_moves
+                        (game_id, move_number, turn_number, player, phase, move_type, move_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        new_game_id,
+                        m['move_number'],
+                        m['turn_number'] if m['turn_number'] is not None else 0,
+                        m['player'],
+                        m['phase'] if m['phase'] is not None else 'play',
+                        m['move_type'],
+                        m['move_json'],
+                    ))
 
+                if initial_state:
+                    output_conn.execute("""
+                        INSERT INTO game_initial_state (game_id, state_json)
+                        VALUES (?, ?)
+                    """, (new_game_id, initial_state))
+
+                output_conn.execute("RELEASE SAVEPOINT agg_game")
+            except sqlite3.Error as game_err:
+                output_conn.execute("ROLLBACK TO SAVEPOINT agg_game")
+                output_conn.execute("RELEASE SAVEPOINT agg_game")
+                logger.warning(f"    Skipping corrupt game {game_id} in {source_name}: {game_err}")
+                skipped_invalid += 1
+                continue
+
+            seen_hashes.add(game_hash)
             added += 1
 
         output_conn.commit()
@@ -470,9 +528,12 @@ def aggregate_database(
         stats["games_added"] += added
         stats["games_skipped_dup"] += skipped_dup
         stats["games_skipped_invalid"] += skipped_invalid
+        stats["games_skipped_excluded"] += skipped_excluded
         stats["dbs_processed"] += 1
 
-        logger.info(f"    Added: {added}, Dup: {skipped_dup}, Invalid: {skipped_invalid}")
+        logger.info(
+            f"    Added: {added}, Dup: {skipped_dup}, Invalid: {skipped_invalid}, Excluded: {skipped_excluded}"
+        )
 
     except sqlite3.Error as e:
         logger.warning(f"  Error processing {source_name}: {e}")
@@ -494,6 +555,8 @@ def main():
                        help="Glob pattern for input files (default: *.db)")
     parser.add_argument("--dry-run", action="store_true",
                        help="Show what would be done without writing")
+    parser.add_argument("--include-excluded", action="store_true",
+                       help="Include games marked excluded_from_training=1 (preserved with flag)")
     args = parser.parse_args()
 
     input_dir = Path(args.input_dir)
@@ -514,26 +577,26 @@ def main():
     if args.dry_run:
         for db in input_dbs:
             try:
-                conn = sqlite3.connect(str(db))
-                games = get_game_count(conn)
-                moves = get_move_count(conn)
-                conn.close()
+                with contextlib.closing(sqlite3.connect(str(db))) as conn:
+                    games = get_game_count(conn)
+                    moves = get_move_count(conn)
                 logger.info(f"  {db.name}: {games} games, {moves} moves")
             except Exception as e:
                 logger.warning(f"  {db.name}: error - {e}")
         logger.info("Dry run complete. Use without --dry-run to aggregate.")
         return
 
-    # Create output database
+    # Create output database atomically via a temp sibling file so an existing
+    # output DB is never lost or half-written if aggregation fails.
     output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if output_path.exists():
-        backup_path = output_path.with_suffix(f".backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
-        logger.info(f"Backing up existing output to {backup_path}")
-        output_path.rename(backup_path)
-
-    output_conn = sqlite3.connect(str(output_path))
-    create_output_schema(output_conn)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=".tmp",
+        dir=str(output_path.parent),
+    )
+    os.close(fd)
+    tmp_output = Path(tmp_name)
+    tmp_output.unlink()  # SQLite makes it anew, readable like any other database
 
     # Track seen game hashes for deduplication
     seen_hashes: Set[str] = set()
@@ -546,33 +609,53 @@ def main():
         "games_added": 0,
         "games_skipped_dup": 0,
         "games_skipped_invalid": 0,
+        "games_skipped_excluded": 0,
     }
 
-    # Process each database
-    logger.info("Starting aggregation...")
-    for db_path in input_dbs:
-        stats = aggregate_database(db_path, output_conn, seen_hashes, stats)
+    try:
+        with contextlib.closing(sqlite3.connect(str(tmp_output))) as output_conn:
+            create_output_schema(output_conn)
 
-    # Add schema metadata (legacy compatibility marker).
-    output_conn.execute("""
-        INSERT OR REPLACE INTO schema_metadata (key, value) VALUES
-        ('schema_version', ?),
-        ('aggregator_version', '2.0'),
-        ('created_at', ?),
-        ('source_dir', ?),
-        ('dbs_processed', ?),
-        ('games_total', ?),
-        ('games_deduped', ?)
-    """, (
-        str(OUTPUT_SCHEMA_VERSION),
-        datetime.now().isoformat(),
-        str(input_dir),
-        str(stats["dbs_processed"]),
-        str(stats["games_added"]),
-        str(stats["games_skipped_dup"])
-    ))
-    output_conn.commit()
-    output_conn.close()
+            # Process each database
+            logger.info("Starting aggregation...")
+            for db_path in input_dbs:
+                stats = aggregate_database(
+                    db_path,
+                    output_conn,
+                    seen_hashes,
+                    stats,
+                    include_excluded=args.include_excluded,
+                )
+
+            # Add schema metadata (legacy compatibility marker).
+            output_conn.execute("""
+                INSERT OR REPLACE INTO schema_metadata (key, value) VALUES
+                ('schema_version', ?),
+                ('aggregator_version', '2.0'),
+                ('created_at', ?),
+                ('source_dir', ?),
+                ('dbs_processed', ?),
+                ('games_total', ?),
+                ('games_deduped', ?)
+            """, (
+                str(OUTPUT_SCHEMA_VERSION),
+                datetime.now().isoformat(),
+                str(input_dir),
+                str(stats["dbs_processed"]),
+                str(stats["games_added"]),
+                str(stats["games_skipped_dup"])
+            ))
+            output_conn.commit()
+
+        if output_path.exists():
+            backup_path = output_path.with_suffix(f".backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
+            logger.info(f"Backing up existing output to {backup_path}")
+            output_path.rename(backup_path)
+        os.replace(tmp_output, output_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_output.unlink(missing_ok=True)
+        raise
 
     # Summary
     logger.info("\n" + "="*60)
