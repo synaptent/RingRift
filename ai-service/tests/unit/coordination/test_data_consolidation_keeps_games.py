@@ -287,7 +287,7 @@ def test_rows_left_of_a_longer_game_stay(daemon, tmp_path, caplog, left):
     )
     _run_sql(canonical, "DELETE FROM games")
     if left != "game_moves":
-        _run_sql(canonical, "UPDATE game_moves SET move_json = ''")
+        _run_sql(canonical, "DELETE FROM game_moves WHERE move_number > 4")
     if left == "game_history_entries":
         _run_sql(canonical, "DELETE FROM game_state_snapshots")
     before = _count_rows(canonical, "a")
@@ -307,6 +307,23 @@ def disk_manager(tmp_path):
     manager._root_path = tmp_path
     manager.config.games_dir = "."
     return manager
+
+
+@pytest.mark.parametrize("damaged", [7, 12])
+def test_damaged_rows_left_of_a_longer_game_stay(daemon, tmp_path, damaged):
+    """Its readable moves can be fewer than those of the new copy, and still be later ones."""
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": (*SQUARE8_2P, 12)})
+    for table in ("games", "game_state_snapshots"):
+        _run_sql(canonical, f"DELETE FROM {table}")
+    _run_sql(canonical, "UPDATE game_moves SET move_json = 'cut off' WHERE move_number < ?", damaged)
+    query = "SELECT move_number, move_json FROM game_moves WHERE game_id = 'a' ORDER BY 1"
+    before = _run_sql(canonical, query)
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+
+    assert _consolidate(daemon).games_merged == 0
+
+    assert _run_sql(canonical, query) == before
+    assert source.exists()
 
 
 def _make_old(path):
@@ -424,7 +441,7 @@ def test_disk_cleanup_does_not_compare_a_kept_import_every_time(disk_manager, tm
         assert caplog.text.count("Not deleting") == 1
 
         checked_at, version, reason = disk_manager._imports_kept[new]
-        disk_manager._imports_kept[new] = (checked_at - 3601, version, reason)
+        disk_manager._imports_kept[new] = (checked_at - 86401, version, reason)
         disk_manager._cleanup_old_owc_imports()
         assert find.call_count == 2
     assert new.exists()

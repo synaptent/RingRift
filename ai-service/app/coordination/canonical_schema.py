@@ -224,12 +224,8 @@ def _last_state(conn: sqlite3.Connection, game_id: str) -> int:
 
 def _remove_left_rows(source: sqlite3.Connection, target: sqlite3.Connection, game_id: str) -> None:
     """Remove the rows a target has for a game that it didn't have, so they don't mix with the copy."""
-    left_moves = 0
-    if "move_json" in _columns(target, "game_moves"):
-        for (move,) in target.execute("SELECT move_json FROM game_moves WHERE game_id = ?", (game_id,)):
-            with suppress(ValidationError):
-                _deserialize_move(move)
-                left_moves += 1
+    # Unreadable ones count too, as the readable ones may be later than all of the new copy
+    left_moves = target.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = ?", (game_id,)).fetchone()[0]
     # A state holds the history of all moves up to it, even where the moves were lost
     left_state = _last_state(target, game_id)
     if left_moves or left_state >= 0:

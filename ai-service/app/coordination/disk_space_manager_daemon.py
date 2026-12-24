@@ -833,12 +833,13 @@ class DiskSpaceManagerDaemon(HandlerBase):
     def _why_import_stays(self, db_file: Path) -> str | None:
         """Return why an owc_import can't be deleted, or None if all its games are safe.
 
-        Comparing the moves can take minutes, so an import that stays is looked at again
-        only after an hour, or once it has changed.
+        This reads the whole import, so one that stays is looked at again only after a day,
+        or once it has changed. If a crash left it with a WAL file, the check writes that
+        into it, which makes it a new file.
         """
         version = import_version(db_file)
         checked_at, checked_version, reason = self._imports_kept.get(db_file, (0.0, (), ""))
-        if checked_version == version and time.time() - checked_at < 3600:
+        if checked_version == version and time.time() - checked_at < 86400:
             return reason
 
         games_path = self._root_path / self.config.games_dir
