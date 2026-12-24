@@ -459,13 +459,8 @@ describe('SandboxGameHost - Creation & Selection', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
       await waitFor(() => expect(configureOpponents).toHaveBeenCalledWith(false));
       expect(checkOpponents).toHaveBeenCalledTimes(1);
-      expect(checkOpponents).toHaveBeenCalledWith(
-        'hex8',
-        2,
-        [expect.any(Number)],
-        false,
-        expect.any(AbortSignal)
-      );
+      // Both seats are people here, so there is no computer level to check.
+      expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [], false, expect.any(AbortSignal));
       expect(initFromSerializedState).toHaveBeenCalledTimes(1);
       expect(initFromSerializedState.mock.calls[0][0]).toMatchObject({
         gameId: localId,
@@ -479,6 +474,40 @@ describe('SandboxGameHost - Creation & Selection', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    ['two people', ['human', 'human'], 2, ['human', 'human']],
+    ['a person against the computer', ['human', 'ai'], 2, ['human', 'ai']],
+    ['the computer first', ['ai', 'human'], 2, ['ai', 'human']],
+    ['two people and a file for three', ['human', 'human'], 3, ['human', 'human', 'human']],
+  ] as const)('keeps the chosen seats of %s for an imported game', async (_, chosen, n, seats) => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers: n, playerKinds: [...seats] },
+      interactionHandler: { requestChoice: jest.fn() },
+      traceMode: false,
+    });
+    const init = jest.fn(() => engine);
+    const base = createMockSandboxContext();
+    mockSandboxValue = createMockSandboxContext({
+      initLocalSandboxEngine: init,
+      config: { ...base.config, numPlayers: 2, playerTypes: [...chosen, 'ai', 'ai'] },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Import notation (.rgn)' }));
+    fireEvent.change(screen.getByLabelText('RingRift Game Notation input'), {
+      target: { value: `[Board "hex8"]\n[Players "${n}"]\n1. P1:R e5` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
+    await waitFor(() => expect(init).toHaveBeenCalled());
+    expect(init).toHaveBeenCalledWith(expect.objectContaining({ playerTypes: [...seats] }));
+    const levels = (checkOpponents as jest.Mock).mock.calls[0][2];
+    expect(levels).toHaveLength(seats.filter((seat) => seat === 'ai').length);
+  });
 
   it.each([
     ['square8', 2, 'RESIGN'],

@@ -11,6 +11,7 @@ import {
   serializeMoveToken,
 } from '../../../src/shared/engine/gameNotation';
 import recoveryLines from '../../fixtures/recovery-line-choices.json';
+import { CreateGameSchema } from '../../../src/shared/validation/schemas';
 import * as turnStart from '../../../src/shared/engine/turnStartLps';
 import * as initialState from '../../../src/shared/engine/initialState';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
@@ -738,6 +739,35 @@ describe('RGN headers are read exactly', () => {
   ])('refuses %s on its line', (tag) => {
     expect(() => parseGameNotation(file(`[Players "3"]\n${tag}`))).toThrow(/^Line 3:/);
   });
+
+  it('allows the same rings and rounds as an online game', () => {
+    const online = (rulesOptions: object) =>
+      !CreateGameSchema.safeParse({ rulesOptions }).error?.issues.some(
+        ({ path }) => path[0] === 'rulesOptions'
+      );
+    const imported = (tag: string) => {
+      try {
+        return Boolean(parseGameNotation(file('[Players "2"]\n' + tag)));
+      } catch {
+        return false;
+      }
+    };
+    for (const n of [0, 1, 9, 10, 11, 99, 100, 199, 200, 201, 999]) {
+      expect(imported(`[RingsPerPlayer "${n}"]`)).toBe(online({ ringsPerPlayer: n }));
+      expect(imported(`[LastPlayerRounds "${n}"]`)).toBe(online({ lpsRoundsRequired: n }));
+    }
+    expect(imported('[RingsPerPlayer "200"]')).toBe(true);
+    expect(imported('[LastPlayerRounds "10"]')).toBe(true);
+  });
+
+  it.each(['1. P1:R ', '[Site ', '1. P1:R e5 ('])(
+    'keeps the message short for a very long line starting with %s',
+    (start) => {
+      const read = () => parseGameNotation(file(`[Players "2"]\n${start}${'x'.repeat(500000)}`));
+      expect(read).toThrow(/^Line 3: .{40,250}$/);
+      expect(read).toThrow('…');
+    }
+  );
 
   it('refuses a rule for departures in a two-player game', () => {
     expect(() => parseGameNotation(file('[Players "2"]\n[Departures "play-on"]'))).toThrow(

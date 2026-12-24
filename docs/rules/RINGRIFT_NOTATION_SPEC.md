@@ -28,14 +28,14 @@ Import checks a declared outcome against the final position when the moves estab
 
 A file that declares a result, or `[Termination "abandoned"]`, is a finished game even when its moves stop earlier. In two-player games a resignation or timeout is not a move, so the declared result is the only record of it. Import offers such a game for review, never for further play, and a new export keeps the declared result. To share an unfinished game, use `*`.
 
-A tag may appear twice only with the same value. Tags with a fixed set of values, such as `Players` and `SwapRule`, must match one of them exactly.
+Other tags are allowed but change nothing, and import lists them. A tag may appear twice only with the same value. Tags with a fixed set of values, such as `Players` and `SwapRule`, must match one of them exactly.
 
 | Tag                    | Example                                      | Description                                                                                                                                          |
 | :--------------------- | :------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled                                                                                                        |
 | `Departures`           | `"play-on"`                                  | Three or four players: the others play on when someone leaves (RR-CANON-R185). Without it, the first departure ends the game, as in older recordings |
-| `RingsPerPlayer`       | `"9"`                                        | Rings per player, only if not the board's standard number                                                                                            |
-| `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, only if not 3                                                                                      |
+| `RingsPerPlayer`       | `"9"`                                        | Rings per player, 1 to 200, only if not the board's standard number                                                                                  |
+| `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, 1 to 10, only if not 3                                                                             |
 | `Termination`          | `"abandoned"`                                | The game was given up. Other values are ignored                                                                                                      |
 | `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                                                                                                                        |
 | `Winner`               | `"1"`                                        | Winning player number (1-indexed)                                                                                                                    |

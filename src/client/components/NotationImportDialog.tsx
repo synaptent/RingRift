@@ -144,6 +144,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
       playerCount: replayed.headers.numPlayers,
       createdAt: new Date().toISOString(),
       source: 'custom',
+      keepSeats: true,
       state: serializeGameState(replayed.finalState),
     };
     setOpen(false);
@@ -167,6 +168,8 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
       replayed.moves.length === 1 ? 'move' : 'moves'
     } · ${ending}`;
   }, [replayed]);
+
+  const ignoredTags = Object.keys(replayed?.headers.extra ?? {});
 
   return (
     <>
@@ -225,7 +228,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
               >
                 Load sample Hex8 game
               </Button>
-              <label className="cursor-pointer rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800">
+              <label className="relative cursor-pointer has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-offset-3 has-[:focus-visible]:outline-ink rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800">
                 Upload .rgn file
                 <input
                   type="file"
@@ -253,7 +256,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
               <p
                 role="alert"
                 data-testid="notation-import-error"
-                className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200"
+                className="rounded-lg border border-rose-500/40 bg-rose-950/60 [overflow-wrap:anywhere] px-3 py-2 text-xs text-rose-200"
               >
                 {error}
               </p>
@@ -263,7 +266,7 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
               <div
                 role="status"
                 data-testid="notation-import-preview"
-                className="space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-100"
+                className="space-y-2 [overflow-wrap:anywhere] rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2.5 text-xs text-emerald-100"
               >
                 <div className="font-semibold">Every move replays</div>
                 <div>{summaryText}</div>
@@ -271,6 +274,17 @@ export function NotationImportButton({ onImportScenario }: NotationImportButtonP
                   <p>
                     The result comes from the file. The moves do not show it, for example because a
                     player resigned or ran out of time.
+                  </p>
+                )}
+                {ignoredTags.length > 0 && (
+                  <p data-testid="notation-import-ignored">
+                    Not used by RingRift:{' '}
+                    {ignoredTags
+                      .slice(0, 5)
+                      .map((tag) => (tag.length > 40 ? `${tag.slice(0, 40)}…` : tag))
+                      .join(', ')}
+                    {ignoredTags.length > 5 && ` and ${ignoredTags.length - 5} more`}. Every game
+                    starts from the empty board.
                   </p>
                 )}
                 {onImportScenario && !canResume && (

@@ -337,7 +337,7 @@ export default function ChainPuzzlePage() {
                         className={
                           'flex min-h-11 flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300 ' +
                           (isCurrent
-                            ? 'border-emerald-300 bg-emerald-900/70 text-white'
+                            ? 'border-emerald-300 bg-emerald-900/70 text-ink'
                             : isSolved
                               ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-900/50'
                               : 'border-slate-700 bg-slate-800/60 text-slate-200 hover:bg-slate-700')

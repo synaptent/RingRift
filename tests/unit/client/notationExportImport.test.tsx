@@ -426,6 +426,16 @@ describe('A game played here, exported and imported again', () => {
     expect([...actors].sort()).toEqual([1, 3]);
   });
 
+  it('says which tags it does not use', () => {
+    preview('[Board "hex8"]\n[Players "2"]\n[Setup "e5"]\n[Date "2026-12-24"]\n1. P1:R d5');
+    const ignored = screen.getByTestId('notation-import-ignored');
+    expect(ignored).toHaveTextContent(
+      'Not used by RingRift: Setup. Every game starts from the empty board.'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Load sample Hex8 game' }));
+    expect(screen.queryByTestId('notation-import-ignored')).toBeNull();
+  });
+
   it('does not write a game that started from a set-up position', async () => {
     const { moves, states } = replayGameNotation(SAMPLE_HEX8_RGN);
     // The same game with its first turn cut off, as when a lesson starts midway.

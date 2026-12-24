@@ -116,11 +116,18 @@ export interface ReplayedNotationGame {
   finished: boolean;
 }
 
+const MAX_ERROR_LENGTH = 240;
+
 export class NotationParseError extends Error {
   public readonly line: number;
 
   constructor(message: string, line: number) {
-    super(`Line ${line}: ${message}`);
+    // A message quotes the file, whose lines can be very long. Keep both ends.
+    const shown =
+      message.length > MAX_ERROR_LENGTH
+        ? `${message.slice(0, MAX_ERROR_LENGTH / 2)}…${message.slice(-MAX_ERROR_LENGTH / 2)}`
+        : message;
+    super(`Line ${line}: ${shown}`);
     this.name = 'NotationParseError';
     this.line = line;
   }
@@ -893,8 +900,9 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       headerMap.get('Departures')?.line ?? 1
     );
   }
-  const rings = strict('RingsPerPlayer', /^[1-9]\d{0,2}$/, 'a number of rings');
-  const rounds = strict('LastPlayerRounds', /^[1-9]\d?$/, 'a number of rounds');
+  // The same limits as for creating an online game. Larger games could exhaust a phone.
+  const rings = strict('RingsPerPlayer', /^(?:[1-9]\d?|1\d\d|200)$/, '1 to 200');
+  const rounds = strict('LastPlayerRounds', /^(?:[1-9]|10)$/, '1 to 10');
   const winner = headerMap.get('Winner');
   if (winner && !/^[1-4]$/.test(winner.value)) {
     throw new NotationParseError('Winner must be a single seat number', winner.line);
