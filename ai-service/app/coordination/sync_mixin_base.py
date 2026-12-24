@@ -22,12 +22,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from app.coordination.canonical_schema import import_version
+
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
     from app.distributed.circuit_breaker import CircuitBreaker
     from app.distributed.cluster_manifest import ClusterManifest
 
 logger = logging.getLogger(__name__)
+
+REFUSED_PUSH_PAUSE = 3600
 
 
 @runtime_checkable
@@ -315,6 +319,21 @@ class SyncMixinBase(ABC):
             )
 
         return last_result or {"success": False, "error": "No result"}
+
+    def _push_was_refused(self, source: Path, target_id: str) -> bool:
+        """Say if the node refused the same content within the last hour.
+
+        Not for longer, as the games there may have been collected, or it was only locked.
+        """
+        refused = vars(self).get("_refused_pushes", {}).get((source, target_id))
+        if refused is None:
+            return False
+        version, refused_at = refused
+        return version == import_version(source) and time.monotonic() - refused_at < REFUSED_PUSH_PAUSE
+
+    def _remember_refused_push(self, source: Path, target_id: str) -> None:
+        refused = vars(self).setdefault("_refused_pushes", {})
+        refused[source, target_id] = import_version(source), time.monotonic()
 
     # Abstract methods - centralized declarations for all mixins
     @abstractmethod

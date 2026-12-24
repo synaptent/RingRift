@@ -1233,13 +1233,19 @@ class ClusterTransport:
                         return TransportResult(success=True, bytes_transferred=bytes_dl)
                     logger.debug(f"aria2 fallback failed ({error}), using rsync")
                 elif direction == "push" and "@" in remote_spec and ":" in remote_spec:
+                    from app.utils.remote_database import DatabaseReplacementRefusedError
+
                     host_part = remote_spec.split("@")[1].split(":")[0]
-                    pull_ok = await trigger_remote_pull(
-                        target_host=host_part,
-                        target_port=8770,
-                        source_node_id="coordinator",
-                        files=[str(local_path)],
-                    )
+                    try:
+                        pull_ok = await trigger_remote_pull(
+                            target_host=host_part,
+                            target_port=8770,
+                            source_node_id="coordinator",
+                            files=[str(local_path)],
+                        )
+                    except DatabaseReplacementRefusedError as e:
+                        logger.warning(f"Remote pull refused on {host_part}: {e}")
+                        return TransportResult(success=False, error=str(e))
                     if pull_ok:
                         bytes_transferred = local_path.stat().st_size if local_path.exists() else 0
                         return TransportResult(success=True, bytes_transferred=bytes_transferred)

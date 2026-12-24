@@ -1361,12 +1361,13 @@ class BandwidthCoordinatedRsync:
                 remote_host = remote_target.split("@")[-1]
 
                 transfer = ResilientTransfer()
-                result = await transfer._transfer_via_chunked(
+                result = await transfer.transfer(
                     TransferRequest(
                         source_node=host,  # Use the host parameter as node_id
                         source_path=remote_path,
                         target_path=local_path,
-                    )
+                    ),
+                    transports=["chunked"],
                 )
 
                 duration = time.time() - start_time

@@ -30,7 +30,7 @@ from app.coordination import sync_integrity
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
-from app.utils.remote_database import push_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, push_database
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
@@ -603,7 +603,7 @@ class SyncEphemeralMixin(SyncMixinBase):
         source = Path(db_path)
 
         rel_name = self._ephemeral_remote_name(source)
-        if not rel_name:
+        if not rel_name or self._push_was_refused(source, target_node):
             return False
 
         # Check circuit breaker before attempting sync (December 2025)
@@ -641,6 +641,11 @@ class SyncEphemeralMixin(SyncMixinBase):
         success = False
         try:
             success = await self._direct_rsync(db_path, target_node, remote_path)
+        except DatabaseReplacementRefusedError as e:
+            # The node works, so this isn't a failure for the circuit breaker
+            logger.warning(f"[AutoSyncDaemon] {target_node} keeps its own copy of {db_path}: {e}")
+            self._remember_refused_push(source, target_node)
+            return False
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")
             # Emit sync failure event (Dec 2025)

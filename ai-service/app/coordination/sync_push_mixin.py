@@ -20,6 +20,7 @@ import os
 import sqlite3
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,10 +31,13 @@ from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
 from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
 from app.utils.remote_database import (
+    REPLACEMENT_REFUSED_PREFIX,
+    DatabaseReplacementRefusedError,
     file_md5,
     install_command,
     push_database,
     quote_remote_path,
+    raise_if_refused,
     staged_path,
 )
 
@@ -281,16 +285,34 @@ class SyncPushMixin(SyncMixinBase):
         """
         target_id = target.get("node_id", "unknown")
 
+        if self._push_was_refused(source, target_id):
+            return {
+                "source": str(source),
+                "target": target_id,
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": 0,
+                "error": "Refused before, and nothing has changed since",
+            }
+
         # Use base class retry helper
-        return await self._retry_with_backoff(
+        result = await self._retry_with_backoff(
             self.broadcast_sync_to_target,
             source,
             target,
             max_retries=max_retries,
             # A push replaces the copy, and one that differs may have new games (verify_pushed_copy)
-            non_retryable_errors=("Connection refused", "No route to host", "Checksum verification failed"),
+            non_retryable_errors=(
+                "Connection refused",
+                "No route to host",
+                "Checksum verification failed",
+                REPLACEMENT_REFUSED_PREFIX,
+            ),
             operation_name=f"Sync to {target_id}",
         )
+        if REPLACEMENT_REFUSED_PREFIX in str(result.get("error")):
+            self._remember_refused_push(source, target_id)
+        return result
 
     async def _try_aria2_chunked_pull(
         self,
@@ -392,9 +414,14 @@ class SyncPushMixin(SyncMixinBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=timeout_seconds,
-            )
+            try:
+                _stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=timeout_seconds,
+                )
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                raise
 
             if proc.returncode == 0:
                 duration = time.time() - start_time
@@ -412,6 +439,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": "aria2c_pull",
                 }
             else:
+                raise_if_refused(stderr)
                 err = (stderr.decode().strip()[:200] if stderr else "")
                 logger.info(
                     f"[AutoSyncDaemon] aria2c pull failed for {target['node_id']} "
@@ -442,6 +470,10 @@ class SyncPushMixin(SyncMixinBase):
 
         Returns:
             Sync result dict with success, bytes_transferred, duration, error
+
+        Raises:
+            DatabaseReplacementRefusedError: The copy there has games that this one lacks. No
+                other way to send it would change that.
         """
         start_time = time.time()
 
@@ -826,6 +858,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": result.method,
                 }
             else:
+                raise_if_refused(result.error)
                 logger.warning(
                     f"[AutoSyncDaemon] All fallback transports failed for {target['node_id']}: "
                     f"{result.error}"
@@ -847,6 +880,8 @@ class SyncPushMixin(SyncMixinBase):
                 "duration_seconds": time.time() - start_time,
                 "error": "Fallback transport not available",
             }
+        except DatabaseReplacementRefusedError:
+            raise
         except Exception as e:
             logger.warning(f"[AutoSyncDaemon] Fallback sync error: {e}")
             return {
@@ -982,6 +1017,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": "http_pull",
                 }
             else:
+                raise_if_refused(proc_result.stderr)
                 stderr = proc_result.stderr.strip()[:200] if proc_result.stderr else "Unknown"
                 error = f"HTTP pull failed (rc={proc_result.returncode}): {stderr}"
                 logger.warning(f"[AutoSyncDaemon] {error}")
@@ -1001,6 +1037,8 @@ class SyncPushMixin(SyncMixinBase):
                 "duration_seconds": time.time() - start_time,
                 "error": "HTTP pull timed out (31 minutes)",
             }
+        except DatabaseReplacementRefusedError:
+            raise
         except Exception as e:
             logger.warning(f"[AutoSyncDaemon] HTTP pull error: {e}")
             return {

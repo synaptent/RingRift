@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.coordination_defaults import PeerDefaults, SQLiteDefaults
 from app.utils.file_names import is_pulled_copy
-from app.utils.remote_database import replace_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -1201,6 +1201,7 @@ class SyncPlanner(EventSubscriptionMixin):
 
                 last_err: str | None = None
                 success = False
+                refused = False
 
                 for host, base_port in candidate_sources:
                     # Back-compat: if caller passed an SSH-like port (22), try DEFAULT_PORT too
@@ -1239,10 +1240,15 @@ class SyncPlanner(EventSubscriptionMixin):
                                 success = True
                                 break
 
+                        except DatabaseReplacementRefusedError as e:
+                            last_err = str(e)
+                            logger.warning(f"Refused replacing {dest_path}: {last_err}")
+                            refused = True
+                            break
                         except Exception as e:  # noqa: BLE001
                             last_err = str(e)
                             continue
-                    if success:
+                    if success or refused:
                         break
 
                 if not success:
