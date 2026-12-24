@@ -264,7 +264,10 @@ def test_a_cancel_during_the_search_stops_it(board, after, busy):
     assert "fallback" not in ai.thoughts[-1]
 
 
-def test_an_interrupt_during_the_search_is_not_lost():
+def test_an_interrupt_during_the_search_is_not_lost(request):
+    # A shell starts background jobs with SIGINT ignored.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, before))
     state = after_random_moves(BoardType.SQUARE8, 1, 12, turn=True)
     ai = TurnRaceAI(state.current_player, AIConfig(difficulty=5, think_time=1000, rngSeed=1))
     returned = []
