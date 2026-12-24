@@ -58,14 +58,14 @@ RingRift uses several types of secrets:
 
 ### Default Development Secrets
 
-In development mode (`NODE_ENV=development`), the application uses fallback secrets:
+In development and staging mode, a missing or placeholder JWT secret is replaced by a random one:
 
-- `JWT_SECRET` defaults to `dev-access-token-secret`
-- `JWT_REFRESH_SECRET` defaults to `dev-refresh-token-secret`
+- It is kept in a private file in `~/.ringrift` (or `RINGRIFT_DEV_SECRET_DIR`), so sessions survive a restart
+- A published example value in that file is replaced too
 - `DATABASE_URL` is optional (uses local PostgreSQL)
 - `REDIS_URL` defaults to `redis://localhost:6379`
 
-**⚠️ Warning:** These defaults are detected and rejected in production mode.
+**⚠️ Warning:** Production needs real secrets. It rejects missing and placeholder values.
 
 ## Production Environment
 
