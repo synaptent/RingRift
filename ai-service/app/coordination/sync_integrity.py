@@ -62,13 +62,20 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Literal
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -453,7 +460,68 @@ def verify_checksum(
 _SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
 
 
-def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
+class IntegrityStatus(str, Enum):
+    """Three-way outcome for SQLite integrity verification.
+
+    - HEALTHY: SQLite confirmed the database is intact.
+    - DAMAGED: SQLite itself reported corruption or a non-database file
+      (PRAGMA integrity_check/quick_check returned rows other than "ok",
+      or SQLite raised SQLITE_CORRUPT / SQLITE_NOTADB).
+    - NOT_CHECKED: Could not complete the check (locked, timed out,
+      permission denied, missing, I/O error, or fast-check heuristic).
+    """
+
+    HEALTHY = "healthy"
+    DAMAGED = "damaged"
+    NOT_CHECKED = "not_checked"
+
+
+class SqliteIntegrityResult(tuple):
+    """Two-element ``(is_valid, errors)`` tuple carrying a 3-way ``status``.
+
+    Existing callers that unpack ``is_valid, errors = check_sqlite_integrity(...)``
+    continue to receive ``(True, [])`` for healthy databases and ``(False, errors)``
+    otherwise, while callers that act on corruption can inspect ``result.status``.
+    """
+
+    status: IntegrityStatus
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        errors: list[str],
+        status: IntegrityStatus,
+    ) -> SqliteIntegrityResult:
+        obj = super().__new__(cls, (is_valid, errors))
+        obj.status = status
+        return obj
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self[0])
+
+    @property
+    def errors(self) -> list[str]:
+        return self[1]
+
+    @property
+    def is_damaged(self) -> bool:
+        return self.status == IntegrityStatus.DAMAGED
+
+    @property
+    def is_not_checked(self) -> bool:
+        return self.status == IntegrityStatus.NOT_CHECKED
+
+
+def _is_sqlite_damage_error(exc: BaseException) -> bool:
+    """Return True only when SQLite itself reported SQLITE_CORRUPT or SQLITE_NOTADB."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if not isinstance(code, int):
+        return False
+    return (code & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _run_fast_integrity_check(db_path: Path) -> SqliteIntegrityResult:
     """Run fast partial integrity check (Dec 2025).
 
     This performs minimal validation that completes in <1 second even for
@@ -480,7 +548,11 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
         with open(db_path, "rb") as f:
             header = f.read(16)
             if header != _SQLITE_HEADER_MAGIC:
-                return False, [f"Invalid SQLite header: {header[:16]!r}"]
+                return SqliteIntegrityResult(
+                    False,
+                    [f"Invalid SQLite header: {header[:16]!r}"],
+                    IntegrityStatus.NOT_CHECKED,
+                )
 
         # Step 2-5: Open and run quick queries (explicitly closed in finally)
         conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=5)
@@ -517,29 +589,39 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
 
         if errors:
             logger.warning(f"[SyncIntegrity] Fast check found issues in {db_path}: {errors}")
-            return False, errors
+            return SqliteIntegrityResult(False, errors, IntegrityStatus.NOT_CHECKED)
 
-        return True, []
+        return SqliteIntegrityResult(True, [], IntegrityStatus.HEALTHY)
 
     except sqlite3.OperationalError as e:
+        status = (
+            IntegrityStatus.DAMAGED
+            if _is_sqlite_damage_error(e)
+            else IntegrityStatus.NOT_CHECKED
+        )
         error_msg = f"Database inaccessible during fast check: {e}"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], status)
 
     except sqlite3.DatabaseError as e:
+        status = (
+            IntegrityStatus.DAMAGED
+            if _is_sqlite_damage_error(e)
+            else IntegrityStatus.NOT_CHECKED
+        )
         error_msg = f"Database error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], status)
 
     except OSError as e:
         error_msg = f"File I/O error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
     except Exception as e:  # noqa: BLE001
         error_msg = f"Unexpected error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
     finally:
         if conn is not None:
@@ -552,7 +634,7 @@ def check_sqlite_integrity(
     timeout_seconds: float = 30.0,
     use_quick_check: bool = False,
     use_fast_check: bool = False,
-) -> tuple[bool, list[str]]:
+) -> SqliteIntegrityResult:
     """Run SQLite integrity check on a database with timeout protection.
 
     This performs integrity validation with three modes:
@@ -571,8 +653,9 @@ def check_sqlite_integrity(
             - Does NOT verify B-tree structure
 
     Returns:
-        Tuple of (is_valid, error_messages)
-        - is_valid: True if database passes integrity check
+        SqliteIntegrityResult (2-tuple of ``(is_valid, error_messages)`` with
+        a ``.status`` of ``IntegrityStatus.HEALTHY``, ``DAMAGED``, or ``NOT_CHECKED``).
+        - is_valid: True only if status is HEALTHY
         - error_messages: List of error messages (empty if valid)
 
     Note:
@@ -593,10 +676,14 @@ def check_sqlite_integrity(
     timeout_seconds = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
 
     if not db_path.exists():
-        return False, [f"Database file not found: {db_path}"]
+        return SqliteIntegrityResult(
+            False, [f"Database file not found: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
 
     if not db_path.is_file():
-        return False, [f"Path is not a file: {db_path}"]
+        return SqliteIntegrityResult(
+            False, [f"Path is not a file: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
 
     # Dec 2025: Fast check mode - validates header and basic structure only
     # This is 10x faster than full integrity_check for large databases
@@ -605,8 +692,9 @@ def check_sqlite_integrity(
 
     # Dec 2025: Run integrity check in thread with timeout to prevent hangs
     deadline = time.monotonic() + timeout_seconds
+    busy_timeout_ms = max(0, min(5000, int(timeout_seconds * 1000)))
 
-    def _run_integrity_check() -> tuple[bool, list[str]]:
+    def _run_integrity_check() -> SqliteIntegrityResult:
         """Execute integrity check in separate thread for timeout support."""
         conn: sqlite3.Connection | None = None
         try:
@@ -620,7 +708,7 @@ def check_sqlite_integrity(
             cursor = conn.cursor()
 
             # Set busy timeout for locked database handling
-            cursor.execute("PRAGMA busy_timeout = 5000")
+            cursor.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
 
             # Run integrity check (quick_check is faster but less thorough)
             pragma = "quick_check" if use_quick_check else "integrity_check"
@@ -631,26 +719,39 @@ def check_sqlite_integrity(
             # SQLite returns a single row with "ok" if everything is fine
             # Otherwise, returns multiple rows describing errors
             if len(results) == 1 and results[0][0] == "ok":
-                return True, []
-            else:
-                errors = [str(row[0]) for row in results]
-                logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
-                return False, errors
+                return SqliteIntegrityResult(True, [], IntegrityStatus.HEALTHY)
+            if not results:
+                error_msg = f"PRAGMA {pragma} returned no rows"
+                logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
+                return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
+            errors = [str(row[0]) for row in results]
+            logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
+            return SqliteIntegrityResult(False, errors, IntegrityStatus.DAMAGED)
 
         except sqlite3.OperationalError as e:
+            status = (
+                IntegrityStatus.DAMAGED
+                if _is_sqlite_damage_error(e)
+                else IntegrityStatus.NOT_CHECKED
+            )
             error_msg = f"Database locked or inaccessible: {e}"
             logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], status)
 
         except sqlite3.DatabaseError as e:
+            status = (
+                IntegrityStatus.DAMAGED
+                if _is_sqlite_damage_error(e)
+                else IntegrityStatus.NOT_CHECKED
+            )
             error_msg = f"Database error: {e}"
             logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], status)
 
         except Exception as e:  # noqa: BLE001
             error_msg = f"Unexpected error: {e}"
             logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
         finally:
             if conn is not None:
@@ -667,7 +768,7 @@ def check_sqlite_integrity(
         timed_out = True
         error_msg = f"Integrity check timed out after {timeout_seconds}s (database may be corrupted or very large)"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=True)
 
@@ -1537,17 +1638,93 @@ async def _emit_sync_checksum_failed(
 # =============================================================================
 
 
-def quarantine_corrupted_db(db_path: Path) -> Path | None:
-    """Move corrupted database to quarantine directory.
+_QUARANTINE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
-    Phase 7 - December 29, 2025: Quarantine corrupted databases to prevent them
-    from participating in sync operations and potentially spreading corruption.
+
+def _has_open_file_handles(paths: list[Path]) -> tuple[bool, str]:
+    """Check whether any open file descriptor in this process references ``paths``.
+
+    Uses integer ``os.fstat(fd)`` rather than reading ``/proc`` or ``/dev/fd``
+    so it stays self-contained across macOS and Linux without scanning outside
+    directories. Cross-process writers are checked via ``.writing`` lock files
+    and non-blocking exclusive ``flock`` + POSIX ``lockf`` locks.
+    """
+    target_inodes: set[tuple[int, int]] = set()
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError as e:
+            return True, f"cannot stat {path}: {e}"
+        target_inodes.add((st.st_dev, st.st_ino))
+
+    max_fd = 4096
+    try:
+        import resource
+
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft_limit > 0:
+            max_fd = min(soft_limit, 4096)
+    except (ImportError, OSError, ValueError):
+        pass
+
+    for fd in range(3, max_fd):
+        try:
+            fd_st = os.fstat(fd)
+        except OSError:
+            continue
+        if (fd_st.st_dev, fd_st.st_ino) in target_inodes:
+            return True, f"open in current process (fd {fd})"
+    return False, ""
+
+
+def _acquire_quarantine_locks(paths: list[Path]) -> tuple[list[int] | None, str]:
+    """Acquire non-blocking exclusive POSIX lockf (plus flock on Linux) on every file.
+
+    On BSD/macOS ``flock`` and ``lockf`` share the same kernel lock table so a
+    single ``lockf(LOCK_EX | LOCK_NB)`` detects both SQLite POSIX locks and
+    ``flock`` holders without self-conflicting. On Linux they are separate, so
+    both are acquired.
+
+    Returns ``(fds, "")`` on success or ``(None, reason)`` if any file is locked,
+    replaced, or cannot be exclusively locked.
+    """
+    if fcntl is None:
+        return None, "fcntl locking unavailable on this platform"
+
+    fds: list[int] = []
+    try:
+        for path in paths:
+            fd = os.open(str(path), os.O_RDWR)
+            fds.append(fd)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if sys.platform.startswith("linux"):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fst = os.fstat(fd)
+            pst = path.stat()
+            if (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino):
+                raise OSError(f"{path} was replaced while locking")
+        return fds, ""
+    except OSError as e:
+        for fd in fds:
+            with suppress(OSError):
+                os.close(fd)
+        return None, str(e)
+
+
+def quarantine_corrupted_db(db_path: Path) -> Path | None:
+    """Move a corrupted database and its SQLite sidecars to quarantine all-or-nothing.
+
+    Refuses to move the database (leaving all files in place and returning None)
+    if another program has it open or could be writing to it (``.writing`` lock,
+    open file descriptor, or active flock/POSIX lock), or if sidecar files change
+    while locking. If any move step fails, every already-moved file is restored
+    to its original path.
 
     Args:
         db_path: Path to the corrupted database file
 
     Returns:
-        Path to the quarantined file, or None if quarantine failed
+        Path to the quarantined file, or None if quarantine was skipped or failed
     """
     if not db_path.exists():
         logger.warning(f"[SyncIntegrity] Cannot quarantine - file not found: {db_path}")
@@ -1556,37 +1733,116 @@ def quarantine_corrupted_db(db_path: Path) -> Path | None:
         logger.warning(f"[SyncIntegrity] Cannot quarantine - path is not a file: {db_path}")
         return None
 
+    write_lock_path = db_path.parent / f"{db_path.name}.writing"
+    if write_lock_path.exists():
+        logger.warning(
+            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+            f"active write lock {write_lock_path} present; leaving file in place"
+        )
+        return None
+
+    group_items: list[tuple[str, Path]] = [("", db_path)]
+    for suffix in _QUARANTINE_SIDECAR_SUFFIXES:
+        sidecar = db_path.parent / f"{db_path.name}{suffix}"
+        if sidecar.exists():
+            if not sidecar.is_file():
+                logger.warning(
+                    f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+                    f"sidecar is not a regular file: {sidecar}"
+                )
+                return None
+            group_items.append((suffix, sidecar))
+
+    group_paths = [path for _, path in group_items]
+    is_open, open_reason = _has_open_file_handles(group_paths)
+    if is_open:
+        logger.warning(
+            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+            f"cannot ensure no writer is active ({open_reason}); leaving file in place"
+        )
+        return None
+
+    locked_fds, lock_reason = _acquire_quarantine_locks(group_paths)
+    if locked_fds is None:
+        logger.warning(
+            f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+            f"database or sidecar is open or locked ({lock_reason}); leaving file in place"
+        )
+        return None
+
     try:
+        if write_lock_path.exists():
+            logger.warning(
+                f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+                f"write lock appeared while locking; leaving file in place"
+            )
+            return None
+
+        # Ensure no sidecar appeared or vanished while acquiring locks
+        current_sidecars = {
+            suffix
+            for suffix in _QUARANTINE_SIDECAR_SUFFIXES
+            if (db_path.parent / f"{db_path.name}{suffix}").exists()
+        }
+        locked_sidecars = {suffix for suffix, _ in group_items if suffix}
+        if current_sidecars != locked_sidecars:
+            logger.warning(
+                f"[SyncIntegrity] Skipping quarantine for {db_path}: "
+                f"sidecar files changed while locking; leaving file in place"
+            )
+            return None
+
         quarantine_dir = db_path.parent / "quarantine"
         quarantine_dir.mkdir(exist_ok=True)
 
-        # Add timestamp (plus collision suffix if needed) to avoid overwriting earlier evidence
+        # Add timestamp (plus collision suffix if needed) so neither the main DB
+        # nor any sidecar collides with earlier quarantined files.
         timestamp = int(time.time())
         base_name = f"{db_path.name}.{timestamp}"
-        dest = quarantine_dir / base_name
         counter = 1
-        while dest.exists():
+        while any(
+            (quarantine_dir / f"{base_name}{suffix}").exists()
+            for suffix in ("", *_QUARANTINE_SIDECAR_SUFFIXES)
+        ):
             base_name = f"{db_path.name}.{timestamp}.{counter}"
-            dest = quarantine_dir / base_name
             counter += 1
 
-        # Move the database file
-        shutil.move(str(db_path), str(dest))
+        dest = quarantine_dir / base_name
+        planned_moves = [
+            (src_path, quarantine_dir / f"{base_name}{suffix}")
+            for suffix, src_path in group_items
+        ]
+
+        moved: list[tuple[Path, Path]] = []
+        try:
+            for src_path, dst_path in planned_moves:
+                shutil.move(str(src_path), str(dst_path))
+                moved.append((src_path, dst_path))
+        except (OSError, PermissionError, shutil.Error) as e:
+            logger.error(
+                f"[SyncIntegrity] Failed to quarantine {db_path}: {e}; "
+                f"rolling back {len(moved)} moved file(s)"
+            )
+            for orig_src, moved_dst in reversed(moved):
+                try:
+                    shutil.move(str(moved_dst), str(orig_src))
+                except (OSError, PermissionError, shutil.Error) as rollback_err:
+                    logger.critical(
+                        f"[SyncIntegrity] Rollback failed moving "
+                        f"{moved_dst} -> {orig_src}: {rollback_err}"
+                    )
+            return None
+
         logger.warning(f"[SyncIntegrity] Quarantined corrupted DB: {db_path} -> {dest}")
-
-        # Also move associated WAL and SHM files if they exist
-        for suffix in ["-wal", "-shm", "-journal"]:
-            wal_path = db_path.parent / f"{db_path.name}{suffix}"
-            if wal_path.exists():
-                wal_dest = quarantine_dir / f"{base_name}{suffix}"
-                shutil.move(str(wal_path), str(wal_dest))
-                logger.debug(f"[SyncIntegrity] Quarantined WAL/SHM: {wal_path}")
-
         return dest
 
     except (OSError, PermissionError, shutil.Error) as e:
         logger.error(f"[SyncIntegrity] Failed to quarantine {db_path}: {e}")
         return None
+    finally:
+        for fd in locked_fds:
+            with suppress(OSError):
+                os.close(fd)
 
 
 # =============================================================================
@@ -1599,6 +1855,8 @@ __all__ = [
     "LARGE_DB_THRESHOLD",
     "IntegrityCheckResult",
     "IntegrityReport",
+    "IntegrityStatus",
+    "SqliteIntegrityResult",
     "atomic_file_write",
     "check_sqlite_integrity",
     "compute_db_checksum",

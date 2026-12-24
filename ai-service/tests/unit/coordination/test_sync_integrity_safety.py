@@ -1,0 +1,352 @@
+"""Safety tests for SQLite integrity status classification and atomic quarantine."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import sqlite3
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from app.coordination.auto_sync_daemon import AutoSyncDaemon
+from app.coordination.sync_integrity import (
+    _SQLITE_HEADER_MAGIC,
+    IntegrityStatus,
+    SqliteIntegrityResult,
+    check_sqlite_integrity,
+    quarantine_corrupted_db,
+)
+from app.coordination.sync_strategies import AutoSyncConfig
+from tests.fixtures.only_inside import only_inside
+
+
+@pytest.fixture(autouse=True)
+def _restrict_to_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    only_inside(tmp_path, monkeypatch)
+
+
+def _create_valid_db(db_path: Path) -> None:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO games VALUES ('g1')")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _make_daemon(tmp_path: Path) -> AutoSyncDaemon:
+    pending_file = tmp_path / "ephemeral_pending_writes.jsonl"
+    config = AutoSyncConfig(enabled=True, use_cluster_manifest=False)
+    with (
+        patch.object(AutoSyncDaemon, "_init_cluster_manifest"),
+        patch.object(AutoSyncDaemon, "_detect_provider", return_value="test"),
+        patch.object(AutoSyncDaemon, "_check_nfs_mount", return_value=False),
+        patch.object(AutoSyncDaemon, "_is_cluster_leader", return_value=False),
+        patch.object(AutoSyncDaemon, "_init_pending_writes_file"),
+    ):
+        daemon = AutoSyncDaemon(config=config)
+    daemon._pending_writes_file = pending_file
+    assert daemon._pending_writes_file.parent == tmp_path
+    return daemon
+
+
+class TestCheckSqliteIntegrityThreeWayStatus:
+    """check_sqlite_integrity must separate healthy, damaged, and not checked."""
+
+    def test_healthy_database_returns_two_tuple_with_healthy_status(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "healthy.db"
+        _create_valid_db(db_path)
+
+        result = check_sqlite_integrity(db_path)
+        is_valid, errors = result
+
+        assert isinstance(result, SqliteIntegrityResult)
+        assert is_valid is True
+        assert errors == []
+        assert result.status == IntegrityStatus.HEALTHY
+        assert not result.is_damaged
+        assert not result.is_not_checked
+
+    def test_non_sqlite_file_reports_damaged_via_notadb(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "garbage.db"
+        db_path.write_bytes(b"definitely not a sqlite database payload" * 16)
+
+        result = check_sqlite_integrity(db_path)
+        is_valid, errors = result
+
+        assert is_valid is False
+        assert errors
+        assert result.status == IntegrityStatus.DAMAGED
+        assert result.is_damaged
+
+    def test_corrupted_sqlite_pages_report_damaged(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "corrupt.db"
+        _create_valid_db(db_path)
+        raw = bytearray(db_path.read_bytes())
+        # Corrupt page bytes well past the 100-byte header so SQLite reports corruption.
+        for i in range(100, min(len(raw), 4096)):
+            raw[i] = 0xFF
+        db_path.write_bytes(bytes(raw))
+
+        result = check_sqlite_integrity(db_path)
+        is_valid, errors = result
+
+        assert is_valid is False
+        assert errors
+        assert result.status == IntegrityStatus.DAMAGED
+
+    def test_locked_database_is_not_checked_not_damaged(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "busy.db"
+        _create_valid_db(db_path)
+
+        writer = sqlite3.connect(str(db_path), isolation_level=None)
+        try:
+            writer.execute("BEGIN EXCLUSIVE")
+            result = check_sqlite_integrity(db_path, timeout_seconds=0.15)
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+
+        is_valid, errors = result
+        assert is_valid is False
+        assert errors
+        assert result.status == IntegrityStatus.NOT_CHECKED
+        assert result.is_not_checked
+        assert not result.is_damaged
+
+    def test_timeout_is_not_checked_not_damaged(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "slow.db"
+        _create_valid_db(db_path)
+
+        def slow_connect(*args, **kwargs):
+            import time
+
+            time.sleep(2.0)
+            return sqlite3.connect(str(db_path))
+
+        with patch("app.coordination.sync_integrity.sqlite3.connect", side_effect=slow_connect):
+            result = check_sqlite_integrity(db_path, timeout_seconds=0.05)
+
+        is_valid, errors = result
+        assert is_valid is False
+        assert any("timed out" in err.lower() for err in errors)
+        assert result.status == IntegrityStatus.NOT_CHECKED
+
+    def test_unreadable_cantopen_and_missing_are_not_checked(self, tmp_path: Path) -> None:
+        missing_res = check_sqlite_integrity(tmp_path / "missing.db")
+        assert missing_res[0] is False
+        assert missing_res.status == IntegrityStatus.NOT_CHECKED
+
+        dir_res = check_sqlite_integrity(tmp_path)
+        assert dir_res[0] is False
+        assert dir_res.status == IntegrityStatus.NOT_CHECKED
+
+        db_path = tmp_path / "cantopen.db"
+        _create_valid_db(db_path)
+        err = sqlite3.OperationalError("unable to open database file")
+        err.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+        with patch("app.coordination.sync_integrity.sqlite3.connect", side_effect=err):
+            cantopen_res = check_sqlite_integrity(db_path)
+
+        assert cantopen_res[0] is False
+        assert cantopen_res.status == IntegrityStatus.NOT_CHECKED
+
+    def test_fast_check_distinguishes_damaged_from_not_checked(self, tmp_path: Path) -> None:
+        corrupt_db = tmp_path / "fast_corrupt.db"
+        corrupt_db.write_bytes(_SQLITE_HEADER_MAGIC + b"\x00" * 100)
+        corrupt_res = check_sqlite_integrity(corrupt_db, use_fast_check=True)
+        assert corrupt_res[0] is False
+        assert corrupt_res.status == IntegrityStatus.DAMAGED
+
+        zero_db = tmp_path / "zero.db"
+        zero_db.write_bytes(b"")
+        zero_res = check_sqlite_integrity(zero_db, use_fast_check=True)
+        assert zero_res[0] is False
+        assert zero_res.status == IntegrityStatus.NOT_CHECKED
+
+
+class TestQuarantineCorruptedDbSafety:
+    """quarantine_corrupted_db must refuse active/open DBs and roll back partial moves."""
+
+    def test_refuses_when_writing_lock_present(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "damaged.db"
+        wal_path = tmp_path / "damaged.db-wal"
+        lock_path = tmp_path / "damaged.db.writing"
+        db_path.write_bytes(b"bad-db")
+        wal_path.write_bytes(b"wal-bytes")
+        lock_path.write_text("12345\n", encoding="utf-8")
+
+        result = quarantine_corrupted_db(db_path)
+
+        assert result is None
+        assert db_path.exists()
+        assert wal_path.exists()
+        assert not (tmp_path / "quarantine").exists()
+
+    def test_refuses_when_file_is_open_in_process(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "open_damaged.db"
+        wal_path = tmp_path / "open_damaged.db-wal"
+        db_path.write_bytes(b"bad-db")
+        wal_path.write_bytes(b"wal-bytes")
+
+        with open(db_path, "rb"):
+            result = quarantine_corrupted_db(db_path)
+
+        assert result is None
+        assert db_path.exists()
+        assert wal_path.exists()
+        assert not (tmp_path / "quarantine").exists()
+
+    def test_refuses_when_sidecar_is_open_in_process(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "open_wal.db"
+        wal_path = tmp_path / "open_wal.db-wal"
+        db_path.write_bytes(b"bad-db")
+        wal_path.write_bytes(b"wal-bytes")
+
+        with open(wal_path, "rb"):
+            result = quarantine_corrupted_db(db_path)
+
+        assert result is None
+        assert db_path.exists()
+        assert wal_path.exists()
+
+    def test_refuses_when_exclusive_lock_is_contended(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "contended.db"
+        db_path.write_bytes(b"bad-db")
+
+        with patch(
+            "app.coordination.sync_integrity.fcntl.lockf",
+            side_effect=BlockingIOError("Resource temporarily unavailable"),
+        ):
+            result = quarantine_corrupted_db(db_path)
+
+        assert result is None
+        assert db_path.exists()
+
+    def test_moves_db_and_sidecars_together_when_idle(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "idle_corrupt.db"
+        wal_path = tmp_path / "idle_corrupt.db-wal"
+        shm_path = tmp_path / "idle_corrupt.db-shm"
+        db_path.write_bytes(b"bad-db")
+        wal_path.write_bytes(b"bad-wal")
+        shm_path.write_bytes(b"bad-shm")
+
+        dest = quarantine_corrupted_db(db_path)
+
+        assert dest is not None
+        assert not db_path.exists()
+        assert not wal_path.exists()
+        assert not shm_path.exists()
+        assert dest.read_bytes() == b"bad-db"
+        assert (dest.parent / f"{dest.name}-wal").read_bytes() == b"bad-wal"
+        assert (dest.parent / f"{dest.name}-shm").read_bytes() == b"bad-shm"
+
+    def test_rolls_back_all_moved_files_if_second_move_fails(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "partial_fail.db"
+        wal_path = tmp_path / "partial_fail.db-wal"
+        shm_path = tmp_path / "partial_fail.db-shm"
+        db_path.write_bytes(b"db-content")
+        wal_path.write_bytes(b"wal-content")
+        shm_path.write_bytes(b"shm-content")
+
+        real_move = shutil.move
+
+        def fail_on_wal(src: str, dst: str) -> str:
+            if src.endswith("-wal"):
+                raise OSError("simulated disk error on -wal")
+            return real_move(src, dst)
+
+        with patch("app.coordination.sync_integrity.shutil.move", side_effect=fail_on_wal):
+            result = quarantine_corrupted_db(db_path)
+
+        assert result is None
+        assert db_path.read_bytes() == b"db-content"
+        assert wal_path.read_bytes() == b"wal-content"
+        assert shm_path.read_bytes() == b"shm-content"
+        quarantine_dir = tmp_path / "quarantine"
+        assert list(quarantine_dir.iterdir()) == []
+
+
+class TestAutoSyncDaemonVerificationSafety:
+    """AutoSyncDaemon must leave not-checked DBs in place and retry next round."""
+
+    @pytest.mark.asyncio
+    async def test_busy_database_is_not_checked_kept_in_place_and_retried(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        games_dir = tmp_path / "data" / "games"
+        games_dir.mkdir(parents=True)
+        db_path = games_dir / "canonical_hex8_2p.db"
+        _create_valid_db(db_path)
+
+        daemon = _make_daemon(tmp_path)
+        daemon._emit_sync_verification_failed = AsyncMock()  # type: ignore[method-assign]
+
+        writer = sqlite3.connect(str(db_path), isolation_level=None)
+        try:
+            writer.execute("BEGIN EXCLUSIVE")
+            with (
+                caplog.at_level(logging.INFO),
+                patch(
+                    "app.coordination.auto_sync_daemon.check_sqlite_integrity",
+                    side_effect=lambda p, **kw: check_sqlite_integrity(
+                        p, use_fast_check=kw.get("use_fast_check", False), timeout_seconds=0.1
+                    ),
+                ),
+            ):
+                ok_round1 = await daemon._verify_synced_databases(data_dir=games_dir)
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+
+        assert ok_round1 is True
+        assert db_path.exists()
+        assert not (games_dir / "quarantine").exists()
+        assert daemon._sync_stats.databases_verified == 0
+        assert daemon._sync_stats.databases_verification_failed == 0
+        assert daemon._sync_stats.databases_verification_not_checked == 1
+        assert daemon.get_status()["stats"]["databases_verification_not_checked"] == 1
+        assert daemon.get_metrics()["databases_verification_not_checked"] == 1
+        daemon._emit_sync_verification_failed.assert_not_called()
+        assert "not checked" in caplog.text.lower()
+
+        # Next round after writer finishes: same DB is verified as healthy.
+        ok_round2 = await daemon._verify_synced_databases(data_dir=games_dir)
+        assert ok_round2 is True
+        assert db_path.exists()
+        assert daemon._sync_stats.databases_verified == 1
+        assert daemon._sync_stats.databases_verification_failed == 0
+        assert daemon._sync_stats.databases_verification_not_checked == 1
+
+    @pytest.mark.asyncio
+    async def test_damaged_open_database_is_reported_but_left_in_place(
+        self, tmp_path: Path
+    ) -> None:
+        games_dir = tmp_path / "data" / "games"
+        games_dir.mkdir(parents=True)
+        db_path = games_dir / "broken_open.db"
+        db_path.write_bytes(b"not a valid sqlite file at all" * 16)
+
+        daemon = _make_daemon(tmp_path)
+        emitted: list[tuple[str, str]] = []
+
+        async def _record_emit(db_name: str, error: str) -> None:
+            emitted.append((db_name, error))
+
+        daemon._emit_sync_verification_failed = _record_emit  # type: ignore[method-assign]
+
+        with open(db_path, "rb"):
+            ok = await daemon._verify_synced_databases(data_dir=games_dir)
+        await asyncio.sleep(0)
+
+        assert ok is False
+        assert db_path.exists()
+        assert not (games_dir / "quarantine").exists()
+        assert daemon._sync_stats.databases_verification_failed == 1
+        assert daemon._sync_stats.databases_verification_not_checked == 0
+        assert len(emitted) == 1
+        assert emitted[0][0] == "broken_open.db"
