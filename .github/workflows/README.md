@@ -303,7 +303,10 @@ needs, so none waits for another.
 
 - `e2e-tests` splits the functional browser tests across three machines and runs
   the move latency contract on a fourth. Playwright divides the tests, so new
-  spec files are included automatically.
+  spec files are included automatically. The latency machine needs no AI service
+  and no extra fonts, so it skips both installs. Its limits are in
+  `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
+  every move does not.
 - `all-checks` waits for every other job in `ci.yml` and fails if any of them did
   not succeed. Add each new job to its `needs` list; a contract test checks this.
 - A newer push to a pull request cancels that pull request's older run. Runs on
