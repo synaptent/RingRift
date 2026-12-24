@@ -51,7 +51,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # Path setup
-from app.training.elo_algorithms import compute_elo_update, is_random_participant
+from app.training.elo_algorithms import compute_elo_update, is_random_participant, pairwise_base_k
 from app.training.elo_api import (
     get_database_stats,  # noqa: F401
     get_elo_trend,  # noqa: F401
@@ -1493,9 +1493,7 @@ class EloService(EloReportingMixin):
         elo_before = {participant_a: rating_a.rating, participant_b: rating_b.rating}
 
         # Scale K-factor for multiplayer games
-        # In N-player games, each pairwise matchup is 1/(N-1) of the rating info
-        # This ensures consistent rating change magnitude across player counts
-        base_k = self.K_FACTOR / (num_players - 1) if num_players > 2 else self.K_FACTOR
+        base_k = pairwise_base_k(self.K_FACTOR, num_players)
 
         computation = compute_elo_update(
             participant_a=participant_a,
