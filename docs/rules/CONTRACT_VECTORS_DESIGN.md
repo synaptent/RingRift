@@ -1,18 +1,18 @@
 # Extended Contract Vectors Design
 
-&gt; **Doc Status (2025-12-01): Active (derived)**  
-&gt; **Role:** Design specification for an extended set of v2 contract test vectors that exercise long-tail, multi-phase, and hex-specific rules scenarios, to be implemented in TypeScript and consumed by Python for TS↔Python parity and orchestrator parity soaks.  
-&gt;  
-&gt; **SSoT alignment:** This document is a derived contract design over the **Canonical TS rules surface**:  
-&gt;  
-&gt; - Shared TS rules engine under [`src/shared/engine`](../../src/shared/engine/core.ts).  
-&gt; - Contract schemas and serialization in [`schemas.ts`](../../src/shared/engine/contracts/schemas.ts) and [`serialization.ts`](../../src/shared/engine/contracts/serialization.ts), plus v2 contract vectors in [`tests/fixtures/contract-vectors/v2`](../../tests/fixtures/contract-vectors/v2/README.md).  
-&gt; - TS contract runner [`contractVectorRunner.test.ts`](../../tests/contracts/contractVectorRunner.test.ts) and Python contract runner [`test_contract_vectors.py`](../../ai-service/tests/contracts/test_contract_vectors.py).  
-&gt; - Invariant and parity framework in [`INVARIANTS_AND_PARITY_FRAMEWORK.md`](INVARIANTS_AND_PARITY_FRAMEWORK.md) and Python strict-invariant guidance in [`STRICT_INVARIANT_SOAKS.md`](../testing/STRICT_INVARIANT_SOAKS.md).  
-&gt;  
-&gt; **Precedence:** `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
-&gt;  
-&gt; **Planned vs. actual:** The tables below are the original plan. The accepted vectors in `tests/fixtures/contract-vectors/v2/` differ in places (for example, each territory payment is its own `.payment` step). The branching chain (A4), the self-elimination win (A5), the hex chain with no continuation (A6) and most of the overlong-line sequences were never added under these IDs.
+> **Doc Status (2025-12-01): Active (derived)**  
+> **Role:** Design specification for an extended set of v2 contract test vectors that exercise long-tail, multi-phase, and hex-specific rules scenarios, to be implemented in TypeScript and consumed by Python for TS↔Python parity and orchestrator parity soaks.  
+>
+> **SSoT alignment:** This document is a derived contract design over the **Canonical TS rules surface**:  
+>
+> - Shared TS rules engine under [`src/shared/engine`](../../src/shared/engine/core.ts).  
+> - Contract schemas and serialization in [`schemas.ts`](../../src/shared/engine/contracts/schemas.ts) and [`serialization.ts`](../../src/shared/engine/contracts/serialization.ts), plus v2 contract vectors in [`tests/fixtures/contract-vectors/v2`](../../tests/fixtures/contract-vectors/v2/README.md).  
+> - TS contract runner [`contractVectorRunner.test.ts`](../../tests/contracts/contractVectorRunner.test.ts) and Python contract runner [`test_contract_vectors.py`](../../ai-service/tests/contracts/test_contract_vectors.py).  
+> - Invariant and parity framework in [`INVARIANTS_AND_PARITY_FRAMEWORK.md`](INVARIANTS_AND_PARITY_FRAMEWORK.md) and Python strict-invariant guidance in [`STRICT_INVARIANT_SOAKS.md`](../testing/STRICT_INVARIANT_SOAKS.md).  
+>
+> **Precedence:** `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
+>
+> **Planned vs. actual:** The tables below are the original plan. The accepted vectors in `tests/fixtures/contract-vectors/v2/` differ in places (for example, each territory payment is its own `.payment` step). The branching chain (A4), the self-elimination win (A5), the hex chain with no continuation (A6) and most of the overlong-line sequences were never added under these IDs.
 
 ---
 
