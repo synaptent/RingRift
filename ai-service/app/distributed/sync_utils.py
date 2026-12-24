@@ -221,8 +221,9 @@ def _fetch_remote_checksum(
 
         ssh_parts.append(host.ssh_target)
         quoted_path = quote_remote_path(remote_path)
+        # Opened twice, as shasum would only get the rest if sha256sum broke off
         ssh_parts.append(
-            f"{{ sha256sum || shasum -a 256; }} < {quoted_path} 2>/dev/null | cut -d' ' -f1"
+            f"{{ sha256sum < {quoted_path} || shasum -a 256 < {quoted_path}; }} 2>/dev/null | cut -d' ' -f1"
         )
 
         result = subprocess.run(

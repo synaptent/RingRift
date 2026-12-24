@@ -41,7 +41,8 @@ LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
-_REMOTE_STAT_RE = re.compile(r"(\d+) (\d+(?:\.\d+)?)")
+# Size and time of a remote database, then of its -wal file
+_REMOTE_VERSION = re.compile(r"\d+ \d+(\.\d+)? \d+ \d+(\.\d+)?")
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import SyncStats
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, bytes, bytes]:
-    """Run a command with a timeout, stopping it if it runs out of time or is cancelled."""
+    """Run a command, and stop it if it takes too long or this task is cancelled."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
@@ -59,43 +60,20 @@ async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, byte
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except BaseException:  # Also if cancelled, or it would run on beside the fallback
+    except BaseException:
+        # Not killed at once, as rsync has a second process, which could still finish the file
         with suppress(ProcessLookupError):
-            proc.kill()
-        with suppress(OSError):
-            await proc.wait()
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                proc.kill()
         raise
     return proc.returncode, stdout, stderr
 
 
-def _canonical_version(path: Path) -> tuple[int, ...] | None:
-    """Return import_version(path), or None if the canonical file is missing or unreadable."""
-    try:
-        return import_version(path)
-    except OSError:
-        return None
-
-
-def _parse_remote_listing(output: str) -> dict[str, tuple[str, str, str, str] | None]:
-    """Parse paths and optional (db_size, db_mtime, wal_size, wal_mtime) stamps from listing output."""
-    versions: dict[str, tuple[str, str, str, str] | None] = {}
-    for line in output.splitlines():
-        parts = line.split("\t")
-        path = parts[0].strip().replace("//", "/").removeprefix("./")
-        if not path.endswith(".db") or Path(path).name.startswith("."):
-            continue
-        version: tuple[str, str, str, str] | None = None
-        if len(parts) == 3:
-            db_match = _REMOTE_STAT_RE.fullmatch(parts[1].strip())
-            wal_match = _REMOTE_STAT_RE.fullmatch(parts[2].strip())
-            if db_match and wal_match:
-                db_size, db_mtime = db_match.groups()
-                wal_size, wal_mtime = wal_match.groups()
-                if wal_size == "0":
-                    wal_mtime = "0"  # An empty -wal holds no games
-                version = (db_size, db_mtime, wal_size, wal_mtime)
-        versions[path] = version
-    return versions
+def _file_version(path: Path) -> tuple[int, ...] | None:
+    return import_version(path) if path.exists() else None
 
 
 class SyncPullMixin(SyncMixinBase):
@@ -240,6 +218,14 @@ class SyncPullMixin(SyncMixinBase):
                 )
         return merged_games
 
+    def _get_merged(self, canonical: Path) -> dict[tuple[str, str], str | None]:
+        """Return the remote files whose games canonical has, with the version each had then.
+
+        Empty if another program has changed canonical since our last merge, as games may be gone.
+        """
+        version, files = vars(self).setdefault("_merged_files", {}).get(canonical, (None, {}))
+        return files if version and version == _file_version(canonical) else {}
+
     async def _pull_from_node(
         self, source_node: str, base_dir: Path | None = None
     ) -> int:
@@ -295,14 +281,11 @@ class SyncPullMixin(SyncMixinBase):
         import os
         ssh_key = os.path.expanduser(ssh_key)
 
-        # List remote databases (with size and mtime of each .db and -wal read before any download)
+        # List remote databases
         remote_games_path = self._get_remote_games_path(source_node)
-        listed_versions = self.__dict__.setdefault("_listed_remote_versions", {})
-        listed_versions.pop((ssh_host, remote_games_path), None)
         remote_dbs = await self._list_remote_databases(
             ssh_host, ssh_user, ssh_key, remote_games_path
         )
-        remote_versions = listed_versions.pop((ssh_host, remote_games_path), {})
 
         if not remote_dbs:
             logger.debug(f"[AutoSyncDaemon] No databases found on {source_node}")
@@ -312,11 +295,7 @@ class SyncPullMixin(SyncMixinBase):
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
-        merged_versions: dict[
-            tuple[str, str, Path], tuple[tuple[str, str, str, str], Path, tuple[int, ...]]
-        ] = self.__dict__.setdefault("_merged_remote_versions", {})
-
-        for remote_path in remote_dbs:
+        for remote_path, remote_version in remote_dbs.items():
             try:
                 *folders, remote_db = remote_path.split("/")
                 is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
@@ -330,19 +309,14 @@ class SyncPullMixin(SyncMixinBase):
                 local_dir = node_dir.joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
 
-                remote_version = remote_versions.get(remote_path)
-                merge_key = (source_node, remote_path, games_dir)
-                seen = merged_versions.get(merge_key)
-                if seen is not None and not (incoming_dir / remote_db).exists():
-                    seen_remote, canonical_path, seen_canonical = seen
-                    if (
-                        remote_version is not None
-                        and remote_version == seen_remote
-                        and _canonical_version(canonical_path) == seen_canonical
-                    ):
-                        continue
-                    merged_versions.pop(merge_key, None)
-
+                canonical = games_dir / self._get_canonical_name(remote_db)
+                remote_key = (source_node, remote_path)
+                if (
+                    remote_version
+                    and self._get_merged(canonical).get(remote_key) == remote_version
+                    and not (incoming_dir / remote_db).exists()
+                ):
+                    continue
                 incoming_dir.mkdir(parents=True, exist_ok=True)
 
                 # If this name can't be kept now, each round would only add a copy
@@ -402,14 +376,10 @@ class SyncPullMixin(SyncMixinBase):
                 # Delete the pulled copy only if canonical has every game of it
                 merged, complete = await self._merge_into_canonical(local_path, source_node, games_dir=games_dir)
                 games_pulled += merged
+                self._get_merged(canonical)[remote_key] = remote_version if complete else None
                 if complete:
                     delete_pulled(local_path)
-                    canonical_path = games_dir / self._get_canonical_name(remote_db)
-                    canonical_ver = _canonical_version(canonical_path)
-                    if remote_version is not None and canonical_ver is not None:
-                        merged_versions[merge_key] = (remote_version, canonical_path, canonical_ver)
                 else:
-                    merged_versions.pop(merge_key, None)
                     kept = await asyncio.to_thread(keep_pulled, local_path, local_dir)
                     logger.warning(f"[AutoSyncDaemon] Kept the copy of {remote_db} from {source_node}: {kept}")
 
@@ -426,28 +396,26 @@ class SyncPullMixin(SyncMixinBase):
         ssh_user: str,
         ssh_key: str,
         remote_path: str,
-    ) -> list[str]:
+    ) -> dict[str, str | None]:
         """List a node's own databases, and those that rented nodes sent there.
 
         Returns:
-            Their paths below remote_path: x.db, or synced/<sender>/x.db.
+            Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
+            with the content, and are None if the node can't tell size and time.
         """
         # Dec 30, 2025: Use centralized SSH config for consistent timeouts
         cmd = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        remote_dir = quote_remote_path(remote_path)
         cmd.extend([
             f"{ssh_user}@{ssh_host}",
-            f"cd {remote_dir} && {{ "
-            "st() { stat -c'%s %.Y' \"$1\" 2>/dev/null || stat -f'%z %Fm' \"$1\" 2>/dev/null || stat -c'%s %Y' \"$1\" 2>/dev/null; }; "
-            "{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
-            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | "
-            "while IFS= read -r p; do "
-            "w='0 0'; [ -e \"$p-wal\" ] && w=$(st \"$p-wal\"); "
-            "printf '%s\\t%s\\t%s\\n' \"$p\" \"$(st \"$p\")\" \"$w\"; "
-            "done; }",
+            f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
+            # The version. An empty -wal has no games
+            "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+            "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+            "2>/dev/null; done | paste -sd ' ' -; done",
         ])
 
         try:
@@ -455,19 +423,22 @@ class SyncPullMixin(SyncMixinBase):
 
             output = stdout.decode().strip()
             if not output:
-                return []
+                return {}
 
-            versions = _parse_remote_listing(output)
-            if isinstance(getattr(self, "__dict__", None), dict):
-                self.__dict__.setdefault("_listed_remote_versions", {})[(ssh_host, remote_path)] = versions
-            return sorted(versions)
+            databases: dict[str, str | None] = {}
+            for line in sorted(output.splitlines()):
+                path, _, version = line.partition("\t")
+                path = path.strip().replace("//", "/").removeprefix("./")
+                if path.endswith(".db") and not Path(path).name.startswith("."):
+                    databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
+            return databases
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")
-            return []
+            return {}
         except Exception as e:
             logger.debug(f"[AutoSyncDaemon] Error listing remote dbs: {e}")
-            return []
+            return {}
 
     async def _resilient_pull(
         self,
@@ -684,12 +655,9 @@ class SyncPullMixin(SyncMixinBase):
                             try:
                                 retry_rc, _, _ = await _run_command(cmd, 120.0)
                             except asyncio.TimeoutError:
-                                local_path.unlink(missing_ok=True)
-                                self._sync_stats.databases_verification_failed += 1
-                                return None
+                                retry_rc = None
 
                             if retry_rc != 0 or not local_path.exists():
-                                local_path.unlink(missing_ok=True)
                                 self._sync_stats.databases_verification_failed += 1
                                 return None
 
@@ -829,9 +797,13 @@ class SyncPullMixin(SyncMixinBase):
         if games_dir is None:
             games_dir = Path(__file__).resolve().parent.parent.parent / "data" / "games"
 
-        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, games_dir / canonical_name)
+        canonical_path = games_dir / canonical_name
+        already_merged = self._get_merged(canonical_path)
+        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, canonical_path)
         if merged:
             logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
+        # A merge only adds games, but even one without new games changes the file
+        self._merged_files[canonical_path] = _file_version(canonical_path), already_merged
         if problem:
             logger.warning(f"[AutoSyncDaemon] {pulled_db} isn't completely merged: {problem}")
         return merged, problem is None

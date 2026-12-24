@@ -133,7 +133,7 @@ def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
     config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
     with (
         patch("app.config.cluster_config.get_cluster_nodes", return_value={node: config}),
-        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(names))),
+        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(names))),
         patch.object(daemon, "_rsync_pull", new=fake_pull),
     ):
         return asyncio.run(daemon._pull_from_node(node, base_dir=tmp_path))
@@ -353,7 +353,7 @@ def test_games_that_a_rented_node_sent_to_another_node_are_merged(daemon, tmp_pa
         with (
             patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
             patch.object(daemon, "_get_remote_games_path", return_value="/games"),
-            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(remote))),
+            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(remote))),
             patch.object(daemon, "_rsync_pull", new=fake_pull),
         ):
             return asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))

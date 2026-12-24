@@ -487,7 +487,8 @@ class ResilientTransfer:
             from app.distributed.sync_utils import rsync_file_verified
 
             # Use the verified rsync function
-            rsync_result = rsync_file_verified(
+            rsync_result = await asyncio.to_thread(
+                rsync_file_verified,
                 host=host,
                 remote_path=request.source_path,
                 local_path=request.target_path,
@@ -568,7 +569,8 @@ class ResilientTransfer:
             ssh_cmd = ["ssh", *ssh_opts, host.ssh_target, remote_cmd]
 
             # Execute and capture base64-encoded data
-            proc_result = subprocess.run(
+            proc_result = await asyncio.to_thread(
+                subprocess.run,
                 ssh_cmd,
                 capture_output=True,
                 timeout=600,  # 10 minute timeout for large files
@@ -704,7 +706,8 @@ class ResilientTransfer:
 
                     ssh_cmd = ["ssh", *ssh_opts, host.ssh_target, chunk_cmd]
 
-                    chunk_result = subprocess.run(
+                    chunk_result = await asyncio.to_thread(
+                        subprocess.run,
                         ssh_cmd,
                         capture_output=True,
                         timeout=120,  # 2 minute timeout per chunk
@@ -843,7 +846,7 @@ class ResilientTransfer:
 
             from app.distributed.sync_utils import _fetch_remote_checksum
 
-            return _fetch_remote_checksum(host, request.source_path)
+            return await asyncio.to_thread(_fetch_remote_checksum, host, request.source_path)
         except Exception as e:
             logger.debug(f"Could not fetch remote checksum: {e}")
             return None
@@ -883,7 +886,8 @@ class ResilientTransfer:
                 f"stat -c%s {quoted_path} 2>/dev/null || stat -f%z {quoted_path} 2>/dev/null"
             )
 
-            result = subprocess.run(
+            result = await asyncio.to_thread(
+                subprocess.run,
                 ssh_parts, capture_output=True, text=True, timeout=15
             )
 

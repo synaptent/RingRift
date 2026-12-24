@@ -5,6 +5,7 @@ command in a local shell whose home folder stands in for the remote node.
 """
 
 import asyncio
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -21,8 +22,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.coordination.sync_pull_mixin import SyncPullMixin
+from app.coordination import sync_pull_mixin
+from app.coordination.sync_pull_mixin import SyncPullMixin, _run_command
 from app.coordination.sync_push_mixin import SyncPushMixin
+from app.distributed import resilient_transfer
+from app.distributed.hosts import HostConfig
+from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
+from app.distributed.sync_utils import _fetch_remote_checksum
 from app.utils.remote_database import (
     REPLACEMENT_REFUSED_PREFIX,
     DatabaseReplacementRefusedError,
@@ -377,7 +383,6 @@ def test_scp_bandwidth_limit_is_in_kilobits(tmp_path):
 @pytest.fixture
 def model_sync(remote_home, tmp_path, monkeypatch):
     """Set up a model to sync to a node where the first rsync always fails."""
-    from app.distributed.hosts import HostConfig
     from scripts import sync_models
 
     local_dir = tmp_path / "models"
@@ -693,8 +698,8 @@ def test_pull_lists_what_other_nodes_sent(remote_home, has_synced):
         return asyncio.run(SyncPullMixin._list_remote_databases(MagicMock(), "node", "user", "key", folder))
 
     found = list_databases("~/games")
-    assert found == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
-    assert list_databases("~/none") == []
+    assert list(found) == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
+    assert list_databases("~/none") == {}
 
 
 @needs_rsync
@@ -1317,11 +1322,14 @@ def test_replace_database_refuses_a_damaged_copy(tmp_path):
         replace_database(staged, target)
     assert target.read_bytes() == before
 
+    # Later copies could not be compared with it
+    with pytest.raises(sqlite3.DatabaseError, match="is damaged"):
+        replace_database(staged, tmp_path / "new.db")
+    assert not (tmp_path / "new.db").exists()
+
 
 def test_cancelled_transfer_loses_no_database(tmp_path):
     """The thread that replaces it goes on, so its files must not be deleted before it is done."""
-    from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
-
     target = _make_games_db(tmp_path / "games" / "x.db", {"g1": 10})
     source = _make_games_db(tmp_path / "source.db", {"g1": 10, "g2": 20})
     is_checking = threading.Event()
@@ -1448,149 +1456,89 @@ def test_broadcast_refusal_logs_once_and_skips_repeat_until_content_changes(remo
     assert {("g1",), ("g2",), ("g3",)} < set(rows_in(target))
 
 
-# =============================================================================
-# Item 1 (Batch 21): _rsync_pull() stops timed-out/cancelled processes & ~/ quoting
-# =============================================================================
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-
-
-def test_rsync_pull_stops_subprocesses_on_timeout_and_cancel(remote_home, tmp_path, closed_database):
-    from app.coordination import sync_pull_mixin
-    from app.coordination.sync_integrity import ChecksumVerificationResult
-
-    source = remote_home / "games" / "x.db"
-    source.parent.mkdir()
-    shutil.copy(closed_database, source)
+@needs_rsync
+@pytest.mark.parametrize("cancel", [False, True])
+def test_stopped_pull_leaves_no_late_file(remote_home, tmp_path, closed_database, cancel):
+    """The way that is tried next writes to the same place."""
+    shutil.copy(closed_database, remote_home / "x.db")
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(ssh.read_text().replace("exec /bin/sh", "sleep 1; exec /bin/sh"))
     incoming = tmp_path / "incoming"
     incoming.mkdir()
     daemon = _make_sender(tmp_path)
-    real_wait_for = asyncio.wait_for
-    real_exec = asyncio.create_subprocess_exec
 
-    def make_exec_tracker(pids: list[int]):
-        async def track(*args, **kwargs):
-            proc = await real_exec(*args, **kwargs)
-            pids.append(proc.pid)
-            return proc
-        return track
+    async def pull():
+        pulling = asyncio.create_task(daemon._rsync_pull("node", "user", "key", "~", "x.db", incoming))
+        if cancel:
+            await asyncio.sleep(0.5)
+            pulling.cancel()
+        await asyncio.wait([pulling])
+        assert pulling.cancelled() is cancel
+        await asyncio.sleep(1.5)
 
-    def short_wait(coro, timeout):
-        return real_wait_for(coro, timeout=0.25)
-
-    # 1. First rsync times out -> process is dead BEFORE fallback runs
-    fake_rsync = tmp_path / "tools" / "rsync"
-    fake_rsync.write_text("#!/bin/sh\nexec sleep 30\n")
-    fake_rsync.chmod(0o755)
-    pids_1: list[int] = []
-    fallback_saw_alive: list[bool] = []
-
-    async def check_fallback(*_args, **_kwargs):
-        fallback_saw_alive.extend(_pid_alive(pid) for pid in pids_1)
-        return None
+    def run_shortly(cmd, timeout):
+        return _run_command(cmd, timeout if cancel else 0.5)
 
     with (
         patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
-        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_1)),
-        patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_wait),
-        patch.object(daemon, "_robust_pull_fallback", side_effect=check_fallback),
+        patch("app.coordination.sync_pull_mixin._run_command", new=run_shortly),
+        patch.object(daemon, "_robust_pull_fallback", AsyncMock(return_value=None)) as fallback,
     ):
-        assert asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)) is None
-    assert pids_1 and fallback_saw_alive == [False]
+        asyncio.run(pull())
+    assert fallback.await_count == (not cancel)
+    assert files_in(incoming) == []
 
-    # 2. First rsync cancelled -> CancelledError propagates and process is dead
-    pids_2: list[int] = []
 
-    async def cancel_pull():
-        task = asyncio.create_task(
-            daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)
-        )
-        while not pids_2:
-            await asyncio.sleep(0.02)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+def test_run_command_stops_a_program_that_ignores_the_first_signal(tmp_path):
+    ticks = tmp_path / "ticks"
+    script = f"trap '' TERM; for i in $(seq 200); do echo >> {ticks}; sleep 0.1; done"
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(_run_command(["sh", "-c", script], 0.5))
+    size = ticks.stat().st_size
+    assert size
+    time.sleep(0.5)
+    assert ticks.stat().st_size == size
 
-    with (
-        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
-        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_2)),
-    ):
-        asyncio.run(cancel_pull())
-    assert pids_2 and not any(_pid_alive(pid) for pid in pids_2)
 
-    # 3. Retry rsync (after checksum mismatch) times out -> dead, returns None, partial removed
-    count_file = tmp_path / "rsync_calls"
-    fake_rsync.write_text(
-        "#!/bin/sh\n"
-        f"if [ ! -e {count_file} ]; then\n"
-        f"  echo 1 > {count_file}\n"
-        f"  cp {source} {incoming / 'x.db'}\n"
-        "  exit 0\n"
-        "fi\n"
-        f"printf partial > {incoming / 'x.db'}\n"
-        "exec sleep 30\n"
-    )
-    fake_rsync.chmod(0o755)
-    pids_3: list[int] = []
-    mismatch = ChecksumVerificationResult(False, "mismatch", is_not_checked=False)
-    with (
-        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
-        patch("app.coordination.sync_integrity.verify_sync_checksum", AsyncMock(return_value=mismatch)),
-        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_3)),
-        patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_wait),
-    ):
-        assert asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)) is None
-    assert len(pids_3) == 2 and not any(_pid_alive(pid) for pid in pids_3)
-    assert not (incoming / "x.db").exists()
+@pytest.mark.parametrize("script", BROKEN_MD5.values(), ids=BROKEN_MD5)
+def test_sha256_of_a_remote_file_is_right_or_missing(remote_home, tmp_path, script):
+    """Another value would mean that a good copy is damaged."""
+    file = remote_home / "x.db"
+    file.write_bytes(b"games" * 1000)
+    replace_md5(tmp_path, ["sha256sum"], script)
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    checksum = _fetch_remote_checksum(host, "~/x.db")
+    assert checksum in (hashlib.sha256(file.read_bytes()).hexdigest(), None)
+    assert checksum or script != BROKEN_MD5["missing"]
 
-    # 4. Size-check ssh times out -> process is dead and rsync still runs
-    fake_rsync.unlink()
-    ssh_tool = tmp_path / "tools" / "ssh"
-    orig_ssh = ssh_tool.read_text()
-    ssh_tool.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        "  *'stat -c%s'*) exec sleep 30 ;;\n"
-        "esac\n"
-        + orig_ssh.removeprefix("#!/bin/sh\n")
-    )
-    ssh_tool.chmod(0o755)
-    pids_4: list[int] = []
 
-    def short_size_wait(coro, timeout):
-        return real_wait_for(coro, timeout=0.25 if timeout == 15.0 else timeout)
+def test_transfer_does_not_block_the_program(remote_home, tmp_path):
+    _make_games_db(remote_home / "x.db", {"g1": 10})
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(ssh.read_text().replace("exec /bin/sh", "sleep 0.5; exec /bin/sh"))
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    pauses = []
 
-    try:
-        with (
-            patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
-            patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_4)),
-            patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_size_wait),
-        ):
-            pulled = asyncio.run(
-                daemon._rsync_pull(
-                    "node", "user", "key", "~/games", "x.db", incoming,
-                    verify_checksum=False, source_node="node",
-                )
-            )
-    finally:
-        ssh_tool.write_text(orig_ssh)
-        ssh_tool.chmod(0o755)
-    assert len(pids_4) == 2 and not _pid_alive(pids_4[0])
-    assert pulled == incoming / "x.db"
-    assert pulled.read_bytes() == source.read_bytes()
+    async def transfer():
+        async def watch():
+            while True:
+                start = time.monotonic()
+                await asyncio.sleep(0.01)
+                pauses.append(time.monotonic() - start)
+
+        watching = asyncio.create_task(watch())
+        request = TransferRequest("node", "~/x.db", tmp_path / "x.db", file_type="db")
+        result = await ResilientTransfer().transfer(request, transports=["base64"])
+        watching.cancel()
+        return result
+
+    with patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}):
+        assert asyncio.run(transfer()).success
+    assert max(pauses) < 0.4
 
 
 @needs_rsync
 def test_rsync_pull_large_file_below_home_uses_resilient_transfer(remote_home, tmp_path, closed_database):
-    from app.coordination import sync_pull_mixin
-    from app.distributed import resilient_transfer
-    from app.distributed.hosts import HostConfig
 
     source = remote_home / "games" / "big.db"
     source.parent.mkdir()
@@ -1624,9 +1572,6 @@ def test_rsync_pull_large_file_below_home_uses_resilient_transfer(remote_home, t
 
 @pytest.mark.parametrize("transport", ["base64", "chunked"])
 def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path, transport):
-    from app.distributed import resilient_transfer
-    from app.distributed.hosts import HostConfig
-    from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest
 
     source = _make_games_db(remote_home / "games" / "big.db", {"g1": 10, "g2": 20})
     if transport == "chunked":
@@ -1673,11 +1618,6 @@ def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path
     assert target.read_bytes() == source.read_bytes()
 
 
-# =============================================================================
-# Item 2 (Batch 21): Skip completely merged remote databases until they change
-# =============================================================================
-
-
 @pytest.fixture(scope="module")
 def sample_played_game():
     """One real 20-move game so GameReplayDB, completeness check, and merge_pulled run without mocks."""
@@ -1698,7 +1638,7 @@ def sample_played_game():
     return moves, states
 
 
-def _write_replay_db(path: Path, sample_played_game, games: dict[str, str], *, keep_wal: bool = False) -> Path:
+def _write_replay_db(path: Path, sample_played_game, games: dict[str, str]) -> Path:
     """Create or append real GameReplayDB games ({game_id: game_status})."""
     from app.db import GameReplayDB
 
@@ -1717,11 +1657,10 @@ def _write_replay_db(path: Path, sample_played_game, games: dict[str, str], *, k
     with closing(sqlite3.connect(path)) as conn, conn:
         for game_id, status in games.items():
             conn.execute("UPDATE games SET game_status = ? WHERE game_id = ?", (status, game_id))
-    if not keep_wal:
-        with closing(sqlite3.connect(path)) as conn:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        for suffix in ("-wal", "-shm"):
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
     return path
 
 
@@ -1762,6 +1701,28 @@ def test_pull_skips_unchanged_and_fetches_new_db_game(remote_home, tmp_path, sam
 
 
 @needs_rsync
+def test_new_games_of_one_database_do_not_fetch_the_others_again(remote_home, tmp_path, sample_played_game):
+    games = remote_home / "ringrift" / "ai-service" / "data" / "games"
+    for name, played in {"a": {"a": "completed", "running": "active"}, "b": {"b": "completed"}}.items():
+        _write_replay_db(games / f"selfplay_hex8_2p_{name}.db", sample_played_game, played)
+    daemon = _make_sender(tmp_path)
+    fetched = []
+
+    async def pull(*args, **kwargs):
+        fetched.append(args[4])
+        return await SyncPullMixin._rsync_pull(daemon, *args, **kwargs)
+
+    with patch.object(daemon, "_rsync_pull", new=pull):
+        assert _run_pull_round(daemon, tmp_path) == 2
+        fetched.clear()
+        _write_replay_db(games / "selfplay_hex8_2p_a.db", sample_played_game, {"new": "completed"})
+        assert _run_pull_round(daemon, tmp_path) == 1
+        assert _run_pull_round(daemon, tmp_path) == 0
+    assert fetched == ["selfplay_hex8_2p_a.db"] * 2  # Its running game isn't merged yet
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("a",), ("b",), ("new",)]
+
+
+@needs_rsync
 def test_pull_fetches_when_new_game_is_only_in_wal(remote_home, tmp_path, sample_played_game):
     remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
     _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
@@ -1771,22 +1732,16 @@ def test_pull_fetches_when_new_game_is_only_in_wal(remote_home, tmp_path, sample
         assert _run_pull_round(daemon, tmp_path) == 1
         assert pull_spy.await_count == 1
 
-        # Hold a WAL snapshot so writing g2 modifies ONLY -wal while leaving .db size/mtime unchanged
-        before_stat = remote_db.stat()
-        reader = sqlite3.connect(remote_db, isolation_level=None)
-        try:
-            reader.execute("BEGIN")
-            reader.execute("SELECT COUNT(*) FROM games").fetchall()
-            _write_replay_db(remote_db, sample_played_game, {"g2": "completed"}, keep_wal=True)
-            os.utime(remote_db, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
-            assert remote_db.stat().st_size == before_stat.st_size
-            assert remote_db.stat().st_mtime_ns == before_stat.st_mtime_ns
-            assert remote_db.with_name(remote_db.name + "-wal").stat().st_size > 0
-
+        before = remote_db.stat()
+        with closing(sqlite3.connect(remote_db)) as conn:
+            conn.execute("PRAGMA wal_autocheckpoint = 0")
+            conn.execute("UPDATE games SET source = 'changed'")
+            conn.commit()
+            assert remote_db.with_name(remote_db.name + "-wal").stat().st_size
+            after = remote_db.stat()
+            assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
             _run_pull_round(daemon, tmp_path)
             assert pull_spy.await_count == 2
-        finally:
-            reader.close()
 
 
 @needs_rsync
@@ -1805,11 +1760,11 @@ def test_pull_fetches_when_listing_has_no_size_or_time(remote_home, tmp_path, sa
 @needs_rsync
 def test_pull_fetches_again_when_merge_was_incomplete(remote_home, tmp_path, sample_played_game):
     remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
-    _write_replay_db(remote_db, sample_played_game, {"unfinished": "active"})
+    _write_replay_db(remote_db, sample_played_game, {"finished": "completed", "unfinished": "active"})
     daemon = _make_sender(tmp_path)
 
     with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
-        assert _run_pull_round(daemon, tmp_path) == 0
+        assert _run_pull_round(daemon, tmp_path) == 1
         assert _run_pull_round(daemon, tmp_path) == 0
         assert pull_spy.await_count == 2
 
