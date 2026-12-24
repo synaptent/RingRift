@@ -1429,5 +1429,5 @@ class TestEphemeralPushTargetSafety:
             )
         assert [result["success"] for result in results] == [True, True], results
         assert replaced == contents
-        assert [path.name for path in (data_dir / "games").iterdir()] == ["x.db"]
+        assert sorted(path.name for path in (data_dir / "games").iterdir()) == [".x.db-lock", "x.db"]
         assert not planner._pull_locks

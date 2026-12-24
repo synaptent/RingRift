@@ -5,6 +5,7 @@ command in a local shell whose home folder stands in for the remote node.
 """
 
 import asyncio
+import fcntl
 import hashlib
 import os
 import shutil
@@ -29,7 +30,9 @@ from app.distributed import resilient_transfer, sync_utils
 from app.distributed.hosts import HostConfig
 from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
 from app.distributed.sync_utils import _fetch_remote_checksum
+from app.utils import remote_database
 from app.utils.remote_database import (
+    CANNOT_CHECK_PREFIX,
     REPLACEMENT_REFUSED_PREFIX,
     DatabaseReplacementRefusedError,
     check_database_replacement,
@@ -37,6 +40,7 @@ from app.utils.remote_database import (
     install_command,
     push_database,
     replace_database,
+    replace_database_in_thread,
     staged_path,
 )
 from scripts.lib import transfer
@@ -113,7 +117,7 @@ def config():
 
 
 def files_in(folder: Path) -> list[Path]:
-    return [path for path in folder.rglob("*") if path.is_file()]
+    return [path for path in folder.rglob("*") if path.is_file() and not path.name.endswith("-lock")]
 
 
 @pytest.mark.parametrize("folder", FOLDERS)
@@ -540,11 +544,28 @@ def test_switch_that_stops_halfway(remote_home, tmp_path, closed_database, confi
         Path(f"{target}{suffix}").touch()
     digest = file_md5(closed_database)
     shutil.copy(closed_database, staged_path(str(target), digest))
-    # The node goes down after deleting this many files
-    (tmp_path / "tools" / "rm").write_text(
-        f'#!/bin/sh\nshift\nn=0\nfor f; do n=$((n+1)); [ $n -le {deleted} ] && /bin/rm -f "$f"; done\nexit 1\n'
+    # The node goes down after deleting this many files (inside the locked python3 switch)
+    python = tmp_path / "tools" / "python3"
+    works = python.read_text()
+    stopper = tmp_path / "stop_halfway.py"
+    stopper.write_text(
+        "import os, sys\n"
+        f"left = {deleted}\n"
+        "real_unlink = os.unlink\n"
+        "def stop_unlink(path):\n"
+        "    global left\n"
+        "    if left <= 0:\n"
+        "        os._exit(1)\n"
+        "    left -= 1\n"
+        "    real_unlink(path)\n"
+        "os.unlink = stop_unlink\n"
+        "os.replace = lambda src, dst: os._exit(1)\n"
+        "code = sys.argv[2]\n"
+        "sys.argv = ['-c', *sys.argv[3:]]\n"
+        "exec(compile(code, '<install>', 'exec'), {'__name__': '__main__'})\n"
     )
-    (tmp_path / "tools" / "rm").chmod(0o755)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stopper}" "$@"\n')
+    python.chmod(0o755)
     assert subprocess.run(["sh", "-c", install_command("~/x.db", digest)]).returncode != 0
 
     left = [suffix for suffix in ("", *SIDE_FILES) if Path(f"{target}{suffix}").exists()]
@@ -554,7 +575,7 @@ def test_switch_that_stops_halfway(remote_home, tmp_path, closed_database, confi
     else:
         assert not target.exists()
 
-    (tmp_path / "tools" / "rm").unlink()
+    python.write_text(works)
     assert base64_push(closed_database, "node", 22, "~/x.db", config)
     assert names_in(remote_home) == ["x.db"]
     assert rows_in(target) == [("1",), ("8",)]
@@ -659,10 +680,8 @@ def test_broadcast_replaces_the_side_files_too(remote_home, broadcast, method):
 def test_broadcast_that_stops_leaves_the_old_database_alone(remote_home, tmp_path, broadcast, method):
     target = remote_home / "games" / "synced" / "x.db"
     leave_old_database(target)
-    (tmp_path / "tools" / "mv").write_text("#!/bin/sh\nexit 1\n")
-    (tmp_path / "tools" / "mv").chmod(0o755)
-    (tmp_path / "tools" / "rm").write_text("#!/bin/sh\nexit 1\n")
-    (tmp_path / "tools" / "rm").chmod(0o755)
+    (tmp_path / "tools" / "python3").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "tools" / "python3").chmod(0o755)
     result = broadcast(method)
     assert not (result and result["success"])
     assert rows_in(target) == [("1",)]
@@ -1970,3 +1989,173 @@ def test_pull_does_not_miss_game_saved_during_download(remote_home, tmp_path, sa
 
     canonical = tmp_path / "data" / "games" / "canonical_hex8_2p.db"
     assert rows_in(canonical) == [("g1",), ("g2",)]
+
+
+# =============================================================================
+# Item 1 (Batch 22): Lock around check_database_replacement and switch
+# =============================================================================
+
+
+@needs_rsync
+def test_two_concurrent_push_database_refuse_one_without_losing_games(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "x.db", {"a": 10})
+    src_b = _make_games_db(tmp_path / "b.db", {"a": 10, "b": 10})
+    src_c = _make_games_db(tmp_path / "c.db", {"a": 10, "c": 10})
+
+    # Make both install_command python3 processes arrive at the lock together
+    gate = tmp_path / "gate"
+    python = tmp_path / "tools" / "python3"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'echo $$ >> "{gate}"\n'
+        f'i=0; while [ "$(wc -l < "{gate}")" -lt 2 ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o755)
+
+    async def run_both():
+        return await asyncio.gather(
+            push_database(src_b, "user@node", "~/x.db", "ssh", ["-a"], 60),
+            push_database(src_c, "user@node", "~/x.db", "ssh", ["-a"], 60),
+            return_exceptions=True,
+        )
+
+    res_b, res_c = asyncio.run(run_both())
+    results = [("b", res_b), ("c", res_c)]
+    succeeded = [name for name, res in results if res == (0, b"")]
+    refused = [
+        (name, res)
+        for name, res in results
+        if isinstance(res, DatabaseReplacementRefusedError) and not str(res).startswith(CANNOT_CHECK_PREFIX)
+    ]
+    assert len(succeeded) == 1, results
+    assert len(refused) == 1, results
+    assert rows_in(target) == [("a",), (succeeded[0],)]
+    assert files_in(remote_home) == [target]
+    assert (remote_home / ".x.db-lock").exists()
+    # The lock file is ignored when listing databases
+    found = asyncio.run(SyncPullMixin._list_remote_databases(MagicMock(), "node", "user", "key", "~"))
+    assert list(found) == ["x.db"]
+
+
+def test_two_concurrent_replace_database_in_thread_refuse_one(tmp_path):
+    target = _make_games_db(tmp_path / "x.db", {"a": 10})
+    staged_b = _make_games_db(tmp_path / "b.db", {"a": 10, "b": 10})
+    staged_c = _make_games_db(tmp_path / "c.db", {"a": 10, "c": 10})
+    barrier = threading.Barrier(2, timeout=5)
+    orig_replace = remote_database.replace_database
+
+    def synchronized_replace(staged, dst):
+        barrier.wait()
+        return orig_replace(staged, dst)
+
+    async def run_both():
+        return await asyncio.gather(
+            replace_database_in_thread(staged_b, target),
+            replace_database_in_thread(staged_c, target),
+            return_exceptions=True,
+        )
+
+    with patch.object(remote_database, "replace_database", new=synchronized_replace):
+        res_b, res_c = asyncio.run(run_both())
+
+    results = [("b", res_b), ("c", res_c)]
+    succeeded = [name for name, res in results if res is None]
+    refused = [
+        (name, res)
+        for name, res in results
+        if isinstance(res, DatabaseReplacementRefusedError) and not str(res).startswith(CANNOT_CHECK_PREFIX)
+    ]
+    assert len(succeeded) == 1, results
+    assert len(refused) == 1, results
+    assert rows_in(target) == [("a",), (succeeded[0],)]
+    assert (tmp_path / ".x.db-lock").exists()
+
+
+@needs_rsync
+def test_concurrent_push_and_replace_share_same_lock_across_tilde_and_full_path(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "x.db", {"a": 10})
+    src_b = _make_games_db(tmp_path / "b.db", {"a": 10, "b": 10})
+    staged_c = _make_games_db(tmp_path / "c.db", {"a": 10, "c": 10})
+
+    # Hold the lock in check_database_replacement inside replace_database_in_thread long enough
+    # for push_database (targeting ~/x.db) to contend on the exact same lock file
+    in_check = threading.Event()
+    orig_check = remote_database.check_database_replacement
+
+    def slow_check(staged, dst):
+        in_check.set()
+        time.sleep(0.2)
+        return orig_check(staged, dst)
+
+    async def run_both():
+        local_task = asyncio.create_task(replace_database_in_thread(staged_c, target))
+        await asyncio.to_thread(in_check.wait, 5)
+        push_task = asyncio.create_task(push_database(src_b, "user@node", "~/x.db", "ssh", ["-a"], 60))
+        return await asyncio.gather(push_task, local_task, return_exceptions=True)
+
+    with patch.object(remote_database, "check_database_replacement", new=slow_check):
+        res_push, res_local = asyncio.run(run_both())
+
+    assert res_local is None
+    assert isinstance(res_push, DatabaseReplacementRefusedError)
+    assert not str(res_push).startswith(CANNOT_CHECK_PREFIX)
+    assert rows_in(target) == [("a",), ("c",)]
+    lock_files = [p for p in remote_home.iterdir() if p.name.endswith("-lock")]
+    assert lock_files == [remote_home / ".x.db-lock"]
+
+
+@needs_rsync
+def test_killed_process_holding_lock_does_not_block_next_replacement(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "x.db", {"a": 10})
+    src = _make_games_db(tmp_path / "src.db", {"a": 10, "b": 10})
+    lock_file = remote_home / ".x.db-lock"
+
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, sys, time; "
+            f"f = open({str(lock_file)!r}, 'ab'); "
+            "fcntl.flock(f.fileno(), fcntl.LOCK_EX); "
+            "print('locked', flush=True); "
+            "time.sleep(60)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+    finally:
+        holder.kill()
+        holder.wait()
+
+    assert asyncio.run(push_database(src, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
+    assert rows_in(target) == [("a",), ("b",)]
+
+
+@needs_rsync
+def test_held_lock_times_out_as_cannot_check_and_keeps_copy(remote_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(remote_database, "LOCK_WAIT_SECONDS", 0.2)
+    target = _make_games_db(remote_home / "x.db", {"a": 10})
+    before = target.read_bytes()
+    src = _make_games_db(tmp_path / "src.db", {"a": 10, "b": 10})
+    staged_local = _make_games_db(tmp_path / "staged_local.db", {"a": 10, "c": 10})
+    lock_file = remote_home / ".x.db-lock"
+
+    with open(lock_file, "ab") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(DatabaseReplacementRefusedError, match=CANNOT_CHECK_PREFIX):
+            asyncio.run(push_database(src, "user@node", "~/x.db", "ssh", ["-a"], 60))
+        staged_remote = Path(staged_path(str(target), file_md5(src)))
+        assert staged_remote.read_bytes() == src.read_bytes()
+        assert target.read_bytes() == before
+
+        with pytest.raises(DatabaseReplacementRefusedError, match=CANNOT_CHECK_PREFIX):
+            replace_database(staged_local, target)
+        assert staged_local.exists()
+        assert target.read_bytes() == before
+
+    # Once the lock is released, pushing installs the kept copy cleanly
+    assert asyncio.run(push_database(src, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
+    assert rows_in(target) == [("a",), ("b",)]

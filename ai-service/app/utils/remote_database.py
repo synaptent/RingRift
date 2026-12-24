@@ -16,6 +16,7 @@ A program that has the old database open during the switch is not covered: SQLit
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import inspect
 import os
@@ -23,12 +24,14 @@ import pathlib
 import re
 import shlex
 import sqlite3
+import time
 from contextlib import closing, suppress
 from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
 REPLACEMENT_REFUSED_PREFIX = "DATABASE_REPLACEMENT_REFUSED:"
 CANNOT_CHECK_PREFIX = f"{REPLACEMENT_REFUSED_PREFIX} cannot check:"
+LOCK_WAIT_SECONDS = 60.0
 
 # Reads standard input. macOS nodes may only have md5.
 _MD5 = "{ md5sum 2>/dev/null || md5 -q; }"
@@ -132,16 +135,58 @@ def check_database_replacement(staged: str, target: str) -> str | None:
             conn.close()
 
 
+def _lock_path(target: str | Path) -> pathlib.Path:
+    """Return the flock file beside target. Never deleted, so two senders never lock two inodes."""
+    resolved = pathlib.Path(target).expanduser().resolve()
+    return resolved.with_name(f".{resolved.name}-lock")
+
+
+def _replace_locked(staged: str, target: str) -> str | None:
+    """Hold one flock around check_database_replacement and the switch, or return the refusal line."""
+    target = os.path.expanduser(target)
+    try:
+        lock_fd = os.open(_lock_path(target), os.O_CREAT | os.O_WRONLY, 0o666)
+    except OSError as exc:
+        return f"{CANNOT_CHECK_PREFIX} {exc}"
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return f"{CANNOT_CHECK_PREFIX} timed out waiting for lock on {target}"
+                time.sleep(min(0.05, remaining))
+        refusal = check_database_replacement(staged, target)
+        if refusal is not None:
+            return refusal
+        # The order matters, see the top of this file
+        for suffix in ("", *SIDE_FILES):
+            with suppress(FileNotFoundError):
+                os.unlink(f"{target}{suffix}")
+        os.replace(staged, target)
+        return None
+    finally:
+        os.close(lock_fd)
+
+
 _REMOTE_CHECK_SCRIPT = (
-    "from __future__ import annotations\n"
-    "import os, pathlib, sqlite3, sys\n"
+    "import fcntl, os, pathlib, sqlite3, sys, time\n"
+    "from contextlib import suppress\n"
+    f"SIDE_FILES = {SIDE_FILES!r}\n"
     # In two parts, as a shell can print this whole command, for example if it was killed.
     # That must not look like a refusal
     f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX[:9]!r} {REPLACEMENT_REFUSED_PREFIX[9:]!r}\n"
     f"CANNOT_CHECK_PREFIX = REPLACEMENT_REFUSED_PREFIX + {CANNOT_CHECK_PREFIX.removeprefix(REPLACEMENT_REFUSED_PREFIX)!r}\n"
     + inspect.getsource(check_database_replacement)
     + "\n"
-    "refusal = check_database_replacement(sys.argv[1], sys.argv[2])\n"
+    + inspect.getsource(_lock_path)
+    + "\n"
+    + inspect.getsource(_replace_locked)
+    + "\n"
+    "refusal = _replace_locked(sys.argv[1], sys.argv[2])\n"
     "if refusal is not None:\n"
     "    sys.stderr.write(refusal + '\\n')\n"
     "    sys.exit(1 if refusal.startswith(CANNOT_CHECK_PREFIX) else 3)\n"
@@ -236,17 +281,17 @@ def replace_database(staged: Path, target: Path) -> None:
     the copy is damaged, as it may have no checksum. Both files stay then.
     This reads both databases completely, so async code has to use replace_database_in_thread.
     """
+    target = target.expanduser()
     if target.name.endswith(".db"):
         with closing(sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
             problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
         if problem != "ok":
             raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
-        refusal = check_database_replacement(str(staged), str(target))
+        refusal = _replace_locked(str(staged), str(target))
         if refusal is not None:
             raise DatabaseReplacementRefusedError(refusal)
-        for suffix in ("", *SIDE_FILES):
-            Path(f"{target}{suffix}").unlink(missing_ok=True)
-    staged.replace(target)
+    else:
+        staged.replace(target)
 
 
 async def replace_database_in_thread(staged: Path, target: Path) -> None:
@@ -280,17 +325,16 @@ def install_command(target: str, digest: str) -> str:
     quoted = quote_remote_path(target)
     staged = staged_path(target, digest)
     quoted_staged = quote_remote_path(staged)
-    old = " ".join([quoted, *(f"{quoted}{suffix}" for suffix in SIDE_FILES)])
     missing_py = f"'{CANNOT_CHECK_PREFIX[:9]}''{CANNOT_CHECK_PREFIX[9:]} python3 not found on remote node'"
+    script = f"from __future__ import annotations\nLOCK_WAIT_SECONDS = {LOCK_WAIT_SECONDS!r}\n{_REMOTE_CHECK_SCRIPT}"
     return (
         # The connection may have dropped after an earlier try already installed it
         f"if [ ! -e {quoted_staged} ] && {_is_in_place(target, digest)}; then :; "
         f"elif [ -d {quoted} ]; then echo {shlex.quote(f'Remote path is a folder, not a database: {target}')} >&2; exit 1; "
         f"elif ! {_has_digest(staged, digest)}; then echo 'Staged database missing or incomplete' >&2; exit 1; "
         f"elif ! command -v python3 >/dev/null 2>&1; then echo {missing_py} >&2; exit 1; "
-        f"else python3 -c {shlex.quote(_REMOTE_CHECK_SCRIPT)} {quoted_staged} {quoted}; case $? in "
-        # The order matters, see the top of this file
-        f"0) rm -f {old} && mv -f {quoted_staged} {quoted};; "
+        f"else python3 -c {shlex.quote(script)} {quoted_staged} {quoted}; case $? in "
+        f"0) :;; "
         f"3) rm -f {quoted_staged}; exit 1;; "
         "*) exit 1;; esac; fi"
     )

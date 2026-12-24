@@ -48,7 +48,7 @@ def make_db(path: Path, *game_ids: str, filler: int = 0) -> bytes:
 
 
 def contents(folder: Path) -> list[bytes]:
-    return [path.read_bytes() for path in folder.rglob("*") if path.is_file()]
+    return [path.read_bytes() for path in folder.rglob("*") if path.is_file() and not path.name.endswith("-lock")]
 
 
 async def receive(transport: str, sent: bytes, target: Path, expected: bytes | None = None):
