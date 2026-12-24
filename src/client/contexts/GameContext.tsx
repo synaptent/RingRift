@@ -15,6 +15,7 @@ import {
   extractErrorMessage,
 } from '../utils/errorReporting';
 import { SocketGameConnection } from '../services/GameConnection';
+import { ServerUnreachableError } from '../services/socketSession';
 import type {
   GameConnection,
   GameEventHandlers,
@@ -482,12 +483,17 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
             (typeof asRecord?.message === 'string' ? asRecord.message : null) || 'Game error';
         }
 
+        // The game page already shows a lost connection, and the status update
+        // that follows says whether it is still being retried.
+        const unreachable = payload instanceof ServerUnreachableError;
         setError(message);
-        toast.error(message);
-        setIsConnecting(false);
+        if (!unreachable) {
+          toast.error(message);
+          setIsConnecting(false);
+        }
 
         if (isErrorReportingEnabled()) {
-          void reportClientError(payload, {
+          void reportClientError(unreachable ? payload.original : payload, {
             type: 'game_socket_error',
             code: typeof asRecord?.code === 'string' ? asRecord.code : undefined,
             event: typeof asRecord?.event === 'string' ? asRecord.event : undefined,
@@ -517,9 +523,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
 
-        if (status === 'reconnecting') {
-          toast('Reconnecting…', { id: 'reconnecting' });
-        } else if (status === 'connected') {
+        // The game page's own banner says when the connection is lost.
+        if (status === 'connected') {
           // Clear any connection-related error when we successfully reconnect.
           // While onGameState will also clear the error, this provides more
           // immediate feedback and handles edge cases where game_state may

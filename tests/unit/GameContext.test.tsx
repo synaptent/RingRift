@@ -78,6 +78,7 @@ jest.mock('react-hot-toast', () => {
 
 // Get reference to mocked toast for assertions
 import { toast as mockToast } from 'react-hot-toast';
+import { ServerUnreachableError } from '../../src/client/services/socketSession';
 
 // Mock error reporting
 jest.mock('../../src/client/utils/errorReporting', () => ({
@@ -3396,7 +3397,7 @@ describe('GameContext - Reconnection toast behavior', () => {
     mockConnect.mockResolvedValue(undefined);
   });
 
-  it('should show reconnecting toast when status changes to reconnecting', async () => {
+  it('leaves a lost connection to the page instead of a toast', async () => {
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <GameProvider>{children}</GameProvider>
     );
@@ -3415,12 +3416,13 @@ describe('GameContext - Reconnection toast behavior', () => {
     // Simulate reconnecting
     act(() => {
       capturedHandlers?.onConnectionStatusChange?.('reconnecting');
+      capturedHandlers?.onError(new ServerUnreachableError(new Error('websocket error')));
+      capturedHandlers?.onConnectionStatusChange?.('reconnecting');
     });
 
-    expect(mockToast).toHaveBeenCalledWith(
-      'Reconnecting…',
-      expect.objectContaining({ id: 'reconnecting' })
-    );
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(result.current.error).toMatch(/could not be reached/);
     expect(result.current.connectionStatus).toBe('reconnecting');
     expect(result.current.isConnecting).toBe(true);
   });

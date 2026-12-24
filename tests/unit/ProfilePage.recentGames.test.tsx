@@ -627,6 +627,18 @@ describe('ProfilePage games request outcomes', () => {
       expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
     });
 
+    it('shows an abandoned game for what it is and leaves it out of the record', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame(), createMockGame({ id: 'left', winnerId: null }, 'abandonment')],
+        pagination: { total: 2, limit: 100, offset: 0, hasMore: false },
+      });
+      renderPage();
+
+      expect(await screen.findByText('Abandoned')).toBeInTheDocument();
+      expect(screen.queryByText('Abandonment')).not.toBeInTheDocument();
+      expect(screen.getByText('win (1W / 0L)').parentElement).toHaveTextContent('100%');
+    });
+
     it('labels a partial list without inventing a missing count', async () => {
       (gameApi.getUserGames as jest.Mock).mockResolvedValue({
         games: [createMockGame()],
