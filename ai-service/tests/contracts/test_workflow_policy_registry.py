@@ -153,11 +153,15 @@ def test_python_unit_part_accepts_passed_skipped_and_listed_tests(tmp_path: Path
             "stopped before the last test",
         ),
         (
+            "import pytest\ndef test_a(): pass\ndef test_b(): pytest.exit('x\\ny', returncode=0)\ndef test_c(): assert False\n",
+            "stopped before the last test",
+        ),
+        (
             "import os\ndef test_a():\n    os.chmod(os.environ['LOGS'] + '/failed', 0o444)\n    assert False\n",
             "no result",
         ),
     ],
-    ids=["no tests", "process ended", "import ended", "run stopped", "result not written"],
+    ids=["no tests", "process ended", "import ended", "run stopped", "run stopped, two lines", "result not written"],
 )
 def test_python_unit_part_fails_when_tests_did_not_run(tmp_path: Path, source: str, message: str) -> None:
     _python_unit_tree(tmp_path, {"test_good.py": "def test_a(): pass\n", "test_bad.py": source})

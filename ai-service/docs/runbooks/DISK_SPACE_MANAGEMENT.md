@@ -2,7 +2,11 @@
 
 **Severity**: High
 **Expected Resolution Time**: 10-30 minutes
-**Last Updated**: December 28, 2025
+**Last Updated**: December 24, 2026
+
+> **Older versions of this page were unsafe. Don't follow an old copy.** They deleted databases that looked
+> empty and `-wal` files. A program can create a database before it saves its first game, and a `-wal` file can
+> hold games that aren't in the `.db` file yet. This page no longer deletes or moves game files.
 
 ---
 
@@ -59,13 +63,13 @@ du -sh data/games/*.db | sort -h | tail -20
 ls -la data/games/*.db | wc -l
 ```
 
-**Fix**: Consolidate and clean
+**Fix**: Consolidate, and list the databases without games
 
 ```bash
 # Consolidate scattered databases into canonical
 python scripts/consolidate_jsonl_databases.py
 
-# Delete empty databases
+# List databases without games. Leave them: a program may be about to save its first game there
 python -c "
 import sqlite3
 from pathlib import Path
@@ -76,8 +80,7 @@ for db_path in Path('data/games').glob('*.db'):
         count = conn.execute('SELECT COUNT(*) FROM games').fetchone()[0]
         conn.close()
         if count == 0:
-            print(f'Empty: {db_path}')
-            db_path.unlink()
+            print(f'No games: {db_path}')
     except Exception as e:
         print(f'Error checking {db_path}: {e}')
 "
@@ -198,35 +201,20 @@ for db in Path('data/games').glob('*.db'):
 
 ## Automated Cleanup
 
-### DiskSpaceManagerDaemon
+### DiskSpaceManagerDaemon and CoordinatorDiskManager
 
-The `DISK_SPACE_MANAGER` daemon runs automatically on training nodes:
+**Don't start either of them, or trigger their cleanup, where the only copy of any game is stored.** They delete
+game files by themselves, for example old databases in `data/games/owc_imports`, however full the disk is, and
+everything in `data/quarantine`, however new it is. `scripts/launch_coordinator_disk_manager.py` starts the
+second one, a variant of the first for coordinator nodes.
 
 ```bash
 # Check daemon status
 python scripts/launch_daemons.py --status | grep DISK_SPACE
-
-# Manually trigger cleanup
-python -c "
-from app.coordination.disk_space_manager_daemon import get_disk_space_daemon
-import asyncio
-daemon = get_disk_space_daemon()
-asyncio.run(daemon._cleanup_if_needed())
-"
 ```
 
-### CoordinatorDiskManager
-
-For coordinator nodes (macOS), use specialized cleanup:
-
-```bash
-# Start coordinator disk manager
-python scripts/launch_coordinator_disk_manager.py
-
-# Manual sync to OWC
-rsync -avz data/games/ /Volumes/RingRift-Data/games/
-rsync -avz data/training/ /Volumes/RingRift-Data/training/
-```
+To copy games to the external drive, use [step 3](#step-3-copy-games-to-external-storage) below. An older version
+of this page used plain `rsync`, which replaces a database of the same name on the drive, even one with more games.
 
 ---
 
@@ -244,36 +232,52 @@ curl -X POST http://localhost:8770/pause_selfplay
 python scripts/launch_daemons.py --stop AUTO_SYNC
 ```
 
-### Step 2: Delete Safely
+### Step 2: Free Space Without Touching Games
 
 ```bash
-# Delete empty databases (safe)
-find data/games -name "*.db" -empty -delete
-
-# Delete old logs (safe)
+# Delete old logs
 find logs -name "*.log*" -mtime +3 -delete
 
-# Delete WAL files after checkpoint
+# Shrink the WAL files. SQLite does this itself, so never delete a -wal or -shm file by hand
 for db in data/games/*.db; do
-  sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)" 2>/dev/null
+  echo "$db: $(sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)")"
 done
-find data/games -name "*-wal" -delete
-find data/games -name "*-shm" -delete
 ```
 
-### Step 3: Archive to External Storage
+A result that starts with `0` is fine. One that starts with `1` means a program is still using that database:
+leave it.
+
+### Step 3: Copy Games to External Storage
+
+This copies databases to another disk and checks each copy. It never overwrites a file, and the originals stay.
 
 ```bash
-# Move older data to OWC/external drive
-ARCHIVE=/Volumes/RingRift-Data/archive/$(date +%Y%m%d)
-mkdir -p $ARCHIVE
+ARCHIVE=/Volumes/RingRift-Data/archive/$(date +%Y%m%d_%H%M%S)
+mkdir -p "$ARCHIVE"
 
-# Move old selfplay databases
-find data/games -name "selfplay_*.db" -mtime +7 -exec mv {} $ARCHIVE/ \;
+find data/games -name "selfplay_*.db" -mtime +7 | while IFS= read -r db; do
+  [ -s "$db" ] || { echo "EMPTY   $db (left alone)"; continue; }
+  copy="$ARCHIVE/$db"
+  mkdir -p "$(dirname "$copy")"
+  sqlite3 "$db" ".backup '$copy'" </dev/null
+  before=$(sqlite3 "$db" "SELECT COUNT(*) FROM games" </dev/null)
+  after=$(sqlite3 "$copy" "PRAGMA integrity_check; SELECT COUNT(*) FROM games" </dev/null | tr '\n' ' ')
+  if [ -n "$before" ] && [ "$after" = "ok $before " ]; then
+    echo "COPIED  $db ($before games)"
+  else
+    echo "PROBLEM $db: $before games, copy says: $after"
+  fi
+done
 
-# Move old NPZ files
-find data/training -name "*.npz" -mtime +14 -exec mv {} $ARCHIVE/ \;
+# Move old NPZ files (training data made from the games)
+find data/training -name "*.npz" -mtime +14 -exec mv -n {} "$ARCHIVE/" \;
 ```
+
+Give the owner this output. Removing an original is their decision, also when it says `COPIED`. That word holds
+only for the moment of copying: a program can still add games, and the date of the `.db` file doesn't show it.
+Before anyone removes an original, stop every program that uses it and compare the number of games again.
+
+If the disk is still too full, keep selfplay paused.
 
 ### Step 4: Resume Operations
 
@@ -302,8 +306,6 @@ find logs -name "*.gz" -mtime +7 -delete
 for db in data/games/*.db; do
   sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE)" 2>/dev/null
 done
-# Delete empty DBs
-find data/games -name "*.db" -empty -delete
 # Report usage
 df -h . | tail -1
 EOF
@@ -357,11 +359,9 @@ Monitor via `/metrics` endpoint:
 
 ## Prevention
 
-1. **Configure DiskSpaceManagerDaemon** on all training nodes
-2. **Enable proactive cleanup** at 60% threshold
-3. **Set up external archival** to OWC drive
-4. **Monitor DISK_SPACE_LOW events** in alerting
-5. **Regular consolidation** of scattered databases
+1. **Set up external archival** to OWC drive
+2. **Monitor DISK_SPACE_LOW events** in alerting
+3. **Regular consolidation** of scattered databases
 
 ---
 

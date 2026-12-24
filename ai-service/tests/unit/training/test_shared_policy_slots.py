@@ -28,7 +28,7 @@ def npz_path(tmp_path: Path) -> Path:
     for row in range(ROWS):
         indices[row] = np.asarray(SLOTS, dtype=np.int32)
         values[row] = np.asarray(PROBS, dtype=np.float32)
-    path = tmp_path / "experimental_slots.npz"
+    path = tmp_path / "slots.npz"
     np.savez(
         path,
         features=np.zeros((ROWS, 40, 9, 9), dtype=np.float32),

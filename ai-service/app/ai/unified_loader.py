@@ -689,17 +689,10 @@ class UnifiedModelLoader:
                 ModelCorruptionError,
             )
 
-            # Dec 2025: Enable checksum verification if sidecar exists
-            sidecar_path = Path(str(path) + ".sha256")
-            has_sidecar = sidecar_path.exists()
-            if has_sidecar:
-                logger.debug(f"Checksum sidecar found for {path.name}, enabling verification")
-
             checkpoint = safe_load_checkpoint(
                 str(path),
                 map_location=self.device,
                 warn_on_unsafe=False,
-                verify_checksum=has_sidecar,  # Dec 2025: Opportunistic verification
             )
 
             # Track successful loads
@@ -797,9 +790,16 @@ class UnifiedModelLoader:
         # Apply NNUE-specific migration if needed (V1 -> V2 feature padding)
         if architecture in {ModelArchitecture.NNUE_VALUE_ONLY, ModelArchitecture.NNUE_WITH_POLICY}:
             from app.ai.nnue import (
+                _collapse_multiplayer_output,
                 _migrate_legacy_state_dict,
                 FEATURE_DIMS,
             )
+            if architecture is ModelArchitecture.NNUE_VALUE_ONLY:
+                # 3- and 4-player networks have one output per player. Fold them
+                # into the single output of this network, as the service does.
+                folded, outputs = _collapse_multiplayer_output(state_dict)
+                if outputs == config.num_players:
+                    state_dict = folded
             arch_version = metadata.get("architecture_version", "v1.0.0")
             target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
             state_dict, detected_version = _migrate_legacy_state_dict(

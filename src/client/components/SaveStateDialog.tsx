@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
+import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { saveCurrentGameState, exportScenarioToFile } from '../sandbox/statePersistence';
 import { Dialog } from './ui/Dialog';
@@ -10,16 +11,27 @@ export interface SaveStateDialogProps {
   isOpen: boolean;
   onClose: () => void;
   gameState: GameState | null;
+  /** The position before the first move, read when the game is saved. */
+  getOpening?: (() => SerializedGameState | null) | undefined;
   onSaved?: (scenario: LoadableScenario) => void;
 }
 
 export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({ isOpen, ...props }) =>
   isOpen ? <SaveStateForm {...props} /> : null;
 
-function SaveStateForm({ onClose, gameState, onSaved }: Omit<SaveStateDialogProps, 'isOpen'>) {
+function SaveStateForm({
+  onClose,
+  gameState,
+  getOpening,
+  onSaved,
+}: Omit<SaveStateDialogProps, 'isOpen'>) {
   // The host supplies a snapshot per revision. AI turns can continue while
   // the player names a position or makes space to retry a local save.
-  const [position, setPosition] = useState(gameState);
+  // Its opening is read from the same game, even if the board has closed since.
+  const [{ position, readOpening }, setKept] = useState({
+    position: gameState,
+    readOpening: getOpening,
+  });
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [exportToFile, setExportToFile] = useState(false);
@@ -30,7 +42,7 @@ function SaveStateForm({ onClose, gameState, onSaved }: Omit<SaveStateDialogProp
   const [pendingExport, setPendingExport] = useState<LoadableScenario | null>(null);
 
   if (!pendingExport && gameState && gameState.id !== position?.id) {
-    setPosition(gameState);
+    setKept({ position: gameState, readOpening: getOpening });
     setError(null);
     if (position) {
       setName('');
@@ -57,6 +69,7 @@ function SaveStateForm({ onClose, gameState, onSaved }: Omit<SaveStateDialogProp
         scenario = saveCurrentGameState(position, {
           name: name.trim(),
           description: description.trim() || undefined,
+          opening: readOpening?.(),
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save game state');

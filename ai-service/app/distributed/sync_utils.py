@@ -49,11 +49,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Quarantine directory for corrupted files
+# Quarantine directory for corrupted files. This module never deletes files from it:
+# one that failed a check may still hold games that can be recovered.
 QUARANTINE_DIR = Path("data/quarantine")
-
-# Maximum age for quarantined files before cleanup (30 days)
-QUARANTINE_MAX_AGE_DAYS = 30
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_REASON_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -187,40 +185,6 @@ def _quarantine_file(path: Path | str, reason: str = "checksum_mismatch") -> Pat
         except OSError as delete_err:
             logger.debug(f"Could not delete corrupted file {path}: {delete_err}")
         return None
-
-
-def cleanup_quarantine(max_age_days: int = QUARANTINE_MAX_AGE_DAYS) -> int:
-    """Remove old files from quarantine directory.
-
-    Args:
-        max_age_days: Maximum age of files to keep
-
-    Returns:
-        Number of files removed
-    """
-    if isinstance(max_age_days, bool) or max_age_days < 0:
-        raise ValueError(f"max_age_days must be >= 0, got {max_age_days}")
-
-    if not QUARANTINE_DIR.exists():
-        return 0
-
-    cutoff = time.time() - (max_age_days * 86400)
-    removed = 0
-
-    for path in QUARANTINE_DIR.iterdir():
-        try:
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            logger.warning(f"Failed to clean up quarantine file {path}: {e}")
-
-    if removed > 0:
-        logger.info(f"Cleaned up {removed} old files from quarantine")
-
-    return removed
 
 
 def _fetch_remote_checksum(

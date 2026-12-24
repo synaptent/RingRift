@@ -107,10 +107,12 @@ import {
 // Phase 1 decomposition: History and State managers
 import {
   type HistoryManagerHooks,
+  cloneGameState,
   appendHistoryEntry as appendHistoryEntryFromManager,
   recordHistorySnapshotsOnly as recordHistorySnapshotsOnlyFromManager,
   getStateAtMoveIndex as getStateAtMoveIndexFromManager,
   rebuildSnapshotsFromMoveHistory as rebuildSnapshotsFromMoveHistoryFromManager,
+  restoreOpening,
 } from './sandboxHistoryManager';
 import { getSerializedState } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
@@ -343,6 +345,9 @@ export class ClientSandboxEngine {
   private _initialStateSnapshot: GameState | null = null;
   // Move-list length for which playback states were last rebuilt by replay.
   private _snapshotsRebuiltForLength = -1;
+  private _unverifiedOpening = false;
+  /** Where a finished game was opened again as a live one. */
+  private _reopened: GameState | null = null;
 
   // Test-only checkpoint hook used by parity/diagnostic harnesses to capture
   // GameState snapshots at key points inside canonical move application and
@@ -1022,6 +1027,13 @@ export class ClientSandboxEngine {
     return getSerializedState(this.getGameState());
   }
 
+  /** The position before the first move, to save with the game. Null if it is not known. */
+  public getSerializedOpening(): SerializedGameState | null {
+    if (this.gameState.moveHistory.length === 0) return null;
+    const opening = this.getStateAtMoveIndex(0);
+    return opening && opening.moveHistory.length === 0 ? getSerializedState(opening) : null;
+  }
+
   /**
    * Get the game state at a specific move index for history playback.
    *
@@ -1044,6 +1056,13 @@ export class ClientSandboxEngine {
     // differ in length, rebuild the states by replaying the moves (as a load
     // does), once per move-list length.
     const historyLength = this.gameState.moveHistory.length;
+    // Later moves cannot restore a missing opening. Retrying from an empty
+    // board here would expose an unrelated position to playback and Undo.
+    if (this._unverifiedOpening) {
+      return moveIndex >= historyLength
+        ? getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex)
+        : null;
+    }
     if (
       historyLength > 0 &&
       this._stateSnapshots.length !== historyLength &&
@@ -1057,7 +1076,8 @@ export class ClientSandboxEngine {
       rebuildSnapshotsFromMoveHistoryFromManager(
         this.getHistoryManagerHooks(),
         this.gameState,
-        initialBefore
+        initialBefore,
+        this._reopened
       );
       if (this._stateSnapshots.length !== historyLength) {
         // Replay could not cover every move: keep what was recorded.
@@ -1125,6 +1145,10 @@ export class ClientSandboxEngine {
       players.map((p) => p.aiDifficulty ?? source.getAIDifficulty(p.playerNumber) ?? 4),
       playback
     );
+    const { _reopened: reopened } = source;
+    if (reopened && reopened.moveHistory.length <= playback.final.moveHistory.length) {
+      this._reopened = reopened;
+    }
     this.opponents = source.opponents?.continueOn(
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
@@ -1139,10 +1163,34 @@ export class ClientSandboxEngine {
    * a fresh initial state. This enables history playback for loaded games.
    *
    * @param finalState - The final game state (after all moves)
+   * @param opening - The position before the first move, if it was saved
    */
-  private rebuildSnapshotsFromMoveHistory(finalState: GameState): void {
+  private rebuildSnapshotsFromMoveHistory(finalState: GameState, opening?: GameState): void {
     // Delegate to the extracted history manager
-    rebuildSnapshotsFromMoveHistoryFromManager(this.getHistoryManagerHooks(), finalState);
+    rebuildSnapshotsFromMoveHistoryFromManager(this.getHistoryManagerHooks(), finalState, opening);
+  }
+
+  /**
+   * Rebuild a loaded game's history and check that it leads to the saved position.
+   * Otherwise editing the last placement could erase pieces that are in the save.
+   */
+  private rebuildVerifiedHistory(saved: GameState, opening?: GameState): boolean {
+    this._initialStateSnapshot = null;
+    this._stateSnapshots = [];
+    this.rebuildSnapshotsFromMoveHistory(saved, opening);
+    const rebuilt = this._stateSnapshots[saved.moveHistory.length - 1];
+    if (!rebuilt) return false;
+    // A host timeout may end a game without a final board action. And a finished game
+    // that was saved is opened again as a live one. The pieces must agree either way.
+    const hostDecides = (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
+    const { gameStatus, currentPhase, currentPlayer, winner } = saved;
+    const end = hostDecides
+      ? { ...rebuilt, gameStatus, currentPhase, currentPlayer, winner }
+      : rebuilt;
+    return (
+      end.totalRingsEliminated === saved.totalRingsEliminated &&
+      hashGameState(end) === hashGameState(saved)
+    );
   }
 
   /**
@@ -1155,13 +1203,15 @@ export class ClientSandboxEngine {
    * @param serializedState - The serialized game state to load
    * @param playerKinds - Player types for each seat (human/ai)
    * @param interactionHandler - Handler for player decisions
+   * @param opening - The position before the first move, if it was saved with the game
    */
   public initFromSerializedState(
     serializedState: SerializedGameState,
     playerKinds: SandboxPlayerKind[],
     interactionHandler: SandboxInteractionHandler,
     aiDifficulties?: number[],
-    playback?: RecordedPlayback
+    playback?: RecordedPlayback,
+    opening?: SerializedGameState
   ): void {
     // 1. Deserialize the game state using existing utility
     let gameState = playback?.final ?? deserializeGameState(serializedState);
@@ -1240,7 +1290,20 @@ export class ClientSandboxEngine {
     // replaying all moves from the initial state.
     this._stateSnapshots = playback?.snapshots ?? [];
     this._initialStateSnapshot = playback?.initial ?? null;
-    if (!playback) this.rebuildSnapshotsFromMoveHistory(gameState);
+    this._unverifiedOpening = false;
+    if (!playback && gameState.moveHistory.length > 0) {
+      // A scenario may start with pieces already in play. Without the saved opening its
+      // history cannot be rebuilt, and the actual save stays authoritative.
+      const start = opening && restoreOpening(opening, gameState);
+      if (
+        !(start && this.rebuildVerifiedHistory(gameState, start)) &&
+        !this.rebuildVerifiedHistory(gameState)
+      ) {
+        this._unverifiedOpening = true;
+        this._initialStateSnapshot = null;
+        this._stateSnapshots = [];
+      }
+    }
 
     // 6. Clear victory result
     this.victoryResult = null;
@@ -1261,6 +1324,15 @@ export class ClientSandboxEngine {
     // and the line-reward flag from the state.
     this.rebuildLpsStateFromSnapshots();
     this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
+
+    // A finished game can be opened as a live one. Undo must come back to the live
+    // position, not to the replay's own ending. The rounds above still count the replay.
+    const lastSnapshot = this._stateSnapshots[this._stateSnapshots.length - 1];
+    this._reopened = null;
+    if (!playback && lastSnapshot && lastSnapshot.gameStatus !== gameState.gameStatus) {
+      this._reopened = cloneGameState(gameState);
+      this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), this._reopened];
+    }
 
     // A save between placement clicks must still amend the same recorded action.
     // Only restore the editor when the entire preceding turn is available.

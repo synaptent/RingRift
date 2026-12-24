@@ -207,17 +207,26 @@ export function useLobbyGames(userId: string) {
           ? bounded(gameApi.getGames({ status: 'waiting', signal }))
           : Promise.resolve(undefined),
         userId
-          ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }))
+          ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal })).then(
+              (result) => {
+                // A clock may already be running. Show Resume as soon as this
+                // account's current read succeeds, even if discovery is stuck.
+                if (closed || changed !== loading) return;
+                const games = lobbyRows(result, 'active', readResumeCard);
+                if (!games) return;
+                const live = games.filter((game) => game.status === 'active');
+                // Retire old waiting controls and keep this batch's slower
+                // list or seat lookup from restoring them after the start.
+                for (const game of live) replace(game.id);
+                setActiveGames(live);
+              }
+            )
           : Promise.resolve(undefined),
       ]);
       clear();
       if (closed || changed !== loading) return;
       lists = undefined;
       loading = undefined;
-      if (userId && active.status === 'fulfilled') {
-        const games = lobbyRows(active.value, 'active', readResumeCard);
-        if (games) setActiveGames(games.filter((game) => game.status === 'active'));
-      }
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
