@@ -119,6 +119,7 @@ describe('SandboxGameHost', () => {
         aiDifficulties: [5, 5, 5, 5],
       },
       setConfig: jest.fn(),
+      setSandboxMode: jest.fn(),
       isConfigured: false,
       setIsConfigured: jest.fn(),
       backendSandboxError: null,
@@ -209,8 +210,8 @@ describe('SandboxGameHost', () => {
       };
       sandboxValue.sandboxEngine = engine;
       sandboxValue.isConfigured = true;
-      const host = () => (
-        <MemoryRouter initialEntries={['/sandbox']}>
+      const host = (path = '/sandbox') => (
+        <MemoryRouter initialEntries={[path]}>
           <SandboxGameHost />
         </MemoryRouter>
       );
@@ -233,9 +234,75 @@ describe('SandboxGameHost', () => {
         isYourTurn,
         unmount,
         refresh: () => rerender(host()),
-        remount: () => render(host()),
+        remount: (path?: string) => render(host(path)),
       };
     }
+
+    describe('preset links from a finished game', () => {
+      function openPreset(preset: string) {
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
+        let finish!: () => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service'>((resolve) => {
+            finish = () => resolve('service');
+          })
+        );
+        previous.remount('/sandbox?preset=' + preset);
+        return finish;
+      }
+
+      it('keeps the old result off screen from the first render through the guided check', async () => {
+        const finish = openPreset('learn-basics');
+        const oldResult = screen.queryByRole('dialog');
+        await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(oldResult).toBeNull();
+        expect(screen.getByText('Checking AI opponents…')).toBeVisible();
+        sandboxValue.initLocalSandboxEngine.mockImplementation(() => {
+          const current = createTestGameState({ currentPlayer: 1 });
+          sandboxValue.sandboxEngine = {
+            ...sandboxValue.sandboxEngine,
+            getGameState: () => current,
+            getVictoryResult: () => null,
+            configureOpponents: jest.fn(),
+          };
+          return sandboxValue.sandboxEngine;
+        });
+        await act(async () => {
+          finish();
+        });
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(sandboxValue.setSandboxMode).toHaveBeenCalledWith('beginner');
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledWith(
+          expect.objectContaining({ boardType: 'square8', aiDifficulties: [2, 2] })
+        );
+      });
+
+      it('restores the result on cancellation and ignores the late check', async () => {
+        const finish = openPreset('learn-basics-hex8');
+        await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
+        expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [2], false, expect.any(AbortSignal));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /cancel check/i }));
+        expect(screen.getByRole('dialog')).toBeVisible();
+        await act(async () => {
+          finish();
+        });
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
+      it('leaves the result open for an unrecognized preset', async () => {
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
+        previous.remount('/sandbox?preset=unknown');
+        const result = screen.getByRole('dialog');
+        await act(() => Promise.resolve());
+        expect(screen.getByRole('dialog')).toBe(result);
+        expect(checkOpponents).not.toHaveBeenCalled();
+      });
+    });
 
     describe('sandbox rematch check', () => {
       function playAgain(history?: 'missing') {
