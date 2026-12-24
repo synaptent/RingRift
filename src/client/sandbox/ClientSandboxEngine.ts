@@ -111,6 +111,7 @@ import {
   recordHistorySnapshotsOnly as recordHistorySnapshotsOnlyFromManager,
   getStateAtMoveIndex as getStateAtMoveIndexFromManager,
   rebuildSnapshotsFromMoveHistory as rebuildSnapshotsFromMoveHistoryFromManager,
+  restoreOpening,
 } from './sandboxHistoryManager';
 import { getSerializedState } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
@@ -1023,6 +1024,13 @@ export class ClientSandboxEngine {
     return getSerializedState(this.getGameState());
   }
 
+  /** The position before the first move, to save with the game. Null if it is not known. */
+  public getSerializedOpening(): SerializedGameState | null {
+    if (this.gameState.moveHistory.length === 0) return null;
+    const opening = this.getStateAtMoveIndex(0);
+    return opening && opening.moveHistory.length === 0 ? getSerializedState(opening) : null;
+  }
+
   /**
    * Get the game state at a specific move index for history playback.
    *
@@ -1147,10 +1155,34 @@ export class ClientSandboxEngine {
    * a fresh initial state. This enables history playback for loaded games.
    *
    * @param finalState - The final game state (after all moves)
+   * @param opening - The position before the first move, if it was saved
    */
-  private rebuildSnapshotsFromMoveHistory(finalState: GameState): void {
+  private rebuildSnapshotsFromMoveHistory(finalState: GameState, opening?: GameState): void {
     // Delegate to the extracted history manager
-    rebuildSnapshotsFromMoveHistoryFromManager(this.getHistoryManagerHooks(), finalState);
+    rebuildSnapshotsFromMoveHistoryFromManager(this.getHistoryManagerHooks(), finalState, opening);
+  }
+
+  /**
+   * Rebuild a loaded game's history and check that it leads to the saved position.
+   * Otherwise editing the last placement could erase pieces that are in the save.
+   */
+  private rebuildVerifiedHistory(saved: GameState, opening?: GameState): boolean {
+    this._initialStateSnapshot = null;
+    this._stateSnapshots = [];
+    this.rebuildSnapshotsFromMoveHistory(saved, opening);
+    const rebuilt = this._stateSnapshots[saved.moveHistory.length - 1];
+    if (!rebuilt) return false;
+    // A host timeout may end a game without a final board action. And a finished game
+    // that was saved is opened again as a live one. The pieces must agree either way.
+    const hostDecides = (rebuilt.gameStatus === 'active') !== (saved.gameStatus === 'active');
+    const { gameStatus, currentPhase, currentPlayer, winner } = saved;
+    const end = hostDecides
+      ? { ...rebuilt, gameStatus, currentPhase, currentPlayer, winner }
+      : rebuilt;
+    return (
+      end.totalRingsEliminated === saved.totalRingsEliminated &&
+      hashGameState(end) === hashGameState(saved)
+    );
   }
 
   /**
@@ -1163,13 +1195,15 @@ export class ClientSandboxEngine {
    * @param serializedState - The serialized game state to load
    * @param playerKinds - Player types for each seat (human/ai)
    * @param interactionHandler - Handler for player decisions
+   * @param opening - The position before the first move, if it was saved with the game
    */
   public initFromSerializedState(
     serializedState: SerializedGameState,
     playerKinds: SandboxPlayerKind[],
     interactionHandler: SandboxInteractionHandler,
     aiDifficulties?: number[],
-    playback?: RecordedPlayback
+    playback?: RecordedPlayback,
+    opening?: SerializedGameState
   ): void {
     // 1. Deserialize the game state using existing utility
     let gameState = playback?.final ?? deserializeGameState(serializedState);
@@ -1250,24 +1284,12 @@ export class ClientSandboxEngine {
     this._initialStateSnapshot = playback?.initial ?? null;
     this._unverifiedOpening = false;
     if (!playback && gameState.moveHistory.length > 0) {
-      this.rebuildSnapshotsFromMoveHistory(gameState);
-      // A scenario may start with pieces already in play. Even if every move
-      // succeeds from an empty board, editing the last placement from that
-      // reconstruction could erase them. Keep the actual save authoritative.
-      const rebuilt = this._stateSnapshots[gameState.moveHistory.length - 1];
-      // A host timeout may end a game without a final board action.
-      const end =
-        rebuilt?.gameStatus === 'active' && gameState.gameStatus === 'completed'
-          ? {
-              ...rebuilt,
-              gameStatus: gameState.gameStatus,
-              ...(gameState.winner !== undefined ? { winner: gameState.winner } : {}),
-            }
-          : rebuilt;
+      // A scenario may start with pieces already in play. Without the saved opening its
+      // history cannot be rebuilt, and the actual save stays authoritative.
+      const start = opening && restoreOpening(opening, gameState);
       if (
-        !end ||
-        end.totalRingsEliminated !== gameState.totalRingsEliminated ||
-        hashGameState(end) !== hashGameState(gameState)
+        !(start && this.rebuildVerifiedHistory(gameState, start)) &&
+        !this.rebuildVerifiedHistory(gameState)
       ) {
         this._unverifiedOpening = true;
         this._initialStateSnapshot = null;

@@ -1,0 +1,224 @@
+/**
+ * A saved sandbox game that began with pieces on the board keeps its opening position,
+ * so Undo, the history slider and the last-player-standing count work after a reload.
+ */
+import {
+  ClientSandboxEngine,
+  type SandboxInteractionHandler,
+} from '../../src/client/sandbox/ClientSandboxEngine';
+import { restoreOpening } from '../../src/client/sandbox/sandboxHistoryManager';
+import { getSerializedState } from '../../src/client/sandbox/sandboxStateManager';
+import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
+import type { Move } from '../../src/shared/types/game';
+
+const handler: SandboxInteractionHandler = {
+  async requestChoice(choice) {
+    return {
+      choiceId: choice.id,
+      playerNumber: choice.playerNumber,
+      choiceType: choice.type,
+      selectedOption: choice.options[0],
+    } as unknown as Awaited<ReturnType<SandboxInteractionHandler['requestChoice']>>;
+  },
+};
+const engine = () =>
+  new ClientSandboxEngine({
+    config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'human'] },
+    interactionHandler: handler,
+  });
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+/** A game that starts with one ring of player 2 already in the corner. */
+function customGame(change?: (start: SerializedGameState) => void) {
+  const game = engine();
+  const start = game.getSerializedState();
+  start.board.stacks['0,0'] = {
+    position: { x: 0, y: 0 },
+    rings: [2],
+    controllingPlayer: 2,
+    capHeight: 1,
+    stackHeight: 1,
+  };
+  start.players[1].ringsInHand--;
+  change?.(start);
+  game.initFromSerializedState(start, ['human', 'human'], handler);
+  return game;
+}
+
+function load(state: SerializedGameState, opening?: SerializedGameState | null) {
+  const next = engine();
+  next.initFromSerializedState(
+    copy(state),
+    ['human', 'human'],
+    handler,
+    undefined,
+    undefined,
+    opening ? copy(opening) : undefined
+  );
+  return next;
+}
+const reload = (game: ClientSandboxEngine) =>
+  load(game.getSerializedState(), game.getSerializedOpening());
+
+function undo(game: ClientSandboxEngine) {
+  const index = game.getUndoIndex();
+  const playback = index === null ? null : game.getPlaybackUntil(index);
+  if (!playback) throw new Error('nothing to undo');
+  const next = engine();
+  next.resumeFrom(game, playback, handler);
+  return next;
+}
+
+async function playRandomly(game: ClientSandboxEngine, seed: number, steps: number) {
+  let random = seed;
+  for (let n = 0; n < steps; n++) {
+    const state = game.getGameState();
+    const moves = game.getValidMoves(state.currentPlayer);
+    if (state.gameStatus !== 'active' || moves.length === 0) return;
+    random = (random * 48271) % 2147483647;
+    await game.applyCanonicalMove(moves[random % moves.length]);
+  }
+}
+
+const boards = (game: ClientSandboxEngine) =>
+  Array.from({ length: game.getGameState().moveHistory.length + 1 }, (_, index) => {
+    const state = game.getStateAtMoveIndex(index);
+    return state && getSerializedState(state).board;
+  });
+
+describe('the opening saved with a custom sandbox game', () => {
+  beforeEach(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('lets Undo go back to the opening after a reload', async () => {
+    const original = customGame();
+    await original.handleHumanCellClick({ x: 3, y: 4 });
+    await original.handleHumanCellClick({ x: 3, y: 2 });
+
+    const loaded = reload(original);
+    expect(loaded.getGameState().currentPlayer).toBe(2);
+    const beforeMove = undo(loaded);
+    expect([...beforeMove.getGameState().board.stacks.keys()].sort()).toEqual(['0,0', '3,4']);
+    const atStart = undo(beforeMove).getGameState();
+    expect(atStart.moveHistory).toEqual([]);
+    expect([...atStart.board.stacks.keys()]).toEqual(['0,0']);
+    expect(atStart.players.map((p) => p.ringsInHand)).toEqual([18, 17]);
+  });
+
+  it('shows every earlier position, also after saving the loaded game again', async () => {
+    const original = customGame();
+    await playRandomly(original, 5, 30);
+    const loaded = reload(original);
+    expect(boards(loaded)).toEqual(boards(original));
+    expect(boards(loaded)).not.toContain(null);
+    expect(boards(reload(loaded))).toEqual(boards(original));
+  });
+
+  it('keeps the last-player-standing rounds', async () => {
+    const original = customGame();
+    await playRandomly(original, 7, 60);
+    const live = original.getLpsTrackingState();
+    expect(live.roundIndex).toBeGreaterThan(2);
+    expect(reload(original).getLpsTrackingState()).toEqual(live);
+  });
+
+  it('keeps an unfinished placement editable', async () => {
+    const cell = { x: 3, y: 4 };
+    const original = customGame();
+    await original.handleHumanCellClick(cell);
+    const loaded = reload(original);
+    expect(loaded.canAdjustPlacement(cell)).toBe(true);
+    await loaded.handleHumanCellClick(cell);
+    const { board, moveHistory } = loaded.getGameState();
+    expect(board.stacks.get('3,4')?.rings).toEqual([1, 1]);
+    expect(board.stacks.get('0,0')?.rings).toEqual([2]);
+    expect(moveHistory).toHaveLength(1);
+  });
+
+  it('opens a save without an opening as before', async () => {
+    const original = customGame();
+    await playRandomly(original, 5, 12);
+    const loaded = load(original.getSerializedState());
+    expect(getSerializedState(loaded.getGameState()).board).toEqual(
+      original.getSerializedState().board
+    );
+    expect(loaded.getStateAtMoveIndex(0)).toBeNull();
+    expect(loaded.getSerializedOpening()).toBeNull();
+  });
+
+  it.each<[string, (opening: SerializedGameState) => unknown]>([
+    ['other pieces', (o) => ({ ...o, board: { ...o.board, stacks: {} } })],
+    ['another board', (o) => ({ ...o, board: { ...o.board, type: 'hex8' } })],
+    ['another number of players', (o) => ({ ...o, players: o.players.slice(0, 1) })],
+    ['no position at all', () => ({ broken: true })],
+  ])('ignores an opening with %s and keeps the saved position', async (_name, damage) => {
+    const original = customGame();
+    await playRandomly(original, 5, 12);
+    const opening = original.getSerializedOpening();
+    if (!opening) throw new Error('no opening');
+    // A damaged file can hold anything.
+    const loaded = load(original.getSerializedState(), damage(opening) as SerializedGameState);
+    expect(getSerializedState(loaded.getGameState()).board).toEqual(
+      original.getSerializedState().board
+    );
+    expect(loaded.getStateAtMoveIndex(0)).toBeNull();
+  });
+
+  it('still rebuilds an ordinary game when its saved opening is damaged', async () => {
+    const original = engine();
+    await playRandomly(original, 5, 12);
+    const loaded = load(original.getSerializedState(), {
+      broken: true,
+    } as unknown as SerializedGameState); // a damaged file can hold anything
+    expect(boards(loaded)).toEqual(boards(original));
+  });
+
+  it('keeps the history of a finished game that is opened as a live one', async () => {
+    let finished: ClientSandboxEngine | undefined;
+    // One more eliminated ring wins, so a short random game ends on the board.
+    for (let seed = 1; seed <= 20 && !finished; seed++) {
+      const game = customGame((start) => {
+        const almost = (start.victoryThreshold ?? 18) - 1;
+        for (const player of start.players) player.eliminatedRings = almost;
+        start.board.eliminatedRings = { '1': almost, '2': almost };
+        start.totalRingsEliminated = 2 * almost;
+      });
+      await playRandomly(game, seed, 80);
+      if (game.getVictoryResult()?.reason === 'ring_elimination') finished = game;
+    }
+    if (!finished) throw new Error('no game ended by elimination');
+    // The sandbox opens a finished save this way, so that the player can try something else.
+    const live = {
+      ...finished.getSerializedState(),
+      gameStatus: 'active' as const,
+      currentPhase: 'ring_placement' as const,
+    };
+    const loaded = load(live, finished.getSerializedOpening());
+    expect(loaded.getGameState().gameStatus).toBe('active');
+    expect(boards(loaded)).toEqual(boards(finished));
+  });
+
+  it('puts the players back in their first seats if they swapped sides', () => {
+    const game = customGame();
+    const opening = game.getSerializedState();
+    const state = game.getGameState();
+    const [first, second] = state.players;
+    const swapped = {
+      ...state,
+      moveHistory: [{ type: 'swap_sides', player: 2 } as Move], // only the type is read
+      players: [
+        { ...first, id: 'b', ringsInHand: 3 },
+        { ...second, id: 'a', ringsInHand: 4 },
+      ],
+    };
+    expect(
+      restoreOpening(opening, swapped)?.players.map(({ id, ringsInHand }) => [id, ringsInHand])
+    ).toEqual([
+      ['a', 18],
+      ['b', 17],
+    ]);
+  });
+});

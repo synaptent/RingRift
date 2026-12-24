@@ -366,10 +366,17 @@ export const SandboxGameHost: React.FC = () => {
     boardSelectionActions.setSelectedCell(pos ?? null);
   const setValidTargets = boardSelectionActions.setHighlightedCells;
 
+  const getSavedOpening = useCallback(
+    () => sandboxEngine?.getSerializedOpening?.() ?? null,
+    [sandboxEngine]
+  );
+
   // Sandbox diagnostics: save state dialog, export handlers, debug utilities
   // Extracted via useSandboxDiagnostics hook for cleaner component structure
-  const { state: diagnosticsState, actions: diagnosticsActions } =
-    useSandboxDiagnostics(sandboxGameState);
+  const { state: diagnosticsState, actions: diagnosticsActions } = useSandboxDiagnostics(
+    sandboxGameState,
+    getSavedOpening
+  );
 
   // What the board draws besides the pieces. The spaces already show who neighbours
   // whom, so the movement lines are there for players who ask for them.
@@ -641,7 +648,8 @@ export const SandboxGameHost: React.FC = () => {
         playerTypes,
         interactionHandler,
         config.aiDifficulties.slice(0, scenario.playerCount),
-        playback
+        playback,
+        scenario.opening
       );
       return engine;
     },
@@ -2845,6 +2853,7 @@ export const SandboxGameHost: React.FC = () => {
         isOpen={diagnosticsState.showSaveStateDialog}
         onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
         gameState={sandboxGameState}
+        getOpening={getSavedOpening}
         onSaved={(scenario) => {
           toast.success(`Saved state: ${scenario.name}`);
         }}

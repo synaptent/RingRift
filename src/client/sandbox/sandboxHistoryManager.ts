@@ -21,6 +21,10 @@ import { createInitialGameState } from '../../shared/engine/initialState';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BOARD_CONFIGS } from '../../shared/engine';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
+import {
+  deserializeGameState,
+  type SerializedGameState,
+} from '../../shared/engine/contracts/serialization';
 
 /**
  * Interface for accessing and modifying game state from the sandbox engine.
@@ -219,6 +223,37 @@ export function getStateAtMoveIndex(
   return null;
 }
 
+/** Who sat where before the first move. Each swap of sides since then is undone. */
+function playersAtStart({ moveHistory, players }: GameState): GameState['players'] {
+  const swaps = moveHistory.filter((m) => m.type === 'swap_sides').length;
+  return swaps % 2 === 1 ? applySwapSidesIdentitySwap(players) : players;
+}
+
+/**
+ * The opening position that was saved with a game, with that game's players.
+ * Null if it cannot be the start of this game.
+ */
+export function restoreOpening(
+  saved: SerializedGameState,
+  finalState: GameState
+): GameState | null {
+  try {
+    const opening = deserializeGameState(saved);
+    if (opening.moveHistory.length > 0 || opening.boardType !== finalState.boardType) return null;
+    const players = playersAtStart(finalState).flatMap((player) => {
+      const start = opening.players.find((p) => p.playerNumber === player.playerNumber);
+      if (!start) return [];
+      const { ringsInHand, eliminatedRings, territorySpaces } = start;
+      return [{ ...player, ringsInHand, eliminatedRings, territorySpaces }];
+    });
+    if (players.length !== opening.players.length || players.length !== finalState.players.length)
+      return null;
+    return { ...opening, id: finalState.id, players };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Rebuild state snapshots from a game's move history.
  *
@@ -245,11 +280,7 @@ export function rebuildSnapshotsFromMoveHistory(
     // Create a fresh initial state matching the fixture's configuration.
     // Recover pre-swap player identities when reconstructing from a post-swap finalState
     // without an explicit startState, so replaying swap_sides does not double-swap them.
-    const swapSidesCount = moveHistory.filter((m) => m.type === 'swap_sides').length;
-    const basePlayers =
-      swapSidesCount % 2 === 1
-        ? applySwapSidesIdentitySwap(finalState.players)
-        : finalState.players;
+    const basePlayers = playersAtStart(finalState);
 
     // We use the final state's metadata (boardType, players, timeControl, etc.)
     // but with an empty board and no moves.

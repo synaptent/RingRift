@@ -87,6 +87,35 @@ describe('file-only scenario export', () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 
+  describe('the opening position of a game', () => {
+    const opening = getSerializedState({ ...game, moveHistory: [] });
+    const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+
+    it('is saved, and survives an import', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Custom', opening });
+      expect(JSON.parse(localStorage.getItem(key) ?? 'null')[0].opening).toEqual(
+        JSON.parse(JSON.stringify(opening))
+      );
+      const loaded = await importScenarioFromFile(file(saved));
+      expect(loaded.opening).toEqual(JSON.parse(JSON.stringify(opening)));
+    });
+
+    it('is not needed to import an older file', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Older' });
+      expect(saved).not.toHaveProperty('opening');
+      expect(await importScenarioFromFile(file(saved))).not.toHaveProperty('opening');
+    });
+
+    it('is left out if it cannot be read, and the saved position still opens', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Damaged' });
+      const loaded = await importScenarioFromFile(
+        file({ ...saved, opening: { ...opening, players: [] } })
+      );
+      expect(loaded).not.toHaveProperty('opening');
+      expect(loaded.state).toEqual(JSON.parse(JSON.stringify(saved.state)));
+    });
+  });
+
   describe('fixture round trip', () => {
     const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
     const fromDownload = async () => {
