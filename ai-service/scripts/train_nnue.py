@@ -290,6 +290,20 @@ def parse_board_type(value: str) -> BoardType:
     return mapping[key]
 
 
+# Several of these spoil the training without any message, so --distributed
+# stops until they are fixed.
+DISTRIBUTED_FAULTS = """--distributed is turned off, because training on several GPUs has known faults.
+These spoil the training without any message:
+  - a single process goes through the data in the same order every epoch
+  - with --streaming, --balanced-sampling, --per or --hard-example-mining, every process trains on the same samples
+  - --transfer-freeze-epochs freezes nothing
+  - the reported training loss is the sum over the processes, not the mean
+These stop or hang it:
+  - every process asks for its own training slot, and only one is allowed
+  - --stochastic-depth, --auxiliary-targets, --knowledge-distill, --adaptive-batch
+Train without --distributed instead."""
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
@@ -925,7 +939,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--distributed",
         action="store_true",
-        help="Enable distributed training with DDP (launch with torchrun)",
+        help="Train on several GPUs. Turned off for now: stops with a list of known faults",
     )
     parser.add_argument(
         "--lr-scale",
@@ -1205,7 +1219,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Add ramdrive storage options
     add_ramdrive_args(parser)
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.distributed:
+        parser.error(DISTRIBUTED_FAULTS)
+    return args
 
 
 def find_optimal_batch_size(

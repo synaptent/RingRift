@@ -53,3 +53,12 @@ def test_a_wrapped_network_trains_averages_and_saves(one_process, use_spectral_n
 
     for state in trainer_script.exported_states(model.module, trainer.model_ema):
         RingRiftNNUE(board_type=BOARD, hidden_dim=8).load_state_dict(state, strict=True)
+
+
+def test_multi_gpu_training_stops_and_names_its_faults(capsys):
+    options = ["--db", "games.db", "--board-type", "hex8"]
+    assert trainer_script.parse_args(options).distributed is False
+    with pytest.raises(SystemExit) as stopped:
+        trainer_script.parse_args([*options, "--distributed"])
+    assert stopped.value.code != 0
+    assert "same order every epoch" in capsys.readouterr().err
