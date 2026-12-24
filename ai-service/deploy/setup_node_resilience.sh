@@ -291,8 +291,8 @@ RINGRIFT_P2P_MAX_CONCURRENT_CMAES_EVALS=$CMAES_MAX_CONCURRENT_EVALS_OVERRIDE
 # Node registration every 10 minutes
 */10 * * * * root python3 $RINGRIFT_DIR/scripts/register_node.py --node-id $NODE_ID --coordinator $COORDINATOR_URL --auto-ip --port $SSH_PORT >> $LOG_DIR/registration.log 2>&1
 
-# Log rotation daily
-0 0 * * * root find $LOG_DIR -name "*.log" -size +100M -exec truncate -s 10M {} \;
+# Log rotation daily (sparing game-named logs and quarantine folders, matching app/utils/game_files.py)
+0 0 * * * root find $LOG_DIR -name "*.log" -size +100M ! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' -exec truncate -s 10M {} \;
 EOF
 
 chmod 644 "$CRON_FILE"
