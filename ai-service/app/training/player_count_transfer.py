@@ -36,23 +36,34 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
 import torch
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 
 def infer_source_players(metadata: dict, state_dict: dict[str, torch.Tensor]) -> int:
     """Infer source player count from metadata or value-head shapes."""
     metadata_players = metadata.get("num_players")
-    if isinstance(metadata_players, int) and metadata_players in (2, 3, 4):
+    if (
+        not isinstance(metadata_players, bool)
+        and isinstance(metadata_players, int)
+        and metadata_players in (2, 3, 4)
+    ):
         return metadata_players
 
-    config_players = metadata.get("_versioning_metadata", {}).get("config", {}).get("num_players")
-    if isinstance(config_players, int) and config_players in (2, 3, 4):
+    versioning = metadata.get("_versioning_metadata")
+    config = versioning.get("config") if isinstance(versioning, dict) else None
+    config_players = config.get("num_players") if isinstance(config, dict) else None
+    if (
+        not isinstance(config_players, bool)
+        and isinstance(config_players, int)
+        and config_players in (2, 3, 4)
+    ):
         return config_players
 
     for final_value_key in ("value_fc3", "value_fc2"):
@@ -304,25 +315,60 @@ def transfer_model_players(
     source_players: int | None = None,
 ) -> None:
     """Transfer same-board model weights to a different player count."""
-    if target_players not in (2, 3, 4):
+    if (
+        isinstance(target_players, bool)
+        or not isinstance(target_players, int)
+        or target_players not in (2, 3, 4)
+    ):
         raise ValueError(f"target_players must be 2, 3, or 4, got {target_players}")
-    if source_players is not None and source_players not in (2, 3, 4):
+    if source_players is not None and (
+        isinstance(source_players, bool)
+        or not isinstance(source_players, int)
+        or source_players not in (2, 3, 4)
+    ):
         raise ValueError(f"source_players must be 2, 3, or 4, got {source_players}")
+    # Validate board_type upfront before modifying/writing anything
+    _infer_board_shape(board_type)
 
+    from app.training.model_versioning import compute_state_dict_checksum
     from app.utils.torch_utils import safe_load_checkpoint
 
     logger.info(f"Loading source model: {source_path}")
     checkpoint = safe_load_checkpoint(source_path, map_location="cpu")
 
+    if not isinstance(checkpoint, dict):
+        raise ValueError(f"Invalid source checkpoint format: expected dict, got {type(checkpoint).__name__}")
+
     if "model_state_dict" in checkpoint:
-        state_dict = checkpoint["model_state_dict"]
+        state_dict = dict(checkpoint["model_state_dict"])
         metadata = {k: v for k, v in checkpoint.items() if k != "model_state_dict"}
-    elif isinstance(checkpoint, dict) and any("conv" in k or "res_blocks" in k for k in checkpoint.keys()):
-        state_dict = checkpoint
+    elif any("conv" in k or "res_blocks" in k for k in checkpoint.keys()):
+        state_dict = dict(checkpoint)
         metadata = {}
     else:
-        state_dict = checkpoint
+        state_dict = dict(checkpoint)
         metadata = {}
+
+    previous_versioning = (
+        dict(metadata["_versioning_metadata"])
+        if isinstance(metadata.get("_versioning_metadata"), dict)
+        else {}
+    )
+    previous_config = _metadata_config(metadata)
+
+    # Reject cross-board transfer when source metadata explicitly specifies another board_type
+    source_board_type = (
+        previous_config.get("board_type")
+        or previous_versioning.get("board_type")
+        or metadata.get("board_type")
+    )
+    if source_board_type is not None:
+        source_board_type = getattr(source_board_type, "value", source_board_type)
+        if isinstance(source_board_type, str) and source_board_type and source_board_type != board_type:
+            raise ValueError(
+                f"Cross-board transfer rejected: source checkpoint board_type={source_board_type!r} "
+                f"does not match requested board_type={board_type!r}"
+            )
 
     source_players = source_players or infer_source_players(metadata, state_dict)
     logger.info(f"Transfer: {source_players}-player -> {target_players}-player")
@@ -352,12 +398,19 @@ def transfer_model_players(
             "refusing to save an unmodified transfer checkpoint."
         )
 
-    previous_config = _metadata_config(metadata)
     transfer_config = {
         **previous_config,
         "num_players": target_players,
         "board_type": board_type,
         "transfer_learning": True,
+    }
+    updated_versioning = {
+        **previous_versioning,
+        "board_type": board_type,
+        "num_players": target_players,
+        "parent_checkpoint": source_path,
+        "config": transfer_config,
+        "checksum": compute_state_dict_checksum(state_dict),
     }
 
     new_checkpoint = {
@@ -365,22 +418,28 @@ def transfer_model_players(
         "transfer_from": source_path,
         "transfer_type": f"{source_players}p_to_{target_players}p",
         "source_num_players": source_players,
+        "board_type": board_type,
         "num_players": target_players,
-        "_versioning_metadata": {
-            "config": transfer_config,
-        },
+        "_versioning_metadata": updated_versioning,
     }
 
-    output_dir = Path(output_path).parent
-    output_dir.mkdir(parents=True, exist_ok=True)
-    torch.save(new_checkpoint, output_path)
-    logger.info(f"Saved {target_players}-player model to: {output_path}")
-
-    verify = safe_load_checkpoint(output_path, map_location="cpu")
-    verify_sd = verify["model_state_dict"]
-    for key in resized_keys:
-        logger.info(f"  Verified resized {key}: {verify_sd[key].shape}")
-    _strict_verify_target_model(output_path, board_type, target_players)
+    output_path_obj = Path(output_path)
+    output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = output_path_obj.with_name(
+        f".{output_path_obj.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        torch.save(new_checkpoint, temp_path)
+        verify = safe_load_checkpoint(temp_path, map_location="cpu")
+        verify_sd = verify["model_state_dict"]
+        for key in resized_keys:
+            logger.info(f"  Verified resized {key}: {verify_sd[key].shape}")
+        _strict_verify_target_model(str(temp_path), board_type, target_players)
+        os.replace(temp_path, output_path_obj)
+        logger.info(f"Saved verified {target_players}-player model to: {output_path}")
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def transfer_2p_to_np(
@@ -405,6 +464,7 @@ def transfer_2p_to_4p(source_path: str, output_path: str, board_type: str) -> No
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     parser = argparse.ArgumentParser(description="Transfer same-board model to a different player count")
     parser.add_argument("--source", required=True, help="Source model path")
     parser.add_argument("--output", required=True, help="Output model path")

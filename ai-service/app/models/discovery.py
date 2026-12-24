@@ -23,10 +23,12 @@ Usage:
 """
 from __future__ import annotations
 
-
 import json
 import logging
+import math
+import os
 import re
+import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -116,7 +118,11 @@ def read_model_sidecar(model_path: Path) -> dict[str, Any] | None:
     if sidecar_path.exists():
         try:
             with open(sidecar_path) as f:
-                return json.load(f)
+                data = json.load(f)
+            if not isinstance(data, dict):
+                logger.warning(f"Ignoring non-dict sidecar {sidecar_path}: {type(data).__name__}")
+                return None
+            return data
         except Exception as e:
             logger.debug(f"Failed to read sidecar {sidecar_path}: {e}")
     return None
@@ -143,6 +149,13 @@ def write_model_sidecar(
     Returns:
         Path to the written sidecar file
     """
+    if elo is not None:
+        if isinstance(elo, bool) or not isinstance(elo, (int, float)) or not math.isfinite(elo):
+            raise ValueError(f"Invalid elo for sidecar {model_path}: {elo!r}")
+        elo = float(elo)
+    if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 1:
+        raise ValueError(f"Invalid num_players for sidecar {model_path}: {num_players!r}")
+
     sidecar_path = Path(str(model_path) + ".json")
 
     data = {
@@ -159,8 +172,16 @@ def write_model_sidecar(
     if extra_metadata:
         data.update(extra_metadata)
 
-    with open(sidecar_path, "w") as f:
-        json.dump(data, f, indent=2)
+    temp_path = sidecar_path.with_name(
+        f".{sidecar_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        with open(temp_path, "w") as f:
+            json.dump(data, f, indent=2, allow_nan=False)
+        os.replace(temp_path, sidecar_path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
 
     logger.debug(f"Wrote sidecar: {sidecar_path}")
     return sidecar_path
@@ -174,22 +195,29 @@ def extract_metadata_from_checkpoint(model_path: Path) -> dict[str, Any] | None:
     try:
         # Load only the checkpoint structure, not the weights
         checkpoint = safe_load_checkpoint(model_path, map_location="cpu", warn_on_unsafe=False)
+        if not isinstance(checkpoint, dict):
+            return None
 
         metadata = {}
 
         # Check for versioning metadata
-        if "_versioning_metadata" in checkpoint:
-            vm = checkpoint["_versioning_metadata"]
+        vm = checkpoint.get("_versioning_metadata")
+        if isinstance(vm, dict):
             metadata["architecture_version"] = vm.get("architecture_version")
             metadata["model_class"] = vm.get("model_class")
             metadata["created_at"] = vm.get("created_at")
 
             # Extract board_type and num_players from config if present
             config = vm.get("config", {})
-            if "board_type" in config:
-                metadata["board_type"] = config["board_type"]
-            if "num_players" in config:
-                metadata["num_players"] = config["num_players"]
+            if isinstance(config, dict):
+                if "board_type" in config:
+                    metadata["board_type"] = config["board_type"]
+                if "num_players" in config:
+                    metadata["num_players"] = config["num_players"]
+            if "board_type" not in metadata and vm.get("board_type"):
+                metadata["board_type"] = vm.get("board_type")
+            if "num_players" not in metadata and vm.get("num_players"):
+                metadata["num_players"] = vm.get("num_players")
 
         # Check for direct metadata keys
         for key in ["board_type", "num_players", "architecture_version"]:
@@ -256,6 +284,11 @@ def get_model_info(model_path: Path, model_type: str = "nn") -> ModelInfo | None
         logger.warning(f"Could not determine board type for {model_path.name}")
         return None
 
+    try:
+        size_bytes = model_path.stat().st_size
+    except OSError:
+        return None
+
     return ModelInfo(
         path=str(model_path),
         name=model_path.stem,
@@ -264,7 +297,7 @@ def get_model_info(model_path: Path, model_type: str = "nn") -> ModelInfo | None
         num_players=num_players,
         elo=elo,
         architecture_version=architecture_version,
-        size_bytes=model_path.stat().st_size,
+        size_bytes=size_bytes,
         source=source,
     )
 
@@ -412,7 +445,7 @@ def find_canonical_models(
     canonical_pattern = re.compile(r"^canonical_([a-z0-9]+)_(\d)p\.pth$")
 
     for f in models_dir.glob("canonical_*.pth"):
-        if f.stem.startswith("."):
+        if f.stem.startswith(".") or not f.exists():
             continue
 
         match = canonical_pattern.match(f.name)
@@ -456,7 +489,7 @@ def find_tournament_models(
         best_pattern = re.compile(r"^ringrift_best_([a-z0-9]+)_(\d)p\.pth$")
 
         for f in models_dir.glob("ringrift_best_*.pth"):
-            if f.stem.startswith("."):
+            if f.stem.startswith(".") or not f.exists():
                 continue
 
             match = best_pattern.match(f.name)

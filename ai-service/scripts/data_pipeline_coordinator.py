@@ -453,8 +453,9 @@ def run_ab_test(
             elif "Draws:" in line:
                 draws = int(line.split(":")[1].split("(")[0].strip())
 
-        total = a_wins + b_wins + draws
-        win_rate = a_wins / total if total > 0 else 0.0
+        # Out of all games asked for: the test counts crashed and unfinished games
+        # apart, and a model must not be promoted on the few games it finished.
+        win_rate = a_wins / num_games if num_games > 0 else 0.0
 
         logger.info(f"A/B test results: A={a_wins}, B={b_wins}, D={draws}, WR={win_rate:.1%}")
         return a_wins, b_wins, draws, win_rate
