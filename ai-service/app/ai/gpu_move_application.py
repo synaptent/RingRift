@@ -844,6 +844,13 @@ def apply_recovery_moves_vectorized(
                     extraction_y = int(buried_indices[0][0])
                     extraction_x = int(buried_indices[1][0])
 
+                    # Record the stack that pays (RR-CANON-R113) in the two target columns,
+                    # which a recovery does not use otherwise.
+                    record = int(state.move_count[g].item()) - 1
+                    if 0 <= record < state.max_history_moves:
+                        state.move_history[g, record, 7] = extraction_y
+                        state.move_history[g, record, 8] = extraction_x
+
                     # Decrement stack height at this position (use detached snapshot)
                     old_height = int(stack_height_np[i, extraction_y, extraction_x])
                     if old_height > 0:
