@@ -189,20 +189,11 @@ export class RematchService {
         return { success: false, error: `Rematch request is already ${request.status}` };
       }
 
-      if (new Date() >= request.expiresAt) {
-        // Mark as expired
-        await prisma.rematchRequest.updateMany({
-          where: { id: requestId, status: 'pending' },
-          data: { status: 'expired', respondedAt: new Date() },
-        });
-        return { success: false, error: 'Rematch request has expired' };
-      }
-
       if (!request.game) {
         return { success: false, error: 'Game not found' };
       }
 
-      // Verify the accepter was a player in the game
+      // Verify the accepter was a player in the game before any state mutation
       const playerIds = [
         request.game.player1Id,
         request.game.player2Id,
@@ -217,6 +208,15 @@ export class RematchService {
       // Cannot accept your own request
       if (accepterId === request.requesterId) {
         return { success: false, error: 'Cannot accept your own rematch request' };
+      }
+
+      if (new Date() >= request.expiresAt) {
+        // Mark as expired
+        await prisma.rematchRequest.updateMany({
+          where: { id: requestId, status: 'pending' },
+          data: { status: 'expired', respondedAt: new Date() },
+        });
+        return { success: false, error: 'Rematch request has expired' };
       }
 
       // Claim and create in one transaction. A concurrent decline, expiry
