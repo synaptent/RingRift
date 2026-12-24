@@ -217,10 +217,10 @@ class HeartbeatManager:
     # Helper Methods (delegate to orchestrator)
     # =========================================================================
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         """Get auth headers from orchestrator."""
         if self._orchestrator and hasattr(self._orchestrator, "_auth_headers"):
-            return self._orchestrator._auth_headers()
+            return self._orchestrator._auth_headers(url)
         return {}
 
     def _parse_peer_address(self, addr: str) -> tuple[str, str, int]:
@@ -366,7 +366,7 @@ class HeartbeatManager:
             async with get_client_session(client_timeout) as session:
                 scheme = (scheme or "http").lower()
                 url = f"{scheme}://{peer_host}:{peer_port}/heartbeat"
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     data, json_error = await safe_json_response(resp, default=None, log_errors=False)
                     if json_error or data is None:
                         if breaker:
@@ -833,7 +833,7 @@ class HeartbeatManager:
                     scheme, host, port = self._parse_peer_address(peer_addr)
                     scheme = (scheme or "http").lower()
                     url = f"{scheme}://{host}:{port}/relay/peers"
-                    async with session.get(url, headers=self._auth_headers()) as resp:
+                    async with session.get(url, headers=self._auth_headers(url)) as resp:
                         if resp.status != 200:
                             continue
                         data = await resp.json()
@@ -1054,7 +1054,7 @@ class HeartbeatManager:
                 if pending_relay_results:
                     payload["relay_results"] = list(pending_relay_results)
 
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status != 200:
                         self._stats.relay_heartbeat_failures += 1
                         return {"success": False, "error": f"HTTP {resp.status}"}

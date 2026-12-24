@@ -521,7 +521,7 @@ async def dispatch_selfplay_direct(
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url, headers=cluster_auth_headers(),
+                url, headers=cluster_auth_headers(url),
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
@@ -828,7 +828,7 @@ async def acquire_distributed_lock(
         payload = {"timeout": timeout_seconds}
 
         # Get auth token if available
-        headers = cluster_auth_headers()
+        headers = cluster_auth_headers(url)
 
         timeout = aiohttp.ClientTimeout(total=30.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -892,7 +892,7 @@ async def release_distributed_lock(lock_name: str) -> bool:
         url = f"{leader_url}/raft/lock/{lock_name}"
 
         # Get auth token if available
-        headers = cluster_auth_headers()
+        headers = cluster_auth_headers(url)
 
         timeout = aiohttp.ClientTimeout(total=30.0)
         async with aiohttp.ClientSession(timeout=timeout) as session:

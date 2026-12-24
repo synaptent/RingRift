@@ -74,7 +74,7 @@ def http_post(url: str, data: dict, timeout: int = 15) -> dict | None:
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode('utf-8'),
-            headers={"Content-Type": "application/json", **cluster_auth_headers()},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST"
         )
         with urllib.request.urlopen(req, timeout=timeout) as response:

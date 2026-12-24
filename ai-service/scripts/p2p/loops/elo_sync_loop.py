@@ -516,7 +516,7 @@ class EloSyncLoop(BaseLoop):
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
                 url = f"{coordinator_url}/elo/progress/db"
-                async with session.get(url, headers=cluster_auth_headers()) as resp:
+                async with session.get(url, headers=cluster_auth_headers(url)) as resp:
                     if resp.status == 200:
                         content = await resp.read()
                         if content:

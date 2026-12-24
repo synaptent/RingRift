@@ -743,7 +743,7 @@ class InitializationPhasesMixin(P2PMixinBase):
             games_at_last_nnue_train=getattr(self, "games_at_last_nnue_train", None),
             games_at_last_cmaes_train=getattr(self, "games_at_last_cmaes_train", None),
             improvement_cycle_manager=getattr(self, "improvement_cycle_manager", None),
-            auth_headers=lambda: self._auth_headers(),
+            auth_headers=self._auth_headers,
             urls_for_peer=lambda node_id, endpoint: self._urls_for_peer(node_id, endpoint),
             save_state_callback=lambda: self._save_state(),
             has_voter_quorum=lambda: self._check_quorum_health(),

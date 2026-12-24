@@ -159,7 +159,7 @@ class P2PSyncClient:
             url = f"http://{peer_host}:{peer_port}/sync/files"
             params = {"pattern": pattern}
 
-            async with session.get(url, headers=cluster_auth_headers(), params=params) as resp:
+            async with session.get(url, headers=cluster_auth_headers(url), params=params) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     return data.get("files", [])
@@ -196,7 +196,7 @@ class P2PSyncClient:
             local_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Stream download
-            async with session.get(url, headers=cluster_auth_headers(), params=params) as resp:
+            async with session.get(url, headers=cluster_auth_headers(url), params=params) as resp:
                 if resp.status != 200:
                     error_text = await resp.text()
                     logger.warning(f"Failed to download {remote_path}: {resp.status} - {error_text}")
@@ -378,7 +378,7 @@ class P2PSyncClient:
                 "files": files,
             }
 
-            async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     return data.get("success", False)

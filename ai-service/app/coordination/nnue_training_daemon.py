@@ -464,7 +464,7 @@ class NNUETrainingDaemon(HandlerBase):
             logger.info(f"NNUETrainingDaemon: Dispatching training for {config_key} to cluster")
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
-                async with session.post(dispatch_url, headers=cluster_auth_headers(), json=payload) as resp:
+                async with session.post(dispatch_url, headers=cluster_auth_headers(dispatch_url), json=payload) as resp:
                     if resp.status != 200:
                         error_msg = f"Dispatch failed with status {resp.status}"
                         logger.error(f"NNUETrainingDaemon: {error_msg}")
@@ -559,7 +559,7 @@ class NNUETrainingDaemon(HandlerBase):
 
         while time.time() - start_time < timeout:
             try:
-                async with session.get(status_url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with session.get(status_url, headers=cluster_auth_headers(status_url), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         jobs = result.get("jobs", {})

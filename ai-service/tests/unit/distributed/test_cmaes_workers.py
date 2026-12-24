@@ -373,13 +373,16 @@ def test_cluster_worker_client_gets_in(worker, monkeypatch, quiet):
     assert evaluator.evaluate_population(population)[0] == [FITNESS, FITNESS]
 
 
-def test_worker_client_keeps_the_token_on_the_private_network(token):
+def test_worker_client_keeps_the_token_on_the_private_network(token, monkeypatch):
+    monkeypatch.setenv(cluster_auth.HTTPS_HOSTS_ENV, "worker.example.com")
+
     def sent(url):
         return WorkerClient(url)._request("/evaluate", TASK)
 
     for private in ("100.64.1.1:8765", "http://cmaes-worker:8765", "https://worker.example.com"):
         assert sent(private).get_header("Authorization") == AUTH["Authorization"], private
-    assert sent("8.8.8.8:8765").get_header("Authorization") is None
+    for public in ("8.8.8.8:8765", "https://other.example.com"):
+        assert sent(public).get_header("Authorization") is None, public
     # Not among the headers that urllib repeats after a redirect
     assert "Authorization" not in sent("100.64.1.1:8765").headers
 
