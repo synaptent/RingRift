@@ -1254,7 +1254,7 @@ The Complete and Compact Rules now agree with this document on all of the points
 
 ## 12. Ambiguities and Underspecified Behaviors
 
-Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 records a decision the engines do not follow yet, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
+Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 records a decision of 23 December 2026, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
 
 ### 12.1 Forced elimination reachability
 
@@ -1323,7 +1323,7 @@ These can look like oversights. They are intended, and engines must not "correct
 
 - The **core, authoritative transition rules** are those encoded as RR-CANON rules in Sections 1–9.
 - Board-type differences are fully captured by RR-CANON-R001 and the parameterized use of `lineLength`, adjacency, and ring counts.
-- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173. The rules define no other way for a game to end by play; Section 12.6 records one engine shortcut that is to be removed.
+- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173. The rules define no other way for a game to end by play; Section 12.6 records an engine shortcut that was removed on 23 December 2026 and remains only in the optional explicit-v2 protocol.
 - When discrepancies between prose sources arise, this document wins, then [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md), then [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md).
 - The progress invariant RR-CANON-R191 guarantees finite termination and is useful for static and dynamic verification.
 

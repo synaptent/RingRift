@@ -210,7 +210,7 @@ Each subsection lists:
 - Turn rotation in [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts) and Python strict invariants ensure that:
   - Only permanently eliminated players (no rings anywhere, buried rings included) are skipped when choosing the next active player (R201).
   - Any ACTIVE state must offer at least one move or forced elimination to the current player (Python enforces this; TS assumes it via sequencing).
-- When one player controls every stack and no other player has a ring anywhere, both engines end the game at once in that player’s favour. The rules give no such win: that player still needs three full rounds, and the engines are to be changed; see `RULES_CANONICAL_SPEC.md` §12.6.
+- When one player controls every stack and no other player has a ring anywhere, there is no immediate win: that player still needs three full rounds. Both engines follow this since 23 December 2026, except in the optional explicit-v2 protocol; see `RULES_CANONICAL_SPEC.md` §12.6.
 - Multi‑player stalemates (3–4 players) rely purely on the stalemate ladder; dynamic tests currently emphasise 2‑player cases, though the ladder is symmetric in player count.
 - S‑invariant accounting is centralised in [`TypeScript.computeProgressSnapshot()`](../../src/shared/engine/core.ts) and is used extensively in backend / sandbox history and TS↔Python parity, as well as in Python self‑play soaks.
 
@@ -218,7 +218,7 @@ Each subsection lists:
 
 - **Interaction classification:**
   - `Faithful` for ring‑elimination, territory victories, last‑player‑standing, bare‑board stalemate, and S‑invariant progress.
-- **Remaining differences:** the seat from which last‑player‑standing rounds are counted, and the immediate win described above (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
+- **Remaining differences:** none for the winner, apart from the explicit‑v2 exception above. The ranking of the other players differs (`RULES_CANONICAL_SPEC.md` §12.7).
 - **Linked CCE issues:** `CCE‑006` (resolved).
 
 ### 2.5 Board Invariants, Repairs, and Long‑Running States
@@ -414,7 +414,7 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 - **Interaction / edge case:** Games where exactly one player has any real action available while others are inactive but stacks remain on the board.
 - **Intended behaviour (RR‑CANON):** The player wins once this has held for three consecutive full rounds, declared at the start of that player’s next turn. A real action only has to be available, not taken.
 - **Status:** Resolved. Implemented in [`TypeScript.lpsTracking`](../../src/shared/engine/lpsTracking.ts) and in Python. The 2025 engines did not implement it.
-- **Engines still to be changed:** they count rounds from a fixed seat, and they end the game at once when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
+- **Changed on 23 December 2026:** the three rounds may start at any seat, and there is no immediate win when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6).
 
 ### CCE‑007 – Forced‑elimination stack‑selection heuristic
 
