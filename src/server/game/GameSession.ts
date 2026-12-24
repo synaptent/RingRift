@@ -71,6 +71,7 @@ import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
 import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
 import { toClientState } from './clientState';
+import { sendGameState } from './sendGameState';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
 import {
@@ -523,7 +524,7 @@ export class GameSession {
             timestamp: new Date().toISOString(),
           };
 
-          socket.emit('game_state', payload);
+          sendGameState(socket, payload);
         }
       }
     };
@@ -1532,7 +1533,7 @@ export class GameSession {
             timestamp: new Date().toISOString(),
           };
 
-          socket.emit('game_state', payload);
+          sendGameState(socket, payload);
         }
       }
 
