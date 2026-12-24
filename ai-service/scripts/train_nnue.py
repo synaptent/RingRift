@@ -4699,10 +4699,9 @@ def train_nnue(
         trainer.gradient_accumulation = gradient_accumulation
         logger.info(f"Progressive accumulation: {gradient_accumulation} -> {base_accumulation} over {warmup_epochs} epochs")
 
-    # Cyclic LR setup - store initial LR for cycling
+    # Cyclic LR setup - keep the scheduled rates, without the waves
     if cyclic_lr:
-        for param_group in trainer.optimizer.param_groups:
-            param_group['initial_lr'] = param_group['lr']
+        scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
         logger.info(f"Cyclic LR enabled: period={cyclic_lr_period} epochs")
 
     # Progressive validation setup
@@ -4785,13 +4784,6 @@ def train_nnue(
             trainer.gradient_accumulation = base_accumulation
             logger.info(f"Progressive accumulation complete: now using {base_accumulation}")
 
-        # Cyclic LR: apply triangular modulation
-        if cyclic_lr and epoch >= warmup_epochs:
-            cycle_factor = get_cyclic_lr_factor(epoch, warmup_epochs, cyclic_lr_period)
-            for param_group in trainer.optimizer.param_groups:
-                base_lr = param_group.get('initial_lr', param_group['lr'])
-                param_group['lr'] = base_lr * cycle_factor
-
         # Dynamic batch scheduling: adjust batch size per epoch
         if batch_scheduler is not None:
             new_batch_size = batch_scheduler.get_batch_size(epoch)
@@ -4867,7 +4859,16 @@ def train_nnue(
         if model_ema is not None:
             model_ema.restore(model)
 
+        # The scheduler works out the next rate from the current one, so it must not see the waves
+        if cyclic_lr:
+            for param_group, scheduled_lr in zip(trainer.optimizer.param_groups, scheduled_lrs, strict=True):
+                param_group['lr'] = scheduled_lr
         trainer.update_scheduler(val_loss)
+        if cyclic_lr:
+            scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
+            cycle_factor = get_cyclic_lr_factor(epoch + 1, warmup_epochs, cyclic_lr_period)
+            for param_group in trainer.optimizer.param_groups:
+                param_group['lr'] *= cycle_factor
 
         # Update hard example mining errors
         if hard_miner is not None and (epoch + 1) % 2 == 0:  # Every 2 epochs
