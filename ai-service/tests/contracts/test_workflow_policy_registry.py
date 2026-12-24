@@ -84,6 +84,21 @@ def test_only_pull_request_runs_can_be_cancelled(name: str) -> None:
     assert "merge_group" in workflow["on"]
 
 
+def test_engine_parity_reports_on_every_pull_request() -> None:
+    # GitHub blocks a pull request until each required check reports a result,
+    # so a paths filter here would block every pull request it leaves out.
+    triggers = _workflow("parity-ci.yml")["on"]
+    assert triggers["pull_request"] == {"branches": ["main", "develop"]}
+    jobs = _workflow("parity-ci.yml")["jobs"]
+    for job in ("replay-parity-check", "replay-parity-check-3p", "replay-parity-check-4p"):
+        assert "if" not in jobs[job]
+        assert "continue-on-error" not in jobs[job]
+
+
+def test_config_validation_runs_in_a_merge_queue() -> None:
+    assert "merge_group" in _workflow("validate-config.yml")["on"]
+
+
 def test_checked_in_workflow_policy_passes_checker() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER_PATH)],
