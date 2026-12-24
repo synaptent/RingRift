@@ -113,14 +113,13 @@ ensure_local_env() {
     return 0
   fi
 
+  # Without JWT secrets the server makes its own (src/server/config/devJwtSecret.ts)
   echo "[play] Creating minimal local .env"
   cat >"$ROOT_DIR/.env" <<'EOF'
 NODE_ENV=development
 PORT=3000
 DATABASE_URL=postgresql://ringrift:password@localhost:5432/ringrift
 REDIS_URL=redis://localhost:6379
-JWT_SECRET=dev-jwt-secret-for-local-demo-only-32chars
-JWT_REFRESH_SECRET=dev-refresh-secret-for-local-demo-32chars
 AI_SERVICE_URL=http://localhost:8001
 ENABLE_SANDBOX_AI_ENDPOINTS=true
 RINGRIFT_RULES_MODE=ts

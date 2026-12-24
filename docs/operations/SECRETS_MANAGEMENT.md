@@ -58,10 +58,15 @@ RingRift uses several types of secrets:
 
 ### Default Development Secrets
 
-In development and staging mode, a missing or placeholder JWT secret is replaced by a random one:
+With `NODE_ENV=development` or `NODE_ENV=staging`, a missing or published JWT secret is replaced by a random one:
 
 - It is kept in a private file in `~/.ringrift` (or `RINGRIFT_DEV_SECRET_DIR`), so sessions survive a restart
 - A published example value in that file is replaced too
+
+Our staging setup runs with `NODE_ENV=production`, so it needs real secrets.
+
+Other settings in development:
+
 - `DATABASE_URL` is optional (uses local PostgreSQL)
 - `REDIS_URL` defaults to `redis://localhost:6379`
 
