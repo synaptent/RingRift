@@ -2002,7 +2002,7 @@ Days of inactivity before considering a user for cleanup operations. Used for id
 | Default  | `7`      |
 | Required | No       |
 
-Days to retain unverified user accounts, counted from when the confirmation email was sent, before soft-deleting them. Accounts that were never sent one are kept. [`cleanupUnverifiedAccounts()`](../../src/server/services/DataRetentionService.ts) marks these accounts as deleted with `isActive: false`.
+Days to retain unverified user accounts, counted from when the confirmation email was sent, before soft-deleting them. Accounts that were never sent one are kept. [`cleanupUnverifiedAccounts()`](../../src/server/services/DataRetentionService.ts) marks these accounts as deleted with `isActive: false` and replaces their email address and username, so both can be used again at once.
 
 ### `DATA_RETENTION_GAME_DATA_MONTHS`
 

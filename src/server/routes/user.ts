@@ -17,7 +17,7 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
-import { DELETED_USER_PREFIX, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
+import { deletedAccountData, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -766,23 +766,6 @@ router.get(
   })
 );
 
-function anonymizedEmail(user: { id: string; email: string }): string {
-  return `deleted+${user.id}@example.invalid`;
-}
-
-/**
- * Anonymised username for a deleted account: `DeletedPlayer_` + the last eight
- * characters of the user id.
- *
- * The tail is used, not the head, because ids are Prisma cuid values whose first
- * characters are a millisecond timestamp: accounts created within a few tens of
- * milliseconds share their first eight characters, and `User.username` is unique.
- * The tail is the random block, which differs between accounts.
- */
-function anonymizedUsername(user: { id: string; username: string }): string {
-  return `${DELETED_USER_PREFIX}${user.id.slice(-8)}`;
-}
-
 /**
  * Format a player object for display, handling deleted users.
  * @param player Player data from database query
@@ -1373,19 +1356,7 @@ router.delete(
       // moves contain no PII (just game positions and actions).
       await tx.user.update({
         where: { id: userId },
-        data: {
-          isActive: false,
-          deletedAt: new Date(),
-          tokenVersion: {
-            increment: 1,
-          },
-          verificationToken: null,
-          verificationTokenExpires: null,
-          passwordResetToken: null,
-          passwordResetExpires: null,
-          email: anonymizedEmail(user),
-          username: anonymizedUsername(user),
-        },
+        data: { ...deletedAccountData(userId), deletedAt: new Date() },
       });
 
       // Best-effort cleanup of any persisted refresh tokens for this user.

@@ -34,6 +34,7 @@ describe('DataRetentionService', () => {
     user: {
       deleteMany: jest.Mock;
       updateMany: jest.Mock;
+      findMany: jest.Mock;
     };
     refreshToken: {
       deleteMany: jest.Mock;
@@ -46,6 +47,7 @@ describe('DataRetentionService', () => {
       user: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       refreshToken: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -90,7 +92,10 @@ describe('DataRetentionService', () => {
     it('should run all cleanup tasks in parallel', async () => {
       mockPrisma.user.deleteMany.mockResolvedValue({ count: 5 });
       mockPrisma.refreshToken.deleteMany.mockResolvedValue({ count: 10 });
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 3 });
+      mockPrisma.user.findMany.mockImplementation(async ({ where }) =>
+        where.deletedAt === null ? [{ id: 'a' }, { id: 'b' }, { id: 'c' }] : []
+      );
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any);
       const report = await service.runRetentionTasks();
@@ -241,7 +246,11 @@ describe('DataRetentionService', () => {
 
   describe('cleanupUnverifiedAccounts', () => {
     it('should soft-delete unverified accounts past threshold', async () => {
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 7 });
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: 'user-00000001' },
+        { id: 'user-00000002' },
+      ]);
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any, {
         unverifiedAccountRetentionDays: 7,
@@ -249,9 +258,12 @@ describe('DataRetentionService', () => {
 
       const result = await service.cleanupUnverifiedAccounts();
 
-      expect(result).toBe(7);
+      expect(result).toBe(2);
+      // Everything changes in one update, which repeats the conditions.
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledTimes(2);
       expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
         where: {
+          id: 'user-00000001',
           emailVerified: false,
           verificationEmailSentAt: { lt: expect.any(Date) },
           deletedAt: null,
@@ -259,12 +271,46 @@ describe('DataRetentionService', () => {
         data: {
           deletedAt: expect.any(Date),
           isActive: false,
+          tokenVersion: { increment: 1 },
+          verificationToken: null,
+          verificationTokenExpires: null,
+          passwordResetToken: null,
+          passwordResetExpires: null,
+          email: 'deleted+user-00000001@example.invalid',
+          username: 'DeletedPlayer_00000001',
         },
       });
     });
 
+    it('still marks the account, and the others, when a placeholder is already taken', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'first' }, { id: 'second' }]);
+      mockPrisma.user.updateMany
+        .mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }))
+        .mockResolvedValue({ count: 1 });
+
+      const service = new DataRetentionService(mockPrisma as any);
+
+      expect(await service.cleanupUnverifiedAccounts()).toBe(2);
+      expect(logger.error).toHaveBeenCalledWith(expect.any(String), { userId: 'first' });
+      const { where, data } = mockPrisma.user.updateMany.mock.calls[1][0];
+      expect(where).toMatchObject({ id: 'first', emailVerified: false, deletedAt: null });
+      expect(data).toMatchObject({ deletedAt: expect.any(Date), isActive: false });
+      expect(data).not.toHaveProperty('email');
+      expect(data).not.toHaveProperty('username');
+    });
+
+    it('reports any other database error', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'first' }]);
+      mockPrisma.user.updateMany.mockRejectedValue(new Error('connection lost'));
+
+      const service = new DataRetentionService(mockPrisma as any);
+
+      await expect(service.cleanupUnverifiedAccounts()).rejects.toThrow('connection lost');
+    });
+
     it('should log when accounts are soft-deleted', async () => {
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 4 });
+      mockPrisma.user.findMany.mockResolvedValue(['a', 'b', 'c', 'd'].map((id) => ({ id })));
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any);
       await service.cleanupUnverifiedAccounts();
@@ -276,10 +322,12 @@ describe('DataRetentionService', () => {
     });
 
     it('should not log when no accounts are soft-deleted', async () => {
+      // Found, but confirmed before the update.
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'a' }]);
       mockPrisma.user.updateMany.mockResolvedValue({ count: 0 });
 
       const service = new DataRetentionService(mockPrisma as any);
-      await service.cleanupUnverifiedAccounts();
+      expect(await service.cleanupUnverifiedAccounts()).toBe(0);
 
       const infoCalls = (logger.info as jest.Mock).mock.calls.filter((call) =>
         call[0].includes('Soft-deleted')
