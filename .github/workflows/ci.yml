@@ -942,7 +942,12 @@ jobs:
         run: |
           retry() {
             for try in 1 2 3; do
-              "$@" && return
+              if [ "$try" = 1 ] && [ "$1" = sudo ]; then
+                case "$SUITE" in part-1) cut=3 ;; part-2) cut=7 ;; *) cut=10 ;; esac
+                sudo timeout -k 10 "$cut" "${@:6}" && return
+              else
+                "$@" && return
+              fi
               echo "::warning::Try $try failed or ran out of time: $*"
               sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
               sudo dpkg --configure -a || true
