@@ -167,7 +167,9 @@ def _replay(cursor: sqlite3.Cursor, unchecked: set[str]) -> RebuildReport:
     before = _read_ratings(cursor, configurations)
     _reset(cursor, before, "peak_rating" in rating_columns)
     for match in to_rate:
-        report.rated += _rate(rater, match, "metadata" in columns)
+        if not _rate(rater, match, "metadata" in columns):
+            raise ValueError(f"match {match['game_id']} can't be rated, so nothing was changed")
+        report.rated += 1
     _finish(cursor, before, configurations, "peak_rating" in rating_columns)
 
     after = _read_ratings(cursor, configurations)

@@ -249,6 +249,25 @@ python scripts/elo_reconciliation_cli.py reconcile-all
 python scripts/elo_reconciliation_cli.py reconcile-all --hosts "host1,host2"
 ```
 
+### Recalculating Ratings
+
+```bash
+# List the ratings that would change, without changing anything
+python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate --dry-run
+
+# Recalculate. Saves a copy of the database first.
+python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate
+```
+
+Syncing never needs this. It is for a database whose ratings are known to be wrong. Ratings that were imported or set by hand are listed as deleted, because no match explains them.
+
+**If it refuses,** nothing has changed, and the ratings that were there are still in use. It refuses if matches do not say which model played, and lists the names. That information cannot be recovered from the database, so:
+
+1. Keep the ratings as they are. Do not add hashes or remove matches or links to get past the refusal: the result would mix the results of different models under one name.
+2. To get a rating that can be trusted, register the model under a name of its own and play new matches. They are saved with the hash of the model file. Names with a search method, such as `ringrift_best_hex8_2p:gumbel_mcts:d2`, and models that are not registered have no hash yet.
+3. To start over, use a new, empty database, and keep the old one for reference.
+4. If it says that two names are one model with separate ratings, their links contradict each other. Report it, with the names.
+
 ## Prometheus Metrics
 
 ### Promotion Metrics
