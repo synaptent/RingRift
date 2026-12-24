@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 
 from app.coordination.daemon_manager import (
     DaemonManager,
@@ -46,20 +47,20 @@ def manager_config():
     )
 
 
-@pytest.fixture
-def manager(manager_config):
-    """Create fresh DaemonManager for each test."""
+@pytest_asyncio.fixture
+async def manager(manager_config):
+    """Create fresh DaemonManager for each test.
+
+    The teardown shuts the manager down while the event loop still runs. On
+    Python 3.11 asyncio.wait_for can swallow a cancel, so a health loop that is
+    only cancelled when the event loop closes may run on and hang the test run.
+    """
     DaemonManager.reset_instance()
     mgr = DaemonManager(manager_config)
     mgr._factories.clear()
     mgr._daemons.clear()
     yield mgr
-    mgr._running = False
-    if mgr._shutdown_event:
-        mgr._shutdown_event.set()
-    for info in list(mgr._daemons.values()):
-        if info.task and not info.task.done():
-            info.task.cancel()
+    await mgr.shutdown()
     DaemonManager.reset_instance()
 
 
