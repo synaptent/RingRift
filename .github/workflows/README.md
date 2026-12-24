@@ -308,8 +308,8 @@ needs, so none waits for another.
   not succeed. Add each new job to its `needs` list; a contract test checks this.
 - A newer push to a pull request cancels that pull request's older run. Runs on
   `main`, `develop` and the merge queue are never cancelled this way.
-- `ci.yml`, `supported-path.yml` and `parity-ci.yml` also accept `merge_group`,
-  so a GitHub merge queue can use them. Turning a queue on, and choosing which
+- `ci.yml`, `supported-path.yml`, `parity-ci.yml` and `validate-config.yml` also
+  accept `merge_group`, so a GitHub merge queue can use them. Turning a queue on, and choosing which
   checks are required, are repository settings.
 
 ## Environment Variables
@@ -370,7 +370,7 @@ View build status:
 
 ### Purpose
 
-Automatically verifies TS↔Python engine parity on PRs that modify rules/engine code. Blocks merges when semantic divergences are detected.
+Automatically verifies TS↔Python engine parity on every PR. Fails when semantic divergences are detected.
 
 ### What Gets Verified
 
@@ -380,15 +380,9 @@ Automatically verifies TS↔Python engine parity on PRs that modify rules/engine
 
 ### Trigger Conditions
 
-The workflow runs when PRs modify:
-
-- `src/shared/engine/**` - TypeScript engine
-- `src/client/sandbox/**` - TypeScript sandbox adapter
-- `ai-service/app/rules/**` - Python rules implementation
-- `ai-service/app/game_engine/**` and `ai-service/archive/deprecated_ai/_game_engine_legacy.py` - Python GameEngine
-- Shared types, replay readers, parity tests, snapshots and reference generator listed in the workflow
-- `ai-service/app/db/game_replay.py` - Python replay DB
-- Parity scripts and canonical databases
+The workflow runs on every PR to `main` or `develop`, and in a merge queue. It has
+no paths filter, so its results can be required: GitHub blocks a PR for as long as
+a required check has not reported.
 
 ### Running Locally
 
