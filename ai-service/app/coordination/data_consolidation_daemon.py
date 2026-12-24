@@ -33,6 +33,7 @@ from app.coordination.canonical_schema import (
     find_game_not_in_canonical,
     import_version,
     read_moves,
+    refuse_damaged,
 )
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.event_utils import make_config_key, parse_config_key
@@ -725,6 +726,7 @@ class DataConsolidationDaemon(HandlerBase):
                 move_counts = self._batch_count_moves(source_conn, candidate_ids)
 
             now = time.time()
+            checked = False
 
             for row in all_rows:
                 stats["scanned"] += 1
@@ -752,6 +754,9 @@ class DataConsolidationDaemon(HandlerBase):
                         stats["invalid"] += 1
                         continue
 
+                if not checked:  # Only now, as it reads the whole file
+                    refuse_damaged(source_conn, source_db)
+                    checked = True
                 stats["valid"] += 1
 
                 # Insert game into target
@@ -820,7 +825,7 @@ class DataConsolidationDaemon(HandlerBase):
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
-                except sqlite3.Error as e:
+                except Exception as e:  # Any error, or a part of the game would stay
                     if not target_conn.in_transaction:
                         raise  # SQLite has undone the whole transaction, not just this game
                     target_conn.execute("ROLLBACK TO merge_game")

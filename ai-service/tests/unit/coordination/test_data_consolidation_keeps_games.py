@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.coordination.canonical_schema import _open_read_only, ensure_canonical_schema
+from app.coordination.canonical_schema import _open_read_only, copy_game_data, ensure_canonical_schema
 from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
 from app.coordination.disk_space_manager_daemon import DiskSpaceConfig, DiskSpaceManagerDaemon, DiskStatus
 from app.db import GameReplayDB
@@ -244,6 +244,126 @@ def test_import_stays_if_an_index_hides_moves(daemon, tmp_path, damaged):
         _hide_last_moves(source)
     _consolidate(daemon)
     assert source.exists()
+
+
+def test_damaged_import_stays_if_canonical_has_the_part_it_shows(daemon, tmp_path, caplog):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    _run_sql(canonical, "DELETE FROM game_moves WHERE move_number > 4")
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _hide_last_moves(source)
+    assert _consolidate(daemon).games_duplicate == 1
+    assert source.exists()
+    assert "is damaged" in caplog.text
+
+
+@pytest.mark.parametrize("damage", ["hidden by an index", "last moves gone", "first moves gone", "gap"])
+def test_shortened_game_does_not_keep_the_full_copy_out(daemon, tmp_path, caplog, damage):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    if damage == "hidden by an index":
+        _hide_last_moves(source)
+    elif damage == "last moves gone":
+        _run_sql(source, "DELETE FROM game_moves WHERE move_number > 5")
+    else:
+        first = 0 if damage == "first moves gone" else 3
+        _run_sql(source, "DELETE FROM game_moves WHERE move_number IN (?, ? + 1)", first, first)
+        _run_sql(source, "UPDATE games SET total_moves = 6")
+    assert _consolidate(daemon).games_merged == 0
+    assert source.exists()
+    assert ("is damaged" if damage == "hidden by an index" else "Error inserting game a: it has") in caplog.text
+
+    full = _make_db(tmp_path / "owc_imports" / "b.db", {"a": SQUARE8_2P})
+    assert _consolidate(daemon).games_merged == 1
+    assert _moves_by_game(tmp_path / "canonical_square8_2p.db") == {"a": _expected(SQUARE8_2P)}
+    assert not full.exists()
+
+
+@pytest.mark.parametrize("number", ["x", (3).to_bytes(8, "little")])
+def test_game_with_a_bad_move_number_is_left_out_alone(daemon, tmp_path, number):
+    games = {"a": SQUARE8_2P, "b": SQUARE8_2P, "c": SQUARE8_2P}
+    source = _make_db(tmp_path / "owc_imports" / "a.db", games)
+    _run_sql(source, "UPDATE game_moves SET move_number = ? WHERE game_id = 'b' AND move_number = 3", number)
+    assert _consolidate(daemon).games_merged == 2
+    assert source.exists()
+    canonical = tmp_path / "canonical_square8_2p.db"
+    assert _moves_by_game(canonical) == dict.fromkeys(("a", "c"), _expected(SQUARE8_2P))
+
+    _make_db(tmp_path / "owc_imports" / "b.db", games)
+    assert _consolidate(daemon).games_merged == 1
+    assert _moves_by_game(canonical) == dict.fromkeys(games, _expected(SQUARE8_2P))
+
+
+def test_unexpected_error_leaves_no_part_of_a_game(daemon, tmp_path):
+    def fail_after_b(source, target, game_id):
+        copy_game_data(source, target, game_id)
+        if game_id == "b":
+            raise TypeError("made up")
+
+    _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P, "b": SQUARE8_2P, "c": SQUARE8_2P})
+    with patch("app.coordination.data_consolidation_daemon.copy_game_data", fail_after_b):
+        assert _consolidate(daemon).games_merged == 2
+    canonical = tmp_path / "canonical_square8_2p.db"
+    assert _moves_by_game(canonical) == dict.fromkeys(("a", "c"), _expected(SQUARE8_2P))
+    assert _run_sql(canonical, "SELECT COUNT(*) FROM game_moves WHERE game_id = 'b'") == [(0,)]
+
+
+def test_moves_can_be_numbered_from_1(daemon, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _run_sql(source, "UPDATE game_moves SET move_number = move_number + 100")
+    _run_sql(source, "UPDATE game_moves SET move_number = move_number - 99")
+    assert _consolidate(daemon).games_merged == 1
+    assert not source.exists()
+
+
+CHOICE = "INSERT INTO game_choices VALUES ('a', 3, 'line', 1, '[1, 2]', '1', NULL)"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "UPDATE game_moves SET move_json = json_set(move_json, '$.note', 'x') WHERE move_number = 4",
+        "UPDATE games SET rng_seed = 42",
+        "UPDATE games SET metadata_json = json_set(metadata_json, '$.note', 'x')",
+        "UPDATE games SET metadata_json = 'cut off'",
+        "UPDATE game_players SET player_number = 3 WHERE player_number = 2",
+        CHOICE,
+    ],
+)
+def test_import_with_more_than_canonical_has_stays(daemon, tmp_path, extra):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _run_sql(source, extra)
+    assert _consolidate(daemon).games_duplicate == 1
+    assert source.exists()
+
+    _run_sql(canonical, extra)
+    _consolidate(daemon)
+    assert not source.exists()
+
+
+def test_import_with_choices_stays_if_canonical_has_no_table_for_them(daemon, tmp_path):
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _run_sql(source, CHOICE)
+    assert _consolidate(daemon).games_merged == 1
+    assert source.exists()
+
+
+def test_import_goes_if_only_canonical_has_more(daemon, tmp_path):
+    canonical = _make_db(tmp_path / "canonical_square8_2p.db", {"a": SQUARE8_2P})
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
+    _run_sql(canonical, "UPDATE games SET rng_seed = 42, metadata_json = json_set(metadata_json, '$.note', 'x')")
+    _run_sql(canonical, "UPDATE game_moves SET move_json = json_set(move_json, '$.note', 'x')")
+    _run_sql(source, "DELETE FROM game_players")
+    _consolidate(daemon)
+    assert not source.exists()
+
+
+def test_lost_history_entries_are_logged(daemon, tmp_path, caplog):
+    """Nearly every import has them, so they don't keep it."""
+    source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P}, history=True)
+    with caplog.at_level("INFO"):
+        assert _consolidate(daemon).games_merged == 1
+    assert not source.exists()
+    assert "Only the import has its 8 rows of game_history_entries" in caplog.text
 
 
 def test_import_that_changes_during_the_check_stays(daemon, tmp_path):

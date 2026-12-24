@@ -8,6 +8,7 @@ of them can make or fill a database that the others, or GameReplayDB, can't use.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import zlib
 from collections.abc import Callable, Iterator
@@ -20,7 +21,10 @@ from pydantic import ValidationError
 from app.config.thresholds import SQLITE_TIMEOUT
 from app.db.game_replay import SCHEMA_VERSION
 from app.db.replay_serialization import _decompress_json, _deserialize_move
+from app.models import Move
 from app.utils.sqlite_utils import connect_safe
+
+logger = logging.getLogger(__name__)
 
 _GAME_TABLES = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
 # Tables of GameReplayDB that aren't copied, but can hold rows of a game
@@ -212,6 +216,36 @@ def ensure_canonical_schema(db_path: Path) -> None:
         conn.commit()
 
 
+def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
+    """Raise sqlite3.DatabaseError if a database is damaged.
+
+    An index can hide rows. A merge would then copy only a part of a game, and as canonical
+    has its id from then on, the full copy would never get in.
+    """
+    damage = source.execute("PRAGMA integrity_check(1)").fetchone()[0]
+    if damage != "ok":
+        raise sqlite3.DatabaseError(f"{source_db} is damaged: {damage}")
+
+
+def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:
+    """Raise sqlite3.IntegrityError if a game has fewer moves than it should, or a gap in them."""
+    # numpy numbers are stored as raw bytes, which SQLite sorts after all others
+    bad = source.execute(
+        "SELECT move_number FROM game_moves WHERE game_id = ? AND typeof(move_number) != 'integer' LIMIT 1",
+        (game_id,),
+    ).fetchone()
+    if bad:
+        raise sqlite3.IntegrityError(f"it has a move whose number is {bad[0]!r}")
+    count, first, last = source.execute(
+        "SELECT COUNT(DISTINCT move_number), MIN(move_number), MAX(move_number) FROM game_moves WHERE game_id = ?",
+        (game_id,),
+    ).fetchone()
+    total = source.execute("SELECT total_moves FROM games WHERE game_id = ?", (game_id,)).fetchone()[0] or 0
+    # Some programs number the moves from 1
+    if count < total or (count and (first not in (0, 1) or last - first + 1 != count)):
+        raise sqlite3.IntegrityError(f"it has {count} moves, up to number {last}, and should have {total}")
+
+
 def _last_state(conn: sqlite3.Connection, game_id: str) -> int:
     """Return the number of the last move with a stored state, or -1 if there is none."""
     last = -1
@@ -244,8 +278,9 @@ def copy_game_data(source: sqlite3.Connection, target: sqlite3.Connection, game_
     """Copy a new game's moves, states and players, as far as the target has the columns.
 
     Raises sqlite3.Error if anything can't be copied, so that the caller can leave the
-    game out rather than keep part of it.
+    game out rather than keep part of it. That includes a game with missing moves.
     """
+    _refuse_missing_moves(source, game_id)
     _remove_left_rows(source, target, game_id)
     for table in _GAME_TABLES:
         target_columns = _columns(target, table)
@@ -304,18 +339,51 @@ def read_start(conn: sqlite3.Connection, game_id: str) -> dict[str, Any] | None:
     return {key: value for key, value in start.items() if key not in ("id", "createdAt", "lastMoveAt")}
 
 
-def _read_move_probs(conn: sqlite3.Connection, game_id: str) -> set[tuple[int, str]]:
-    if "move_probs" not in _columns(conn, "game_moves"):
-        return set()
-    return set(
-        conn.execute(
-            "SELECT move_number, move_probs FROM game_moves WHERE game_id = ? AND move_probs IS NOT NULL", (game_id,)
-        )
-    )
+_MOVE_FIELDS = set(Move.model_fields) | {field.alias for field in Move.model_fields.values()}
+
+
+def _read_unknown_fields(conn: sqlite3.Connection, game_id: str) -> set[tuple[int, str, str]]:
+    """Return what a game's stored moves have besides the fields of Move, which read_moves drops."""
+    rows = conn.execute("SELECT move_number, move_json FROM game_moves WHERE game_id = ?", (game_id,))
+    return {
+        (number, key, json.dumps(value, sort_keys=True))
+        for number, move in rows
+        for key, value in json.loads(move).items()
+        if key not in _MOVE_FIELDS and value is not None
+    }
+
+
+def _has_rows_of(
+    source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str, table: str, *wanted: str
+) -> bool:
+    """Tell whether canonical has a game's rows of a table, as far as the source has these columns."""
+    columns = [c for c in wanted if c in _columns(source, table)]
+    if not columns:
+        return True
+    query = f"SELECT {','.join(columns)} FROM {table} WHERE game_id = ? AND {columns[-1]} IS NOT NULL"
+    rows = set(source.execute(query, (game_id,)))
+    if not rows:
+        return True
+    return set(columns) <= _columns(canonical, table) and rows <= set(canonical.execute(query, (game_id,)))
+
+
+def _has_metadata_of(source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str) -> bool:
+    """Tell whether canonical has a game's rng_seed, and a value for each key of its metadata."""
+    known = _columns(source, "games")
+    seed, metadata = (c if c in known else "NULL" for c in ("rng_seed", "metadata_json"))
+    query = f"SELECT {seed}, {metadata} FROM games WHERE game_id = ?"
+    source_seed, source_metadata = source.execute(query, (game_id,)).fetchone()
+    canonical_seed, canonical_metadata = canonical.execute(query, (game_id,)).fetchone()
+    if source_seed is not None and source_seed != canonical_seed:
+        return False
+    if not source_metadata or source_metadata == canonical_metadata:
+        return True
+    keys = {key for key, value in json.loads(source_metadata).items() if value is not None}
+    return keys <= json.loads(canonical_metadata or "{}").keys()
 
 
 def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str) -> bool:
-    """Tell whether canonical has the moves, move_probs, result and start that the source has."""
+    """Tell whether canonical has all of a game that find_game_not_in_canonical compares."""
     try:
         moves = read_moves(source, game_id)
         if not moves or moves != read_moves(canonical, game_id):
@@ -325,12 +393,21 @@ def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, gam
         query = f"SELECT {result} FROM games WHERE game_id = ?"
         if source.execute(query, (game_id,)).fetchall() != canonical.execute(query, (game_id,)).fetchall():
             return False
-        if not _read_move_probs(source, game_id) <= _read_move_probs(canonical, game_id):
+        if not _read_unknown_fields(source, game_id) <= _read_unknown_fields(canonical, game_id):
             return False
+        if not _has_metadata_of(source, canonical, game_id):
+            return False
+        for table, *columns in (
+            ("game_moves", "move_number", "move_probs"),
+            ("game_players", "player_number"),
+            ("game_choices", "move_number", "choice_type", "options_json", "selected_option_json"),
+        ):
+            if not _has_rows_of(source, canonical, game_id, table, *columns):
+                return False
         start = read_start(source, game_id)
         return start is None or start == read_start(canonical, game_id)
     except (AttributeError, TypeError, ValueError, OSError, EOFError, zlib.error):
-        return False  # A starting position that can't be read
+        return False  # A move, starting position or metadata that can't be read
 
 
 def import_version(import_db: Path) -> tuple[int, ...]:
@@ -345,21 +422,24 @@ def import_version(import_db: Path) -> tuple[int, ...]:
 def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, int], Path]) -> str | None:
     """Return the first game of an import that its canonical database doesn't hold as it is.
 
-    Each game is read back from both. Canonical must have the same moves and result, and
-    the starting position and move_probs if the import has them. Not compared, as they
-    aren't copied or not needed to replay a game: intermediate positions, players, choices,
-    history entries, features, search statistics.
+    Each game is read back from both. Canonical must have the same moves and result. It
+    must also have these, if the import has them: the starting position, move_probs, rng_seed,
+    player rows, choices, each key of the metadata, and move fields that Move doesn't know.
+
+    Not compared:
+    - History entries and features. Nearly every database of GameReplayDB has them, and the
+      daemons don't copy them, so an import would never go. Their number is logged.
+    - Intermediate positions, search statistics, and what the player rows and metadata say.
+    - ai_reasoning of a choice, unknown fields inside a move's from or to, and columns of games
+      such as parity_status, engine_mode and opponent.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
     the import is damaged, as games or moves could then be missing without a sign.
+
+    Nothing may write to an import in place. A caller can see a change during the check with
+    import_version, but a game saved just before the file is deleted is lost.
     """
     with _open_read_only(import_db) as source:
-        # Finds an index that hides rows. Canonical needs no such check: a hidden row there
-        # is a difference, which keeps the import.
-        damage = source.execute("PRAGMA integrity_check(1)").fetchone()[0]
-        if damage != "ok":
-            raise sqlite3.DatabaseError(f"{import_db} is damaged: {damage}")
-
         games: dict[tuple[str, int], list[str]] = {}
         for board_type, num_players, game_id in source.execute(
             "SELECT board_type, num_players, game_id FROM games"
@@ -388,4 +468,16 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
                 for game_id in game_ids:
                     if not _is_same_game(source, canonical, game_id):
                         return game_id
+
+        # Last, as it reads the whole file. Canonical needs no such check: a hidden row there
+        # is a difference, which keeps the import.
+        refuse_damaged(source, import_db)
+        not_copied = {
+            table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("game_history_entries", "game_nnue_features")
+            if _columns(source, table)
+        }
+        if any(not_copied.values()):
+            rows = " and ".join(f"{count} rows of {table}" for table, count in not_copied.items() if count)
+            logger.info(f"All games of {import_db.name} are in canonical. Only the import has its {rows}")
     return None
