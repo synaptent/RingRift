@@ -28,6 +28,8 @@ REPLY_FIRST_SECONDS = 0.1
 WORK_SECONDS = 0.002
 REST_SECONDS = 0.008
 
+_TREES = ("last_root", "last_root_lite", "_training_root", "_training_root_lite")
+
 
 def take_apart(roots: Iterable[Any], keep: Iterable[Any] = (), rest: float = 0.0) -> int:
     """Cut the links of every node under ``roots``, but leave the trees in ``keep`` whole.
@@ -92,3 +94,10 @@ class TreeCleaner:
 
 
 tree_cleaner = TreeCleaner()
+
+
+def release_player(player: Any) -> None:
+    """Free the trees of a player that will not move again."""
+    trees = [getattr(player, name, None) for name in _TREES]
+    if any(tree is not None for tree in trees):
+        tree_cleaner.add(trees, [])
