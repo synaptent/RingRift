@@ -13,11 +13,14 @@ import asyncio
 import os
 import tempfile
 import time
+from unittest.mock import patch
 
 import pytest
 
 # Skip if coordination modules not available
 pytest.importorskip("app.coordination")
+
+from tests.fixtures.module_state import preserve_modules
 
 
 class TestCoordinationDefaults:
@@ -72,21 +75,13 @@ class TestCoordinationDefaults:
         """Test environment variable override."""
         from importlib import reload
 
-        # Set env var before import
-        original = os.environ.get("RINGRIFT_LOCK_TIMEOUT")
-        os.environ["RINGRIFT_LOCK_TIMEOUT"] = "9999"
-
-        try:
+        with preserve_modules("app.config.coordination_defaults"), patch.dict(
+            os.environ, {"RINGRIFT_LOCK_TIMEOUT": "9999"}
+        ):
             import app.config.coordination_defaults as cd
             reload(cd)
 
             assert cd.LockDefaults.LOCK_TIMEOUT == 9999
-        finally:
-            if original:
-                os.environ["RINGRIFT_LOCK_TIMEOUT"] = original
-            else:
-                os.environ.pop("RINGRIFT_LOCK_TIMEOUT", None)
-            reload(cd)
 
 
 class TestEventEmitters:
