@@ -189,6 +189,12 @@ def parse_move(
     # Parse placement_count for place_ring moves
     placement_count = move_dict.get("placement_count")
 
+    # The stack that paid for a recovery; files from before 23 Dec 2026 do not have it
+    extraction_stacks = move_dict.get("extractionStacks")
+    paying_stack = parse_pos_flexible(move_dict.get("extraction_stack"), effective_board_type)
+    if not extraction_stacks and paying_stack is not None:
+        extraction_stacks = (paying_stack.to_key(),)
+
     return Move(
         id=f"move-{move_number}",
         type=move_type,
@@ -197,6 +203,7 @@ def parse_move(
         to=to_pos,
         capture_target=capture_target,
         placement_count=placement_count,
+        extraction_stacks=tuple(extraction_stacks) if extraction_stacks else None,
         timestamp=timestamp,
         thinkTime=move_dict.get("think_time_ms", 0),
         moveNumber=move_number,
@@ -270,8 +277,9 @@ def _find_matching_candidate_move(
     from_pos: Position | None,
     to_pos: Position | None,
     must_move_from_key: str | None = None,
+    extraction_stacks: tuple[str, ...] | None = None,
 ) -> Move | None:
-    from_key = from_pos.to_key() if from_pos else None
+    from_key =from_pos.to_key() if from_pos else None
     to_key = to_pos.to_key() if to_pos else None
     if to_key is None and desired_type == MoveType.SKIP_CAPTURE:
         # Canonical skip_capture moves use a placeholder `to` position.
@@ -296,6 +304,9 @@ def _find_matching_candidate_move(
             continue
 
         if cand_to != to_key:
+            continue
+        # The engine offers one recovery per stack that could pay for it
+        if extraction_stacks and tuple(candidate.extraction_stacks or ()) != extraction_stacks:
             continue
         return candidate
 
@@ -527,6 +538,7 @@ def expand_gpu_jsonl_moves_to_canonical(
                 from_pos=gpu_move.from_pos,
                 to_pos=gpu_move.to,
                 must_move_from_key=state.must_move_from_stack_key,
+                extraction_stacks=gpu_move.extraction_stacks,
             )
             if matched is None and desired_type == MoveType.CHOOSE_LINE_OPTION:
                 # Files from before 23 Dec 2026 also use this name for exact-length lines,

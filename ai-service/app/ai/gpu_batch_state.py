@@ -176,6 +176,7 @@ class BatchGameState:
     # Move history: (batch_size, max_moves, 9)
     # Columns: [move_type, player, from_y, from_x, to_y, to_x, phase, capture_target_y, capture_target_x]
     # -1 indicates unused slot or N/A (e.g., capture_target for non-capture moves)
+    # A recovery keeps the stack that paid for it in the last two columns.
     # Phase column enables canonical export with phase tracking (December 2025)
     # Capture target columns enable canonical export of capture moves (December 2025)
     move_history: torch.Tensor
@@ -1107,7 +1108,9 @@ class BatchGameState:
                 "phase": GamePhase(phase).name if phase >= 0 else None,
             }
             if capture_target_y >= 0 and capture_target_x >= 0:
-                move["capture_target"] = (capture_target_y, capture_target_x)
+                # Recoveries keep the stack that paid for them in these columns
+                key = "extraction_stack" if move_type == MoveType.RECOVERY_SLIDE else "capture_target"
+                move[key] = (capture_target_y, capture_target_x)
             moves.append(move)
 
         return moves
@@ -1167,7 +1170,9 @@ class BatchGameState:
                 }
                 # Include capture_target for capture moves (needed for correct replay)
                 if capture_target_y >= 0 and capture_target_x >= 0:
-                    move["capture_target"] = (capture_target_y, capture_target_x)
+                    # Recoveries keep the stack that paid for them in these columns
+                    key = "extraction_stack" if move_type == MoveType.RECOVERY_SLIDE else "capture_target"
+                    move[key] = (capture_target_y, capture_target_x)
                 game_moves.append(move)
             all_moves.append(game_moves)
 
