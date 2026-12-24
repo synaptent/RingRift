@@ -51,7 +51,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # Path setup
-from app.training.elo_algorithms import compute_elo_update, is_random_participant, pairwise_base_k
+from app.training.elo_algorithms import (
+    build_resolved_elo_updates,
+    compute_elo_update,
+    is_random_participant,
+    pairwise_base_k,
+)
 from app.training.elo_api import (
     get_database_stats,  # noqa: F401
     get_elo_trend,  # noqa: F401
@@ -730,47 +735,50 @@ class EloService(EloReportingMixin):
         row = cursor.fetchone()
         return row[0] if row else None
 
-    def _create_participant_alias(
-        self,
-        primary_id: str,
-        alias_id: str,
-        content_sha256: str,
-    ) -> None:
-        """Create an alias relationship between two participant IDs.
+    def _drop_stale_aliases_for_hash(self, participant_id: str, content_sha256: str) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                "DELETE FROM participant_aliases WHERE (alias_participant_id = ? OR primary_participant_id = ?) AND content_sha256 != ?",
+                (participant_id, participant_id, content_sha256),
+            )
 
-        The primary_id is the canonical participant, and alias_id references
-        the same model content.
-
-        Args:
-            primary_id: The canonical participant ID (with most games)
-            alias_id: The alias participant ID pointing to same model
-            content_sha256: SHA256 hash of the shared model content
-        """
+    def _create_participant_alias(self, primary_id: str, alias_id: str, content_sha256: str) -> None:
+        """Create an alias linking alias_id to primary_id without forming cycles."""
         if primary_id == alias_id:
             return
         with self._transaction() as conn:
-            conn.execute("""
-                INSERT OR IGNORE INTO participant_aliases
-                (primary_participant_id, alias_participant_id, content_sha256)
-                VALUES (?, ?, ?)
-            """, (primary_id, alias_id, content_sha256))
+            conn.execute(
+                "DELETE FROM participant_aliases WHERE (alias_participant_id = ? OR primary_participant_id = ?) AND content_sha256 != ?",
+                (alias_id, alias_id, content_sha256),
+            )
+            seen, cur = {alias_id}, primary_id
+            while cur:
+                if cur in seen:
+                    return
+                seen.add(cur)
+                row = conn.execute(
+                    "SELECT primary_participant_id FROM participant_aliases WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (cur,),
+                ).fetchone()
+                cur = row[0] if row else None
+            conn.execute(
+                "INSERT INTO participant_aliases (primary_participant_id, alias_participant_id, content_sha256) VALUES (?, ?, ?) "
+                "ON CONFLICT(primary_participant_id, alias_participant_id) DO UPDATE SET content_sha256 = excluded.content_sha256, created_at = strftime('%s', 'now')",
+                (primary_id, alias_id, content_sha256),
+            )
             logger.info(f"Created participant alias: {alias_id} -> {primary_id}")
 
     def _resolve_participant_alias(self, participant_id: str) -> str:
-        """Resolve a participant ID to its primary ID if it's an alias.
-
-        Follows multi-hop alias chains safely with cycle detection.
-        """
+        """Resolve a participant ID to its primary ID if it's an alias."""
         conn = self._get_connection()
         current = participant_id
         visited = {current}
         while True:
-            cursor = conn.execute("""
-                SELECT primary_participant_id
-                FROM participant_aliases
-                WHERE alias_participant_id = ?
-                LIMIT 1
-            """, (current,))
+            cursor = conn.execute(
+                "SELECT primary_participant_id FROM participant_aliases "
+                "WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1",
+                (current,),
+            )
             row = cursor.fetchone()
             if not row or row[0] in visited:
                 return current
@@ -990,6 +998,7 @@ class EloService(EloReportingMixin):
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Could not get source rating: {e}")
 
+        self._drop_stale_aliases_for_hash(target_participant_id, source_hash)
         # Create alias from target to source if source has games
         if source_rating and source_rating.games_played > 0:
             # The source model's Elo should apply to the target (same content)
@@ -1182,6 +1191,7 @@ class EloService(EloReportingMixin):
         if model_path:
             content_hash = self._compute_model_hash(model_path)
             if content_hash:
+                self._drop_stale_aliases_for_hash(model_id, content_hash)
                 # Check if this exact model content is already registered under another ID
                 existing_participant = self._find_participant_by_hash(content_hash)
                 if existing_participant and existing_participant != model_id:
@@ -1321,14 +1331,15 @@ class EloService(EloReportingMixin):
 
         # Create initial rating
         # January 17, 2026: Ensure participant is registered so it appears in leaderboard
-        self._ensure_participant_exists(participant_id)
-
+        for pid in dict.fromkeys((lookup_id, participant_id)):
+            self._ensure_participant_exists(pid)
         with self._transaction() as conn:
-            conn.execute("""
-                INSERT OR IGNORE INTO elo_ratings
-                (participant_id, board_type, num_players, rating, last_update)
-                VALUES (?, ?, ?, ?, ?)
-            """, (participant_id, board_type, num_players, self.INITIAL_ELO, time.time()))
+            now = time.time()
+            for pid in dict.fromkeys((lookup_id, participant_id)):
+                conn.execute(
+                    "INSERT OR IGNORE INTO elo_ratings (participant_id, board_type, num_players, rating, last_update) VALUES (?, ?, ?, ?, ?)",
+                    (pid, board_type, num_players, self.INITIAL_ELO, now),
+                )
 
         return EloRating(
             participant_id=participant_id,
@@ -1506,78 +1517,61 @@ class EloService(EloReportingMixin):
             base_k=base_k,
             get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
         )
-        score_a = computation.score_a
-        score_b = computation.score_b
-        change_a = computation.change_a
-        change_b = computation.change_b
-        new_rating_a = computation.new_rating_a
-        new_rating_b = computation.new_rating_b
-
-        elo_after = {participant_a: new_rating_a, participant_b: new_rating_b}
-        elo_changes = {participant_a: change_a, participant_b: change_b}
+        resolved_a = participant_a if get_pinned_baseline_rating(participant_a) is not None else self._resolve_participant_alias(participant_a)
+        resolved_b = participant_b if get_pinned_baseline_rating(participant_b) is not None else self._resolve_participant_alias(participant_b)
+        for target_id in dict.fromkeys((resolved_a, resolved_b)):
+            if target_id not in (participant_a, participant_b):
+                self._ensure_participant_exists(target_id)
+        rating_updates, elo_after, elo_changes = build_resolved_elo_updates(
+            participant_a=participant_a, participant_b=participant_b,
+            resolved_a=resolved_a, resolved_b=resolved_b,
+            rating_a=rating_a.rating, rating_b=rating_b.rating,
+            computation=computation, get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
+        )
 
         # Update database
         with self._transaction() as conn:
-            # Update ratings
-            for pid, new_rating, score in [
-                (participant_a, new_rating_a, score_a),
-                (participant_b, new_rating_b, score_b)
-            ]:
-                win_inc = 1 if score == 1.0 else 0
-                loss_inc = 1 if score == 0.0 else 0
-                draw_inc = 1 if score == 0.5 else 0
-
-                # Jan 13, 2026: Use cursor to check rowcount and handle missing rows
-                cursor = conn.execute("""
-                    UPDATE elo_ratings
-                    SET rating = ?,
-                        games_played = games_played + 1,
-                        wins = wins + ?,
-                        losses = losses + ?,
-                        draws = draws + ?,
-                        peak_rating = MAX(peak_rating, ?),
-                        last_update = ?
-                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                """, (
-                    new_rating, win_inc, loss_inc, draw_inc,
-                    new_rating, time.time(),
-                    pid, board_type, num_players
-                ))
-
-                # Jan 13, 2026: Handle missing row by inserting if UPDATE affected 0 rows
-                # Jan 16, 2026: Added INSERT result checking and retry with REPLACE
+            now = time.time()
+            for upd in rating_updates:
+                cursor = conn.execute(
+                    "UPDATE elo_ratings SET rating = ?, games_played = games_played + ?, wins = wins + ?, "
+                    "losses = losses + ?, draws = draws + ?, peak_rating = MAX(COALESCE(peak_rating, ?), ?), "
+                    "last_update = ? WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                    (upd.new_rating, upd.games_inc, upd.win_inc, upd.loss_inc, upd.draw_inc,
+                     upd.new_rating, upd.new_rating, now, upd.target_id, board_type, num_players),
+                )
                 if cursor.rowcount == 0:
-                    logger.warning(
-                        f"[EloService] UPDATE affected 0 rows for {pid}, "
-                        f"inserting new row (board={board_type}, players={num_players})"
+                    conn.execute(
+                        "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating, "
+                        "last_update, games_played, wins, losses, draws, peak_rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET "
+                        "rating = excluded.rating, last_update = excluded.last_update, "
+                        "games_played = excluded.games_played, wins = excluded.wins, "
+                        "losses = excluded.losses, draws = excluded.draws, "
+                        "peak_rating = MAX(COALESCE(elo_ratings.peak_rating, excluded.peak_rating), excluded.peak_rating)",
+                        (upd.target_id, board_type, num_players, upd.new_rating, now,
+                         upd.games_inc, upd.win_inc, upd.loss_inc, upd.draw_inc, upd.new_rating),
                     )
-                    insert_cursor = conn.execute("""
-                        INSERT OR IGNORE INTO elo_ratings
-                        (participant_id, board_type, num_players, rating, last_update,
-                         games_played, wins, losses, draws, peak_rating)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        pid, board_type, num_players,
-                        new_rating, time.time(),
-                        1, win_inc, loss_inc, draw_inc, new_rating
-                    ))
-                    # Check if INSERT succeeded, retry with REPLACE if ignored
-                    if insert_cursor.rowcount == 0:
-                        logger.warning(
-                            f"[EloService] INSERT OR IGNORE affected 0 rows for {pid}, "
-                            f"using REPLACE to force upsert"
-                        )
-                        conn.execute("""
-                            INSERT OR REPLACE INTO elo_ratings
-                            (participant_id, board_type, num_players, rating, last_update,
-                             games_played, wins, losses, draws, peak_rating)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            pid, board_type, num_players,
-                            new_rating, time.time(),
-                            1, win_inc, loss_inc, draw_inc, new_rating
-                        ))
-                        logger.info(f"[EloService] REPLACE succeeded for {pid}")
+                if upd.alias_ids:
+                    row = conn.execute(
+                        "SELECT rating, games_played, wins, losses, draws, peak_rating, last_update "
+                        "FROM elo_ratings WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                        (upd.target_id, board_type, num_players),
+                    ).fetchone()
+                    if row:
+                        peak = row["peak_rating"] if row["peak_rating"] is not None else row["rating"]
+                        for alias_id in upd.alias_ids:
+                            conn.execute(
+                                "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating, "
+                                "last_update, games_played, wins, losses, draws, peak_rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                                "ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET "
+                                "rating = excluded.rating, last_update = excluded.last_update, "
+                                "games_played = excluded.games_played, wins = excluded.wins, "
+                                "losses = excluded.losses, draws = excluded.draws, "
+                                "peak_rating = excluded.peak_rating",
+                                (alias_id, board_type, num_players, row["rating"], row["last_update"],
+                                 row["games_played"], row["wins"], row["losses"], row["draws"], peak),
+                            )
 
             # Record match with optional metadata (e.g., weight profiles used)
             # `id` is the match id, unless EloDatabase made the file (see elo_match_layout).

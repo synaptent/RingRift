@@ -69,7 +69,12 @@ from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING, get_pinned_baseline_rating
 from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
-from app.training.elo_algorithms import compute_elo_update, pairwise_base_k, pairwise_results
+from app.training.elo_algorithms import (
+    build_resolved_elo_updates,
+    compute_elo_update,
+    pairwise_base_k,
+    pairwise_results,
+)
 from app.training.elo_match_layout import (
     insert_new_matches,
     iso_timestamp,
@@ -510,7 +515,7 @@ def resolve_alias(cursor: sqlite3.Cursor, participant_id: str) -> str:
     while True:
         row = cursor.execute(
             "SELECT primary_participant_id FROM participant_aliases"
-            " WHERE alias_participant_id = ? LIMIT 1", (participant_id,)
+            " WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1", (participant_id,)
         ).fetchone()
         if not row or row[0] in seen:
             return participant_id
@@ -534,11 +539,12 @@ def start_rating(
         WHERE participant_id = ? AND board_type = ? AND num_players = ?
     """, (source, board_type, num_players)).fetchone() or (INITIAL_ELO_RATING, 0, 0, 0, 0)
     rating = stats[0] if pinned is None else float(pinned)
-    cursor.execute("""
-        INSERT OR IGNORE INTO elo_ratings
-        (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (participant_id, board_type, num_players, rating, *stats[1:]))
+    for pid in dict.fromkeys((source, participant_id)):
+        cursor.execute("""
+            INSERT OR IGNORE INTO elo_ratings
+            (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (pid, board_type, num_players, rating, *stats[1:]))
     return rating, stats[1]
 
 
@@ -586,24 +592,63 @@ def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
                     base_k=pairwise_base_k(float(ELO_K_FACTOR), num_players),
                     get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
                 )
-                for pid, new_elo, score in [(p_a, update.new_rating_a, update.score_a),
-                                            (p_b, update.new_rating_b, update.score_b)]:
-                    key = (pid, board_type, num_players)
+                resolved_a = resolve_alias(cursor, p_a) if has_aliases and get_pinned_baseline_rating(p_a) is None else p_a
+                resolved_b = resolve_alias(cursor, p_b) if has_aliases and get_pinned_baseline_rating(p_b) is None else p_b
+                updates, _, _ = build_resolved_elo_updates(
+                    participant_a=p_a, participant_b=p_b,
+                    resolved_a=resolved_a, resolved_b=resolved_b,
+                    rating_a=rating_a, rating_b=rating_b,
+                    computation=update, get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
+                )
+                now = time.time()
+                for upd in updates:
+                    key = (upd.target_id, board_type, num_players)
                     cursor.execute("""
                         UPDATE elo_ratings SET
                             rating = ?,
-                            games_played = games_played + 1,
+                            games_played = games_played + ?,
                             wins = wins + ?,
                             losses = losses + ?,
                             draws = draws + ?,
                             last_update = ?
                         WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                    """, (new_elo, score == 1.0, score == 0.0, score == 0.5, time.time(), *key))
+                    """, (upd.new_rating, upd.games_inc, upd.win_inc, upd.loss_inc, upd.draw_inc, now, *key))
                     if 'peak_rating' in rating_columns:
                         cursor.execute("""
                             UPDATE elo_ratings SET peak_rating = MAX(COALESCE(peak_rating, rating), rating)
                             WHERE participant_id = ? AND board_type = ? AND num_players = ?
                         """, key)
+                    if upd.alias_ids:
+                        if 'peak_rating' in rating_columns:
+                            target_row = cursor.execute(
+                                "SELECT rating, games_played, wins, losses, draws, peak_rating FROM elo_ratings "
+                                "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                key,
+                            ).fetchone()
+                        else:
+                            target_row = cursor.execute(
+                                "SELECT rating, games_played, wins, losses, draws FROM elo_ratings "
+                                "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                key,
+                            ).fetchone()
+                        if target_row:
+                            for alias_id in upd.alias_ids:
+                                alias_key = (alias_id, board_type, num_players)
+                                if 'peak_rating' in rating_columns:
+                                    peak = target_row[5] if target_row[5] is not None else target_row[0]
+                                    cursor.execute(
+                                        "UPDATE elo_ratings SET rating = ?, games_played = ?, wins = ?, losses = ?, "
+                                        "draws = ?, peak_rating = ?, last_update = ? "
+                                        "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                        (*target_row[:5], peak, now, *alias_key),
+                                    )
+                                else:
+                                    cursor.execute(
+                                        "UPDATE elo_ratings SET rating = ?, games_played = ?, wins = ?, losses = ?, "
+                                        "draws = ?, last_update = ? "
+                                        "WHERE participant_id = ? AND board_type = ? AND num_players = ?",
+                                        (*target_row[:5], now, *alias_key),
+                                    )
 
             inserted += 1
 
