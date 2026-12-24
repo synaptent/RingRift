@@ -7,7 +7,7 @@ import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
 import { CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
-const DETAIL_TIMEOUT_MS = 15_000;
+const ROOM_WAIT_MS = 15_000;
 
 type WaitingRoomProps = {
   gameId: string;
@@ -23,12 +23,14 @@ export function WaitingRoom(props: WaitingRoomProps) {
 function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) {
   const navigate = useNavigate();
   const active = useRef(false);
+  const leaveNotice = useRef<number | undefined>(undefined);
 
   // A successful departure may arrive after the player has opened a different room.
   useLayoutEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      window.clearTimeout(leaveNotice.current);
     };
   }, []);
 
@@ -52,7 +54,7 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
       // Show Retry even if a transport ignores cancellation.
       controller.abort();
       setFailed(true);
-    }, DETAIL_TIMEOUT_MS);
+    }, ROOM_WAIT_MS);
     gameApi
       .getGame(gameId, signal)
       .then((game) => {
@@ -92,18 +94,30 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   const invite =
     host && current && current.maxPlayers > players.length ? current.inviteCode : undefined;
   async function leave() {
-    if (leaving) return;
+    if (leaving || leaveNotice.current !== undefined) return;
     setLeaving(true);
     setError('');
+    // The server may have committed the departure even if the response stalls.
+    // Keep the request pending so the player cannot accidentally send it twice.
+    leaveNotice.current = window.setTimeout(() => {
+      setError(
+        'Still waiting for confirmation. You may already have left. Check your games in the lobby.'
+      );
+    }, ROOM_WAIT_MS);
     try {
       await gameApi.leaveGame(gameId, 'waiting');
-      if (active.current) navigate('/lobby', { replace: true });
+      if (!active.current) return;
+      setError('');
+      navigate('/lobby', { replace: true });
     } catch (reason) {
       if (!active.current) return;
       setError(
         extractErrorMessage(reason, 'Could not leave. Check the game status and try again.')
       );
       setLeaving(false);
+    } finally {
+      window.clearTimeout(leaveNotice.current);
+      leaveNotice.current = undefined;
     }
   }
 
@@ -151,7 +165,7 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
             </button>
           </p>
         )}
-        {invite && (
+        {invite && !leaving && (
           <div className="space-y-2 rounded-xl bg-ground p-3">
             <h2 className="text-lg">Invite a player</h2>
             <p className="select-all break-all text-soft">

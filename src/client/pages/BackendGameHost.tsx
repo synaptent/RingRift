@@ -1090,11 +1090,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         key={routeGameId}
         onReview={
           gameState.moveHistory.length
-            ? () =>
-                loadOnlineReview({
-                  ...gameState,
-                  winner: victoryState?.winner ?? gameState.winner,
-                })
+            ? (signal) =>
+                loadOnlineReview(
+                  {
+                    ...gameState,
+                    winner: victoryState?.winner ?? gameState.winner,
+                  },
+                  signal
+                )
             : undefined
         }
         onClose={dismissVictoryModal}
