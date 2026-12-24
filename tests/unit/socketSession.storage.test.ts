@@ -3,7 +3,7 @@
 import axios from 'axios';
 import { Manager } from 'socket.io-client';
 import * as api from '../../src/client/services/api';
-import { bindSocketSession } from '../../src/client/services/socketSession';
+import { bindSocketSession, ServerUnreachableError } from '../../src/client/services/socketSession';
 
 function denied(): never {
   throw new DOMException('Storage denied', 'SecurityError');
@@ -125,6 +125,24 @@ describe('socket credentials after initial setup', () => {
       await reject(authError);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(fail).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it.each(['readable', 'lost'])(
+    'does not call the sign-in bad when the server cannot renew it, storage %s',
+    async (storage) => {
+      const { reject, fail, connect } = session();
+      const read = jest.spyOn(Storage.prototype, 'getItem').mockReturnValue('expired');
+      const refresh = jest.spyOn(api, 'refreshAccessToken').mockImplementation(async () => {
+        if (storage === 'lost') read.mockImplementation(denied);
+        throw new api.RenewalUnavailableError();
+      });
+      await expect(reject(authError)).resolves.toBeUndefined();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(fail).toHaveBeenCalledTimes(1);
+      expect(fail.mock.calls[0][0]).toBeInstanceOf(ServerUnreachableError);
+      expect(fail.mock.calls[0][0].original).toBe(authError);
+      expect(connect).not.toHaveBeenCalled();
     }
   );
 

@@ -1,5 +1,5 @@
 import type { Socket } from 'socket.io-client';
-import { refreshAccessToken } from './api';
+import { refreshAccessToken, RenewalUnavailableError } from './api';
 
 function readStoredToken(): string | null {
   try {
@@ -55,17 +55,20 @@ export function bindSocketSession(
     retry?.();
     const old = (socket.auth as { token?: string })?.token;
     let token: string | null = previous;
+    let failure = err;
     if (!old || previous === old) {
       try {
         token = await refreshAccessToken();
-      } catch {
+      } catch (problem) {
         // Socket.IO ignores our promise. Report through fail only if this session is still current.
         token = null;
+        // The sign-in is still good, but the server cannot renew it just now.
+        if (problem instanceof RenewalUnavailableError) failure = new ServerUnreachableError(err);
       }
     }
     if (closed || connectedEpoch !== epoch) return;
     if (!token || readStoredToken() !== token) {
-      fail(err);
+      fail(failure);
       return;
     }
     socket.auth = { token };
