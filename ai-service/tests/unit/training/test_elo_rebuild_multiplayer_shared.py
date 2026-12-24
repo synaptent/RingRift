@@ -1,14 +1,13 @@
-"""Regression tests for EloSyncManager recalculation of 3P/4P whole rows, shared-DB draws, and mixed timestamps (EXT24-RR-02)."""
+"""Regression tests for rebuilding ratings: recalculation of 3P/4P whole rows, shared-DB draws, and mixed timestamps (EXT24-RR-02)."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import patch
 
-from app.tournament.elo_sync_manager import EloSyncManager
 from app.tournament.unified_elo_db import EloDatabase
+from app.training.elo_rebuild import rebuild_ratings
 from app.training.elo_service import EloService
 
 
@@ -39,14 +38,8 @@ def test_recalculate_rates_whole_3p_and_4p_matches_including_seat3_winner(tmp_pa
     )
     edb.close()
 
-    with patch("app.tournament.elo_sync_manager.SYNC_STATE_PATH", tmp_path / "state.json"):
-        mgr = EloSyncManager(db_path=db_path, coordinator_host="test", sync_interval=60)
 
-    conn = sqlite3.connect(db_path)
-    try:
-        assert mgr._recalculate_ratings_from_history_sync(conn) is True
-    finally:
-        conn.close()
+    assert rebuild_ratings(db_path, apply=True).backup
 
     rows = _ratings_by_id(db_path)
     assert set(rows) == {"m1", "m2", "m3"}
@@ -77,13 +70,9 @@ def test_recalculate_preserves_preexisting_elo_service_draws_in_shared_db(tmp_pa
     )
     conn.commit()
 
-    with patch("app.tournament.elo_sync_manager.SYNC_STATE_PATH", tmp_path / "state.json"):
-        mgr = EloSyncManager(db_path=db_path, coordinator_host="test", sync_interval=60)
 
-    try:
-        assert mgr._recalculate_ratings_from_history_sync(conn) is True
-    finally:
-        conn.close()
+    conn.close()
+    assert rebuild_ratings(db_path, apply=True).backup
 
     rows = _ratings_by_id(db_path)
     assert set(rows) == {"alpha", "beta", "gamma"}
@@ -124,12 +113,8 @@ def test_recalculate_orders_mixed_iso_and_epoch_timestamps_chronologically(tmp_p
             ("alpha", "gamma", "alpha", ts2, json.dumps(["alpha", "gamma"])),
         )
         conn.commit()
-        with patch("app.tournament.elo_sync_manager.SYNC_STATE_PATH", path.with_suffix(".state.json")):
-            mgr = EloSyncManager(db_path=path, coordinator_host="test", sync_interval=60)
-        try:
-            assert mgr._recalculate_ratings_from_history_sync(conn) is True
-        finally:
-            conn.close()
+        conn.close()
+        assert rebuild_ratings(path, apply=True).backup
         return _ratings_by_id(path)
 
     # 2026-01-01T00:00:00Z = 1767225600; 2026-01-02T00:00:00Z = 1767312000.

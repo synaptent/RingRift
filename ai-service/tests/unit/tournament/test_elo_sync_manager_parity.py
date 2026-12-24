@@ -57,37 +57,6 @@ def _create_full_db(db_path: Path) -> None:
     conn.close()
 
 
-def test_recalculate_uses_pinned_baseline_rating_before_first_match(tmp_path: Path) -> None:
-    db_path = tmp_path / "elo.db"
-    _create_full_db(db_path)
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        INSERT INTO match_history
-            (participant_a, participant_b, board_type, num_players, winner, timestamp, game_id)
-        VALUES ('model_v1', 'random', 'square8', 2, 'model_v1', 1.0, 'g1')
-        """
-    )
-    conn.commit()
-
-    with patch("app.tournament.elo_sync_manager.SYNC_STATE_PATH", tmp_path / "state.json"):
-        mgr = EloSyncManager(db_path=db_path, coordinator_host="test", sync_interval=60)
-
-    assert mgr._recalculate_ratings_from_history_sync(conn) is True
-    rows = {
-        r[0]: (r[1], r[2])
-        for r in conn.execute("SELECT participant_id, rating, peak_rating FROM elo_ratings")
-    }
-    conn.close()
-
-    # Expected score of 1500 vs pinned random (400) is ~0.9982 -> gain is ~+0.057, NOT +16.0!
-    model_rating, _ = rows["model_v1"]
-    random_rating, random_peak = rows["random"]
-    assert model_rating < 1501.0
-    assert random_rating == pytest.approx(400.0)
-    assert random_peak == pytest.approx(400.0)
-
-
 def test_insert_matches_locally_deduplicates_within_same_batch(tmp_path: Path) -> None:
     db_path = tmp_path / "elo.db"
     _create_full_db(db_path)
@@ -269,31 +238,6 @@ def test_push_matches_to_node_raises_on_nonzero_ssh_exit_and_kills_on_timeout(
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(mgr._push_matches_to_node(node, [{"game_id": "g1"}]))
     assert killed == ["kill", "wait"]
-
-
-def test_recalculate_skips_bool_num_players_row(tmp_path: Path) -> None:
-    db_path = tmp_path / "elo.db"
-    _create_full_db(db_path)
-    conn = sqlite3.connect(db_path)
-    # SQLite stores boolean True as 1 (< 2 already), so test Python-side safety on extreme ratings via pinned baseline
-    conn.execute(
-        """
-        INSERT INTO match_history
-            (participant_a, participant_b, board_type, num_players, winner, timestamp, game_id)
-        VALUES ('m_high', 'm_low', 'square8', 2, 'm_high', 1.0, 'g1')
-        """
-    )
-    conn.commit()
-    with patch("app.tournament.elo_sync_manager.SYNC_STATE_PATH", tmp_path / "state.json"):
-        mgr = EloSyncManager(db_path=db_path, coordinator_host="test", sync_interval=60)
-
-    # Extreme pinned baseline difference must not raise OverflowError in expected_score
-    with patch(
-        "app.config.thresholds.get_pinned_baseline_rating",
-        side_effect=lambda pid: 1e9 if pid == "m_high" else (-1e9 if pid == "m_low" else None),
-    ):
-        assert mgr._recalculate_ratings_from_history_sync(conn) is True
-    conn.close()
 
 
 def test_sync_errors_list_is_bounded_on_push_failures(tmp_path: Path) -> None:

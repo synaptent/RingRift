@@ -9,11 +9,14 @@ This script addresses:
 Usage:
     python scripts/fix_elo_database.py --analyze          # Show issues without fixing
     python scripts/fix_elo_database.py --deduplicate      # Remove duplicate matches
+    python scripts/fix_elo_database.py --recalculate --dry-run  # List the ratings that would change
     python scripts/fix_elo_database.py --recalculate      # Recalculate all ratings
     python scripts/fix_elo_database.py --fix-all          # Do everything
+
+--recalculate and --fix-all refuse, and change nothing, if a match does not say which model
+played and one of its names has stood for several models (see app/training/elo_rebuild.py).
 """
 from __future__ import annotations
-
 
 import argparse
 import hashlib
@@ -27,29 +30,9 @@ from typing import Optional
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.training.elo_rebuild import copy_database, rebuild_ratings
+
 DEFAULT_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
-
-# ELO calculation constants (centralized)
-try:
-    from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING
-    INITIAL_RATING = INITIAL_ELO_RATING
-    K_FACTOR = float(ELO_K_FACTOR)
-except ImportError:
-    INITIAL_RATING = 1500.0
-    K_FACTOR = 32.0
-
-# Pinned baselines (anchors)
-PINNED_BASELINES = {
-    "baseline_random": 400.0,
-}
-
-
-def get_pinned_rating(participant_id: str) -> float | None:
-    """Check if participant is a pinned baseline."""
-    for prefix, rating in PINNED_BASELINES.items():
-        if participant_id.startswith(prefix):
-            return rating
-    return None
 
 
 def analyze_database(db_path: Path) -> dict:
@@ -236,133 +219,31 @@ def add_game_ids(db_path: Path, dry_run: bool = False) -> int:
     return updated
 
 
-def expected_score(rating_a: float, rating_b: float) -> float:
-    """Calculate expected score for player A."""
-    return 1.0 / (1.0 + 10 ** ((rating_b - rating_a) / 400.0))
+def recalculate_ratings(db_path: Path, dry_run: bool = False) -> bool:
+    """Recalculate all ratings from the match history, unless it can't say which models played."""
+    report = rebuild_ratings(db_path, apply=not dry_run)
+    print(f"{report.rated} matches rated")
+    if report.unrated:
+        print(f"{report.unrated} matches of candidates not rated")
+    if report.left_out:
+        print(f"{report.left_out} matches left out: no result, players, board or time")
+    if report.refusals:
+        print(f"REFUSED, nothing was changed. {report.refused} matches do not say which model played:")
+        for reason, count in report.refusals.most_common():
+            print(f"  {count:6} x {reason}")
+        return False
+    if not report.rated:
+        print("No match can be rated, so nothing was changed")
+        return False
 
+    def show(stats: tuple[float, int] | None) -> str:
+        return "none" if stats is None else f"{stats[0]:.1f} ({stats[1]} games)"
 
-def recalculate_ratings(db_path: Path, dry_run: bool = False) -> dict:
-    """Recalculate all ELO ratings from match history.
-
-    This replays all matches chronologically to rebuild accurate ratings.
-    """
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-
-    print("Loading match history...")
-
-    # Get all matches ordered by timestamp
-    cur.execute("""
-        SELECT participant_a, participant_b, winner, board_type, num_players, timestamp
-        FROM match_history
-        WHERE winner IS NOT NULL
-        ORDER BY timestamp
-    """)
-    matches = cur.fetchall()
-
-    print(f"Replaying {len(matches)} matches to recalculate ratings...")
-
-    # Initialize ratings storage: (board_type, num_players, participant_id) -> rating_data
-    ratings = defaultdict(lambda: {
-        "rating": INITIAL_RATING,
-        "games_played": 0,
-        "wins": 0,
-        "losses": 0,
-        "draws": 0,
-    })
-
-    # Replay all matches
-    for i, (p_a, p_b, winner, board_type, num_players, _ts) in enumerate(matches):
-        key_a = (board_type, num_players, p_a)
-        key_b = (board_type, num_players, p_b)
-
-        r_a = ratings[key_a]
-        r_b = ratings[key_b]
-
-        # Calculate expected scores
-        exp_a = expected_score(r_a["rating"], r_b["rating"])
-        exp_b = 1.0 - exp_a
-
-        # Determine actual scores
-        if winner == p_a:
-            score_a, score_b = 1.0, 0.0
-            r_a["wins"] += 1
-            r_b["losses"] += 1
-        elif winner == p_b:
-            score_a, score_b = 0.0, 1.0
-            r_a["losses"] += 1
-            r_b["wins"] += 1
-        elif winner == "draw":
-            score_a, score_b = 0.5, 0.5
-            r_a["draws"] += 1
-            r_b["draws"] += 1
-        else:
-            # Unknown winner format, skip
-            continue
-
-        # Update ratings (unless pinned)
-        pinned_a = get_pinned_rating(p_a)
-        pinned_b = get_pinned_rating(p_b)
-
-        if pinned_a is None:
-            r_a["rating"] += K_FACTOR * (score_a - exp_a)
-        else:
-            r_a["rating"] = pinned_a
-
-        if pinned_b is None:
-            r_b["rating"] += K_FACTOR * (score_b - exp_b)
-        else:
-            r_b["rating"] = pinned_b
-
-        r_a["games_played"] += 1
-        r_b["games_played"] += 1
-
-        if (i + 1) % 50000 == 0:
-            print(f"Processed {i + 1} matches...")
-
-    print(f"Recalculated ratings for {len(ratings)} participant/config combinations")
-
-    # Verify win/loss conservation for 2-player games
-    total_wins_2p = sum(r["wins"] for (bt, np, _), r in ratings.items() if np == 2)
-    total_losses_2p = sum(r["losses"] for (bt, np, _), r in ratings.items() if np == 2)
-
-    print(f"2-player games: {total_wins_2p} wins, {total_losses_2p} losses")
-    if total_wins_2p != total_losses_2p:
-        print(f"WARNING: Win/loss imbalance of {abs(total_wins_2p - total_losses_2p)}")
-    else:
-        print("Win/loss conservation VERIFIED")
-
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return {"participants": len(ratings), "matches": len(matches)}
-
-    # Clear existing ratings
-    print("Clearing existing ratings...")
-    cur.execute("DELETE FROM elo_ratings")
-
-    # Insert recalculated ratings
-    print("Inserting recalculated ratings...")
-    now = time.time()
-
-    for (board_type, num_players, participant_id), data in ratings.items():
-        cur.execute("""
-            INSERT INTO elo_ratings
-            (participant_id, board_type, num_players, rating, games_played,
-             wins, losses, draws, rating_deviation, last_update)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            participant_id, board_type, num_players,
-            data["rating"], data["games_played"],
-            data["wins"], data["losses"], data["draws"],
-            350.0,  # Initial rating deviation
-            now,
-        ))
-
-    conn.commit()
-    conn.close()
-
-    return {"participants": len(ratings), "matches": len(matches)}
+    print(f"{len(report.changes)} ratings {'would change' if dry_run else 'changed'}:")
+    for (name, board, players), (old, new) in sorted(report.changes.items()):
+        print(f"  {name} {board} {players}p: {show(old)} -> {show(new)}{'  DELETED' if new is None else ''}")
+    print("DRY RUN - no changes made" if dry_run else f"The database from before is in {report.backup}")
+    return True
 
 
 def verify_integrity(db_path: Path) -> bool:
@@ -457,12 +338,16 @@ def main():
         print(f"Database not found: {db_path}")
         return 1
 
-    # Backup before any changes
-    if (args.deduplicate or args.recalculate or args.fix_all) and not args.dry_run:
+    if args.fix_all and rebuild_ratings(db_path).refusals:
+        # Ratings would no longer match the history if only the other fixes were made
+        recalculate_ratings(db_path, dry_run=True)
+        return 1
+
+    # Backup before any changes. Recalculating makes its own.
+    if (args.deduplicate or args.fix_all) and not args.dry_run:
         backup_path = db_path.with_suffix(f".db.backup_{int(time.time())}")
         print(f"Creating backup: {backup_path}")
-        import shutil
-        shutil.copy(db_path, backup_path)
+        copy_database(db_path, backup_path)
 
     if args.analyze or args.fix_all:
         print("\n=== DATABASE ANALYSIS ===")
@@ -490,8 +375,8 @@ def main():
 
     if args.recalculate or args.fix_all:
         print("\n=== RECALCULATING RATINGS ===")
-        result = recalculate_ratings(db_path, dry_run=args.dry_run)
-        print(f"Recalculated {result['participants']} ratings from {result['matches']} matches")
+        if not recalculate_ratings(db_path, dry_run=args.dry_run):
+            return 1
 
     if args.verify or args.fix_all:
         success = verify_integrity(db_path)

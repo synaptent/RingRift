@@ -38,12 +38,18 @@ def table_columns(conn: sqlite3.Connection | sqlite3.Cursor, table: str) -> dict
     return {row[1]: row[2].upper() for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def match_columns(conn: sqlite3.Connection | sqlite3.Cursor) -> dict[str, str]:
-    """Get the columns of match_history, or raise ValueError if matches cannot be saved in it."""
+def match_columns(
+    conn: sqlite3.Connection | sqlite3.Cursor, *, needs_match_id: bool = True
+) -> dict[str, str]:
+    """Get the columns of match_history, or raise ValueError if matches cannot be saved in it.
+
+    Args:
+        needs_match_id: False if the matches are only read, and not brought to another database.
+    """
     columns = table_columns(conn, "match_history")
     if not columns:
         raise sqlite3.OperationalError("no such table: match_history")
-    if not (has_text_id(columns) or "game_id" in columns):
+    if needs_match_id and not (has_text_id(columns) or "game_id" in columns):
         raise ValueError(f"match_history has no column for the match id: {sorted(columns)}")
     if "participant_ids" not in columns and not any(a in columns for a, _ in PLAYER_COLUMNS):
         raise ValueError(f"match_history has no participant column: {sorted(columns)}")
