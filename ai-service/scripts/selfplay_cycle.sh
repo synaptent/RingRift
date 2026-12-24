@@ -1,25 +1,29 @@
 #!/bin/bash
 # Unified Selfplay Cycle Script
-# Runs batches on Vast.ai (JSONL only) and AWS (lean DB), transfers to Lambda
+# Runs batches on Vast.ai (JSONL only) and AWS (lean DB), copies them to Lambda
 #
+# The games always stay on the computer that played them, also after a copy. An instance
+# with less than MIN_FREE_GB of free space gets no new batch, so somebody has to look then.
+#
+# Needs bash 4 or newer.
 # Usage: ./selfplay_cycle.sh [--cycles 100] [--vast-games 30] [--aws-games 200]
 
-set -e
+set -eo pipefail
 
 # Configuration
 VAST_GAMES_PER_BATCH=${VAST_GAMES_PER_BATCH:-30}   # Small batches for Vast (16GB disk)
 AWS_GAMES_PER_BATCH=${AWS_GAMES_PER_BATCH:-200}    # Larger batches for AWS (~78GB disk)
-AWS_MAX_DB_SIZE_MB=${AWS_MAX_DB_SIZE_MB:-500}      # Max DB size before forced transfer (lean mode ~500KB/game = ~1000 games)
+MIN_FREE_GB=${MIN_FREE_GB:-2}
 CYCLES=${CYCLES:-100}
 LAMBDA_HOST="lambda-gpu"
-LAMBDA_DATA_DIR="/home/ubuntu/ringrift/ai-service/data/collected"
+LAMBDA_DATA_DIR=${LAMBDA_DATA_DIR:-/home/ubuntu/ringrift/ai-service/data/collected}
 
 # Instance configurations
 declare -A INSTANCES=(
     # Vast.ai instances (JSONL only, no DB)
-    ["vast4x5090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=no -p 14133 root@ssh3.vast.ai"
-    ["vast2x5090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=no -p 14861 root@ssh6.vast.ai"
-    ["vast3090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=no -p 15093 root@ssh7.vast.ai"
+    ["vast4x5090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -p 14133 root@ssh3.vast.ai"
+    ["vast2x5090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -p 14861 root@ssh6.vast.ai"
+    ["vast3090"]="ssh -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -p 15093 root@ssh7.vast.ai"
     # AWS instances (lean DB recording)
     ["aws_staging"]="ssh ringrift-staging"
     ["aws_extra"]="ssh ringrift-selfplay-extra"
@@ -65,22 +69,35 @@ log() {
     echo "[$(date '+%H:%M:%S')] $1"
 }
 
+# True if the instance answers and has enough free space for another batch
+has_space() {
+    local name=$1
+    local free
+    free=$(${INSTANCES[$name]} "df -Pk ~/ringrift/ai-service | awk 'NR == 2 { print int(\$4 / 1048576) }'") || free=""
+    if ! [[ "$free" =~ ^[0-9]+$ ]]; then
+        log "$name: can't read the free space, no new batch"
+        return 1
+    fi
+    if [ "$free" -lt "$MIN_FREE_GB" ]; then
+        log "$name: only $free GB free (needs $MIN_FREE_GB), no new batch. The games there are kept."
+        return 1
+    fi
+}
+
 run_vast_batch() {
     local name=$1
+    local batch=$2
+    local cycle=$3
     local ssh_cmd="${INSTANCES[$name]}"
     local workers="${WORKERS[$name]}"
-    local cycle=$2
     local base_seed=$((1000000 + cycle * 10000 + RANDOM % 1000))
 
     log "Starting Vast batch on $name ($workers workers, $VAST_GAMES_PER_BATCH games each)"
 
     $ssh_cmd "
-        cd ~/ringrift/ai-service
+        cd ~/ringrift/ai-service || exit 1
         source venv/bin/activate 2>/dev/null || true
         mkdir -p logs/selfplay
-
-        # Clear old batch data
-        rm -f logs/selfplay/batch_*.jsonl
 
         # Start workers
         for i in \$(seq 1 $workers); do
@@ -91,7 +108,7 @@ run_vast_batch() {
                 --num-players 2 \\
                 --max-moves 500 \\
                 --seed \$((${base_seed} + i)) \\
-                --log-jsonl logs/selfplay/batch_\${i}.jsonl \\
+                --log-jsonl logs/selfplay/${batch}_\${i}.jsonl \\
                 --no-record-db \\
                 --include-training-data \\
                 >> logs/selfplay/batch.log 2>&1 &
@@ -99,22 +116,22 @@ run_vast_batch() {
 
         wait
         echo 'done'
-        wc -l logs/selfplay/batch_*.jsonl 2>/dev/null | tail -1 || echo '0 games'
+        wc -l logs/selfplay/${batch}_*.jsonl 2>/dev/null | tail -1 || echo '0 games'
     " 2>&1
 }
 
 run_aws_batch() {
     local name=$1
+    local batch=$2
+    local cycle=$3
     local ssh_cmd="${INSTANCES[$name]}"
-    local cycle=$2
     local base_seed=$((2000000 + cycle * 10000 + RANDOM % 1000))
-    local timestamp=$(date '+%Y%m%d_%H%M%S')
 
     log "Starting AWS batch on $name ($AWS_GAMES_PER_BATCH games, lean DB)"
 
     $ssh_cmd "
-        cd ~/ringrift/ai-service
-        source venv/bin/activate
+        cd ~/ringrift/ai-service || exit 1
+        source venv/bin/activate 2>/dev/null || true
         mkdir -p logs/selfplay data/games
 
         # Run selfplay with lean DB
@@ -125,123 +142,80 @@ run_aws_batch() {
             --num-players 2 \\
             --max-moves 500 \\
             --seed ${base_seed} \\
-            --log-jsonl logs/selfplay/batch_${timestamp}.jsonl \\
-            --record-db data/games/batch_${timestamp}.db \\
+            --log-jsonl logs/selfplay/${batch}_1.jsonl \\
+            --record-db data/games/${batch}_1.db \\
             --lean-db \\
             >> logs/selfplay/batch.log 2>&1
 
         echo 'done'
-        ls -lh data/games/batch_${timestamp}.db 2>/dev/null || echo 'No DB'
-        wc -l logs/selfplay/batch_${timestamp}.jsonl 2>/dev/null || echo '0 games'
+        ls -lh data/games/${batch}_1.db 2>/dev/null || echo 'No DB'
+        wc -l logs/selfplay/${batch}_1.jsonl 2>/dev/null || echo '0 games'
     " 2>&1
 }
 
-transfer_vast_data() {
+# Copy this batch's files from one folder of an instance to Lambda. Deletes nothing, and
+# an existing file on Lambda is never replaced (tar -k).
+copy_to_lambda() {
     local name=$1
+    local files=$2   # For example logs/selfplay/batch_x_*.jsonl
+    local target=$3  # jsonl or db
     local ssh_cmd="${INSTANCES[$name]}"
-    local timestamp=$(date '+%Y%m%d_%H%M%S')
 
-    log "Transferring JSONL from $name to Lambda..."
-
-    # Create archive on vast
-    $ssh_cmd "
-        cd ~/ringrift/ai-service
-        tar czf /tmp/batch_${name}.tar.gz logs/selfplay/batch_*.jsonl 2>/dev/null || true
-    " 2>&1
-
-    # Transfer via local
-    local local_tmp="/tmp/${name}_${timestamp}.tar.gz"
-    local port=$(echo "$ssh_cmd" | grep -oP '\-p \K\d+')
-    local host=$(echo "$ssh_cmd" | grep -oP 'root@\S+')
-
-    scp -o ConnectTimeout=15 -P $port $host:/tmp/batch_${name}.tar.gz "$local_tmp" 2>/dev/null || true
-
-    if [ -f "$local_tmp" ]; then
-        scp "$local_tmp" "${LAMBDA_HOST}:${LAMBDA_DATA_DIR}/jsonl/" 2>/dev/null
-        ssh $LAMBDA_HOST "cd $LAMBDA_DATA_DIR/jsonl && tar xzf ${name}_${timestamp}.tar.gz --strip-components=2 && rm ${name}_${timestamp}.tar.gz" 2>/dev/null
-        rm "$local_tmp"
-        log "Transferred JSONL from $name"
+    if ! $ssh_cmd "cd ~/ringrift/ai-service && ls $files >/dev/null 2>&1"; then
+        log "No $target files of this batch found on $name"
+        return 1
     fi
-
-    # Cleanup vast
-    $ssh_cmd "rm -f logs/selfplay/batch_*.jsonl /tmp/batch_${name}.tar.gz" 2>&1 >/dev/null
-}
-
-transfer_aws_data() {
-    local name=$1
-    local ssh_cmd="${INSTANCES[$name]}"
-    local timestamp=$(date '+%Y%m%d_%H%M%S')
-
-    log "Transferring DB and JSONL from $name to Lambda..."
-
-    # Get list of batch files
-    local files=$($ssh_cmd "cd ~/ringrift/ai-service && ls data/games/batch_*.db logs/selfplay/batch_*.jsonl 2>/dev/null" 2>&1 | tr '\n' ' ')
-
-    if [ -n "$files" ]; then
-        # Transfer DBs directly (they're small with lean mode)
-        for db in $($ssh_cmd "ls ~/ringrift/ai-service/data/games/batch_*.db 2>/dev/null"); do
-            local basename=$(basename $db)
-            scp "${name#aws_}:$db" "/tmp/${name}_${basename}" 2>/dev/null || true
-            if [ -f "/tmp/${name}_${basename}" ]; then
-                scp "/tmp/${name}_${basename}" "${LAMBDA_HOST}:${LAMBDA_DATA_DIR}/db/" 2>/dev/null
-                rm "/tmp/${name}_${basename}"
-            fi
-        done
-
-        # Transfer JSONLs
-        $ssh_cmd "
-            cd ~/ringrift/ai-service
-            tar czf /tmp/batch_jsonl.tar.gz logs/selfplay/batch_*.jsonl 2>/dev/null || true
-        " 2>&1
-
-        scp "${name#aws_}:~/ringrift/ai-service/tmp/batch_jsonl.tar.gz" "/tmp/${name}_jsonl.tar.gz" 2>/dev/null || true
-        if [ -f "/tmp/${name}_jsonl.tar.gz" ]; then
-            scp "/tmp/${name}_jsonl.tar.gz" "${LAMBDA_HOST}:${LAMBDA_DATA_DIR}/jsonl/" 2>/dev/null
-            ssh $LAMBDA_HOST "cd $LAMBDA_DATA_DIR/jsonl && tar xzf ${name}_jsonl.tar.gz --strip-components=2 && rm ${name}_jsonl.tar.gz" 2>/dev/null
-            rm "/tmp/${name}_jsonl.tar.gz"
-        fi
-
-        log "Transferred data from $name"
-
-        # Cleanup AWS
-        $ssh_cmd "rm -f ~/ringrift/ai-service/data/games/batch_*.db ~/ringrift/ai-service/logs/selfplay/batch_*.jsonl /tmp/batch_jsonl.tar.gz" 2>&1 >/dev/null
+    if $ssh_cmd "cd ~/ringrift/ai-service && tar czf - $files" |
+        ssh $LAMBDA_HOST "tar xzkf - --strip-components=2 -C $LAMBDA_DATA_DIR/$target"; then
+        log "Copied $target files from $name to Lambda"
+    else
+        log "ERROR: copying $target files from $name failed. They are kept on $name; the copy on Lambda may be incomplete."
+        return 1
     fi
 }
 
 # Main loop
+failures=0
 for cycle in $(seq 1 $CYCLES); do
     echo ""
     echo "=========================================="
     echo "CYCLE $cycle / $CYCLES - $(date)"
     echo "=========================================="
 
+    # Every file name is used only once, so no cycle or instance can replace another's games
+    run_id="$(date '+%Y%m%d_%H%M%S')_$$_$cycle"
+
     # Run batches on all instances in parallel
     pids=()
+    started=()
     for name in "${!INSTANCES[@]}"; do
-        type="${INSTANCE_TYPE[$name]}"
-        if [ "$type" = "vast" ]; then
-            run_vast_batch "$name" $cycle &
-            pids+=($!)
+        has_space "$name" || continue
+        started+=("$name")
+        if [ "${INSTANCE_TYPE[$name]}" = "vast" ]; then
+            run_vast_batch "$name" "batch_${name}_${run_id}" $cycle &
         else
-            run_aws_batch "$name" $cycle &
-            pids+=($!)
+            run_aws_batch "$name" "batch_${name}_${run_id}" $cycle &
         fi
+        pids+=($!)
     done
+
+    if [ ${#started[@]} -eq 0 ]; then
+        log "ERROR: no instance can take a batch, stopping"
+        exit 1
+    fi
 
     # Wait for all batches
     for pid in "${pids[@]}"; do
         wait $pid 2>/dev/null || true
     done
 
-    log "All batches complete, transferring data..."
+    log "All batches complete, copying data..."
 
-    # Transfer data from each instance
-    for name in "${!INSTANCES[@]}"; do
-        type="${INSTANCE_TYPE[$name]}"
-        if [ "$type" = "vast" ]; then
-            transfer_vast_data "$name"
-        else
-            transfer_aws_data "$name"
+    for name in "${started[@]}"; do
+        batch="batch_${name}_${run_id}"
+        copy_to_lambda "$name" "logs/selfplay/${batch}_*.jsonl" jsonl || failures=$((failures + 1))
+        if [ "${INSTANCE_TYPE[$name]}" = "aws" ]; then
+            copy_to_lambda "$name" "data/games/${batch}_*.db*" db || failures=$((failures + 1))
         fi
     done
 
@@ -253,7 +227,7 @@ for cycle in $(seq 1 $CYCLES); do
         echo -n 'DB files: ' && ls $LAMBDA_DATA_DIR/db/*.db 2>/dev/null | wc -l
         echo -n 'Total JSONL size: ' && du -sh $LAMBDA_DATA_DIR/jsonl 2>/dev/null | cut -f1
         echo -n 'Total DB size: ' && du -sh $LAMBDA_DATA_DIR/db 2>/dev/null | cut -f1
-    " 2>/dev/null
+    " || true
 
     log "Cycle $cycle complete"
 done
@@ -261,3 +235,7 @@ done
 echo ""
 echo "=== All cycles complete ==="
 echo "Data collected on Lambda at: $LAMBDA_DATA_DIR"
+if [ "$failures" -gt 0 ]; then
+    echo "ERROR: $failures copies failed or found no files, see above"
+    exit 1
+fi
