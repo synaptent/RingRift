@@ -36,6 +36,7 @@ import hashlib
 import json
 import logging
 import math
+import numbers
 import os
 import sqlite3
 import threading
@@ -585,18 +586,28 @@ class EloService(EloReportingMixin):
             is_deployable: If True, this participant is eligible for production use.
                 Only deployable models should have persistent Elo tracking.
         """
+        now = time.time()
         with self._transaction() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO participants
-                (participant_id, ai_type, difficulty, use_neural_net, model_path, created_at, metadata, is_deployable)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO participants
+                (participant_id, ai_type, difficulty, use_neural_net, model_path, created_at, last_seen, metadata, is_deployable)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(participant_id) DO UPDATE SET
+                    ai_type = excluded.ai_type,
+                    difficulty = COALESCE(excluded.difficulty, participants.difficulty),
+                    use_neural_net = excluded.use_neural_net,
+                    model_path = COALESCE(excluded.model_path, participants.model_path),
+                    last_seen = excluded.last_seen,
+                    metadata = COALESCE(excluded.metadata, participants.metadata),
+                    is_deployable = MAX(COALESCE(participants.is_deployable, 0), excluded.is_deployable)
             """, (
                 participant_id,
                 ai_type,
                 difficulty,
                 int(use_neural_net),
                 model_path,
-                time.time(),
+                now,
+                now,
                 json.dumps(metadata) if metadata else None,
                 int(is_deployable),
             ))
@@ -1047,18 +1058,32 @@ class EloService(EloReportingMixin):
                 return True, None  # Can't validate, assume OK
 
             checkpoint = safe_load_checkpoint(path, map_location="cpu", warn_on_unsafe=False)
+            if not isinstance(checkpoint, dict):
+                return True, None
 
-            # Try to get num_players from checkpoint metadata
+            # Try to get num_players from top-level or _versioning_metadata
             actual_num_players = checkpoint.get("num_players")
+            if isinstance(actual_num_players, bool) or not isinstance(actual_num_players, int):
+                actual_num_players = None
 
-            # If not in metadata, infer from value head shape
+            if actual_num_players is None:
+                vm = checkpoint.get("_versioning_metadata")
+                if isinstance(vm, dict):
+                    cfg = vm.get("config")
+                    candidate_np = cfg.get("num_players") if isinstance(cfg, dict) else None
+                    if candidate_np is None:
+                        candidate_np = vm.get("num_players")
+                    if not isinstance(candidate_np, bool) and isinstance(candidate_np, int):
+                        actual_num_players = candidate_np
+
+            # If not in metadata, infer from value head shape (supports v2/v3 value_fc2 and v4 value_fc3)
             if actual_num_players is None:
                 state_dict = checkpoint.get("model_state_dict", checkpoint.get("state_dict", checkpoint))
                 if isinstance(state_dict, dict):
-                    # Check value_fc2 shape - first dim is num_players
-                    for key in ["value_fc2.weight", "value_head.fc2.weight"]:
-                        if key in state_dict:
-                            actual_num_players = state_dict[key].shape[0]
+                    for key in ("value_fc3.weight", "value_fc2.weight", "value_head.fc2.weight"):
+                        tensor = state_dict.get(key)
+                        if tensor is not None and hasattr(tensor, "shape") and len(tensor.shape) >= 1:
+                            actual_num_players = int(tensor.shape[0])
                             break
 
             if actual_num_players is None:
@@ -1359,12 +1384,31 @@ class EloService(EloReportingMixin):
             is_multi_harness: True if this match is part of a multi-harness evaluation.
                 When True, the harness_type is included in emitted events.
         """
+        if not isinstance(participant_a, str) or not participant_a.strip():
+            raise ValueError(f"participant_a must be a non-empty string, got {participant_a!r}")
+        if not isinstance(participant_b, str) or not participant_b.strip():
+            raise ValueError(f"participant_b must be a non-empty string, got {participant_b!r}")
+        if not isinstance(board_type, str) or not board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {board_type!r}")
         if winner is not None and winner not in (participant_a, participant_b):
             raise ValueError(
                 f"Invalid winner {winner!r}: must be None, {participant_a!r}, or {participant_b!r}"
             )
-        if num_players < 2:
-            raise ValueError(f"num_players must be >= 2, got {num_players}")
+        if isinstance(num_players, bool) or not isinstance(num_players, numbers.Integral) or num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {num_players!r}")
+        if isinstance(game_length, bool) or not isinstance(game_length, numbers.Integral) or game_length < 0:
+            raise ValueError(f"game_length must be a non-negative integer, got {game_length!r}")
+        if (
+            isinstance(duration_sec, bool)
+            or not isinstance(duration_sec, numbers.Real)
+            or not math.isfinite(duration_sec)
+            or duration_sec < 0
+        ):
+            raise ValueError(f"duration_sec must be a finite non-negative number, got {duration_sec!r}")
+        # SQLite stores numpy integers as raw bytes, so convert before saving.
+        num_players = int(num_players)
+        game_length = int(game_length)
+        duration_sec = float(duration_sec)
 
         match_id = str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat()
@@ -1649,8 +1693,13 @@ class EloService(EloReportingMixin):
                 config={"players": num_players},
             )
 
-            # Extract rating data
-            elo = float(result_data.get("elo", self.INITIAL_ELO))
+            # Extract and validate rating data (reject bool/non-finite Elo and negative/bool counts)
+            raw_elo = result_data.get("elo", self.INITIAL_ELO)
+            if isinstance(raw_elo, bool) or not isinstance(raw_elo, numbers.Real):
+                raise ValueError(
+                    f"Invalid Elo rating {raw_elo!r} for harness {harness_name!r}"
+                )
+            elo = float(raw_elo)
             if not math.isfinite(elo):
                 raise ValueError(
                     f"Non-finite Elo rating {elo!r} for harness {harness_name!r}"
@@ -1662,6 +1711,17 @@ class EloService(EloReportingMixin):
             wins = result_data.get("wins", 0)
             losses = result_data.get("losses", 0)
             draws = result_data.get("draws", 0)
+            for field_name, field_val in (
+                ("games_played", games_played),
+                ("wins", wins),
+                ("losses", losses),
+                ("draws", draws),
+            ):
+                if isinstance(field_val, bool) or not isinstance(field_val, numbers.Integral) or field_val < 0:
+                    raise ValueError(
+                        f"Invalid {field_name}={field_val!r} for harness {harness_name!r}"
+                    )
+            games_played, wins, losses, draws = int(games_played), int(wins), int(losses), int(draws)
 
             # Register as composite participant
             self.register_composite_participant(
@@ -1747,14 +1807,26 @@ class EloService(EloReportingMixin):
         actual_config = config or get_standard_config(ai_type)
         participant_id = make_composite_participant_id(nn_id, ai_type, actual_config)
 
-        # Register as participant with extended metadata
+        # Register as participant with extended metadata without clobbering existing deployable/metadata fields
+        now = time.time()
         with self._transaction() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO participants
+                INSERT INTO participants
                 (participant_id, participant_type, ai_type, use_neural_net, model_path,
                  nn_model_id, nn_model_path, ai_algorithm, algorithm_config, is_composite,
-                 created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 created_at, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(participant_id) DO UPDATE SET
+                    participant_type = excluded.participant_type,
+                    ai_type = excluded.ai_type,
+                    use_neural_net = excluded.use_neural_net,
+                    model_path = COALESCE(excluded.model_path, participants.model_path),
+                    nn_model_id = COALESCE(excluded.nn_model_id, participants.nn_model_id),
+                    nn_model_path = COALESCE(excluded.nn_model_path, participants.nn_model_path),
+                    ai_algorithm = excluded.ai_algorithm,
+                    algorithm_config = excluded.algorithm_config,
+                    is_composite = 1,
+                    last_seen = excluded.last_seen
             """, (
                 participant_id,
                 "composite",
@@ -1766,7 +1838,8 @@ class EloService(EloReportingMixin):
                 ai_type,
                 json.dumps(actual_config),
                 1,  # is_composite = True
-                time.time(),
+                now,
+                now,
             ))
 
         # Initialize rating for this config
