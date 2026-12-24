@@ -38,6 +38,7 @@ def setup_vote(monkeypatch, tmp_path):
 
     class Player:
         def __init__(self, config):
+            self.player_number, self.config = 1, config
             self.path = Path(config.nn_model_id)
             self.simulation_budget = config.gumbel_simulation_budget
             self.digest = checkpoint_digest(self.path)
@@ -47,6 +48,9 @@ def setup_vote(monkeypatch, tmp_path):
             activity.constructed.append((self.path, self.digest, self.simulation_budget))
             if self.path == extra and activity.fault == "wrong_module":
                 self.neural_net.loaded_checkpoint_sha256 = checkpoint_digest(primary)
+
+        def get_valid_moves(self, state):
+            return GameEngine.get_valid_moves(state, 1)
 
         def select_move(self, state):
             activity.selected.append((self.path, self.digest, self.simulation_budget))

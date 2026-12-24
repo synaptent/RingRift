@@ -6,7 +6,10 @@ After=network.target
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/ringrift/ai-service
-ExecStart=/home/ubuntu/ringrift/ai-service/venv/bin/python scripts/elo_db_sync.py --mode worker --coordinator lambda-h100 --interval 300
+# The coordinator wants the cluster token. The token file is
+# readable by root only, so systemd hands this user a private copy.
+LoadCredential=cluster_auth_token:/etc/ringrift/cluster_auth_token
+ExecStart=/bin/sh -c 'RINGRIFT_CLUSTER_AUTH_TOKEN_FILE="$$CREDENTIALS_DIRECTORY/cluster_auth_token" exec /home/ubuntu/ringrift/ai-service/venv/bin/python scripts/elo_db_sync.py --mode worker --coordinator lambda-h100 --interval 300'
 Restart=always
 RestartSec=10
 Environment=PYTHONPATH=/home/ubuntu/ringrift/ai-service

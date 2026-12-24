@@ -61,6 +61,8 @@ except ImportError:
     print("EvoTorch provides GPU-accelerated evolutionary algorithms.")
     sys.exit(1)
 
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+
 # Logging
 logging.basicConfig(
     level=logging.INFO,
@@ -72,16 +74,8 @@ logger = logging.getLogger(__name__)
 # Heuristic Weight Configuration
 # =============================================================================
 
-DEFAULT_WEIGHTS = {
-    "material_weight": 1.0,
-    "ring_count_weight": 0.5,
-    "stack_height_weight": 0.3,
-    "center_control_weight": 0.4,
-    "territory_weight": 0.8,
-    "mobility_weight": 0.2,
-    "line_potential_weight": 0.6,
-    "defensive_weight": 0.3,
-}
+# Tune only what the GPU games read: other weights would have no effect
+DEFAULT_WEIGHTS = dict(GPU_TUNABLE_WEIGHTS)
 
 WEIGHT_NAMES = list(DEFAULT_WEIGHTS.keys())
 
@@ -182,7 +176,7 @@ class HeuristicOptimizationProblem(Problem):
         super().__init__(
             objective_sense="max",
             solution_length=NUM_WEIGHTS,
-            initial_bounds=(0.0, 3.0),  # Reasonable weight bounds
+            initial_bounds=(0.0, 10.0),  # Reasonable weight bounds
             dtype=torch.float32,
             device=device,
         )

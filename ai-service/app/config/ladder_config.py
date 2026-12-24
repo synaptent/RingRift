@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from app.models import AIType, BoardType
 
@@ -45,6 +46,8 @@ class LadderTierConfig:
     turn_tactics: bool = False
     # Gumbel tree search with network leaf values (AIConfig.gumbel_network_tree).
     gumbel_network_tree: bool = False
+    # Whole-turn checks in front of the method (AIConfig.turn_guard).
+    turn_guard: Literal["win", "full"] | None = None
     notes: str = ""
 
 
@@ -1384,7 +1387,28 @@ def _with_turn_win_search(
     return out
 
 
-_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
+# Two-player tiers with whole-turn checks in front of the method
+# (app/ai/turn_guard.py), approved by the user on 23 Dec 2026. "win": take a win
+# that the rest of this turn allows. "full": also leave out moves that let the
+# opponent win next turn, while any other move is left. Level 2 stays easy: it
+# never misses a win this turn but can still blunder. Level 1 stays random. At
+# 1 s a move, five methods with "full" won 143 of 150 square8 and 126 of 150
+# hex8 games against themselves without it.
+_TURN_GUARD_TIERS: dict[LadderKey, Literal["win", "full"]] = {
+    (d, board, 2): "win" if d == 2 else "full"
+    for board in (BoardType.SQUARE8, BoardType.HEX8)
+    for d in range(2, 11)
+}
+
+
+def _with_turn_guard(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Turn the whole-turn checks on for ``_TURN_GUARD_TIERS``."""
+    return {key: replace(tier, turn_guard=_TURN_GUARD_TIERS.get(key)) for key, tier in configs.items()}
+
+
+_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_guard(_with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
@@ -1397,7 +1421,7 @@ _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_win_search(
     **_build_default_hex_four_player_configs(),
     **_build_default_square8_three_player_configs(),
     **_build_default_square8_four_player_configs(),
-})))
+}))))
 
 
 def get_ladder_tier_config(
@@ -1584,6 +1608,7 @@ def get_effective_ladder_config(
             use_neural_net=base_config.use_neural_net,
             turn_tactics=base_config.turn_tactics,
             gumbel_network_tree=base_config.gumbel_network_tree,
+            turn_guard=base_config.turn_guard,
             notes=base_config.notes + " [runtime override]",
         )
 

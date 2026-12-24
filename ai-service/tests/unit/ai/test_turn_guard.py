@@ -11,6 +11,8 @@ from app.ai import (
     turn_guard,
 )
 from app.ai.base import BaseAI
+from app.ai.descent_ai import DescentAI
+from app.ai.mcts_tree import _move_key
 from app.ai.random_ai import RandomAI
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
@@ -136,3 +138,32 @@ def test_off_and_uncovered_positions_are_the_methods_own(use_core, monkeypatch):
     monkeypatch.setattr(fts, "_core", None)
     turn_guard.select_move(_ai(state, "full"), state)
     assert asked == [state, big, state]
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+@pytest.mark.parametrize("kept", ["new", "whole", "part"])
+def test_descent_searches_only_the_allowed_moves(incremental, kept, monkeypatch):
+    """Its favourite move is ruled out: it must choose the best allowed one, not a random one."""
+    state = _load("square8_2p_turn_safety.json")
+    me = state.current_player
+    ai = DescentAI(me, AIConfig(
+        difficulty=6, think_time=1500, rng_seed=3, randomness=0.0,
+        use_neural_net=False, use_incremental_search=incremental,
+    ))
+    favourite = ai.select_move(state)
+    moves = ai.get_valid_moves(state)
+    key = ai._last_root_state_key
+    allowed = [m for m in moves if m != favourite and _move_key(m) != _move_key(favourite)]
+    entry = ai.transposition_table.get(key)
+    if kept == "new":
+        ai.transposition_table.clear()
+    elif kept == "part":  # only the favourite was looked at
+        children = {k: v for k, v in entry[1].items() if _move_key(v[0]) == _move_key(favourite)}
+        ai.transposition_table.put(key, (entry[0], children, entry[2], [], entry[4]))
+    monkeypatch.setattr(ai, "get_random_element", lambda moves: pytest.fail("a random move"))
+    ai.root_choice = (state, allowed)
+    move = ai.select_move(state)
+    children = ai.transposition_table.get(key)[1].values()
+    searched = {_move_key(v[0]) for v in children}
+    assert searched and searched <= {_move_key(m) for m in allowed}
+    assert _move_key(move) == _move_key(max(children, key=lambda v: v[1])[0])

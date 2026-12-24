@@ -167,10 +167,15 @@ def get_coordinator_address() -> tuple[str | None, int]:
 
 
 def check_http_endpoint(ip: str, port: int, path: str = "/status", timeout: int = 5) -> dict | None:
-    """Check if an HTTP endpoint is reachable and return response data."""
+    """Check if a node's HTTP endpoint is reachable and return response data."""
+    from app.distributed.aria2_transport import data_server_headers
+
     try:
         url = f"http://{ip}:{port}{path}"
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = urllib.request.Request(url)
+        for name, value in data_server_headers(url).items():
+            request.add_unredirected_header(name, value)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode())
     except (OSError, ValueError, TimeoutError):
         return None

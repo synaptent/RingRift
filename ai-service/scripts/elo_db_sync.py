@@ -34,22 +34,27 @@ Usage:
 
     # Check sync status across cluster:
     python elo_db_sync.py --mode status
+
+The coordinator listens on loopback and Tailscale only. Everything except
+GET /health needs the cluster token, which the other modes send; see
+docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md for where to put it.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
-import http.server
 import json
 import os
 import shutil
-import socketserver
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -59,6 +64,10 @@ from typing import Any
 # Add ai-service to path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from app.config.cluster_auth import load_cluster_auth_token
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
+from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
 
 # Jan 13, 2026: Import harness extraction for preserving harness_type in sync
 try:
@@ -316,11 +325,26 @@ def get_all_sync_targets() -> list[dict[str, Any]]:
     return targets
 
 
+def cluster_request(url: str, matches: list[dict] | None = None) -> urllib.request.Request:
+    """Build a request that carries the cluster token, or a POST if there are matches to send.
+
+    The token stays behind if the server redirects elsewhere, and is left out
+    altogether if the address is not a private one.
+    """
+    request = urllib.request.Request(url)
+    if matches is not None:
+        request.data = json.dumps(matches).encode()
+        request.add_header('Content-Type', 'application/json')
+    for name, value in data_server_headers(url).items():
+        request.add_unredirected_header(name, value)
+    return request
+
+
 def check_node_reachable(ip: str, port: int = DEFAULT_PORT, timeout: int = 5) -> bool:
     """Check if a node's sync endpoint is reachable."""
     try:
-        url = f"http://{ip}:{port}/status"
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = cluster_request(f"http://{ip}:{port}/status")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status == 200
     except (ConnectionError, TimeoutError, urllib.error.URLError, OSError):
         return False
@@ -346,22 +370,26 @@ def pull_with_aria2(sources: list[str], output_path: Path, timeout: int = ARIA2_
 
     cmd = [
         "aria2c",
-        "--max-connection-per-server", "16",
-        "--split", "4",
-        "--min-split-size", "1M",
-        "--timeout", str(timeout),
-        "--connect-timeout", "10",
-        "--max-tries", "3",
-        "--auto-file-renaming", "false",
-        "--allow-overwrite", "true",
-        "--dir", str(temp_dir),
-        "--out", "unified_elo.db",
-        "--quiet", "true",
+        "--max-connection-per-server=16",
+        "--split=4",
+        "--min-split-size=1M",
+        f"--timeout={timeout}",
+        "--connect-timeout=10",
+        "--max-tries=3",
+        "--auto-file-renaming=false",
+        "--allow-overwrite=true",
+        "--quiet=true",
+        # The token goes through standard input, not the process list
+        "--input-file=-",
     ]
-    cmd.extend(sources)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30)
+        entry = aria2_input_entry(
+            sources, temp_file.name, directory=temp_dir, headers=data_server_headers(*sources)
+        )
+        result = subprocess.run(
+            cmd, input=entry, capture_output=True, text=True, timeout=timeout + 30
+        )
 
         if result.returncode == 0 and temp_file.exists():
             # Verify the database
@@ -595,11 +623,7 @@ def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
     print(f"Pushing {len(new_matches)} new matches to {coordinator}")
 
     # Send matches via HTTP POST
-    url = f"http://{coordinator}:{port}/sync"
-    data = json.dumps(new_matches).encode()
-
-    req = urllib.request.Request(url, data=data, method='POST')
-    req.add_header('Content-Type', 'application/json')
+    req = cluster_request(f"http://{coordinator}:{port}/sync", new_matches)
 
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
@@ -648,7 +672,7 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
     url = f"http://{coordinator}:{port}/db"
 
     try:
-        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT) as response:
+        with urllib.request.urlopen(cluster_request(url), timeout=HTTP_TIMEOUT) as response:
             with tempfile.NamedTemporaryFile(delete=False, suffix='.db') as f:
                 f.write(response.read())
                 temp_path = f.name
@@ -670,10 +694,15 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
         print(f"Pull failed: {e}")
 
 
-class SyncHandler(http.server.BaseHTTPRequestHandler):
-    """HTTP handler for coordinator sync endpoint."""
+class SyncHandler(ClusterTokenHandler):
+    """HTTP handler for coordinator sync endpoint.
+
+    Everything except a plain ``GET /health`` needs the cluster token.
+    """
 
     db_path = DEFAULT_DB_PATH
+    # Requests run in threads: one merge at a time, and none while the file is read
+    db_lock = threading.Lock()
     # Metrics counters
     sync_requests_total = 0
     sync_matches_total = 0
@@ -687,10 +716,11 @@ class SyncHandler(http.server.BaseHTTPRequestHandler):
             matches = json.loads(data.decode())
 
             try:
-                inserted = merge_matches_into_db(self.db_path, matches)
-                SyncHandler.sync_requests_total += 1
-                SyncHandler.sync_matches_total += inserted
-                SyncHandler.last_sync_timestamp = time.time()
+                with self.db_lock:
+                    inserted = merge_matches_into_db(self.db_path, matches)
+                    SyncHandler.sync_requests_total += 1
+                    SyncHandler.sync_matches_total += inserted
+                    SyncHandler.last_sync_timestamp = time.time()
 
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -710,16 +740,17 @@ class SyncHandler(http.server.BaseHTTPRequestHandler):
         if self.path == '/db':
             # Checkpoint WAL before serving to ensure consistent snapshot
             # This flushes pending writes from WAL to main database file
-            try:
-                checkpoint_conn = sqlite3.connect(self.db_path)
-                checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                checkpoint_conn.close()
-            except Exception as e:
-                print(f"Warning: WAL checkpoint failed: {e}")
+            with self.db_lock:
+                try:
+                    checkpoint_conn = sqlite3.connect(self.db_path)
+                    checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    checkpoint_conn.close()
+                except Exception as e:
+                    print(f"Warning: WAL checkpoint failed: {e}")
 
-            # Serve the database file
-            with open(self.db_path, 'rb') as f:
-                data = f.read()
+                # Serve the database file
+                with open(self.db_path, 'rb') as f:
+                    data = f.read()
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', len(data))
@@ -814,19 +845,23 @@ ringrift_elo_last_sync_timestamp {SyncHandler.last_sync_timestamp}
 
 
 def run_coordinator(port: int, db_path: Path):
-    """Run the sync coordinator server."""
+    """Run the sync coordinator server on loopback and this node's Tailscale addresses."""
     SyncHandler.db_path = db_path
 
-    with socketserver.TCPServer(("", port), SyncHandler) as httpd:
-        print(f"Elo Sync Coordinator running on port {port}")
+    def report(hosts: list[str]) -> None:
+        print(f"Elo Sync Coordinator running on port {port} of {', '.join(hosts)}")
         print(f"Database: {db_path}")
         print("Endpoints:")
         print("  POST /sync - Submit new matches")
         print("  GET /db - Download full database")
         print("  GET /status - Get sync status")
         print("  GET /metrics - Prometheus metrics")
-        print("  GET /health - Health check")
-        httpd.serve_forever()
+        print("  GET /health - Health check (the only one open without the cluster token)")
+
+    try:
+        asyncio.run(serve_private_http("Elo sync coordinator", port, SyncHandler, report))
+    except KeyboardInterrupt:
+        print("Coordinator stopped")
 
 
 def run_worker(coordinator: str, interval: int, db_path: Path, port: int = DEFAULT_PORT):
@@ -865,8 +900,8 @@ def get_node_status(target: dict[str, Any], timeout: int = 5) -> dict[str, Any]:
     }
 
     try:
-        url = f"http://{ip}:{port}/status"
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = cluster_request(f"http://{ip}:{port}/status")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             data = json.loads(response.read().decode())
             result['reachable'] = True
             result['matches'] = data.get('matches', 0)
@@ -978,11 +1013,7 @@ def cluster_sync_push(db_path: Path):
         name = target['name']
 
         try:
-            url = f"http://{ip}:{port}/sync"
-            data = json.dumps(new_matches).encode()
-            req = urllib.request.Request(url, data=data, method='POST')
-            req.add_header('Content-Type', 'application/json')
-
+            req = cluster_request(f"http://{ip}:{port}/sync", new_matches)
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as response:
                 result = json.loads(response.read().decode())
                 return name, True, result.get('inserted', 0)
@@ -1044,6 +1075,9 @@ Examples:
     parser.add_argument('--no-aria2', action='store_true', help='Disable aria2 for pull operations')
 
     args = parser.parse_args()
+
+    if args.mode != 'coordinator' and not load_cluster_auth_token():
+        print("Warning: no cluster auth token configured, so other nodes will refuse requests")
 
     # Auto-discover coordinator if not specified
     coordinator = args.coordinator

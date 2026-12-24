@@ -12,7 +12,7 @@ from app.ai.inference_evidence import record_cnn_forward
 from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.tensor_gumbel_tree import GPUGumbelMCTS, GPUGumbelMCTSConfig
 from app.game_engine import GameEngine
-from app.models import BoardType
+from app.models import AIConfig, BoardType
 from app.training.initial_state import create_initial_state
 
 
@@ -39,9 +39,14 @@ class _Network:
 
 class _AI:
     def __init__(self, path, fault):
+        self.player_number = 1
+        self.config = AIConfig(difficulty=10, turn_guard="full")
         self.neural_net = _Network(path, fault)
         self.tree = GPUGumbelMCTS(GPUGumbelMCTSConfig(device="cpu", eval_mode="nn"))
         self.tree.heuristic_fn = lambda _: 0.0
+
+    def get_valid_moves(self, state):
+        return GameEngine.get_valid_moves(state, 1)
 
     def select_move(self, state):
         legal = GameEngine.get_valid_moves(state, 1)

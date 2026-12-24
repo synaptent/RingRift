@@ -27,23 +27,39 @@ Usage:
     # Download models via BitTorrent:
     python p2p_model_distribution.py bt-download --torrent models.torrent \
         --dest-dir /path/to/dest --seeders node1:51413,node2:51413
+
+The HTTP server listens on loopback and Tailscale only. Everything except
+GET /health needs the cluster token, which the other commands send; see
+docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md for where to put it.
 """
 from __future__ import annotations
 
 
 import argparse
+import asyncio
+import functools
 import hashlib
 import http.server
 import json
-import os
-import socketserver
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
+from urllib.parse import quote, unquote
+
+# Add ai-service to path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config.cluster_auth import AUTH_TOKEN_ENV, AUTH_TOKEN_FILE_ENV, DEFAULT_NODE_TOKEN_FILE
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
+from app.distributed.aria2_transport import (
+    aria2_input_entry,
+    data_server_headers,
+    is_safe_relative_path,
+)
 
 # Try to import bencodepy, fall back to simple implementation
 try:
@@ -399,16 +415,18 @@ def sync_between_nodes(
 ) -> dict[str, Any]:
     """Sync models between multiple nodes using BitTorrent swarm.
 
-    Creates a hybrid HTTP+BitTorrent distribution:
-    1. Creates torrent with web seeds pointing to HTTP servers
+    1. Creates a torrent, or fetches it from a node's HTTP server
     2. Each node with models becomes a seeder
-    3. Nodes download from swarm + HTTP fallback
+    3. Nodes download from the swarm, or over HTTP if that fails
+
+    The HTTP servers are not added to the torrent as web seeds, because a
+    torrent cannot carry the cluster token they ask for.
 
     Args:
         nodes: List of node IPs (Tailscale IPs recommended)
         models_dir: Local models directory
         torrent_dir: Where to store .torrent files (default: models_dir/.torrents)
-        http_port: HTTP server port for web seeding
+        http_port: HTTP server port
         bt_port: BitTorrent port
 
     Returns:
@@ -427,9 +445,7 @@ def sync_between_nodes(
     nodes_with_models = []
     for node in nodes:
         try:
-            import urllib.request
-            url = f"http://{node}:{http_port}/"
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with _open_model_server(f"http://{node}:{http_port}/", timeout=5) as response:
                 if response.status == 200:
                     nodes_with_models.append(node)
         except (urllib.error.URLError, TimeoutError, OSError):
@@ -439,8 +455,6 @@ def sync_between_nodes(
         print("No nodes with available models found")
         return {"success": False, "error": "No sources available"}
 
-    # Create torrent with web seeds from all available nodes
-    web_seeds = [f"http://{node}:{http_port}/" for node in nodes_with_models]
     seeders = [f"{node}:{bt_port}" for node in nodes_with_models]
 
     # Check if we have models locally
@@ -454,7 +468,6 @@ def sync_between_nodes(
         info = create_torrent_file(
             models_dir=models_path,
             output_path=torrent_file,
-            web_seeds=web_seeds,
         )
         print(f"Torrent created: {info['info_hash'][:16]}... ({info['total_size_mb']:.1f} MB)")
 
@@ -481,9 +494,9 @@ def sync_between_nodes(
 
         for node in nodes_with_models:
             try:
-                import urllib.request
                 torrent_url = f"http://{node}:{http_port}/.torrents/models.torrent"
-                urllib.request.urlretrieve(torrent_url, torrent_file)
+                with _open_model_server(torrent_url, timeout=30) as response:
+                    torrent_file.write_bytes(response.read())
                 print(f"Downloaded torrent from {node}")
                 break
             except (urllib.error.URLError, OSError):
@@ -491,18 +504,17 @@ def sync_between_nodes(
         else:
             # Fall back to HTTP download if no torrent available
             print("No torrent file available, falling back to HTTP download")
-            download_models(
+            success = download_models(
                 source_ip=nodes_with_models[0],
                 port=http_port,
                 dest_dir=models_path,
             )
             return {
-                "success": True,
+                "success": success,
                 "mode": "http_fallback",
                 "source": nodes_with_models[0],
             }
 
-        # Download via BitTorrent with HTTP fallback
         print("Downloading via BitTorrent swarm...")
         success = download_via_bittorrent(
             torrent_path=torrent_file,
@@ -512,44 +524,72 @@ def sync_between_nodes(
             enable_dht=True,
             web_seed_fallback=True,
         )
+        mode = "bittorrent"
+        if not success:
+            print("BitTorrent download failed, falling back to HTTP download")
+            mode = "http_fallback"
+            success = download_models(
+                source_ip=nodes_with_models[0],
+                port=http_port,
+                dest_dir=models_path,
+            )
 
         return {
             "success": success,
-            "mode": "bittorrent" if success else "failed",
+            "mode": mode if success else "failed",
             "seeders": seeders,
         }
 
 
 def generate_urls(source_ip: str, port: int, models: list[str]) -> list[str]:
     """Generate download URLs for all models."""
-    return [f"http://{source_ip}:{port}/{model}" for model in models]
+    return [f"http://{source_ip}:{port}/{quote(model)}" for model in models]
+
+
+def _open_model_server(url: str, timeout: int):
+    """Open a page of another node's model server, with the cluster token."""
+    request = urllib.request.Request(url)
+    for name, value in data_server_headers(url).items():
+        request.add_unredirected_header(name, value)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+class ModelHandler(ClusterTokenHandler, http.server.SimpleHTTPRequestHandler):
+    """Serves the models folder. Everything except ``GET /health`` needs the cluster token."""
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "ok"}).encode())
+        else:
+            super().do_GET()
+
+    def log_message(self, format, *args):
+        # Only log errors, not every request
+        if args[1] != '200':
+            super().log_message(format, *args)
 
 
 def serve_models(models_dir: Path, port: int):
-    """Start HTTP server to serve model files."""
-    os.chdir(models_dir)
+    """Serve model files on loopback and this node's Tailscale addresses."""
 
-    handler = http.server.SimpleHTTPRequestHandler
-
-    class QuietHandler(handler):
-        def log_message(self, format, *args):
-            # Only log errors, not every request
-            if args[1] != '200':
-                super().log_message(format, *args)
-
-    with http.server.ThreadingHTTPServer(("", port), QuietHandler) as httpd:
+    def report(hosts: list[str]) -> None:
         local_ip = get_tailscale_ip() or "localhost"
         models = list_models(models_dir)
         print(f"Serving {len(models)} models from {models_dir}")
-        print(f"HTTP server running at http://{local_ip}:{port}")
+        print(f"HTTP server listening on {', '.join(hosts)}, port {port}")
         print("Other nodes can download using:")
         print(f"  python p2p_model_distribution.py download --source-ip {local_ip} --port {port} --dest-dir /path/to/dest")
         print()
         print("Press Ctrl+C to stop")
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("\nShutting down...")
+
+    handler = functools.partial(ModelHandler, directory=str(models_dir))
+    try:
+        asyncio.run(serve_private_http("Model server", port, handler, report))
+    except KeyboardInterrupt:
+        print("\nShutting down...")
 
 
 def download_models(
@@ -559,22 +599,27 @@ def download_models(
     connections: int = 16,
     max_concurrent: int = 5,
     models_filter: list[str] | None = None
-):
-    """Download models using aria2c with multiple connections."""
+) -> bool:
+    """Download models using aria2c with multiple connections.
+
+    Returns:
+        True if every download succeeded or there was nothing to download
+    """
 
     # First, get the list of available models from source
     import re
-    import urllib.request
 
     try:
-        index_url = f"http://{source_ip}:{port}/"
-        with urllib.request.urlopen(index_url, timeout=10) as response:
+        with _open_model_server(f"http://{source_ip}:{port}/", timeout=10) as response:
             html = response.read().decode('utf-8')
-            # Parse model names from directory listing
-            models = re.findall(r'href="([^"]+\.pth)"', html)
+            # Parse model names from directory listing. They become local file
+            # names, so ignore any that would lead out of the folder.
+            names = (unquote(name) for name in re.findall(r'href="([^"]+\.pth)"', html))
+            models = [name for name in names if "/" not in name and is_safe_relative_path(name)]
     except Exception as e:
         print(f"Error fetching model list: {e}")
-        print("Make sure the source server is running and accessible")
+        print("Make sure the source server is running and accessible, and that")
+        print("this node has the same cluster auth token")
         sys.exit(1)
 
     if not models:
@@ -595,51 +640,62 @@ def download_models(
 
     if not to_download:
         print("All models already downloaded!")
-        return
+        return True
 
-    # Generate URL file for aria2
-    urls = generate_urls(source_ip, port, to_download)
+    # Generate download list for aria2
+    downloads = "".join(
+        aria2_input_entry([url], name, headers=data_server_headers(url))
+        for name, url in zip(to_download, generate_urls(source_ip, port, to_download), strict=True)
+    )
 
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-        for url in urls:
-            f.write(url + '\n')
-        url_file = f.name
+    # Check if aria2c is available
+    result = subprocess.run(["which", "aria2c"], capture_output=True)
+    if result.returncode != 0:
+        print("aria2c not found. Installing...")
+        subprocess.run(["apt-get", "update", "-qq"], check=False)
+        subprocess.run(["apt-get", "install", "-y", "-qq", "aria2"], check=True)
 
-    try:
-        # Check if aria2c is available
-        result = subprocess.run(["which", "aria2c"], capture_output=True)
-        if result.returncode != 0:
-            print("aria2c not found. Installing...")
-            subprocess.run(["apt-get", "update", "-qq"], check=False)
-            subprocess.run(["apt-get", "install", "-y", "-qq", "aria2"], check=True)
+    # Download using aria2c
+    print(f"\nStarting aria2c download with {connections} connections per file, {max_concurrent} concurrent downloads")
+    print(f"Destination: {dest_dir}")
+    print()
 
-        # Download using aria2c
-        print(f"\nStarting aria2c download with {connections} connections per file, {max_concurrent} concurrent downloads")
-        print(f"Destination: {dest_dir}")
-        print()
+    cmd = [
+        "aria2c",
+        # The token goes through standard input, not the process list or the disk
+        "--input-file=-",
+        f"--dir={dest_dir}",
+        f"--max-connection-per-server={connections}",
+        f"--max-concurrent-downloads={max_concurrent}",
+        "--split=16",
+        "--min-split-size=1M",
+        "--continue=true",
+        "--auto-file-renaming=false",
+        "--console-log-level=warn",
+        "--summary-interval=10",
+    ]
 
-        cmd = [
-            "aria2c",
-            f"--input-file={url_file}",
-            f"--dir={dest_dir}",
-            f"--max-connection-per-server={connections}",
-            f"--max-concurrent-downloads={max_concurrent}",
-            "--split=16",
-            "--min-split-size=1M",
-            "--continue=true",
-            "--auto-file-renaming=false",
-            "--console-log-level=warn",
-            "--summary-interval=10",
-        ]
-
-        subprocess.run(cmd)
-
-    finally:
-        os.unlink(url_file)
+    result = subprocess.run(cmd, input=downloads, text=True)
 
     # Verify downloads
     final_count = len(list(dest_dir.glob("*.pth")))
-    print(f"\nDownload complete. {final_count} models now in {dest_dir}")
+    outcome = "complete" if result.returncode == 0 else "failed for some models"
+    print(f"\nDownload {outcome}. {final_count} models now in {dest_dir}")
+    return result.returncode == 0
+
+
+def manual_download_command(url_file: Path) -> str:
+    """Return a shell command that downloads a URL list with the token of the machine it runs on.
+
+    printf is a shell builtin, so the token does not reach the process list.
+    """
+    return (
+        f'  TOKEN="${{{AUTH_TOKEN_ENV}:-$(cat "${{{AUTH_TOKEN_FILE_ENV}:-{DEFAULT_NODE_TOKEN_FILE}}}")}}"\n'
+        "  while read -r url; do\n"
+        "    printf '%s\\n  header=Authorization: Bearer %s\\n' \"$url\" \"$TOKEN\"\n"
+        f"  done < {url_file} | aria2c --input-file=- --dir=/path/to/dest"
+        " --max-connection-per-server=16 --max-concurrent-downloads=5"
+    )
 
 
 def generate_url_file(source_ip: str, port: int, models_dir: Path, output: Path):
@@ -652,8 +708,8 @@ def generate_url_file(source_ip: str, port: int, models_dir: Path, output: Path)
             f.write(url + '\n')
 
     print(f"Generated {len(urls)} URLs in {output}")
-    print("\nTo download on remote machine:")
-    print(f"  aria2c --input-file={output} --dir=/path/to/dest --max-connection-per-server=16 --max-concurrent-downloads=5")
+    print("\nTo download on a remote machine that has the cluster token:")
+    print(manual_download_command(output))
 
 
 def main():
@@ -692,7 +748,7 @@ def main():
     torrent_parser.add_argument('--models-dir', type=Path, required=True, help='Directory containing .pth files')
     torrent_parser.add_argument('--output', type=Path, required=True, help='Output .torrent file path')
     torrent_parser.add_argument('--tracker', nargs='*', help='Tracker URLs (optional, DHT used if omitted)')
-    torrent_parser.add_argument('--web-seed', nargs='*', help='HTTP URLs for web seeding (hybrid mode)')
+    torrent_parser.add_argument('--web-seed', nargs='*', help='HTTP URLs for web seeding (hybrid mode); not our own servers, which need the cluster token')
 
     # Seed torrent command
     seed_parser = subparsers.add_parser('seed', help='Seed models via BitTorrent')

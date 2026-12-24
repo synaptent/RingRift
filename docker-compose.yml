@@ -102,6 +102,8 @@ services:
       - '8001:8001'
     environment:
       - PYTHON_ENV=production
+      # 0 switches off the AI levels' whole-turn checks (ai-service/app/ai/turn_guard.py).
+      - RINGRIFT_TURN_GUARD=${RINGRIFT_TURN_GUARD:-1}
       - LOG_LEVEL=INFO
     depends_on:
       - postgres

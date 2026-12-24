@@ -52,6 +52,14 @@ interface PausedClock {
 
 const pausedClocks = new WeakMap<object, PausedClock>();
 
+// The board a taken-back game came from. The clock reads it once.
+const takenBackFrom = new WeakMap<object, object>();
+
+/** The game goes on from an earlier move, so its clocks go back with it. */
+export function continueClock(from: object, to: object) {
+  takenBackFrom.set(to, from);
+}
+
 function resumeClock(key: object, game: GameState) {
   const saved = pausedClocks.get(key);
   if (!saved || saved.gameId !== game.id || saved.historyLen > (game.moveHistory?.length ?? 0))
@@ -149,24 +157,63 @@ export function useSandboxClock(
   // clearing the old clocks can produce a second render.
   const historyLen = gameState?.moveHistory?.length ?? 0;
   const gameId = gameState?.id ?? null;
+  const isTakenBack =
+    !!engine && !!prevEngineRef.current && takenBackFrom.get(engine) === prevEngineRef.current;
   const isNewGame =
-    (!!prevEngineRef.current && prevEngineRef.current !== engine) ||
-    historyLen < prevHistoryLenRef.current ||
-    (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current);
+    !isTakenBack &&
+    ((!!prevEngineRef.current && prevEngineRef.current !== engine) ||
+      historyLen < prevHistoryLenRef.current ||
+      (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current));
+
+  // What the clocks showed at the start of each turn, by number of moves played.
+  const timesByMoveRef = useRef(new Map<number, Record<number, number>>());
+  let earlierTimes = playerTimes;
+  if (isTakenBack) {
+    let nearest = -1;
+    timesByMoveRef.current.forEach((times, move) => {
+      if (move <= historyLen && move > nearest) {
+        nearest = move;
+        earlierTimes = times;
+      }
+    });
+  }
   useEffect(() => {
     if (!gameState) {
       return;
     }
+    if (isTakenBack && engine) {
+      takenBackFrom.delete(engine);
+      for (const move of [...timesByMoveRef.current.keys()])
+        if (move > historyLen) timesByMoveRef.current.delete(move);
+      setPlayerTimes(earlierTimes);
+      turnStartTimeRef.current = Date.now();
+      prevCurrentPlayerRef.current = gameState.currentPlayer;
+    }
+    if (isNewGame) timesByMoveRef.current.clear();
     prevEngineRef.current = engine;
     prevHistoryLenRef.current = historyLen;
     prevGameIdRef.current = gameId;
     if (isNewGame) resetPlayerTimes();
-  }, [engine, gameState, gameId, historyLen, isNewGame, resetPlayerTimes]);
+  }, [
+    engine,
+    gameState,
+    gameId,
+    historyLen,
+    isNewGame,
+    isTakenBack,
+    earlierTimes,
+    resetPlayerTimes,
+  ]);
 
   const terminal =
     gameState?.gameStatus === 'completed' ||
     gameState?.gameStatus === 'finished' ||
     gameState?.gameStatus === 'abandoned';
+
+  useEffect(() => {
+    if (clockEnabled && gameId && !terminal && !isNewGame && !isTakenBack)
+      timesByMoveRef.current.set(historyLen, playerTimes);
+  }, [clockEnabled, gameId, terminal, isNewGame, isTakenBack, historyLen, playerTimes]);
 
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
@@ -293,7 +340,7 @@ export function useSandboxClock(
     for (const player of gameState.players) {
       displayPlayerTimes[player.playerNumber] = isNewGame
         ? timeControl.initialTimeMs
-        : (playerTimes[player.playerNumber] ?? timeControl.initialTimeMs);
+        : (earlierTimes[player.playerNumber] ?? timeControl.initialTimeMs);
     }
 
     if (lastMover !== null && finalTime !== null) displayPlayerTimes[lastMover] = finalTime;
@@ -307,6 +354,7 @@ export function useSandboxClock(
     // display jump between moves.
     if (
       !isNewGame &&
+      !isTakenBack &&
       gameState.gameStatus === 'active' &&
       turnStartTimeRef.current !== null &&
       prevCurrentPlayerRef.current === gameState.currentPlayer &&

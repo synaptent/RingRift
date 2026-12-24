@@ -86,6 +86,10 @@ class BoundedTranspositionTable:
             self.evictions += 1
         table[key] = value
 
+    def discard(self, key: Hashable) -> None:
+        """Remove an entry if it is there."""
+        self._table.pop(key, None)
+
     def __contains__(self, key: Hashable) -> bool:
         """Check if key exists in table."""
         return key in self._table

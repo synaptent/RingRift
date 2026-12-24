@@ -548,13 +548,13 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
 
 /** On the setup screen, start a game for two people sharing this device. */
 export async function startSharedDeviceGame(page: Page): Promise<void> {
-  await page.getByText('A friend on this device', { exact: true }).click();
+  await page.getByText('You and a friend', { exact: true }).click();
   await page.getByRole('button', { name: 'Start game' }).click();
 }
 
 /** On the setup screen, start a game against the computer at one level. */
 export async function startComputerGame(page: Page, level: number): Promise<void> {
-  await page.getByText('The computer', { exact: true }).click();
+  await page.getByText('You and the computer', { exact: true }).click();
   await page.getByText(String(level), { exact: true }).click();
   await page.getByRole('button', { name: 'Start game' }).click();
 }

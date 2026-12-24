@@ -11,7 +11,7 @@ Usage:
     generator = TorrentGenerator()
     torrent_path, info_hash = generator.create_torrent(
         Path("data/training/hex8_2p.npz"),
-        web_seeds=["http://node1:8766/hex8_2p.npz"],
+        web_seeds=["https://bucket.s3.amazonaws.com/hex8_2p.npz"],
     )
 """
 from __future__ import annotations
@@ -23,6 +23,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from app.config.ports import DATA_SERVER_PORT
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,25 @@ try:
 except ImportError:
     bencodepy = None  # type: ignore
     BENCODE_AVAILABLE = False
+
+
+def usable_web_seeds(web_seeds: list[str] | None) -> list[str]:
+    """Drop web seeds that lead to a cluster data server.
+
+    Those need the cluster token. A torrent file is copied between nodes and its
+    seeds go into magnet links, so it must not hold the token.
+    """
+    usable = []
+    for url in web_seeds or []:
+        try:
+            is_data_server = urlsplit(url).port == DATA_SERVER_PORT
+        except ValueError:
+            is_data_server = False
+        if is_data_server:
+            logger.warning(f"Not using {url} as a web seed: data servers need the cluster token")
+        else:
+            usable.append(url)
+    return usable
 
 
 def bencode(data: Any) -> bytes:
@@ -174,7 +196,7 @@ class TorrentGenerator:
         generator = TorrentGenerator()
         torrent_path, info_hash = generator.create_torrent(
             Path("data/training/hex8_2p.npz"),
-            web_seeds=["http://node1:8766/hex8_2p.npz"],
+            web_seeds=["https://bucket.s3.amazonaws.com/hex8_2p.npz"],
         )
     """
 
@@ -291,7 +313,10 @@ class TorrentGenerator:
 
         Args:
             file_path: Path to the file to create torrent for
-            web_seeds: Optional HTTP URLs for hybrid HTTP+BT downloads
+            web_seeds: Optional HTTP URLs for hybrid HTTP+BT downloads. They
+                must work without credentials. Cluster data servers need the
+                cluster token, which a torrent file cannot hold safely, so
+                their URLs are left out.
             trackers: Optional tracker URLs (empty for DHT-only)
             private: If True, disable DHT and require tracker
             force: If True, overwrite existing torrent
@@ -389,6 +414,7 @@ class TorrentGenerator:
                     ]
 
             # Add web seeds for hybrid HTTP+BT downloads
+            web_seeds = usable_web_seeds(web_seeds)
             if web_seeds:
                 torrent[b"url-list"] = [ws.encode("utf-8") for ws in web_seeds]
 
@@ -432,6 +458,7 @@ class TorrentGenerator:
         all metadata for storage in ClusterManifest.
         """
         file_path = Path(file_path)
+        web_seeds = usable_web_seeds(web_seeds)
         torrent_path, info_hash = self.create_torrent(
             file_path, web_seeds, trackers, **kwargs
         )
@@ -447,7 +474,7 @@ class TorrentGenerator:
             file_size=file_size,
             piece_size=piece_size,
             piece_count=piece_count,
-            web_seeds=web_seeds or [],
+            web_seeds=web_seeds,
             created_at=time.time(),
         )
 

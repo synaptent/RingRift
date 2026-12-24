@@ -338,3 +338,26 @@ def test_runtime_model_override_keeps_the_turn_win_search(monkeypatch) -> None:
     cfg = get_effective_ladder_config(6, BoardType.SQUARE8, 2)
     assert cfg.model_id == "promoted_sq8_2p"
     assert cfg.turn_tactics is True
+
+
+def test_turn_guard_runs_on_exactly_the_approved_tiers() -> None:
+    """Two-player square8 and hex8: level 2 takes wins only, levels 3-10 also
+    avoid turns that lose at once (user approved, 23 Dec 2026). Nowhere else."""
+    approved = {(2, board, 2): "win" for board in (BoardType.SQUARE8, BoardType.HEX8)}
+    approved |= {(d, board, 2): "full" for board in (BoardType.SQUARE8, BoardType.HEX8) for d in range(3, 11)}
+
+    on = {(c.difficulty, c.board_type, c.num_players): c.turn_guard for c in list_ladder_tiers() if c.turn_guard}
+
+    assert on == approved
+
+
+def test_runtime_model_override_keeps_the_turn_guard(monkeypatch) -> None:
+    """Promoting a model must not switch a level's checks off."""
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {(7, BoardType.HEX8, 2): {"model_id": "promoted_hex8_2p"}},
+    )
+    cfg = get_effective_ladder_config(7, BoardType.HEX8, 2)
+    assert cfg.model_id == "promoted_hex8_2p"
+    assert cfg.turn_guard == "full"

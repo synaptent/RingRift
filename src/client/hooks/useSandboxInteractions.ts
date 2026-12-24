@@ -37,6 +37,9 @@ interface UseSandboxInteractionsOptions {
   choiceResolverRef: React.MutableRefObject<
     ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
   >;
+  /** Hold the computers, and how long each of their moves stays up. */
+  aiPaused?: boolean;
+  aiMinMoveMs?: number;
 }
 
 export function useSandboxInteractions({
@@ -45,6 +48,8 @@ export function useSandboxInteractions({
   validTargets,
   setValidTargets,
   choiceResolverRef,
+  aiPaused = false,
+  aiMinMoveMs = 0,
 }: UseSandboxInteractionsOptions) {
   const { sandboxEngine, setSandboxStateVersion, sandboxPendingChoice, setSandboxPendingChoice } =
     useSandbox();
@@ -66,9 +71,11 @@ export function useSandboxInteractions({
   useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
 
   // AI turn management
-  const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded } = useSandboxAILoop({
+  const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded, runSandboxAiTurnLoop } = useSandboxAILoop({
     setSelected,
     setValidTargets,
+    paused: aiPaused,
+    minMoveMs: aiMinMoveMs,
   });
 
   // Decision handlers
@@ -412,6 +419,7 @@ export function useSandboxInteractions({
     handleCellDoubleClick,
     handleCellContextMenu,
     maybeRunSandboxAiIfNeeded,
+    runSandboxAiTurnLoop,
     clearSelection,
     ringPlacementCountPrompt,
     closeRingPlacementCountPrompt,
