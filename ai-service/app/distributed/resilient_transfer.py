@@ -46,7 +46,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread
+from app.utils.remote_database import (
+    DatabaseReplacementRefusedError,
+    quote_remote_path,
+    replace_database_in_thread,
+)
 
 if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
@@ -559,7 +563,7 @@ class ResilientTransfer:
                 ssh_opts.extend(["-p", str(host.ssh_port)])
 
             # Command to read and base64-encode remote file
-            remote_cmd = f"base64 '{request.source_path}'"
+            remote_cmd = f"base64 < {quote_remote_path(request.source_path)}"
 
             ssh_cmd = ["ssh", *ssh_opts, host.ssh_target, remote_cmd]
 
@@ -693,7 +697,10 @@ class ResilientTransfer:
                     length = min(chunk_size, file_size - offset)
 
                     # Command to read chunk and base64 encode
-                    chunk_cmd = f"dd if='{request.source_path}' bs=1 skip={offset} count={length} 2>/dev/null | base64"
+                    chunk_cmd = (
+                        f"dd bs=1 skip={offset} count={length} "
+                        f"< {quote_remote_path(request.source_path)} 2>/dev/null | base64"
+                    )
 
                     ssh_cmd = ["ssh", *ssh_opts, host.ssh_target, chunk_cmd]
 
@@ -871,7 +878,10 @@ class ResilientTransfer:
                 ssh_parts.extend(["-p", str(host.ssh_port)])
 
             ssh_parts.append(host.ssh_target)
-            ssh_parts.append(f"stat -c%s '{request.source_path}' 2>/dev/null")
+            quoted_path = quote_remote_path(request.source_path)
+            ssh_parts.append(
+                f"stat -c%s {quoted_path} 2>/dev/null || stat -f%z {quoted_path} 2>/dev/null"
+            )
 
             result = subprocess.run(
                 ssh_parts, capture_output=True, text=True, timeout=15
@@ -889,9 +899,9 @@ class ResilientTransfer:
         """Get HostConfig for a node."""
         if self._hosts_config is None:
             try:
-                from app.distributed.hosts import load_hosts_config
+                from app.distributed.hosts import load_remote_hosts
 
-                self._hosts_config = load_hosts_config()
+                self._hosts_config = load_remote_hosts()
             except Exception as e:
                 logger.error(f"Could not load hosts config: {e}")
                 return None

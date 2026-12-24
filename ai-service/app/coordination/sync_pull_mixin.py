@@ -17,6 +17,7 @@ import logging
 import re
 import socket
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,7 @@ from app.coordination.sync_mixin_base import SyncMixinBase
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
 from app.utils.file_names import PULLED_FOLDER, SAFE_FILE_NAME
+from app.utils.remote_database import quote_remote_path
 
 # Threshold for using ResilientTransfer vs simple rsync
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
@@ -45,6 +47,24 @@ if TYPE_CHECKING:
     from app.distributed.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
+
+
+async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, bytes, bytes]:
+    """Run a command with a timeout, stopping it if it runs out of time or is cancelled."""
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except BaseException:  # Also if cancelled, or it would run on beside the fallback
+        with suppress(ProcessLookupError):
+            proc.kill()
+        with suppress(OSError):
+            await proc.wait()
+        raise
+    return proc.returncode, stdout, stderr
 
 
 class SyncPullMixin(SyncMixinBase):
@@ -367,12 +387,7 @@ class SyncPullMixin(SyncMixinBase):
         ])
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            _, stdout, _ = await _run_command(cmd, 30.0)
 
             output = stdout.decode().strip()
             if not output:
@@ -503,16 +518,12 @@ class SyncPullMixin(SyncMixinBase):
                     key_path=ssh_key,
                     include_keepalive=False,  # Quick size check, no keepalive needed
                 )
+                quoted_remote = quote_remote_path(f"{remote_path}/{db_name}")
                 size_cmd.extend([
                     f"{ssh_user}@{ssh_host}",
-                    f"stat -c%s '{remote_path}/{db_name}' 2>/dev/null || echo 0"
+                    f"stat -c%s {quoted_remote} 2>/dev/null || stat -f%z {quoted_remote} 2>/dev/null || echo 0",
                 ])
-                proc = await asyncio.create_subprocess_exec(
-                    *size_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+                _, stdout, _ = await _run_command(size_cmd, 15.0)
                 remote_size = int(stdout.decode().strip() or "0")
 
                 if remote_size >= LARGE_FILE_THRESHOLD_BYTES:
@@ -573,14 +584,9 @@ class SyncPullMixin(SyncMixinBase):
         ]
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+            returncode, _, stderr = await _run_command(cmd, 120.0)
 
-            if proc.returncode == 0 and local_path.exists():
+            if returncode == 0 and local_path.exists():
                 # December 2025: Checksum verification after pull
                 if verify_checksum:
                     try:
@@ -609,14 +615,15 @@ class SyncPullMixin(SyncMixinBase):
                             local_path.unlink(missing_ok=True)
 
                             # Retry the pull
-                            proc = await asyncio.create_subprocess_exec(
-                                *cmd,
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.PIPE,
-                            )
-                            _, _ = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+                            try:
+                                retry_rc, _, _ = await _run_command(cmd, 120.0)
+                            except asyncio.TimeoutError:
+                                local_path.unlink(missing_ok=True)
+                                self._sync_stats.databases_verification_failed += 1
+                                return None
 
-                            if proc.returncode != 0 or not local_path.exists():
+                            if retry_rc != 0 or not local_path.exists():
+                                local_path.unlink(missing_ok=True)
                                 self._sync_stats.databases_verification_failed += 1
                                 return None
 

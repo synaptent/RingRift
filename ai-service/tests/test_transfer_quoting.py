@@ -1446,3 +1446,228 @@ def test_broadcast_refusal_logs_once_and_skips_repeat_until_content_changes(remo
     res3 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
     assert res3["success"], res3
     assert {("g1",), ("g2",), ("g3",)} < set(rows_in(target))
+
+
+# =============================================================================
+# Item 1 (Batch 21): _rsync_pull() stops timed-out/cancelled processes & ~/ quoting
+# =============================================================================
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def test_rsync_pull_stops_subprocesses_on_timeout_and_cancel(remote_home, tmp_path, closed_database):
+    from app.coordination import sync_pull_mixin
+    from app.coordination.sync_integrity import ChecksumVerificationResult
+
+    source = remote_home / "games" / "x.db"
+    source.parent.mkdir()
+    shutil.copy(closed_database, source)
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    daemon = _make_sender(tmp_path)
+    real_wait_for = asyncio.wait_for
+    real_exec = asyncio.create_subprocess_exec
+
+    def make_exec_tracker(pids: list[int]):
+        async def track(*args, **kwargs):
+            proc = await real_exec(*args, **kwargs)
+            pids.append(proc.pid)
+            return proc
+        return track
+
+    def short_wait(coro, timeout):
+        return real_wait_for(coro, timeout=0.25)
+
+    # 1. First rsync times out -> process is dead BEFORE fallback runs
+    fake_rsync = tmp_path / "tools" / "rsync"
+    fake_rsync.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake_rsync.chmod(0o755)
+    pids_1: list[int] = []
+    fallback_saw_alive: list[bool] = []
+
+    async def check_fallback(*_args, **_kwargs):
+        fallback_saw_alive.extend(_pid_alive(pid) for pid in pids_1)
+        return None
+
+    with (
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_1)),
+        patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_wait),
+        patch.object(daemon, "_robust_pull_fallback", side_effect=check_fallback),
+    ):
+        assert asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)) is None
+    assert pids_1 and fallback_saw_alive == [False]
+
+    # 2. First rsync cancelled -> CancelledError propagates and process is dead
+    pids_2: list[int] = []
+
+    async def cancel_pull():
+        task = asyncio.create_task(
+            daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)
+        )
+        while not pids_2:
+            await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with (
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_2)),
+    ):
+        asyncio.run(cancel_pull())
+    assert pids_2 and not any(_pid_alive(pid) for pid in pids_2)
+
+    # 3. Retry rsync (after checksum mismatch) times out -> dead, returns None, partial removed
+    count_file = tmp_path / "rsync_calls"
+    fake_rsync.write_text(
+        "#!/bin/sh\n"
+        f"if [ ! -e {count_file} ]; then\n"
+        f"  echo 1 > {count_file}\n"
+        f"  cp {source} {incoming / 'x.db'}\n"
+        "  exit 0\n"
+        "fi\n"
+        f"printf partial > {incoming / 'x.db'}\n"
+        "exec sleep 30\n"
+    )
+    fake_rsync.chmod(0o755)
+    pids_3: list[int] = []
+    mismatch = ChecksumVerificationResult(False, "mismatch", is_not_checked=False)
+    with (
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+        patch("app.coordination.sync_integrity.verify_sync_checksum", AsyncMock(return_value=mismatch)),
+        patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_3)),
+        patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_wait),
+    ):
+        assert asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming)) is None
+    assert len(pids_3) == 2 and not any(_pid_alive(pid) for pid in pids_3)
+    assert not (incoming / "x.db").exists()
+
+    # 4. Size-check ssh times out -> process is dead and rsync still runs
+    fake_rsync.unlink()
+    ssh_tool = tmp_path / "tools" / "ssh"
+    orig_ssh = ssh_tool.read_text()
+    ssh_tool.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *'stat -c%s'*) exec sleep 30 ;;\n"
+        "esac\n"
+        + orig_ssh.removeprefix("#!/bin/sh\n")
+    )
+    ssh_tool.chmod(0o755)
+    pids_4: list[int] = []
+
+    def short_size_wait(coro, timeout):
+        return real_wait_for(coro, timeout=0.25 if timeout == 15.0 else timeout)
+
+    try:
+        with (
+            patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+            patch.object(sync_pull_mixin.asyncio, "create_subprocess_exec", new=make_exec_tracker(pids_4)),
+            patch.object(sync_pull_mixin.asyncio, "wait_for", new=short_size_wait),
+        ):
+            pulled = asyncio.run(
+                daemon._rsync_pull(
+                    "node", "user", "key", "~/games", "x.db", incoming,
+                    verify_checksum=False, source_node="node",
+                )
+            )
+    finally:
+        ssh_tool.write_text(orig_ssh)
+        ssh_tool.chmod(0o755)
+    assert len(pids_4) == 2 and not _pid_alive(pids_4[0])
+    assert pulled == incoming / "x.db"
+    assert pulled.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+def test_rsync_pull_large_file_below_home_uses_resilient_transfer(remote_home, tmp_path, closed_database):
+    from app.coordination import sync_pull_mixin
+    from app.distributed import resilient_transfer
+    from app.distributed.hosts import HostConfig
+
+    source = remote_home / "games" / "big.db"
+    source.parent.mkdir()
+    shutil.copy(closed_database, source)
+    # Also verify macOS fallback when sha256sum is absent
+    replace_md5(tmp_path, ["sha256sum"], "exit 127")
+
+    daemon = _make_sender(tmp_path)
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+
+    with (
+        patch.object(sync_pull_mixin, "LARGE_FILE_THRESHOLD_BYTES", 1),
+        patch.object(resilient_transfer, "LARGE_FILE_THRESHOLD", 1),
+        patch.object(resilient_transfer, "MAX_RETRIES", 1),
+        patch.object(resilient_transfer, "RETRY_DELAY_SECONDS", 0),
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch.object(resilient_transfer.ResilientTransfer, "_get_aria2_transport", AsyncMock(return_value=None)),
+        patch.object(daemon, "_resilient_pull", wraps=daemon._resilient_pull) as resilient_spy,
+    ):
+        pulled = asyncio.run(
+            daemon._rsync_pull("node", "user", "key", "~/games", "big.db", incoming, source_node="node")
+        )
+
+    resilient_spy.assert_awaited_once()
+    assert pulled == incoming / "big.db"
+    assert pulled.read_bytes() == source.read_bytes()
+    assert daemon._sync_stats.databases_verified == 1
+
+
+@pytest.mark.parametrize("transport", ["base64", "chunked"])
+def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path, transport):
+    from app.distributed import resilient_transfer
+    from app.distributed.hosts import HostConfig
+    from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest
+
+    source = _make_games_db(remote_home / "games" / "big.db", {"g1": 10, "g2": 20})
+    if transport == "chunked":
+        # >5MB so _transfer_via_chunked exercises the dd loop rather than delegating to base64
+        with closing(sqlite3.connect(source)) as conn:
+            conn.execute("CREATE TABLE filler AS SELECT randomblob(?)", (6 * 1024 * 1024,))
+            conn.commit()
+        # Keep the real /bin/sh `< ~/games/big.db | base64` redirection while avoiding 6M 1-byte syscalls
+        dd = tmp_path / "tools" / "dd"
+        dd.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "args = dict(a.split('=', 1) for a in sys.argv[1:] if '=' in a)\n"
+            "data = sys.stdin.buffer.read()\n"
+            "skip, count = int(args.get('skip', 0)), int(args.get('count', len(data)))\n"
+            "sys.stdout.buffer.write(data[skip:skip + count])\n"
+        )
+        dd.chmod(0o755)
+
+    target = tmp_path / "pulled" / "big.db"
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    rt = ResilientTransfer()
+
+    with (
+        patch.object(resilient_transfer, "MAX_RETRIES", 1),
+        patch.object(resilient_transfer, "RETRY_DELAY_SECONDS", 0),
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+    ):
+        result = asyncio.run(
+            rt.transfer(
+                TransferRequest(
+                    source_node="node",
+                    source_path="~/games/big.db",
+                    target_path=target,
+                    file_type="db",
+                ),
+                transports=[transport],
+            )
+        )
+
+    assert result.success, result.error
+    assert result.verification_passed
+    assert result.transport_used == transport
+    assert target.read_bytes() == source.read_bytes()

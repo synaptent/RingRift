@@ -44,6 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.utils.remote_database import quote_remote_path
+
 if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
 
@@ -218,8 +220,10 @@ def _fetch_remote_checksum(
             ssh_parts.extend(["-p", str(host.ssh_port)])
 
         ssh_parts.append(host.ssh_target)
-        quoted_path = shlex.quote(remote_path)
-        ssh_parts.append(f"sha256sum {quoted_path} 2>/dev/null | cut -d' ' -f1")
+        quoted_path = quote_remote_path(remote_path)
+        ssh_parts.append(
+            f"{{ sha256sum || shasum -a 256; }} < {quoted_path} 2>/dev/null | cut -d' ' -f1"
+        )
 
         result = subprocess.run(
             ssh_parts,
