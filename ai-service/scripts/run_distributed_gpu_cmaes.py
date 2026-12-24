@@ -335,6 +335,8 @@ class DistributedCoordinator:
         max_moves: int = 2000,
         baseline_weights: dict[str, float] | None = None,
     ):
+        # Workers may be given as host:port
+        worker_urls = [url if "://" in url else f"http://{url}" for url in worker_urls]
         self.worker_urls = worker_urls
         self.board_size = board_size
         self.num_players = num_players
@@ -397,7 +399,7 @@ class DistributedCoordinator:
                 )
                 if resp.ok:
                     result = resp.json()
-                    return idx, result["fitness"], None
+                    return idx, result["fitness"], result.get("error")
                 return idx, 0.0, f"HTTP {resp.status_code}"
             except Exception as e:
                 return idx, 0.0, str(e)
@@ -409,13 +411,17 @@ class DistributedCoordinator:
         ]
 
         # Execute in parallel
+        errors = []
         with ThreadPoolExecutor(max_workers=len(self.worker_urls)) as executor:
             futures = [executor.submit(evaluate_on_worker, item) for item in work_items]
             for future in as_completed(futures):
                 idx, fitness, error = future.result()
                 if error:
                     logger.warning(f"Task {idx} failed: {error}")
+                    errors.append(error)
                 fitness_scores[idx] = fitness
+        if errors and len(errors) == len(population):
+            raise RuntimeError(f"All {len(errors)} evaluations failed, the last with: {errors[-1]}")
 
         elapsed = time.time() - start
         total_games = len(population) * self.games_per_eval
@@ -621,7 +627,7 @@ def main():
     parser.add_argument(
         "--workers",
         type=str,
-        help="Comma-separated worker URLs (e.g., http://host1:8766,http://host2:8766)",
+        help="Comma-separated workers, as host:port or http://host:port",
     )
     parser.add_argument(
         "--generations",
