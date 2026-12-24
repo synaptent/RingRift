@@ -9,6 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from typing import Any, TypeVar
 
+from .search_gc import full_collections
 from .turn_budget import cancellation_signal
 
 T = TypeVar("T")
@@ -50,6 +51,7 @@ class MoveCapacity:
             self._active.update(keys)
             self._requests += 1
             self._idle.clear()
+        full_collections.search_started()
         return MoveSlot(self, keys)
 
 
@@ -85,6 +87,7 @@ class MoveSlot:
     def _release_locked(self) -> None:
         self.owner._active.difference_update(self.keys)
         self.owner._requests -= 1
+        full_collections.search_finished()
         if not self.owner._requests:
             self.owner._idle.set()
 
