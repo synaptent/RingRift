@@ -99,7 +99,8 @@ You may even jump your own stacks. When you land legally beyond it:
 - the ring stays in play, but now it is buried inside your stack
 
 Starting a capture is optional, but once you do, if another capture is available from the new landing point, you must
-continue the chain until no further legal capture segment exists.
+continue the chain until no further legal capture segment exists. You choose
+among the available jumps, even one that ends the chain.
 
 This means capture turns can change direction, swing back over earlier stacks,
 and completely rewrite who controls which towers.
@@ -114,13 +115,13 @@ effects.
 A line is a straight run of your markers of at least the required length. You
 must process every line you have.
 
-When you process a line, you usually:
+When you process a line, you:
 
 - collapse those marker spaces into your permanent territory
 - pay a ring cost by eliminating one ring from the top of a stack you control
 
-If the line is longer than required, you may choose a smaller partial collapse
-to avoid paying that cost. If you control no stack, there is no cost.
+If the line is longer than required, you may instead collapse exactly the
+required length, any part of the line you like, and pay nothing. If you control no stack, there is no cost.
 
 ### Territory
 

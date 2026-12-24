@@ -1273,6 +1273,7 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 ### 12.7 Known differences between the engines and these rules
 
 - **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later.
+- **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
 - **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
 
 ---

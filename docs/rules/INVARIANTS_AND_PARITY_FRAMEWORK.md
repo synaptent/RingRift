@@ -5,12 +5,12 @@
 >
 > **SSoT alignment:** This document is a **derived** framework over:
 
-- **Rules/invariants semantics SSoT:** `RULES_CANONICAL_SPEC.md`, `COMPLETE_RULES.md`, `COMPACT_RULES.md`, and the shared TS engine under `src/shared/engine/**` plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`.
+- **Rules/invariants semantics SSoT:** `RULES_CANONICAL_SPEC.md` (explained by `COMPLETE_RULES.md` and `COMPACT_RULES.md`), implemented by the shared TS engine under `src/shared/engine/**` plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`.
   > - **Lifecycle/API SSoT:** `docs/architecture/CANONICAL_ENGINE_API.md` and shared TS/WebSocket types & schemas under `src/shared/types/game.ts`, `src/shared/engine/orchestration/types.ts`, `src/shared/types/websocket.ts`, and `src/shared/validation/websocketSchemas.ts`.
   > - **Parity & invariants meta-docs:** `docs/rules/RULES_SSOT_MAP.md` §7, `docs/rules/PYTHON_PARITY_REQUIREMENTS.md`, and `docs/testing/STRICT_INVARIANT_SOAKS.md`.
   > - **Operational SSoTs:** Orchestrator rollout and observability docs (`docs/architecture/ORCHESTRATOR_ROLLOUT_PLAN.md`, `docs/operations/ALERTING_THRESHOLDS.md`) and monitoring config under `monitoring/**`.
   >
-  > **Precedence:** If this document ever conflicts with the shared TS engine, contract vectors, Python mirror, or their tests (including orchestrator soaks and strict-invariant soaks), **code + tests win** and this document must be updated.
+  > **Precedence:** `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
 
 This document is a navigation aid over the canonical TS engine and orchestrator under [`src/shared/engine`](../../src/shared/engine), the Python rules mirror under [`ai-service/app`](../../ai-service/app/game_engine/__init__.py), and the production hosts (backend `GameEngine`, sandbox `ClientSandboxEngine`, Python self‑play). It does **not** redefine rules semantics; when in doubt, defer to the SSoTs listed above.
 
@@ -65,7 +65,7 @@ This section defines the canonical invariants we care about operationally. Each 
 
 - For any reachable state:
   - Each cell is in exactly one of {empty, stack, marker, collapsed}.
-  - For every stack: `stackHeight ≥ 0`, `capHeight ∈ [0, stackHeight]`, and `stackHeight == rings.length`.
+  - For every stack: `stackHeight ≥ 1`, `capHeight ∈ [1, stackHeight]`, and `stackHeight == rings.length`.
   - Eliminated-ring counts are non‑negative for every player.
   - Board metadata (`board.type`, `size`) and ring/marker maps remain internally consistent.
 
@@ -146,7 +146,7 @@ For any valid `GameState state` with `state.gameStatus == ACTIVE` and `state.cur
       - in `movement`: non-capture moves, overtaking captures, and (when recovery-eligible) `recovery_slide`, plus `skip_recovery` only when a slide exists;
       - in `capture` / `chain_capture`: overtaking capture segments/chains (from the landing; `skip_capture` alone is not an action);
       - in `line_processing`: `process_line` and `choose_line_option` decisions (legacy alias: `choose_line_reward`);
-      - in `territory_processing`: `choose_territory_option` and `eliminate_rings_from_stack` decisions (legacy alias: `process_territory_region`).
+      - in `territory_processing`: `choose_territory_option` and `eliminate_rings_from_stack` decisions (legacy alias: `process_territory_region`), plus `skip_territory_processing` when a region is offered.
 
     - `ForcedElim(state, P)` is `{ forced_elimination }` exactly when the precondition of [`RR-CANON-R100`](../../RULES_CANONICAL_SPEC.md) holds in `state` for P (P controls at least one stack and has **no** legal placement, non-capture movement, or overtaking capture). Otherwise it is the empty set.
 
@@ -224,13 +224,13 @@ Intuitively, ANM means "P still has material but literally no way to act": no pl
 - **INV-PHASE-CONSISTENCY (decision phases and automatic exits)**
   - Phase progression must be deterministic and consistent with [`RR-CANON-R070`–`RR-CANON-R072`](../../RULES_CANONICAL_SPEC.md) and the ANM cluster [`RR-CANON-R204`](../../RULES_CANONICAL_SPEC.md):
     - If `currentPhase == line_processing` and the moving player P has **no** legal line decisions (`process_line` / `choose_line_option`), the engine must **immediately** advance out of `line_processing`:
-      - either into `territory_processing` for P if any Territory decisions exist; or
-      - directly to victory evaluation and turn rotation per [`RR-CANON-R170`–`RR-CANON-R173`](../../RULES_CANONICAL_SPEC.md).
+      - normally into `territory_processing`, recording `no_line_action` first; `territory_processing` records `no_territory_action` if nothing can be processed (R073, R075); or
+      - straight to `forced_elimination`, when P is blocked and has no processable region (`RULES_CANONICAL_SPEC.md` §12.7).
 
       It is illegal to remain in `line_processing` with `gameStatus == ACTIVE` and `ANM(state, P) == true`. This captures the shape in ANM-SCEN-05.
 
     - If `currentPhase == territory_processing` and P has **no** legal Territory decisions (`choose_territory_option`, `eliminate_rings_from_stack`), the engine must:
-      - either apply forced elimination for P if required by [`RR-CANON-R072` / `RR-CANON-R100`](../../RULES_CANONICAL_SPEC.md); or
+      - either enter the `forced_elimination` phase for P if required by [`RR-CANON-R072` / `RR-CANON-R100`](../../RULES_CANONICAL_SPEC.md); or
       - end the turn, rotate `currentPlayer` to the next player in seat order who is not permanently eliminated (RR‑CANON‑R201), and evaluate victory per [`RR-CANON-R170`–`RR-CANON-R173`](../../RULES_CANONICAL_SPEC.md).
 
       It is illegal to remain in `territory_processing` with `gameStatus == ACTIVE` and `ANM(state, P) == true`. This captures ANM-SCEN-04 and the territory mutator incident shape.
@@ -627,10 +627,8 @@ This section provides a matrix view from invariant/parity IDs to CI jobs and Pro
   - ANM-04-CODE / ANM-05-CODE may choose to tighten this (for example by also counting processed line/region identifiers in the progress snapshot) if soak data reveals pathological but finite loops that are undesirable in practice.
 
 - **Last-Player-Standing (RR-CANON-R172) implementation strength**
-  - The canonical Last-Player-Standing semantics in [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) rely on the distinction between real actions and forced eliminations. Current engines approximate this behaviour but do not yet implement the full "exclusive real-action round" condition (see ANM-SCEN-07 and [`RULES_CONSISTENCY_EDGE_CASES.md`](../supplementary/RULES_CONSISTENCY_EDGE_CASES.md)).
-  - ANM-04-CODE / ANM-05-CODE and ANM-08-DEBUG should decide whether to:
-    - fully implement the RR-CANON-R172 early-termination rule; and/or
-    - add explicit invariant checks or progress metrics around sequences where exactly one player retains real actions and others have only forced eliminations.
+  - [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) is implemented: three consecutive full rounds in which only one player has a real action available, declared at the start of that player's next turn (`src/shared/engine/lpsTracking.ts` and its Python mirror). Forced elimination and recovery are not real actions.
+  - Two known differences remain: the seat from which rounds are counted, and the immediate win when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
 
 ## 6. Proposed Follow-Up Tasks (Inputs to P17.B2–B6)
 

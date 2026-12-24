@@ -1,4 +1,4 @@
-r> **Doc Status (2025-11-28): Active (supplementary, derived)**
+> **Doc Status (2025-11-28): Active (supplementary, derived)**
 
 > **Role:** Deep-dive analysis of rules interactions and edge cases across hosts (backend, sandbox, Python), sitting on top of the canonical rules semantics and implementation mapping.
 >
@@ -9,7 +9,9 @@ r> **Doc Status (2025-11-28): Active (supplementary, derived)**
 > - Derived implementation and architecture docs: `RULES_ENGINE_ARCHITECTURE.md`, `RULES_IMPLEMENTATION_MAPPING.md`, `docs/rules/RULES_ENGINE_SURFACE_AUDIT.md`, `docs/MODULE_RESPONSIBILITIES.md`, and `docs/SHARED_ENGINE_CONSOLIDATION_PLAN.md`.
 > - Historical parity/trace harnesses: selected superseded suites are archived under `archive/tests/**` (TS) and `ai-service/tests/archive/**` (Python) for diagnostic reference only; semantics are always taken from the shared engine, contracts, and the active `*.shared.test.ts` + RulesMatrix/FAQ suites.
 >
-> **Precedence:** This document is **not** a semantics SSoT. If any description here conflicts with the shared TS engine/orchestrator, contract vectors, or their tests (including Python parity/invariant suites), **code + tests + canonical docs win** and this report must be updated.
+> **Precedence:** This document is **not** a semantics SSoT. `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
+>
+> **Update (2026-12-23):** This is a 2025 review. Its "observed behaviour" notes describe the code of that time. Findings that have since been settled (placement cap, last-player-standing, choice of forced-elimination stack, recovery) are marked **Resolved** below.
 
 # RingRift Rules Consistency & Edge-Case Report
 
@@ -66,8 +68,8 @@ Each subsection lists:
 
 #### 2.1.1 Intended interaction
 
-- Phases execute in the strict order placement → movement / capture (including chains) → line processing → territory processing → victory ([`RR‑CANON‑R070–R071`](../../RULES_CANONICAL_SPEC.md)).
-- At the start of a player’s action, if they control a stack but have **no legal placement, movement, or capture**, they must perform forced elimination ([`RR‑CANON‑R072`](../../RULES_CANONICAL_SPEC.md), [`RR‑CANON‑R100`](../../RULES_CANONICAL_SPEC.md)).
+- Phases execute in the strict order placement → movement / capture (including chains) → line processing → territory processing → forced elimination (only when required) → victory ([`RR‑CANON‑R070–R071`](../../RULES_CANONICAL_SPEC.md)).
+- If a player controls a stack but has **no legal placement, movement, or capture** on their turn and changes nothing on the board, the turn ends with a forced elimination, in its own phase ([`RR‑CANON‑R072`](../../RULES_CANONICAL_SPEC.md), [`RR‑CANON‑R100`](../../RULES_CANONICAL_SPEC.md)).
 - Placement is:
   - Mandatory when no controlled stack has a legal move/capture.
   - Optional (skippable) when some controlled stack can move/capture.
@@ -77,7 +79,7 @@ Each subsection lists:
 #### 2.1.2 Observed behaviour
 
 - **Backend / shared engine**
-  - [`TypeScript.turnLogic.advanceTurnAndPhase()`](../../src/shared/engine/turnLogic.ts) exactly enforces the phase ladder: `ring_placement → movement/capture/chain_capture → line_processing → territory_processing`, then rotates `currentPlayer` and considers forced elimination for the next player.
+  - [`TypeScript.turnLogic.advanceTurnAndPhase()`](../../src/shared/engine/turnLogic.ts) exactly enforces the phase ladder: `ring_placement → movement/capture/chain_capture → line_processing → territory_processing`, then rotates `currentPlayer` and (in this legacy helper) considers forced elimination for the next player. The current orchestrator applies it as the last phase of the blocked player’s own turn.
   - Forced elimination eligibility uses delegates `hasAnyPlacement`, `hasAnyMovement`, `hasAnyCapture`. Backend implementations in [`TypeScript.TurnEngine.hasValidPlacements`](../../src/server/game/turn/TurnEngine.ts) and siblings query [`TypeScript.RuleEngine.getValidMoves`](../../src/server/game/RuleEngine.ts), so “no actions” is defined in terms of actual move enumeration, including `skip_placement`.
   - If a player has stacks but `hasAnyPlacement == hasAnyMovement == hasAnyCapture == false`, `advanceTurnAndPhase` calls `applyForcedElimination`, which in backend is [`TypeScript.turn.processForcedElimination()`](../../src/server/game/turn/TurnEngine.ts) eliminating an entire cap from a chosen stack and then re‑running victory checks. This is consistent with [`RR‑CANON‑R100`](../../RULES_CANONICAL_SPEC.md).
   - Line and territory processing are always entered **after** movement / capture (including chains) and always completed **before** turn rotation. Forced elimination is only considered after `territory_processing`, so pending lines/regions never block it.
@@ -109,7 +111,7 @@ Each subsection lists:
 #### 2.2.1 Intended interaction
 
 - Movement and capture segments:
-  - Apply marker path effects immediately (departure marker, intermediate flips/collapses, landing‑cell own‑marker removal and top‑ring elimination) ([`RR‑CANON‑R092`](../../RULES_CANONICAL_SPEC.md), [`RR‑CANON‑R102`](../../RULES_CANONICAL_SPEC.md)).
+  - Apply marker path effects immediately (departure marker, intermediate flips/collapses, landing‑cell marker removal, whoever owns the marker, and top‑ring elimination) ([`RR‑CANON‑R092`](../../RULES_CANONICAL_SPEC.md), [`RR‑CANON‑R102`](../../RULES_CANONICAL_SPEC.md)).
   - Update stack geometry (captures moving rings to bottom) but **do not** yet process lines or territory.
 - After **all** movement and any full capture chain:
   - Detect and process lines sequentially ([`RR‑CANON‑R120–R122`](../../RULES_CANONICAL_SPEC.md)).
@@ -123,7 +125,7 @@ Each subsection lists:
   - Use [`TypeScript.getMovementDirectionsForBoardType()`](../../src/shared/engine/core.ts) and [`TypeScript.getPathPositions()`](../../src/shared/engine/core.ts) to ensure straight‑line rays and distance ≥ stackHeight.
   - Treat stacks and collapsed spaces as blocking, with markers allowed along the path.
 - Marker path effects for both movement and captures are applied via [`TypeScript.applyMarkerEffectsAlongPathOnBoard()`](../../src/shared/engine/core.ts) using host‑provided marker mutators (`setMarker`, `flipMarker`, `collapseMarker`).
-- Landing on own marker and immediate top‑ring elimination are implemented in movement/capture mutators (backend GameEngine and sandbox movement engine) and are **completed before** any line detection.
+- Landing on any marker and immediate top‑ring elimination are implemented in movement/capture mutators (backend GameEngine and sandbox movement engine) and are **completed before** any line detection.
 - Phase transitions in [`TypeScript.turnLogic.advanceTurnAndPhase()`](../../src/shared/engine/turnLogic.ts) always move from `movement` / `capture` / `chain_capture` to `line_processing`, and from `line_processing` to `territory_processing`, before any turn rotation.
 - Line decisions:
   - Detection via [`TypeScript.lineDetection.findAllLines`](../../src/shared/engine/lineDetection.ts).
@@ -153,9 +155,9 @@ Each subsection lists:
   - Physically isolated by collapsed spaces and/or markers of a **single** border colour ([`RR‑CANON‑R141`](../../RULES_CANONICAL_SPEC.md)).
   - Colour‑disconnected: its RegionColors are a strict subset of ActiveColors ([`RR‑CANON‑R142`](../../RULES_CANONICAL_SPEC.md)).
 - For each region and moving player `P`:
-  - `P` may process the region only if, in the hypothetical state where the region’s rings are removed, `P` still controls at least one ring/cap **outside** the region ([`RR‑CANON‑R143`](../../RULES_CANONICAL_SPEC.md)).
-  - Processing a region always requires **exactly one** self‑elimination from outside that region ([`RR‑CANON‑R145`](../../RULES_CANONICAL_SPEC.md)).
-  - After processing a region and paying self‑elimination, subsequent regions must re‑check the prerequisite using the updated outside material; each outside ring/cap can pay for at most one region.
+  - `P` may process the region only if, in the hypothetical state where the region’s rings are removed, `P` still controls at least one stack **outside** the region ([`RR‑CANON‑R143`](../../RULES_CANONICAL_SPEC.md)).
+  - Processing a region always requires **exactly one** self‑elimination: the entire cap of one controlled stack outside that region (one buried ring after a recovery slide) ([`RR‑CANON‑R145`](../../RULES_CANONICAL_SPEC.md)).
+  - After processing a region and paying self‑elimination, subsequent regions must re‑check the prerequisite using the updated outside material; each outside cap can pay for at most one region.
 - Region processing order is per‑region optional; players may process any subset of eligible regions in any order ([`RR‑CANON‑R144`](../../RULES_CANONICAL_SPEC.md)).
 
 #### 2.3.2 Observed behaviour
@@ -168,8 +170,8 @@ Each subsection lists:
   - Collapse interior and border marker cells to territory for the moving player.
   - Update `players[*].territorySpaces`, `players[*].eliminatedRings`, and `totalRingsEliminated`.
   - Set `pendingSelfElimination: true` for the processed region.
-- Self‑elimination is then expressed as one or more `eliminate_rings_from_stack` decisions; [`TypeScript.territoryDecisionHelpers.enumerateTerritoryEliminationMoves`](../../src/shared/engine/territoryDecisionHelpers.ts) currently:
-  - Defers self‑elimination while **any** processable disconnected region remains (region‑first ordering).
+- Self‑elimination is then expressed as an `eliminate_rings_from_stack` decision; [`TypeScript.territoryDecisionHelpers.enumerateTerritoryEliminationMoves`](../../src/shared/engine/territoryDecisionHelpers.ts):
+  - Must be paid straight after each region, before another region may be processed (R143–R145). The contract vectors run region B, elimination, region A, elimination.
   - Enumerates candidate stacks purely by `controllingPlayer == player`, without tracking inside/outside relative to the processed region; however, interior stacks have already been removed by `applyTerritoryRegion`, so in practice only outside stacks remain.
 - Multi‑region chains:
   - After each region + self‑elimination, engines re‑detect or re‑filter regions using current board state, so chain‑reaction regions (newly disconnected due to the collapse) are discovered and processed deterministically in whatever order the player chooses, matching [`RR‑CANON‑R144`](../../RULES_CANONICAL_SPEC.md).
@@ -190,9 +192,9 @@ Each subsection lists:
 #### 2.4.1 Intended interaction
 
 - Elimination victory when a player’s credited eliminations reach `victoryThreshold` ([`RR‑CANON‑R170`](../../RULES_CANONICAL_SPEC.md)).
-- Territory victory when `territorySpaces` reach `territoryVictoryThreshold` ([`RR‑CANON‑R171`](../../RULES_CANONICAL_SPEC.md)).
+- Territory victory when a player holds at least `floor(totalSpaces / numPlayers) + 1` spaces **and** more than all opponents combined ([`RR‑CANON‑R062`, `RR‑CANON‑R171`](../../RULES_CANONICAL_SPEC.md)).
 - Last‑player‑standing when, after **three consecutive full rounds** of turns:
-  - One player (P) has at least one legal real action and takes at least one during each of those rounds, and
+  - One player (P) has at least one legal real action available on each of its turns, whether or not it takes it, and
   - All others have no legal placements, movements, or captures during those rounds (even if they own buried rings) ([`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md)).
 - Global stalemate only when **no player** has any legal placement, movement, capture, or forced elimination, which can occur only after all stacks are gone; tie‑breaking ladder territory → eliminated rings (including converted rings in hand) → markers → last actor ([`RR‑CANON‑R173`](../../RULES_CANONICAL_SPEC.md)).
 - S‑invariant `S = M + C + E` must be monotone and bounded under all **legal** moves; illegal states are outside the rules model ([`RR‑CANON‑R191`](../../RULES_CANONICAL_SPEC.md)).
@@ -204,26 +206,20 @@ Each subsection lists:
   - Only considers stalemate and tie‑breaking on a **bare board** (`board.stacks.size === 0`):
     - If any player with rings in hand has a legal placement satisfying no‑dead‑placement, the game is **not** over.
     - Otherwise, treats all rings in hand as eliminated for tie‑breaking (`handCountsAsEliminated`), and walks the ladder territory → eliminated rings (including hand) → markers → last actor → `game_completed`.
-  - There is **no explicit implementation** of non‑bare‑board last‑player‑standing as defined in [`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md) (three-round exclusive real-action condition); instead, games continue until ring‑elimination, territory victory, or bare‑board stalemate occurs.
+  - The three‑round last‑player‑standing condition ([`RR‑CANON‑R172`](../../RULES_CANONICAL_SPEC.md)) is implemented separately, in [`TypeScript.lpsTracking`](../../src/shared/engine/lpsTracking.ts) and its Python mirror.
 - Turn rotation in [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts) and Python strict invariants ensure that:
-  - Players with neither stacks nor rings in hand are skipped when choosing the next active player.
+  - Only permanently eliminated players (no rings anywhere, buried rings included) are skipped when choosing the next active player (R201).
   - Any ACTIVE state must offer at least one move or forced elimination to the current player (Python enforces this; TS assumes it via sequencing).
-- So‑called “last active player with material” positions (others having no stacks and no rings) are **functionally equivalent** to a state where:
-  - The active player keeps taking turns until they win by elimination or territory, or until the game reaches bare‑board stalemate.
-  - No additional early‑termination check for R172 is performed.
+- When one player controls every stack and no other player has a ring anywhere, both engines end the game at once in that player’s favour. The rules text does not say so; see `RULES_CANONICAL_SPEC.md` §12.6.
 - Multi‑player stalemates (3–4 players) rely purely on the stalemate ladder; dynamic tests currently emphasise 2‑player cases, though the ladder is symmetric in player count.
 - S‑invariant accounting is centralised in [`TypeScript.computeProgressSnapshot()`](../../src/shared/engine/core.ts) and is used extensively in backend / sandbox history and TS↔Python parity, as well as in Python self‑play soaks.
 
 #### 2.4.3 Classification & impact
 
 - **Interaction classification:**
-  - `Faithful` for ring‑elimination, territory victories, bare‑board stalemate, and S‑invariant progress.
-  - `Implementation compromise` for **non‑bare‑board last‑player‑standing** (R172 is not explicitly implemented in TS; Python appears to share this simplification).
-- **Gameplay impact:**
-  - For most games, the absence of an explicit R172 check is benign: the unique remaining active player will typically cross the elimination or territory threshold before S is exhausted.
-  - However, RR‑CANON currently promises that such a player **wins immediately** by last‑player‑standing; the engines instead continue play until some other termination condition fires.
-  - Edge cases with buried rings and complex resource distributions may therefore differ in **termination timing** and in whether the recorded victory reason is “last_player_standing” vs “ring_elimination” / “territory_control”.
-- **Linked CCE issues:** `CCE‑006`.
+  - `Faithful` for ring‑elimination, territory victories, last‑player‑standing, bare‑board stalemate, and S‑invariant progress.
+- **Remaining differences:** the seat from which last‑player‑standing rounds are counted, and the immediate win described above (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
+- **Linked CCE issues:** `CCE‑006` (resolved).
 
 ### 2.5 Board Invariants, Repairs, and Long‑Running States
 
@@ -280,19 +276,7 @@ This section answers the five explicitly requested questions, with cross‑refer
 
 ### 3.2 Placement cap approximation with mixed‑colour stacks (`CCE‑002`)
 
-- **RR‑CANON:** Ring counts and caps (`R020–R023`, `R060–R062`, `R080–R082`) in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md).
-- **Code:** `ringsPerPlayer` cap enforced using **total height of stacks controlled by the player**, not the count of rings of that colour, in:
-  - Backend placement validator and enumeration (see [`archive/RULES_STATIC_VERIFICATION.md`](../../archive/RULES_STATIC_VERIFICATION.md)).
-  - Sandbox `hasAnyPlacement` and forced‑elimination gating via [`TypeScript.ClientSandboxEngine` turn helpers](../../src/client/sandbox/ClientSandboxEngine.ts).
-- **Assessment:**
-  - The implementation counts **all rings in stacks whose top ring the player controls**, including buried opponent rings, when enforcing a per‑player cap based on `BOARD_CONFIGS[boardType].ringsPerPlayer`.
-  - This is a **conservative approximation**: it can only **forbid** some placements that would be legal under a strict “by‑colour rings on board” reading; it cannot create extra rings or allow over‑cap placements.
-  - In extreme mixed‑stack positions near the cap, a player may be prevented from placing additional rings even though they still have unused own‑colour rings in hand and relatively few of their own colour on board.
-  - These states are rare and already near resource saturation; dynamic tests do not currently exercise them.
-- **Classification:** `Implementation compromise` (behaviour deviates from the most natural textual reading but is conservative and simplifies enforcement).
-- **Recommendation:** either:
-  - **Canonicalise** this as “placement cap is based on the total height of stacks you control, including buried rings, up to `ringsPerPlayer`”, and update [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) accordingly; or
-  - Tighten the implementation to count only own‑colour rings, and add explicit regression tests for mixed‑colour, near‑cap configurations to ensure parity across TS and Python.
+- **Status:** Resolved. The rule is that only rings of the player’s own colour count towards `ringsPerPlayer`; captured rings of other colours do not ([`R020`, `R081`](../../RULES_CANONICAL_SPEC.md)). The engines implement this. See `CCE‑002` in §4.
 
 ### 3.3 Sandbox phase / skip semantics vs backend (`CCE‑003`)
 
@@ -319,7 +303,7 @@ This section answers the five explicitly requested questions, with cross‑refer
   - Backend [`TypeScript.CaptureAggregate`](../../src/shared/engine/aggregates/CaptureAggregate.ts) and [`TypeScript.GameEngine`](../../src/server/game/GameEngine.ts).
   - Sandbox [`TypeScript.sandboxMovementEngine.performCaptureChainSandbox`](../../src/client/sandbox/sandboxMovement.ts).
 - **Assessment:**
-  - All **live** capture‑chain behaviour (mandatory continuation, 180° reversals, revisiting stacks under cap‑height constraints, landing‑on‑own‑marker elimination) is implemented and tested at the backend / sandbox level (FAQ Q15 scenarios, cyclic captures, etc.).
+  - All **live** capture‑chain behaviour (mandatory continuation, 180° reversals, revisiting stacks under cap‑height constraints, elimination on landing on a marker) is implemented and tested at the backend / sandbox level (FAQ Q15 scenarios, cyclic captures, etc.).
   - The shared helper is an explicit **design‑time stub** which currently throws if called; no production path depends on it.
   - Future refactors that centralise chain logic into the shared helper must preserve:
     - Enumeration equivalence with [`TypeScript.captureLogic.enumerateCaptureMoves()`](../../src/shared/engine/captureLogic.ts).
@@ -331,17 +315,7 @@ This section answers the five explicitly requested questions, with cross‑refer
 
 ### 3.5 Victory edge cases (`CCE‑006`)
 
-- **RR‑CANON:** Victory, last‑player‑standing, stalemate ladder (`R170–R173`) in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md).
-- **Code:** [`TypeScript.victoryLogic.evaluateVictory()`](../../src/shared/engine/aggregates/VictoryAggregate.ts), backend `RuleEngine.checkGameEnd`, sandbox victory wrappers, Python `GameEngine`.
-- **Assessment:**
-  - Elimination and territory victories, and bare‑board stalemate with tiebreak ladder, are implemented consistently across hosts and match RR‑CANON.
-  - RR‑CANON’s **non‑bare‑board last‑player‑standing** condition (one player with legal actions on their next turn while others have none) is **not currently encoded** in TS victory logic; instead, such games continue until elimination, territory, or stalemate conditions are met.
-  - Python appears to mirror this simplification; its strict invariant focuses on “no ACTIVE player without a move or forced elimination”, not on early last‑player‑standing wins.
-  - Multi‑player stalemates (3–4 players) are logically covered by the ladder, but existing tests emphasise 2‑player cases; more scenarios would increase confidence but are unlikely to reveal qualitative divergence.
-- **Classification:** `Implementation compromise` (a subset of RR‑CANON is not yet implemented, but behaviour is deterministic and terminating).
-- **Recommendation:**
-  - Decide whether RR‑CANON should **retain** the explicit R172 condition or whether “last‑player‑standing” is purely a tiebreak label in stalemate contexts.
-  - If R172 is retained, extend `evaluateVictory` (and Python) to implement it explicitly, and add targeted tests (e.g. “last player with material and buried opponents”) to lock in behaviour.
+- **Status:** Resolved. The three‑round last‑player‑standing rule ([`R172`](../../RULES_CANONICAL_SPEC.md)) is implemented in [`lpsTracking.ts`](../../src/shared/engine/lpsTracking.ts) and in Python. See `CCE‑006` in §4.
 
 ### 3.6 Territory self‑elimination outside vs inside processed region (`CCE‑005`)
 
@@ -379,15 +353,8 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 
 - **RR‑CANON rules:** `R020–R023`, `R060–R062`, `R080–R082` ([`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md)).
 - **Code / tests:** Shared placement validator and RuleEngine enumeration described in [`archive/RULES_STATIC_VERIFICATION.md`](../../archive/RULES_STATIC_VERIFICATION.md); sandbox `hasAnyPlacement` and forced‑elimination gating in [`TypeScript.sandboxTurnEngine`](../../src/client/sandbox/ClientSandboxEngine.ts); AI / Python parity tests around placement capacity in `ai-service/tests/**`.
-- **Interaction / edge case:** Near‑cap states with tall mixed‑colour stacks under a player’s control (many captured opponent rings under a small own‑colour cap) where total stack heights exceed `ringsPerPlayer` even though few own‑colour rings are actually on the board.
-- **Intended behaviour (RR‑CANON):** Caps conceptually apply to rings of that player’s colour; as long as ring conservation is respected, additional placements of own‑colour rings should be legal up to the physical supply.
-- **Observed behaviour:** Implementation forbids further placements once the sum of **heights** of controlled stacks reaches `ringsPerPlayer`, regardless of ring colours within those stacks.
-- **Classification:** `Implementation compromise`.
-- **Severity:** `Low` – conservative; can only under‑approximate placement options in rare, already resource‑dense positions.
-- **Scope:** Backend, sandbox, and Python (for parity).
-- **Recommendation:** Decide whether to:
-  - Embrace this as the canonical “cap based on rings in stacks you control (all colours)” and update RR‑CANON, or
-  - Tighten the implementation to count only own‑colour rings, with a dedicated mixed‑colour cap test to keep TS / Python aligned.
+- **Interaction / edge case:** Near‑cap states with tall mixed‑colour stacks, where total stack heights exceed `ringsPerPlayer` even though few own‑colour rings are on the board.
+- **Status:** Resolved. Only own‑colour rings count towards the cap (R020, R081), and the engines count them that way. The 2025 engines counted the full height of controlled stacks, which could wrongly forbid a placement.
 
 ### CCE‑003 – Sandbox phase / skip semantics differ from backend
 
@@ -396,9 +363,9 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 - **Interaction / edge case:** Turns where placement is optional (legal placements **and** legal moves exist) or effectively impossible (rings in hand but no legal placements; only movement is available).
 - **Intended behaviour (RR‑CANON):**
   - Optional placement should be representable as either “place N rings” or “skip placement, then move”.
-  - When no legal placements exist but moves do, the only legal action in the placement phase is to skip.
+  - When no legal placement exists, the player records `no_placement_action` and goes on to movement. `skip_placement` is only for declining a legal placement (R075).
 - **Observed behaviour:**
-  - Backend surfaces explicit `skip_placement` moves in both situations.
+  - Backend surfaces explicit `skip_placement` moves when a legal placement is declined, and `no_placement_action` when none exists.
   - Sandbox:
     - Never emits a `skip_placement` move.
     - Starts in `ring_placement` whenever `ringsInHand > 0`, even if no placements exist, and expects UI / AI to proceed directly to movement.
@@ -429,7 +396,7 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 - **RR‑CANON rules:** `R143–R145` ([`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md)).
 - **Code / tests:** [`TypeScript.territoryProcessing`](../../src/shared/engine/territoryProcessing.ts), [`TypeScript.territoryDecisionHelpers`](../../src/shared/engine/territoryDecisionHelpers.ts), territory tests in [`tests/unit/territoryDecisionHelpers.shared.test.ts`](../../tests/unit/territoryDecisionHelpers.shared.test.ts) and [`tests/unit/BoardManager.territoryDisconnection.test.ts`](../../tests/unit/BoardManager.territoryDisconnection.test.ts).
 - **Interaction / edge case:** Multi‑region turns where multiple disconnected regions exist and self‑elimination budget is tight; requirement that self‑elimination come from **outside** the processed region.
-- **Intended behaviour (RR‑CANON):** Each processed region must be paid for by eliminating a ring/cap from **outside** that region; processing R1 may remove the only such cap, preventing immediate processing of R2.
+- **Intended behaviour (RR‑CANON):** Each processed region must be paid for by eliminating the entire cap of a stack **outside** that region; processing R1 may remove the only such cap, preventing immediate processing of R2.
 - **Observed behaviour:**
   - Enumeration and `canProcessTerritoryRegion` enforce the outside‑stack prerequisite on the **pre‑region** board.
   - `applyTerritoryRegion` eliminates all interior stacks, so subsequent self‑elimination decisions by hosts necessarily come from outside.
@@ -441,36 +408,21 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
   - Keep current sequencing, and document clearly that all candidate self‑elimination stacks are outside processed regions by construction.
   - If a future rule variant allows deferred or batched self‑elimination, extend helpers to enforce explicit outside‑only constraints using `processedRegionId`.
 
-### CCE‑006 – Non‑bare‑board last‑player‑standing (R172) not explicitly implemented
+### CCE‑006 – Non‑bare‑board last‑player‑standing (R172)
 
 - **RR‑CANON rules:** `R170–R173` ([`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md)).
-- **Code / tests:** [`TypeScript.victoryLogic.evaluateVictory()`](../../src/shared/engine/aggregates/VictoryAggregate.ts), backend victory scenarios in [`tests/unit/GameEngine.victory.scenarios.test.ts`](../../tests/unit/GameEngine.victory.scenarios.test.ts), stalemate / forced‑elimination scenarios in [`tests/scenarios/ForcedEliminationAndStalemate.test.ts`](../../tests/scenarios/ForcedEliminationAndStalemate.test.ts), Python invariants in `ai-service/tests/invariants/**`.
-- **Interaction / edge case:** Games where exactly one player has any legal actions on their next turn while others are permanently inactive (no placements, moves, or captures) but stacks remain on the board.
-- **Intended behaviour (RR‑CANON):** Such a player should win immediately by last‑player‑standing.
-- **Observed behaviour:**
-  - TS victory logic only checks elimination / territory thresholds and bare‑board stalemate; it does not compute per‑player legal‑action availability on future turns for non‑bare‑board states.
-  - Python appears to follow the same pattern; its strict invariant ensures no ACTIVE player lacks moves / forced elimination but does not promote last‑player‑standing as a separate victory condition.
-- **Classification:** `Implementation compromise`.
-- **Severity:** `Medium` – rare, but behaviour diverges from the written RR‑CANON text in timing and victory reason.
-- **Scope:** All hosts (backend, sandbox, Python) for long games where some players become permanently inactive without losing all material.
-- **Recommendation:**
-  - Decide whether to remove or soften R172 in the canonical spec, or to implement it fully (TS + Python) with explicit tests (including buried‑ring examples).
-  - Until then, document that current engines only implement last‑player‑standing as part of the stalemate ladder, not as an early‑termination rule.
+- **Interaction / edge case:** Games where exactly one player has any real action available while others are inactive but stacks remain on the board.
+- **Intended behaviour (RR‑CANON):** The player wins once this has held for three consecutive full rounds, declared at the start of that player’s next turn. A real action only has to be available, not taken.
+- **Status:** Resolved. Implemented in [`TypeScript.lpsTracking`](../../src/shared/engine/lpsTracking.ts) and in Python. The 2025 engines did not implement it.
+- **Still open:** the engines count rounds from a fixed seat, and they end the game at once when no other player has any ring left (`RULES_CANONICAL_SPEC.md` §12.6–12.7).
 
 ### CCE‑007 – Forced‑elimination stack‑selection heuristic
 
 - **RR‑CANON rules:** `R072`, `R100` ([`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md)).
 - **Code / tests:** [`TypeScript.turn.processForcedElimination`](../../src/server/game/turn/TurnEngine.ts), [`TypeScript.ClientSandboxEngine.forceEliminateCap`](../../src/client/sandbox/ClientSandboxEngine.ts), invariant tests in `ai-service/tests/invariants/test_active_no_moves_movement_forced_elimination_regression.py`.
-- **Interaction / edge case:** When multiple stacks are eligible for forced elimination, RR‑CANON does not specify which cap must be chosen.
-- **Intended behaviour (RR‑CANON):** Any full cap from a controlled stack may be eliminated; tiebreak is unspecified.
-- **Observed behaviour:**
-  - Backend heuristic chooses the stack with the smallest positive `capHeight` (falling back to the first stack if caps are degenerate).
-  - Sandbox uses similar “smallest cap first” logic via its elimination helper.
-  - Python mirrors this heuristic for parity.
-- **Classification:** `Design‑intent match` (implementation chooses a deterministic, but rules‑permitted, tiebreak).
-- **Severity:** `Low`.
-- **Scope:** All hosts, only when forced elimination is triggered and multiple caps are available.
-- **Recommendation:** Document the heuristic explicitly (so AI / UX can rely on it when no player choice is surfaced) and add a simple regression test to guarantee future changes remain deterministic.
+- **Interaction / edge case:** Several stacks are eligible for forced elimination.
+- **Intended behaviour (RR‑CANON):** The player chooses which controlled stack loses its entire cap (R206).
+- **Status:** Resolved. Both engines offer every eligible stack as a separate choice. The smallest‑cap order remains only as an automatic default in fallback code.
 
 ### CCE‑008 – Movement / capture / lines / territory / victory ordering
 
@@ -481,7 +433,7 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
   - Forms one or more lines,
   - Creates one or more disconnected regions,
   - And potentially crosses victory thresholds within a single turn.
-- **Intended behaviour (RR‑CANON):** All marker and stack effects from movement / capture (including landing‑on‑own‑marker elimination) complete before any line detection; all line processing completes before any territory processing; all such consequences are visible before victory evaluation.
+- **Intended behaviour (RR‑CANON):** All marker and stack effects from movement / capture (including elimination on landing on a marker) complete before any line detection; all line processing completes before any territory processing; all such consequences are visible before victory evaluation.
 - **Observed behaviour:** Shared helpers and turn logic enforce exactly this ordering; scenario tests (FAQ Q7, Q15, Q23, combined line+region cases) confirm that elimination and territory changes occur in the correct phase order and that victory evaluation sees the fully updated state.
 - **Classification:** `Design‑intent match`.
 - **Severity:** `Low`.
@@ -492,29 +444,17 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
 
 - **RR‑CANON rules:** `R110–R115` (Recovery Action), `R172` (Last Player Standing), `R200–R207` (Active No Moves), `R100` (Forced Elimination) ([`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md)).
 - **Code / tests:** Recovery action detection in [`TypeScript.globalActions.canPerformRecoveryAction()`](../../src/shared/engine/globalActions.ts), [`TypeScript.globalActions.enumerateRecoverySlides()`](../../src/shared/engine/globalActions.ts); line processing via [`TypeScript.lineDecisionHelpers`](../../src/shared/engine/lineDecisionHelpers.ts); victory logic in [`TypeScript.victoryLogic.evaluateVictory()`](../../src/shared/engine/aggregates/VictoryAggregate.ts); ANM detection in shared engine helpers; weird state detection in [`TypeScript.gameStateWeirdness`](../../src/client/utils/gameStateWeirdness.ts).
-- **Interaction / edge case:** A player has zero stacks on board, zero rings in hand, but still has:
-  - At least one marker (from prior movements), AND
-  - At least one "buried ring" (opponent's stack sitting on top of one of their rings).
+- **Interaction / edge case:** A player controls no stacks, but has:
+  - At least one marker, AND
+  - At least one buried ring (one of their rings below the top of any stack).
 
-  This player can perform a **recovery slide**: move a marker into a position that completes a line, triggering line collapse and potentially eliminating the opponent's cap on the buried ring. Key interaction questions:
-  1. **With LPS (R172):** Does a recovery action count as a "real action" that resets the three-round LPS counter?
-  2. **With ANM (R200–R207):** Does recovery availability prevent the ANM state (active player with turn-material but no legal global actions)?
-  3. **With Forced Elimination (R100):** Can a player with recovery available still be forced to eliminate? (No—recovery is a legal action.)
-  4. **With Weird States:** How should the UX present a "recovery only" turn where marker sliding is the sole legal action?
+  Rings in hand do not affect eligibility (R110). Such a player may perform a **recovery slide**. If any slide can complete a line, only line‑completing slides are allowed. Otherwise the marker may slide to an empty space, or into a neighbouring stack (stack‑strike), which removes the marker and that stack's top ring (R112). The cost is one buried ring, the bottommost of the player's colour in a stack they choose; it is free when only the required length of a longer line is collapsed (Option 2, R113).
 
 - **Intended behaviour (RR‑CANON):**
-  - Recovery is a **real action** (involves board state change via marker slide + line collapse), so it resets the LPS counter and counts toward the "active player has legal actions" check.
-  - A player with at least one legal recovery slide is **not** in an ANM state—they have a legal global action.
-  - Forced Elimination (R100) only triggers when a player has NO legal placements, NO legal movements, NO legal captures, AND NO recovery actions. Recovery availability blocks forced elimination.
-  - UX should recognize "recovery only" as a distinct but valid game state—potentially surfacing a teaching prompt or weird-state banner explaining the limited action set.
-
-- **Observed behaviour:**
-  - `canPerformRecoveryAction()` correctly checks the three preconditions (zero stacks, zero rings in hand, has markers AND buried rings).
-  - `enumerateRecoverySlides()` produces valid marker-slide moves that complete lines.
-  - Turn orchestration includes recovery in the legal-action enumeration, so forced elimination is correctly blocked when recovery is available.
-  - ANM detection considers recovery availability in the "has any legal action" check.
-  - LPS tracking treats recovery as a real action (increments the active-player counter, resets the inactivity tracker).
-  - Weird state detection (`RWS-005` or similar) can surface "recovery only" scenarios, though teaching coverage for this specific state is minimal.
+  - **LPS (R172, R207):** Recovery is **not** a real action. Like forced elimination, it neither resets nor blocks the three‑round count.
+  - **ANM (R200–R203):** Recovery **does** count as an available action, so a player with a legal slide is not in an active‑no‑moves state.
+  - **Forced elimination (R100):** It needs a controlled stack and recovery needs none, so the two never apply to the same player at the same time.
+  - UX should present a "recovery only" turn as a normal but rare state, with a short explanation of the limited choices.
 
 - **Classification:** `Design‑intent match` for core mechanics; `Intentional but under‑documented` for UX/teaching coverage of recovery-only states.
 - **Severity:** `Low` for rules correctness; `Medium` for UX completeness.
@@ -523,7 +463,7 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
   - Document the interaction matrix (Recovery × LPS × ANM × FE) explicitly in `RULES_CANONICAL_SPEC.md` for clarity.
   - Add or extend teaching scenarios and weird-state banners for "recovery only" turns (player has no stacks/rings but can still act via marker slides).
   - Ensure Python AI service correctly enumerates and evaluates recovery moves in position evaluation.
-  - Add targeted regression tests that confirm: (a) recovery blocks forced elimination, (b) recovery resets LPS counter, (c) recovery prevents ANM classification.
+  - Add targeted regression tests that confirm: (a) recovery and forced elimination never apply together, (b) recovery does not reset the LPS counter, (c) recovery prevents ANM classification.
 
 ### CCE‑010 – Capture and chain capture landing on markers
 
@@ -548,11 +488,11 @@ Each entry below lists RR‑CANON references, code touchpoints, observed vs inte
   - ΔE = +1 (top ring of attacker eliminated)
   - **Net ΔS = +1** (progress preserved; documented in [`RULES_TERMINATION_ANALYSIS.md`](RULES_TERMINATION_ANALYSIS.md) Section 2.2).
 - **Cyclic capture and 180° reversal termination:** Even when marker landings offset height gains (net ΔH = 0 per capture segment), infinite cyclic captures and 180° reversals are **impossible**. Both patterns are bounded by the **same three termination mechanisms**. See [`RULES_TERMINATION_ANALYSIS.md`](RULES_TERMINATION_ANALYSIS.md) Section 4.1 for deep analysis showing termination is guaranteed by:
-  1. **Finite capturable targets** – each capture consumes one enemy stack; chain length ≤ initial stack count.
+  1. **Finite capturable targets** – each segment moves one ring from another stack into the attacker, so a chain has at most as many segments as there were rings in the other stacks when it started.
   2. **Control change via cap depletion** – marker landings eliminate top rings; eventually attacker loses control.
   3. **Board geometry** – path constraints and marker accumulation bound traversable paths.
 
-  **180° reversals** (back-and-forth captures along a line) deposit markers at each endpoint. These markers cause cap eliminations on subsequent landings, accelerating control change. The same three bounds apply: captures consume targets, marker landings deplete cap rings, and board geometry limits traversable paths.
+  **180° reversals** (back-and-forth captures along a line) deposit markers at each endpoint. These markers cause cap eliminations on subsequent landings, accelerating control change. The same three bounds apply: captures use up the rings of other stacks, marker landings deplete cap rings, and board geometry limits traversable paths.
 
 - **Classification:** `Design‑intent match`.
 - **Severity:** `Low` – semantics are correctly implemented and preserve termination guarantees.
@@ -567,18 +507,18 @@ High‑risk themes identified in [`archive/RULES_STATIC_VERIFICATION.md`](../../
 
 - **Board invariant repair (SCEN‑BOARD‑001):** Covered by `CCE‑001`. Classified as an `Implementation compromise` with Medium severity; recommendation is to instrument and treat repairs as test failures on legal traces.
 - **Sandbox turn / placement semantics (SCEN‑TURN‑001/SCEN‑PLACEMENT‑002):** Covered by `CCE‑003`. Classified as `Intentional but under‑documented`, sandbox‑only, with recommendations for explicit parity tests and optional internal `skip_placement`.
-- **Per‑player placement cap with many captured rings (SCEN‑PLACEMENT‑004):** Covered by `CCE‑002`. Classified as `Implementation compromise`, Low severity, requiring a canonical decision on whether to adopt or refine the approximation.
+- **Per‑player placement cap with many captured rings (SCEN‑PLACEMENT‑004):** Covered by `CCE‑002`. Resolved: only own‑colour rings count.
 - **Shared capture‑chain helpers vs live engines (SCEN‑CAPTURE‑002/003/004):** Covered by `CCE‑004`. Current behaviour is correct at host level; risk is future refactor without regression tests.
 - **Multi‑region territory with limited self‑elimination budget (SCEN‑TERRITORY‑002):** Covered by `CCE‑005`. Current sequencing enforces the budget correctly; recommendation is to add explicit tests and, if needed, strengthen helper‑level inside/outside constraints.
-- **Victory edge cases (SCEN‑VICTORY‑001/002):** Covered by `CCE‑006`. Ring‑elimination / territory / stalemate ladders are correct; explicit non‑bare‑board last‑player‑standing is currently an implementation compromise requiring a design decision.
-- **Forced‑elimination entry and stack‑selection heuristics:** Covered by `CCE‑007`. Eligibility is faithful; stack selection is a deterministic but rules‑permitted heuristic.
+- **Victory edge cases (SCEN‑VICTORY‑001/002):** Covered by `CCE‑006`. Ring‑elimination / territory / stalemate ladders are correct; explicit last‑player‑standing is now implemented (resolved).
+- **Forced‑elimination entry and stack‑selection heuristics:** Covered by `CCE‑007`. Resolved: the player chooses the stack.
 - **Cross‑cluster sequencing (movement → lines → territory → victory):** Covered by `CCE‑008`. Current engines match RR‑CANON semantics; this should be preserved as the reference ordering.
 
 Overall, the implementation handles **most cross‑rule interactions and edge cases faithfully**, with the remaining differences falling into three categories:
 
 1. **Defensive measures** (board repair) that should be instrumented rather than relied on.
-2. **Conservative approximations** (placement cap) that slightly restrict legal play in rare states.
-3. **Representation / documentation gaps** (sandbox skip semantics, unimplemented shared helpers, non‑bare‑board last‑player‑standing) that require either explicit design decisions or better tests and docs.
+2. **Settled approximations** (placement cap) that have since been replaced by the exact rule.
+3. **Representation / documentation gaps** (sandbox skip semantics, unimplemented shared helpers) that require either explicit design decisions or better tests and docs.
 
 These CCE entries can now be used by:
 

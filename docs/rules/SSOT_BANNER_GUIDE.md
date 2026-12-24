@@ -5,13 +5,13 @@
 >
 > **SSoT alignment:** This guide is a derived meta‑doc over the existing SSoT layers:
 >
-> - **Rules/invariants semantics SSoT:** `RULES_CANONICAL_SPEC.md` together with `COMPLETE_RULES.md` and `COMPACT_RULES.md` as the normative rules spec, and the shared TS rules engine under `src/shared/engine/**` plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**` as its primary executable implementation.
+> - **Rules/invariants semantics SSoT:** `RULES_CANONICAL_SPEC.md` as the normative rules spec (explained by `COMPLETE_RULES.md` and `COMPACT_RULES.md`), and the shared TS rules engine under `src/shared/engine/**` plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**` as its primary executable implementation.
 > - **Lifecycle/API SSoT:** `docs/architecture/CANONICAL_ENGINE_API.md` and the shared TS/WebSocket types under `src/shared/types/game.ts`, `src/shared/engine/orchestration/types.ts`, `src/shared/types/websocket.ts`, and `src/shared/validation/websocketSchemas.ts`.
 > - **TS↔Python parity & determinism SSoT:** `docs/rules/PYTHON_PARITY_REQUIREMENTS.md` plus the TS and Python parity/determinism test suites.
 > - **AI/training SSoT:** `AI_ARCHITECTURE.md` and the executable training stack under `ai-service/app/training/**`.
 > - **Operational SSoTs:** CI/config and infra artefacts + their drift guards (see `docs/security/SUPPLY_CHAIN_AND_CI_SECURITY.md`, `scripts/ssot/*.ts`, and `DOCUMENTATION_INDEX.md`).
 >
-> If this guide ever conflicts with those executable or canonical artefacts, **code, tests, and canonical rules/lifecycle docs win**. Update this guide and individual banners to match them.
+> If this guide ever conflicts with those executable or canonical artefacts, the canonical artefact wins: `RULES_CANONICAL_SPEC.md` for rules, and code and tests for everything else. Update this guide and individual banners to match them.
 
 ---
 
@@ -56,7 +56,7 @@ A generic skeleton (to be adapted per category):
 > - Related executable artefacts: `...`
 > - Relevant tests or CI checks: `...`
 >
-> **Precedence:** If this document ever conflicts with the executable rules engine, contract vectors, shared types/schemas, or their tests, **code + tests win** and this document must be updated.
+> **Precedence:** `RULES_CANONICAL_SPEC.md` alone decides the rules; if an engine disagrees with it, that is an engine bug. On anything else, if this document conflicts with shared types/schemas or tests, **code + tests win** and this document must be updated.
 ```
 
 Automated checks currently require **at minimum** the substring `SSoT alignment` plus the category‑specific snippet listed below.
@@ -71,7 +71,7 @@ This section defines recommended templates and required snippets per doc categor
 
 **Examples:**
 
-- `RULES_CANONICAL_SPEC.md` (RR‑CANON spec)
+- `RULES_CANONICAL_SPEC.md` (RR‑CANON spec; the only one of these that decides the rules)
 - `COMPLETE_RULES.md`, `COMPACT_RULES.md`
 - `RULES_ENGINE_ARCHITECTURE.md`
 - `RULES_IMPLEMENTATION_MAPPING.md`
@@ -87,11 +87,11 @@ This section defines recommended templates and required snippets per doc categor
 >
 > **SSoT alignment:** This document is a derived architectural view over the **Rules/invariants semantics SSoT**, which is:
 
-- `RULES_CANONICAL_SPEC.md` and the player‑facing rulebooks `COMPLETE_RULES.md` / `COMPACT_RULES.md`.
+- `RULES_CANONICAL_SPEC.md`, explained by `COMPLETE_RULES.md` / `COMPACT_RULES.md`.
   > - The shared TypeScript rules engine at `src/shared/engine/**` plus v2 contract vectors under `tests/fixtures/contract-vectors/v2/**`.
   > - The parity and determinism test suites in TS and Python that lock in behaviour.
   >
-  > **Precedence:** Backend, sandbox, and Python hosts are **adapters** over this SSoT. If this file ever conflicts with the shared TS engine, contract vectors, or their tests, **the code + tests win** and this document must be updated.
+  > **Precedence:** Backend, sandbox, and Python hosts are **adapters** over this SSoT. `RULES_CANONICAL_SPEC.md` decides the rules. On anything else, if this file conflicts with the shared TS engine, contract vectors, or their tests, **the code + tests win** and this document must be updated.
 ```
 
 Use this pattern for any doc that explains or catalogues rules behaviour but is not itself the canonical rules spec.
@@ -147,7 +147,7 @@ Use this pattern for any doc that explains or catalogues rules behaviour but is 
 > - Contract schemas and serialization in `src/shared/engine/contracts/**` plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`.
 > - Python adapter and parity suites under `ai-service/tests/parity/**` and `ai-service/tests/test_engine_determinism.py` / `test_no_random_in_rules_core.py`.
 >
-> **Precedence:** TS rules modules + contract vectors + parity tests are authoritative for semantics. This document describes how Python must match them; on conflict, **TS engine + parity tests win**.
+> **Precedence:** `RULES_CANONICAL_SPEC.md` decides the rules. This document describes how Python must match the TS engine; if the two agree with each other but not with the spec, both are wrong.
 ```
 
 ### 3.4 AI / Training & Datasets Docs

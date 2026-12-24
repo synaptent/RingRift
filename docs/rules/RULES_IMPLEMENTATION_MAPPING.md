@@ -2,9 +2,9 @@
 
 > **SSoT alignment:** This document is a derived mapping between canonical rules and implementation. It defers to:
 >
-> - **Rules/invariants semantics SSoT:** `../../RULES_CANONICAL_SPEC.md` (RR‑CANON rules), COMPLETE_RULES.md` / COMPACT_RULES.md`, and the shared TypeScript rules engine under `src/shared/engine/**` (helpers → aggregates → orchestrator → contracts plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`).
+> - **Rules/invariants semantics SSoT:** `../../RULES_CANONICAL_SPEC.md` (RR‑CANON rules). `COMPLETE_RULES.md` and `COMPACT_RULES.md` explain it, and the primary implementation is the shared TypeScript rules engine under `src/shared/engine/**` (helpers → aggregates → orchestrator → contracts plus v2 contract vectors in `tests/fixtures/contract-vectors/v2/**`).
 > - **Lifecycle/API SSoT:** `../architecture/CANONICAL_ENGINE_API.md` and the shared TS/WebSocket types (`src/shared/types/game.ts`, `src/shared/engine/orchestration/types.ts`, `src/shared/types/websocket.ts`, `src/shared/validation/websocketSchemas.ts`) for the executable Move + decision + WebSocket lifecycle.
-> - **Precedence:** Backend (`GameEngine` + `TurnEngineAdapter` over the shared orchestrator, with `BoardManager`), client sandbox (`ClientSandboxEngine` + `SandboxOrchestratorAdapter`), and Python rules/AI engine (`ai-service/app/game_engine/__init__.py`, `ai-service/app/rules/*`) are **hosts/adapters** over those SSoTs. Legacy backend helpers in `RuleEngine.ts` are treated as **diagnostics-only** orchestration wrappers and must not be considered canonical execution paths. If this document ever contradicts the rules spec, shared TS engine, orchestrator/contracts, WebSocket schemas, or tests, **code + tests win** and this mapping must be updated to match.
+> - **Precedence:** Backend (`GameEngine` + `TurnEngineAdapter` over the shared orchestrator, with `BoardManager`), client sandbox (`ClientSandboxEngine` + `SandboxOrchestratorAdapter`), and Python rules/AI engine (`ai-service/app/game_engine/__init__.py`, `ai-service/app/rules/*`) are **hosts/adapters** over those SSoTs. Legacy backend helpers in `RuleEngine.ts` are treated as **diagnostics-only** orchestration wrappers and must not be considered canonical execution paths. `RULES_CANONICAL_SPEC.md` alone decides the rules. If the engines, `COMPACT_RULES.md`, `COMPLETE_RULES.md` or this document disagree with it, they are what must change.
 >
 > This file is for traceability (rules ↔ implementation/tests), not a standalone semantics SSoT.
 >
@@ -18,7 +18,7 @@
 
 This document maps the canonical RingRift rules in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) to the current implementation and tests, and provides the inverse view from implementation components back to canonical rules.
 
-Canonical rule IDs of the form `RR-CANON-RXXX` always refer to entries in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md). The original narrative rules in [`COMPLETE_RULES.md`]COMPLETE_RULES.md) and the compact spec in [`COMPACT_RULES.md`]COMPACT_RULES.md) are treated as commentary and traceability sources only.
+Canonical rule IDs of the form `RR-CANON-RXXX` always refer to entries in [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md). The original narrative rules in [`COMPLETE_RULES.md`](COMPLETE_RULES.md) and the compact spec in [`COMPACT_RULES.md`](COMPACT_RULES.md) are treated as commentary and traceability sources only.
 
 ### Quick map (top surfaces)
 
@@ -207,7 +207,7 @@ Status legend:
     - [`TypeScript.ClientSandboxEngine.setMarker`](../../src/client/sandbox/ClientSandboxEngine.ts), `flipMarker`, `collapseMarker`.
     - [`TypeScript.ClientSandboxEngine.applyMarkerEffectsAlongPath`](../../src/client/sandbox/ClientSandboxEngine.ts), which in turn delegates to the shared helper; simple movement and capture chains in the sandbox now rely on the shared Movement/Capture aggregates rather than their own marker-path mutators.
 - **Supporting / tests**
-  - Landing-on-own-marker behaviour in [`tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts`](../../tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts).
+  - Landing on a marker (any colour) in [`tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts`](../../tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts).
   - Movement tests that exercise marker flips/collapses in [`tests/unit/movement.shared.test.ts`](../../tests/unit/movement.shared.test.ts).
 
 **R040–R041 Regions and territory counts (HC)**
@@ -226,8 +226,8 @@ Status legend:
     - Square8: `territory.forced_elimination.simple_square8`, `territory.square_region_then_elim.step1_region`, `territory.square_region_then_elim.step2_elim`.
     - Hexagonal: `territory.forced_elimination.simple_hexagonal`, `territory.hex_region_then_elim.step1_region`, `territory.hex_region_then_elim.step2_elim`.
   - TS↔Python parity for these vectors via `tests/contracts/contractVectorRunner.test.ts` and `ai-service/tests/contracts/test_contract_vectors.py`, plus backend↔sandbox parity in `tests/unit/TerritoryDecisions.SquareRegionThenElim.GameEngine_vs_Sandbox.test.ts` and `tests/unit/TerritoryDecisions.HexRegionThenElim.GameEngine_vs_Sandbox.test.ts` (skipped when the orchestrator adapter is enabled).
-  - Region-order (Q20) two-region scenario `Rules_12_3_region_order_choice_two_regions_square8` is captured as a multi-step v2 sequence tagged `sequence:square_territory.two_regions_then_elim` (vectors `territory.square_two_regions_then_elim.step1_regionB`, `territory.square_two_regions_then_elim.step2_regionA`, `territory.square_two_regions_then_elim.step3_elim` in `tests/fixtures/contract-vectors/v2/territory.vectors.json`), treated as the TS↔Python SSOT for this scenario via the same contract runners, and mirrored at the host level by `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts` and `tests/unit/TerritoryDecisions.SquareTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts` (diagnostic parity suites skipped under the orchestrator adapter by default).
-  - Hexagonal multi-region Q20/Q23-style behaviour is likewise captured as a multi-step v2 sequence tagged `sequence:hex_territory.two_regions_then_elim` (vectors `territory.hex_two_regions_then_elim.step1_regionB`, `territory.hex_two_regions_then_elim.step2_regionA`, `territory.hex_two_regions_then_elim.step3_elim` in `tests/fixtures/contract-vectors/v2/territory.vectors.json`), forming part of the TS↔Python SSOT for advanced hex territory flows via the shared contract runners, and mirrored at the host level by `tests/unit/TerritoryDecisions.HexTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts` (diagnostic parity suite, skipped under the orchestrator adapter by default).
+  - Region-order (Q20) two-region scenario `Rules_12_3_region_order_choice_two_regions_square8` is captured as a multi-step v2 sequence tagged `sequence:square_territory.two_regions_then_elim` (vectors `territory.square_two_regions_then_elim.step1_regionB`, `territory.square_two_regions_then_elim.step2_elim`, `territory.square_two_regions_then_elim.step3_regionA`, `territory.square_two_regions_then_elim.step4_elim` in `tests/fixtures/contract-vectors/v2/territory.vectors.json`), treated as the TS↔Python SSOT for this scenario via the same contract runners, and mirrored at the host level by `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts` and `tests/unit/TerritoryDecisions.SquareTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts` (diagnostic parity suites skipped under the orchestrator adapter by default).
+  - Hexagonal multi-region Q20/Q23-style behaviour is likewise captured as a multi-step v2 sequence tagged `sequence:hex_territory.two_regions_then_elim` (vectors `territory.hex_two_regions_then_elim.step1_regionB`, `territory.hex_two_regions_then_elim.step2_elim`, `territory.hex_two_regions_then_elim.step3_regionA`, `territory.hex_two_regions_then_elim.step4_elim` in `tests/fixtures/contract-vectors/v2/territory.vectors.json`), forming part of the TS↔Python SSOT for advanced hex territory flows via the shared contract runners, and mirrored at the host level by `tests/unit/TerritoryDecisions.HexTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts` (diagnostic parity suite, skipped under the orchestrator adapter by default).
 
 **R050–R052 BoardState/GameState fields and invariants (HC)**
 
@@ -278,7 +278,7 @@ Status legend:
 - **Primary implementation**
   - Turn-logic delegates used in [`TypeScript.advanceGameForCurrentPlayer`](../../src/server/game/turn/TurnEngine.ts) and shared [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts) to decide when a player has no placements, movements, or captures and must apply forced elimination.
   - Backend blocked-state resolution & stress tests in [`TypeScript.GameEngine.resolveBlockedStateForCurrentPlayerForTesting`](../../src/server/game/GameEngine.ts).
-  - Sandbox forced-elimination detection (no placements, no movement, at-or-above per-player cap) in [`TypeScript.ClientSandboxEngine.maybeProcessForcedEliminationForCurrentPlayer`](../../src/client/sandbox/ClientSandboxEngine.ts).
+  - Sandbox forced-elimination detection (the player controls a stack and has no legal placement, movement or capture) in [`TypeScript.ClientSandboxEngine.maybeProcessForcedEliminationForCurrentPlayer`](../../src/client/sandbox/ClientSandboxEngine.ts).
 - **Supporting / tests**
   - Regression tests in `ai-service/tests/invariants/test_active_no_moves_movement_forced_elimination_regression.py`.
   - Backend turn/forced-elimination scenarios under `tests/unit/**` and `tests/scenarios/**`.
@@ -289,8 +289,7 @@ Status legend:
   - Shared semantics: eliminate an entire cap from a controlled stack when blocked, crediting all eliminated rings to the acting player. Implemented via:
     - [`TypeScript.turn.processForcedElimination`](../../src/server/game/turn/TurnEngine.ts) on the server.
     - Sandbox equivalent in [`TypeScript.ClientSandboxEngine.forceEliminateCap`](../../src/client/sandbox/ClientSandboxEngine.ts) and [`TypeScript.sandboxElimination.forceEliminateCapOnBoard`](../../src/client/sandbox/sandboxElimination.ts).
-  - Implementation tie-breaking (not fixed by RR‑CANON):
-    - `processForcedElimination()` chooses an eligible stack to eliminate from, preferring stacks with positive `capHeight` and heuristics about smallest caps. This is an implementation choice; RR‑CANON-R100 only requires that _some_ cap be eliminated.
+  - The player chooses which controlled stack loses its cap (R206). `processForcedElimination()` picks the smallest positive cap only as an automatic default.
 - **Supporting / tests**
   - Forced-elimination invariants and regression tests under `ai-service/tests/invariants/**`.
   - Backend/sandbox parity tests that ensure both hosts resolve blocked states in the same way.
@@ -335,16 +334,16 @@ Status legend:
   - Shared path helper [`TypeScript.applyMarkerEffectsAlongPathOnBoard()`](../../src/shared/engine/core.ts), used by both movement and capture segments.
   - Backend usage in movement and capture application inside [`TypeScript.GameEngine`](../../src/server/game/GameEngine.ts) (`applyMove()`, `performOvertakingCapture()`).
   - Sandbox usage in [`TypeScript.ClientSandboxEngine.applyMarkerEffectsAlongPath`](../../src/client/sandbox/ClientSandboxEngine.ts).
-- **Landing-on-own-marker elimination**
+- **Elimination on landing on a marker (any colour)**
   - Implemented in:
     - Shared progress accounting (marker removed + immediate top-ring elimination) within backend movement and capture application logic.
-    - Sandbox movement in [`TypeScript.ClientSandboxEngine.handleLegacyMovementClick`](../../src/client/sandbox/ClientSandboxEngine.ts) (checks `landedOnOwnMarker` and performs cap reduction and elimination via MovementAggregate).
+    - Sandbox movement in [`TypeScript.ClientSandboxEngine.handleLegacyMovementClick`](../../src/client/sandbox/ClientSandboxEngine.ts) (checks `landedOnOwnMarker` and eliminates the top ring via MovementAggregate).
     - Sandbox capture application in [`TypeScript.ClientSandboxEngine.applyCaptureSegment`](../../src/client/sandbox/ClientSandboxEngine.ts).
 - **Supporting / tests**
   - Dedicated landing-on-own-marker invariants in [`tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts`](../../tests/unit/ClientSandboxEngine.landingOnOwnMarker.test.ts).
   - Shared movement tests verifying marker flipping and collapsing behaviour.
 
-### 3.5 Overtaking capture and chains (R100–R103)
+### 3.5 Overtaking capture and chains (R101–R103)
 
 **R101–R102 Single capture segment legality and application (HC)**
 
@@ -468,8 +467,8 @@ Status legend:
 - **Primary implementation**
   - Victory evaluation in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts), which:
     - Checks ring-elimination thresholds (`victoryThreshold`).
-    - Checks `territorySpaces` vs `territoryVictoryThreshold`.
-    - Encodes last-player-standing semantics via per-player legal-action availability at the next turn.
+    - Checks `territorySpaces` vs the territory minimum, and that the player holds more than all opponents combined (R171).
+    - Ends the game when no other player has a ring anywhere (spec §12.6). The three-round last-player-standing rule is tracked in `lpsTracking.ts`.
   - Backend usage:
     - `RuleEngine.checkGameEnd()` in [`TypeScript.RuleEngine.checkGameEnd`](../../src/server/game/RuleEngine.ts).
     - `GameEngine.makeMove()` and `applyDecisionMove()` call `checkGameEnd()` after each move/decision; terminal states normalise phases away from decision phases.
@@ -513,11 +512,12 @@ Status legend:
   - Combined index documented in `RULES_SCENARIO_MATRIX.md` under “Territory contract index”, currently including:
     - `sequence:square_territory.region_then_elim` → `territory.square_region_then_elim.step1_region`, `territory.square_region_then_elim.step2_elim` with host parity in `tests/unit/TerritoryDecisions.SquareRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
     - `sequence:hex_territory.region_then_elim` → `territory.hex_region_then_elim.step1_region`, `territory.hex_region_then_elim.step2_elim` with host parity in `tests/unit/TerritoryDecisions.HexRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
-    - `sequence:square_territory.two_regions_then_elim` → `territory.square_two_regions_then_elim.step1_regionB`, `territory.square_two_regions_then_elim.step2_regionA`, `territory.square_two_regions_then_elim.step3_elim` with host parity in `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts` and `tests/unit/TerritoryDecisions.SquareTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
-    - `sequence:square19_territory.two_regions_then_elim` → `territory.square19_two_regions_then_elim.step1_regionB`, `territory.square19_two_regions_then_elim.step2_regionA`, `territory.square19_two_regions_then_elim.step3_elim` with host parity in `tests/unit/TerritoryDecisions.Square19TwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
-    - `sequence:hex_territory.two_regions_then_elim` → `territory.hex_two_regions_then_elim.step1_regionB`, `territory.hex_two_regions_then_elim.step2_regionA`, `territory.hex_two_regions_then_elim.step3_elim` with host parity in `tests/unit/TerritoryDecisions.HexTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
+    - `sequence:square_territory.two_regions_then_elim` → `territory.square_two_regions_then_elim.step1_regionB`, `territory.square_two_regions_then_elim.step2_elim`, `territory.square_two_regions_then_elim.step3_regionA`, `territory.square_two_regions_then_elim.step4_elim` with host parity in `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts` and `tests/unit/TerritoryDecisions.SquareTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
+    - `sequence:square19_territory.two_regions_then_elim` → `territory.square19_two_regions_then_elim.step1_regionB`, `territory.square19_two_regions_then_elim.step2_elim`, `territory.square19_two_regions_then_elim.step3_regionA`, `territory.square19_two_regions_then_elim.step4_elim` with host parity in `tests/unit/TerritoryDecisions.Square19TwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
+    - `sequence:hex_territory.two_regions_then_elim` → `territory.hex_two_regions_then_elim.step1_regionB`, `territory.hex_two_regions_then_elim.step2_elim`, `territory.hex_two_regions_then_elim.step3_regionA`, `territory.hex_two_regions_then_elim.step4_elim` with host parity in `tests/unit/TerritoryDecisions.HexTwoRegionThenElim.GameEngine_vs_Sandbox.test.ts`.
+  - `sequence:hex8_territory.two_regions_then_elim` → `territory.hex8_two_regions_then_elim.step1_regionB`, `territory.hex8_two_regions_then_elim.step2_elim`, `territory.hex8_two_regions_then_elim.step3_regionA`, `territory.hex8_two_regions_then_elim.step4_elim`.
 - **Notes**
-  - These sequences collectively act as the SSOT for advanced territory and self-elimination flows (single-region and multi-region) across square8, square19, and hex; any new high-leverage territory scenarios should either extend this table or add new sequences in the same style, with matching backend↔sandbox parity tests.
+  - These sequences collectively act as the SSOT for advanced territory and self-elimination flows (single-region and multi-region) across square8, hex8, square19, and hexagonal; any new high-leverage territory scenarios should either extend this table or add new sequences in the same style, with matching backend↔sandbox parity tests.
   - For mixed line+territory flows (Q7/Q20 overlength line followed by a single-cell region) on all three board families, the corresponding SSOT multi-phase turn vectors are:
     - `sequence:turn.line_then_territory.square8`
     - `sequence:turn.line_then_territory.square19`
@@ -615,7 +615,7 @@ Status legend:
 - **Primary implementation**
   - Host-level forced elimination triggered by [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts) delegates when a player has stacks but no legal placements, movements, or captures.
   - Explicit elimination decisions during line and territory processing via `eliminate_rings_from_stack` moves enumerated by [`TypeScript.lineDecisionHelpers`](../../src/shared/engine/lineDecisionHelpers.ts) and [`TypeScript.territoryDecisionHelpers`](../../src/shared/engine/territoryDecisionHelpers.ts).
-  - **Note:** Per `KNOWN_ISSUES.md` P0.1, current engines auto-select elimination targets in some forced-elimination situations rather than surfacing an interactive choice to human players. This is a known deviation from RR-CANON-R206.
+  - **Note:** Both engines offer every eligible stack as a separate choice. Automatic selection remains only in fallback code.
 - **Supporting / tests**
   - Forced-elimination chain vectors in `tests/fixtures/contract-vectors/v2/forced_elimination.vectors.json`.
   - Backend↔sandbox elimination parity tests.
@@ -623,7 +623,7 @@ Status legend:
 **R207 Real actions vs forced elimination for LPS and termination (HC)**
 
 - **Primary implementation**
-  - Last-player-standing (LPS) victory logic in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts) distinguishes real actions (placements, movements, captures) from forced elimination.
+  - Last-player-standing (LPS) victory logic in [`TypeScript.lpsTracking`](../../src/shared/engine/lpsTracking.ts) distinguishes real actions (placements, movements, captures) from forced elimination.
   - S‑invariant monotonicity and termination guarantees enforced via [`TypeScript.computeProgressSnapshot()`](../../src/shared/engine/core.ts).
 - **Supporting / tests**
   - LPS victory tests in `tests/unit/GameEngine.victory.scenarios.test.ts`.
@@ -755,7 +755,7 @@ Overall, for the main RR‑CANON clusters (geometry, placement, movement, captur
 
 - **Forced-elimination stack-selection heuristic** in [`TypeScript.turn.processForcedElimination`](../../src/server/game/turn/TurnEngine.ts) and sandbox equivalents.
   - Chooses among eligible stacks/caps using a specific ordering (e.g., smallest positive caps first).
-  - RR‑CANON-R100 allows any cap choice; tiebreak is unspecified.
+  - The player chooses the stack (R206); this ordering is only an automatic default.
   - **Hypothesis:** Implementation-specific heuristic intended to be benign.
   - **Impact:** Low for rules correctness; may affect fairness or AI evaluation symmetry.
 
@@ -764,7 +764,7 @@ Overall, for the main RR‑CANON clusters (geometry, placement, movement, captur
   - **Hypothesis:** Test harness only; not reachable in normal play from legal starting positions.
   - **Impact:** Static Verification Agent should treat this as out-of-scope for canonical-play proofs but may verify it respects invariants.
 
-- **Legacy territory search helpers** in [`TypeScript.sandboxTerritory`](../../src/client/sandbox/sandboxTerritory.ts) and server `territoryProcessing.ts` are now marked deprecated in comments.
+- **Legacy territory search helpers** in [`TypeScript.sandboxTerritory`](../../src/client/sandbox/sandboxTerritory.ts) are now marked deprecated in comments.
   - **Hypothesis:** Kept for comparison and debugging; shared `territoryDetection` and `territoryProcessing` are the canonical implementations.
   - **Impact:** Medium risk if callers accidentally use legacy helpers instead of the shared ones; Dynamic Verification Agent should confirm that runtime code paths use the canonical helpers.
 
@@ -782,7 +782,7 @@ Focus areas:
 
 - Prove or mechanically check that shared helpers in [`TypeScript.core`](../../src/shared/engine/core.ts), [`TypeScript.movementLogic`](../../src/shared/engine/movementLogic.ts), [`TypeScript.captureLogic`](../../src/shared/engine/captureLogic.ts), [`TypeScript.lineDecisionHelpers`](../../src/shared/engine/lineDecisionHelpers.ts), [`TypeScript.territoryDetection`](../../src/shared/engine/territoryDetection.ts), [`TypeScript.territoryProcessing`](../../src/shared/engine/territoryProcessing.ts), [`TypeScript.turnLogic`](../../src/shared/engine/turnLogic.ts), and [`TypeScript.VictoryAggregate`](../../src/shared/engine/aggregates/VictoryAggregate.ts) satisfy the corresponding RR‑CANON rules enumerated in Section 3.
 - Check that S‑invariant accounting in [`TypeScript.computeProgressSnapshot()`](../../src/shared/engine/core.ts) is monotone and bounded for all rule-legal transitions (movement, capture, line, territory, forced elimination, stalemate).
-- Confirm that legacy helpers marked deprecated (e.g., old territory region search in [`TypeScript.sandboxTerritory`](../../src/client/sandbox/sandboxTerritory.ts) and server `territoryProcessing.ts`) are not used in normal game flows.
+- Confirm that legacy helpers marked deprecated (e.g., old territory region search in [`TypeScript.sandboxTerritory`](../../src/client/sandbox/sandboxTerritory.ts)) are not used in normal game flows.
 - Ensure no randomness or non-determinism leaks into the core transition functions; randomness should be confined to AI selectors and not influence legality or state transitions.
 
 ### 6.2 Dynamic Verification Agent
@@ -807,7 +807,7 @@ Focus areas:
 - Cross-cutting behaviours:
   - Turn/phase transitions, especially around decision phases (`line_processing`, `territory_processing`, `chain_capture`) in [`TypeScript.GameEngine`](../../src/server/game/GameEngine.ts) and [`TypeScript.ClientSandboxEngine`](../../src/client/sandbox/ClientSandboxEngine.ts).
   - Forced elimination entry and stack selection heuristics in [`TypeScript.turn.processForcedElimination`](../../src/server/game/turn/TurnEngine.ts) and sandbox equivalents.
-  - Landing-on-own-marker elimination interactions with line and territory processing (ensure orderings match RR‑CANON).
+  - Marker-landing elimination interactions with line and territory processing (ensure orderings match RR‑CANON).
 - Host alignment:
   - Confirm that backend, sandbox, and Python engines produce identical legal move sets and state transitions for all RR‑CANON-relevant scenarios, using the parity harnesses wired through [`TypeScript.RulesBackendFacade`](../../src/server/game/RulesBackendFacade.ts) and [`TypeScript.ClientSandboxEngine`](../../src/client/sandbox/ClientSandboxEngine.ts).
   - Pay special attention to long chains (captures, lines, and territory chain reactions) where historical differences have occurred.

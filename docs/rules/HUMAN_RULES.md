@@ -195,7 +195,7 @@ land on are treated as in Section 3.2. When you capture:
 
 - You take one ring from the top of the overtaken stack, (or the ring if it is a single ring).
 - You add this overtaken ring to the **bottom** of your overtaking stack, where
-  it stays in play. Your stack is now one ring taller, so its next jump must be
+  it stays in play. Unless you landed on a marker, your stack is now one ring taller, so its next jump must be
   at least that long.
 
 **Capture chains**:
