@@ -617,7 +617,7 @@ router.get(
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data;
+    const games = gamesResult.data.map(withDisplayNames);
 
     const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
 
@@ -826,6 +826,26 @@ export function formatPlayerForDisplay<T extends { username: string } | null | u
   return {
     ...player,
     displayName: getDisplayUsername(player.username),
+  };
+}
+
+type NamedSeat = { username: string } | null;
+
+/**
+ * Show deleted accounts in a game's seats as "Deleted Player". Their ids stay, so
+ * two deleted players in one game are still different players.
+ */
+function withDisplayNames<
+  T extends { player1: NamedSeat; player2: NamedSeat; player3: NamedSeat; player4: NamedSeat },
+>(game: T): T {
+  const shown = <P extends NamedSeat>(player: P): P =>
+    player && { ...player, username: getDisplayUsername(player.username) };
+  return {
+    ...game,
+    player1: shown(game.player1),
+    player2: shown(game.player2),
+    player3: shown(game.player3),
+    player4: shown(game.player4),
   };
 }
 
@@ -1248,6 +1268,9 @@ router.get(
       httpLogger.warn(req, 'Public recent games unavailable');
       return { success: false } as const;
     });
+    if (recentGamesResult.success) {
+      recentGamesResult.data = recentGamesResult.data.map(withDisplayNames);
+    }
 
     // Rating history (last 30 entries)
     let ratingHistory: Array<{ date: Date; rating: number; change: number }> = [];
@@ -1329,9 +1352,8 @@ router.get(
  *
  *       **Game History Preservation:**
  *       Game records are preserved with the user's player slot intact (player1Id, etc.)
- *       but the User record is anonymized. When games are displayed, the anonymized
- *       username ("DeletedPlayer_xxx") is shown, which the UI should display as
- *       "Deleted Player" for a user-friendly experience.
+ *       but the User record is anonymized. Game history and public profiles show the
+ *       player as "Deleted Player", not by the anonymized username ("DeletedPlayer_xxx").
  *
  *       This approach ensures:
  *       - Opponents can still see their complete game history
