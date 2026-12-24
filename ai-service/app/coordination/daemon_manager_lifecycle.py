@@ -600,7 +600,8 @@ class DaemonManagerLifecycleMixin:
                     health_check_count = 0
                     await self._decay_old_circuit_breakers()
 
-                await asyncio.sleep(self.config.health_check_interval)
+                if not self._shutdown_event.is_set():  # A check can swallow shutdown()'s cancel
+                    await asyncio.sleep(self.config.health_check_interval)
             except asyncio.CancelledError:
                 break
             except (RuntimeError, OSError) as e:
@@ -902,8 +903,8 @@ class DaemonManagerLifecycleMixin:
         # Handle restarts outside lock to prevent deadlock (start() also acquires lock)
         # Dec 30, 2025: Use hierarchical circuit breaker with per-daemon checks
         # Critical daemons and exempt categories can restart even when others are blocked
-        if not daemons_to_restart:
-            return  # Nothing to restart
+        if not daemons_to_restart or self._shutdown_event.is_set():
+            return  # Nothing to restart, or about to stop everything
 
         # Also cascade restart to dependent daemons when a dependency fails
         all_to_restart: set[DaemonType] = set(daemons_to_restart)

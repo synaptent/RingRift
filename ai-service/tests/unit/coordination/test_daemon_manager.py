@@ -1260,6 +1260,70 @@ class TestShutdown:
         assert manager._health_task.done() or manager._health_task.cancelled()
 
     @pytest.mark.asyncio
+    async def test_shutdown_is_prompt_when_a_check_swallows_the_cancel(self):
+        """The health loop should not sleep a whole interval after shutdown()."""
+        manager = DaemonManager(DaemonManagerConfig(health_check_interval=3600))
+        checking = asyncio.Event()
+
+        async def check_that_swallows_the_cancel():
+            checking.set()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                pass
+
+        manager._check_health = check_that_swallows_the_cancel
+        await manager._ensure_health_loop_running()
+        await asyncio.wait_for(checking.wait(), timeout=10)
+
+        shutdown = asyncio.create_task(manager.shutdown())
+        done, _ = await asyncio.wait({shutdown}, timeout=10)
+        shutdown.cancel()
+
+        assert done, "shutdown() waited for the health loop's sleep"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lock_is_free", [True, False])
+    async def test_cancel_is_not_lost_while_taking_the_lock(self, lock_is_free):
+        """A cancel at any moment should stop the wait and leave the lock free."""
+        manager = DaemonManager()
+        cancelled_at = []
+
+        for steps in range(12):  # Turns of the event loop before the cancel
+            if not lock_is_free:
+                await manager._lock.acquire()
+            waiter = asyncio.create_task(manager._acquire_lock_with_timeout(30))
+            if not lock_is_free:
+                await asyncio.sleep(0.01)
+                manager._lock.release()
+            for _ in range(steps):
+                await asyncio.sleep(0)
+
+            if waiter.cancel():
+                await asyncio.wait({waiter})
+                assert waiter.cancelled(), f"cancel lost after {steps} steps"
+                cancelled_at.append(steps)
+                await asyncio.sleep(0)
+            else:
+                assert waiter.result() is True
+                manager._lock.release()
+            assert not manager._lock.locked(), f"lock left taken after {steps} steps"
+
+        assert 1 < len(cancelled_at) < 12  # Both sides of the critical moment
+
+    @pytest.mark.asyncio
+    async def test_lock_timeout_leaves_the_lock_usable(self):
+        """Giving up on a busy lock should not keep a place in its queue."""
+        manager = DaemonManager()
+        await manager._lock.acquire()
+
+        assert await manager._acquire_lock_with_timeout(0.01) is False
+
+        manager._lock.release()
+        assert await manager._acquire_lock_with_timeout(10) is True
+        manager._lock.release()
+
+    @pytest.mark.asyncio
     async def test_shutdown_sets_not_running(self):
         """shutdown() should set _running to False."""
         manager = DaemonManager()
