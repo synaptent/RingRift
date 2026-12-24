@@ -85,11 +85,12 @@ Selfplay Nodes (Vast.ai, etc.)
 **Fix Required**:
 
 ```bash
-# On mac-studio: Clean up old data
-rm /Volumes/RingRift-Data/selfplay_repository/merged_all_20251214.db
-rm -rf /Volumes/RingRift-Data/selfplay_repository/raw_20251214/
-# Or archive to cold storage
+# On mac-studio: see what uses the space
+du -sh /Volumes/RingRift-Data/selfplay_repository/* | sort -h
 ```
+
+Don't delete the merged database or the raw folders, as an older version of this page did: they may hold the only
+copy of a game. Copy them to other storage first. Removing them is the owner's decision.
 
 ### 2. Configuration Contradiction (HIGH)
 
@@ -156,13 +157,9 @@ cd /Volumes/RingRift-Data/selfplay_repository
 # Check what's using space
 du -sh * | sort -h
 
-# Archive old merged database (27GB)
-gzip merged_all_20251214.db
+# Keep the merged database and the raw folders: they may hold the only copy of a game
 
-# Remove old raw directories if already consolidated
-rm -rf raw_20251214/
-
-# Check new usage
+# Check free space
 df -h /Volumes/RingRift-Data
 EOF
 
@@ -269,21 +266,12 @@ def check_sync_health():
     return issues
 ```
 
-### 3. Add Automated Cleanup
+### 3. Copy Old Data to Cold Storage
 
-```python
-# In unified_data_sync.py
-async def cleanup_old_data(self):
-    """Archive data older than 30 days."""
-    threshold = datetime.now() - timedelta(days=30)
-
-    for db in self.raw_dir.glob("**/*.db"):
-        if db.stat().st_mtime < threshold.timestamp():
-            # Compress and move to cold storage
-            archive_path = self.archive_dir / f"{db.name}.gz"
-            compress_file(db, archive_path)
-            db.unlink()
-```
+An older version of this page proposed code that compressed each database after 30 days and deleted the original.
+Don't build that: compressing only the `.db` file misses games that are still in its `-wal` file, and the only
+copy could be lost. For copies that are checked, see step 3 of
+[Emergency Cleanup](runbooks/DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 ### 4. Add Sync Status Events
 
