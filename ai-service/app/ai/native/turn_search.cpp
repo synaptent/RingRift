@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -87,6 +88,20 @@ struct RtState {
   int32_t rows[MAX_ROWS][6];
   int32_t n_lps;
   RtLps lps[2];  // in the order of the engine's dict
+};
+
+// One end-of-turn position of rt_turns; its moves are line[at .. at + length).
+struct RtTurn {
+  u64 key;  // equal keys: the same position
+  int32_t rings, territory, completed, winner, at, length;
+  float value;  // static, for the player whose turn it was
+};
+
+const int RT_TERMS = 8;
+struct RtThink {
+  float value;  // for the player to move, in log-odds; +-1000 is exact
+  int32_t exact, expansions, plan_turns, deepest, root_turns, root_complete, judged, safe;
+  int64_t nodes, bytes;  // bytes: memory held by the list and the tree
 };
 
 }  // extern "C"
@@ -1239,6 +1254,11 @@ struct Guard {
   Guard(const Config& c, int p, double seconds)
       : C(c), me(p), reply(c, 1 - p, true, INT64_MAX, seconds), nodes(0), ends_left(0) {}
 
+  void remember(const std::vector<RtMove>& line) {
+    refuted_by.insert(refuted_by.begin(), line);
+    if (refuted_by.size() > 6) refuted_by.pop_back();
+  }
+
   bool late() const { return Search::Clock::now() > reply.end; }
 
   Search::Frame& frame(size_t d) {
@@ -1281,8 +1301,7 @@ struct Guard {
     if (found == UNSUPPORTED) return found;
     if (found == UNKNOWN) return OPEN;
     if (found == NO_WIN) return SAFE;
-    refuted_by.insert(refuted_by.begin(), std::vector<RtMove>(reply.line.rbegin(), reply.line.rend()));
-    if (refuted_by.size() > 6) refuted_by.pop_back();
+    remember(std::vector<RtMove>(reply.line.rbegin(), reply.line.rend()));
     return LOSES;
   }
 
@@ -1301,6 +1320,557 @@ struct Guard {
       if (r == OPEN) all = OPEN;
     }
     return all;
+  }
+};
+
+// ------------------------------------------------------------- whole turns
+
+inline u64 scramble(u64 x) {
+  x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+// Everything the rest of the game depends on, except the order moves are listed in.
+u64 position_key(const State& s) {
+  u64 h = 0;
+  for (u64 m = s.stacks(); m; m &= m - 1) {
+    int c = low(m);
+    h += scramble(s.rings[c] + scramble(((u64)c << 8 | s.height[c]) + 0x9e3779b97f4a7c15ULL));
+  }
+  auto add = [&](u64 v) { h = scramble(h + 0x9e3779b97f4a7c15ULL) ^ scramble(v + 0x632be59bd9b4e019ULL); };
+  add(s.mark[0]); add(s.mark[1]); add(s.coll[0]); add(s.coll[1]);
+  add((u64)(uint16_t)s.hand[0] | (u64)(uint16_t)s.hand[1] << 16 | (u64)(uint16_t)s.elim[0] << 32 | (u64)(uint16_t)s.elim[1] << 48);
+  add((u64)s.phase | (u64)s.cur << 8 | (u64)s.completed << 16 | (u64)s.winner << 24 | (u64)s.must << 32 | (u64)s.chain << 40 |
+      (u64)s.pending_line << 48 | (u64)s.last_actor << 56);
+  bool mine = s.streak_player == s.cur + 1;
+  add((u64)(s.phase == CAPTURE ? s.last_to : 0) | (u64)(mine && s.streak_recovery) << 8 | (u64)(mine && s.streak_change) << 16 |
+      (u64)s.p1_moved << 24 | (u64)s.p2_moved << 32);
+  bool paying = s.last_type == CHOOSE_TERRITORY && s.last_player == s.cur + 1;
+  add(paying ? s.pending_region : 0);
+  add((u64)paying | (u64)s.lps_first << 8 | (u64)s.lps_player << 16 | (u64)(uint32_t)s.lps_count << 32);
+  for (int i = 0; i < s.n_lps; i++) {
+    const RtLps& c = s.lps[i];
+    u64 v = (u64)c.seat | (u64)c.player << 4 | (u64)c.spent << 8 | (u64)(uint32_t)c.rounds << 32;
+    for (int k = 0; k < c.n; k++) v = scramble(v) + c.turns[k].player * 2 + c.turns[k].real + 1;
+    add(v);
+  }
+  for (int i = 0; i < s.n_rows; i++) for (int k = 0; k < 6; k++) add((u64)(uint8_t)s.rows[i][k] + 7);
+  return h;
+}
+
+typedef std::chrono::steady_clock Clock;
+
+// Static value of a position at the start of a turn, for the player to move:
+// weights times these terms, each the mover's number minus the opponent's.
+void terms(const Config& C, const State& s, float* f) {
+  float v[2][RT_TERMS];
+  for (int p = 0; p < 2; p++) {
+    float* x = v[p];
+    float e = s.elim[p];
+    x[1] = e;                        // rings removed: the ring race
+    x[2] = e * e / C.threshold;      // the last ones count for more
+    x[3] = s.hand[p];                // rings still to place
+    x[4] = (float)popc(s.ctrl[p]);   // stacks: pay for claims, targets for the opponent
+    x[5] = (float)popc(s.mark[p]);   // markers: lines, borders, landing places
+    int caps = 0;
+    for (u64 m = s.ctrl[p]; m; m &= m - 1) caps += cap_of(s.rings[low(m)], s.height[low(m)]);
+    x[6] = (float)caps;              // rings a payment can remove, and capture strength
+    x[7] = s.ctrl[p] ? 0.0f : 1.0f;  // nothing on the board
+  }
+  int me = s.cur;
+  f[0] = 1.0f;                       // having the move
+  for (int i = 1; i < RT_TERMS; i++) f[i] = v[me][i] - v[me ^ 1][i];
+}
+
+float static_value(const Config& C, const State& s, const float* w) {
+  float f[RT_TERMS], x = 0;
+  terms(C, s, f);
+  for (int i = 0; i < RT_TERMS; i++) x += w[i] * f[i];
+  return x;
+}
+
+const float WON = 1000.0f;   // exact, minus the number of turns it takes
+const float LOSING = -5.0f;  // every turn looked at loses, but not all were
+inline bool exact(float v) { return std::fabs(v) > 500.0f; }
+
+// Of a position at the end of a turn, for `me`.
+float end_value(const Config& C, const State& s, int me, const float* w) {
+  if (s.completed) return s.winner ? s.winner == me + 1 ? WON : -WON : 0;
+  float v = std::max(-300.0f, std::min(300.0f, static_value(C, s, w)));
+  return s.cur == me ? v : -v;
+}
+
+// A set of position keys that costs 8 bytes a slot and is emptied quickly.
+struct Seen {
+  std::vector<u64> slot;
+  size_t count;
+  Seen() : slot(1024, 0), count(0) {}
+  void clear() { std::fill(slot.begin(), slot.end(), 0); count = 0; }
+  static bool put(std::vector<u64>& to, u64 key) {
+    size_t mask = to.size() - 1;
+    for (size_t i = key & mask;; i = (i + 1) & mask) {
+      if (to[i] == key) return false;
+      if (!to[i]) { to[i] = key; return true; }
+    }
+  }
+  bool insert(u64 key) {
+    if (!key) key = 1;
+    if (!put(slot, key)) return false;
+    if (++count * 10 > slot.size() * 7) {
+      std::vector<u64> larger(slot.size() * 2, 0);
+      for (u64 k : slot) if (k) put(larger, k);
+      slot.swap(larger);
+    }
+    return true;
+  }
+};
+
+// The distinct positions at the end of the mover's turn.
+//
+// Positions met twice are followed once. While no limit (nodes, time, room) is
+// reached the list is complete. When one is, the list is a sample: the position
+// to follow next is about half the time drawn at random from all open ones, and
+// otherwise at random from the open ones that have removed the most rings so
+// far. So every way to continue can turn up, and turns that remove many rings
+// do so early.
+//
+// Only the step into a position and its static value are kept, 32 bytes; the
+// position itself is played again from the root when it is needed.
+struct Turns {
+  struct Node { RtMove move; int32_t parent; float value; };  // value: at the end of a turn, for the mover
+  const Config& C;
+  const float* w;
+  size_t room;                 // most positions held
+  State root;
+  std::vector<Node> pool;
+  std::vector<int> open[16];
+  size_t n_open;
+  Seen seen;
+  std::vector<int> ends;
+  Moves moves, only;
+  bool complete, won;
+  int win;
+  int64_t nodes;
+  u64 rng;
+
+  Turns(const Config& c, const float* weights, size_t most)
+      : C(c), w(weights), room(most), n_open(0), complete(false), won(false), win(-1), nodes(0), rng(1) {}
+
+  u64 draw(u64 n) { rng = rng * 6364136223846793005ULL + 1442695040888963407ULL; return (rng >> 33) % n; }
+
+  void line(int end, std::vector<RtMove>& out) const {
+    out.clear();
+    for (int n = end; pool[n].parent >= 0; n = pool[n].parent) out.push_back(pool[n].move);
+    std::reverse(out.begin(), out.end());
+  }
+
+  void position(int n, State& out) const {
+    int path[MAX_DEPTH], steps = 0;
+    for (; pool[n].parent >= 0; n = pool[n].parent) path[steps++] = n;
+    State a = root, b;
+    State *now = &a, *next = &b;
+    while (steps) {
+      apply(C, *now, pool[path[--steps]].move, *next);  // it succeeded before
+      std::swap(now, next);
+    }
+    out = *now;
+  }
+
+  // False when the core does not model something on the way.
+  bool run(const State& from, int64_t limit, Clock::time_point until, bool stop_at_win) {
+    pool.clear();
+    for (auto& o : open) o.clear();
+    seen.clear(); ends.clear();
+    complete = won = false; win = -1; nodes = 0;
+    root = from;
+    int me = root.cur, base = root.elim[me];
+    Node first;
+    first.parent = -1;
+    pool.reserve(room + 20000);
+    pool.push_back(first);
+    open[0].push_back(0); n_open = 1;
+    State here, a, b;
+    while (n_open) {
+      if (nodes >= limit || pool.size() >= room || Clock::now() > until) return true;
+      std::vector<int>* list = nullptr;
+      size_t at = 0;
+      if (nodes & 1) {
+        for (int k = 15; k >= 0; k--) if (!open[k].empty()) { list = &open[k]; break; }
+        at = draw(list->size());
+      } else {
+        size_t k = draw(n_open);
+        for (int o = 15; o >= 0; o--) { if (k < open[o].size()) { list = &open[o]; at = k; break; } k -= open[o].size(); }
+      }
+      int cur = (*list)[at];
+      (*list)[at] = list->back(); list->pop_back(); n_open--;
+      position(cur, here);
+      if (!generate(C, here, moves)) return false;
+      for (size_t i = 0; i < moves.size(); i++) {
+        size_t held = pool.size();
+        const State* before = &here;
+        State *now = &a, *spare = &b;
+        Node n;
+        n.parent = cur; n.move = moves[i]; n.value = 0;
+        for (;;) {  // steps without a choice are played on at once
+          if (!apply(C, *before, n.move, *now)) return false;
+          nodes++;
+          pool.push_back(n);
+          bool over = now->completed || now->cur != me || now->phase == PLACEMENT;
+          if (!over && (now->phase == LINE || now->phase == TERRITORY)) {
+            if (!generate(C, *now, only)) return false;
+            if (only.size() == 1 && pool.size() - held < (size_t)MAX_DEPTH / 2) {
+              n.parent = (int)pool.size() - 1; n.move = only[0];
+              before = now;
+              std::swap(now, spare);
+              continue;
+            }
+          }
+          int last = (int)pool.size() - 1;
+          if (!seen.insert(position_key(*now))) { pool.resize(held); break; }
+          if (over) {
+            ends.push_back(last);
+            pool[last].value = end_value(C, *now, me, w);
+            if (now->completed && now->winner == me + 1) { won = true; win = last; if (stop_at_win) return true; }
+          } else {
+            open[std::max(0, std::min(15, now->elim[me] - base))].push_back(last);
+            n_open++;
+          }
+          break;
+        }
+      }
+    }
+    complete = true;
+    return true;
+  }
+};
+
+// A State without its zero words. Exact, and about 500 bytes instead of 1,000.
+struct Packed {
+  enum { WORDS = (sizeof(State) + 7) / 8, MAPS = (WORDS + 63) / 64 };
+  std::vector<u64> data;
+  size_t put(const State& s) {
+    u64 word[WORDS] = {0};
+    std::memcpy(word, &s, sizeof s);
+    size_t at = data.size();
+    data.resize(at + MAPS, 0);
+    for (int i = 0; i < WORDS; i++) if (word[i]) { data[at + i / 64] |= bit(i % 64); data.push_back(word[i]); }
+    return at;
+  }
+  void get(size_t at, State& s) const {
+    u64 word[WORDS] = {0};
+    size_t from = at + MAPS;
+    for (int k = 0; k < MAPS; k++) for (u64 m = data[at + k]; m; m &= m - 1) word[k * 64 + low(m)] = data[from++];
+    std::memcpy(static_cast<void*>(&s), word, sizeof s);
+  }
+};
+
+// Memory: a search holds at most MOST_LISTED listed positions (32 bytes, and
+// 8 to 16 for their keys), MOST_NODES tree nodes (48 bytes) and MOST_PACKED
+// words of positions, about 110 MB in all.
+const size_t MOST_LISTED = 700000;
+const size_t MOST_RELISTED = 100000;
+const size_t MOST_ROOT = 100000;
+const size_t MOST_NODES = 250000;
+const size_t MOST_PACKED = 6000000;
+
+// Best-first minimax over whole turns. A node is a position at the start of a
+// turn. Expanding one lists the mover's turns (a sample beyond `inner_nodes`
+// steps), and keeps the best by static value; the first `width` of these that
+// are not proved lost take part in the search, so a lost turn makes room for
+// the next. When all kept turns lose but there are others, the node is
+// listed again with more steps and more turns kept.
+//
+// A value is exact only by proof: won needs one winning turn, lost needs every
+// turn of a complete list to lose.
+//
+// The root's turns are all listed. One is played only after a full search of
+// the opponent's next turn found no win there, if there is such a turn.
+struct Player {
+  struct Node {
+    size_t at;                   // the position: in `packed`, or a node of root_turns for the root's turns
+    u64 key;
+    float value;                 // for the player to move here
+    int visits, parent, first, count;
+    int16_t depth;
+    u8 cur, over, lists;         // player to move, game over, times listed
+    bool expanded, whole;        // whole: the children are all the turns there are
+    bool judged;                 // root's turns: the opponent's next turn holds no win
+  };
+  struct Options { float explore; int64_t inner_nodes; int root_width, width; };
+  enum { KEPT = 5, LISTS = 3, NARROW = 10, ENOUGH = 12 };  // turns kept: KEPT times `width`; lists of one node at most
+
+  const Config& C;
+  const float* w;
+  Options opt;
+  Clock::time_point until, stop;
+  State root;
+  std::vector<Node> tree;
+  Packed packed;
+  Turns turns;                   // working space
+  Turns root_turns;              // kept for the line played
+  std::vector<std::pair<float, int> > ranked;
+  std::unique_ptr<Guard> guard;
+  int64_t nodes;
+  int expansions, deepest, judged, safe, lost;  // lost: root's turns after which the opponent can win at once
+
+  Player(const Config& c, const float* weights, Options o, double seconds, u64 seed)
+      : C(c), w(weights), opt(o), turns(c, weights, MOST_RELISTED), root_turns(c, weights, MOST_LISTED),
+        nodes(0), expansions(0), deepest(0), judged(0), safe(0), lost(0) {
+    Clock::duration d = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(seconds, 1e6)));
+    until = Clock::now() + d;
+    stop = Clock::now() + d / 10 * 8;  // the rest is for judging the turn to play
+    turns.rng = root_turns.rng = scramble(seed + 1) | 1;
+    // Set aside at once, so that growing never needs a second copy. Unused pages take no memory.
+    tree.reserve(MOST_NODES + 10000);
+    packed.data.reserve(MOST_PACKED + 500000);
+  }
+
+  bool full() const { return tree.size() >= MOST_NODES || packed.data.size() >= MOST_PACKED; }
+
+  int64_t bytes() const {
+    int64_t n = tree.size() * sizeof(Node) + packed.data.size() * 8 + ranked.capacity() * 8;
+    const Turns* both[2] = {&turns, &root_turns};
+    for (const Turns* t : both) {
+      n += t->pool.size() * sizeof(Turns::Node) + t->seen.slot.capacity() * 8 + t->ends.capacity() * 4;
+      for (auto& o : t->open) n += o.capacity() * 4;
+    }
+    return n;
+  }
+
+  void position(int i, State& out) const {
+    if (i == 0) out = root;
+    else if (tree[i].parent == 0) root_turns.position((int)tree[i].at, out);
+    else packed.get(tree[i].at, out);
+  }
+
+  void add_children(int parent, const Turns& t, size_t most) {
+    int me = tree[parent].cur;
+    ranked.clear();
+    for (size_t i = 0; i < t.ends.size(); i++) ranked.push_back(std::make_pair(-t.pool[t.ends[i]].value, t.ends[i]));
+    most = std::min(most, ranked.size());
+    std::partial_sort(ranked.begin(), ranked.begin() + most, ranked.end());
+    std::vector<std::pair<u64, float> > proved;  // from an earlier, shorter list
+    for (int k = 0; k < tree[parent].count; k++) {
+      const Node& c = tree[tree[parent].first + k];
+      if (exact(c.value)) proved.push_back(std::make_pair(c.key, c.value));
+    }
+    std::sort(proved.begin(), proved.end());
+    int first = (int)tree.size();
+    State s;
+    for (size_t k = 0; k < most; k++) {
+      t.position(ranked[k].second, s);
+      Node n;
+      n.at = parent ? packed.put(s) : (size_t)ranked[k].second;
+      n.key = position_key(s);
+      n.cur = s.cur;
+      n.over = s.completed;
+      n.value = s.cur == me ? -ranked[k].first : ranked[k].first;
+      n.visits = n.first = n.count = 0;
+      n.parent = parent;
+      n.depth = (int16_t)(tree[parent].depth + 1);
+      n.lists = 0;
+      n.expanded = n.whole = s.completed;
+      n.judged = false;
+      auto old = std::lower_bound(proved.begin(), proved.end(), std::make_pair(n.key, -2 * WON));
+      if (old != proved.end() && old->first == n.key) { n.value = old->second; n.expanded = n.whole = true; }
+      tree.push_back(n);
+      deepest = std::max(deepest, (int)n.depth);
+    }
+    tree[parent].first = first;
+    tree[parent].count = (int)most;
+    tree[parent].whole = t.won || (t.complete && most == t.ends.size());
+    tree[parent].expanded = true;
+  }
+
+  // The child's value for the player to move at n; a win one turn later is worth one less.
+  float child_value(const Node& n, const Node& c) const {
+    float v = c.cur == n.cur ? c.value : -c.value;
+    return exact(v) ? (v > 0 ? v - 1 : v + 1) : v;
+  }
+
+  void expand(int i) {
+    static const int MORE[LISTS] = {1, 10, 100};
+    int more = MORE[tree[i].lists++];
+    State s;
+    position(i, s);
+    bool known = turns.run(s, opt.inner_nodes * more, until, true);
+    nodes += turns.nodes;
+    expansions++;
+    if (!known) tree[i].lists = LISTS;  // something there is not modelled
+    if (!turns.ends.empty() && known) add_children(i, turns, (size_t)opt.width * KEPT * more);
+    else if (tree[i].lists >= LISTS) tree[i].expanded = true;  // nothing to add, and not listed again: keep the static value
+    back_up(i);
+  }
+
+  int width(const Node& n) const { return n.parent < 0 ? opt.root_width : opt.width; }
+
+  void back_up(int i) {
+    for (; i >= 0; i = tree[i].parent) {
+      Node& n = tree[i];
+      n.visits++;
+      if (!n.count) continue;
+      float best = -2 * WON;
+      for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
+        float v = child_value(n, tree[n.first + k]);
+        best = std::max(best, v);
+        in += v > -500.0f;
+      }
+      if (best < -500.0f && !n.whole) {  // no proof: turns were left out, so look at more of them
+        best = LOSING;
+        if (n.parent >= 0 && n.lists < LISTS) n.expanded = false;
+      }
+      n.value = best;
+    }
+  }
+
+  static float chance(float v) { return 1.0f / (1.0f + std::exp(-v)); }
+
+  // Most of the root's turns lose at once: then only those known to be safe are searched.
+  bool narrow() const { return lost >= NARROW && lost > 4 * safe; }
+
+  int select(const Node& n) const {  // a child that is not settled, or -1
+    int best = -1;
+    bool only_safe = n.parent < 0 && safe && narrow();
+    float top = -10, spread = opt.explore * std::sqrt(std::log((float)n.visits + 2.0f));
+    for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
+      const Node& c = tree[n.first + k];
+      if (only_safe && !c.judged) continue;
+      float v = child_value(n, c);
+      if (exact(v)) { if (v > 0) return -1; continue; }
+      in++;
+      if (c.over) continue;
+      float u = chance(v) + spread / std::sqrt((float)c.visits + 1.0f);
+      if (u > top) { top = u; best = n.first + k; }
+    }
+    return best;
+  }
+
+  // Can the opponent win right after the root's turn i? False: not settled.
+  bool judge(int i) {
+    State s;
+    position(i, s);
+    int r = guard->judge(s);  // the faster of the two, but it goes through turns that meet again more than once
+    if (r == Guard::OPEN && turns.run(s, INT64_MAX, until, true)) {
+      nodes += turns.nodes;
+      if (turns.won) {
+        r = Guard::LOSES;
+        std::vector<RtMove> line;
+        turns.line(turns.win, line);
+        guard->remember(line);
+      } else if (turns.complete) {
+        r = Guard::SAFE;
+      }
+    }
+    judged++;
+    if (r == Guard::SAFE) { tree[i].judged = true; safe++; }
+    if (r == Guard::LOSES) {
+      lost++;
+      tree[i].value = WON - 1;
+      tree[i].expanded = tree[i].whole = true;
+      tree[i].count = 0;
+      back_up(i);
+    }
+    return r == Guard::SAFE || r == Guard::LOSES;
+  }
+
+  // The best searched turn, or the best static one if none was searched. `only_safe`: judged ones only, or -1.
+  int choice(bool only_safe) const {
+    const Node& n = tree[0];
+    int best = -1;
+    float top = -1e9f;
+    for (int k = 0; k < n.count; k++) {
+      const Node& c = tree[n.first + k];
+      if (only_safe && !c.judged) continue;
+      float v = child_value(n, c);
+      float x = exact(v) ? v * 100 : c.expanded || c.visits ? v : v - 5000.0f;
+      if (x > top) { top = x; best = n.first + k; }
+    }
+    return best;
+  }
+
+  // Returns the node of root_turns that ends the turn to play, or -1: not modelled.
+  int think(const State& s, int max_expansions, RtThink& out) {
+    std::memset(&out, 0, sizeof out);
+    root = s;
+    // Listing the root may use at most half of the time.
+    Clock::time_point half = Clock::now() + (until - Clock::now()) / 2;
+    if (!root_turns.run(s, INT64_MAX, half, true)) return -1;
+    nodes += root_turns.nodes;
+    out.root_turns = (int)root_turns.ends.size();
+    out.root_complete = root_turns.complete;
+    if (root_turns.ends.empty()) return -1;
+    if (root_turns.won) {
+      out.value = WON; out.exact = 1; out.plan_turns = 1; out.nodes = nodes; out.bytes = bytes();
+      return root_turns.win;
+    }
+    Node first;
+    std::memset(&first, 0, sizeof first);
+    first.parent = -1;
+    first.cur = s.cur;
+    tree.push_back(first);
+    add_children(0, root_turns, MOST_ROOT);
+    guard.reset(new Guard(C, s.cur, 1e6));
+    guard->ends_left = INT64_MAX;
+    guard->reply.end = until;
+    guard->reply.limit = 1000000;
+    // A turn is judged when it is met again, or at once where the opponent's
+    // win is hard to stop: a win found before is replayed far faster than a list is made.
+    // Where nearly all turns lose, the safe ones are seldom those of the best
+    // static value, so turns drawn from all of them are judged as well.
+    int idle = 0;
+    while (expansions < max_expansions && !full() && idle < 1000 && Clock::now() < (narrow() && !safe ? until : stop)) {
+      if (narrow() && safe < ENOUGH && (!safe || root_turns.draw(4))) {
+        int k = tree[0].first + (int)root_turns.draw(tree[0].count);
+        if (tree[k].cur != s.cur && !tree[k].judged && !tree[k].over && !exact(tree[k].value)) judge(k);
+        else idle++;
+        continue;
+      }
+      int i = select(tree[0]);
+      if (i < 0) break;
+      if (tree[i].cur != s.cur && !tree[i].judged && tree[i].visits == (lost >= 5 ? 0 : 1)) {
+        judge(i);
+        if (exact(tree[i].value)) continue;
+      }
+      while (tree[i].expanded) {
+        int next = select(tree[i]);
+        if (next < 0) break;
+        i = next;
+      }
+      if (tree[i].expanded) { back_up(i); idle++; continue; }  // nothing left to learn there
+      idle = 0;
+      expand(i);
+      lost += tree[i].parent == 0 && exact(tree[i].value);
+    }
+    int best = choice(false);
+    auto unsure = [&]() {
+      const Node& n = tree[best];
+      return !n.judged && n.cur != s.cur && !n.over && !exact(n.value);
+    };
+    while (unsure() && Clock::now() < until && judge(best)) best = choice(false);
+    if (unsure() && choice(true) >= 0) best = choice(true);  // out of time: rather one known to be safe
+    const Node& top = tree[0];
+    out.value = child_value(top, tree[best]);
+    // Every turn losing is only known when all were listed.
+    out.exact = exact(out.value) && (out.value > 0 || top.whole);
+    out.expansions = expansions;
+    out.deepest = deepest;
+    out.judged = judged;
+    out.safe = safe;
+    out.nodes = nodes + guard->nodes;
+    out.bytes = bytes();
+    out.plan_turns = 1;
+    for (int i = best; tree[i].count; out.plan_turns++) {
+      const Node& n = tree[i];
+      int b = n.first;
+      for (int k = 0, in = 0; k < n.count && in < width(n); k++) {
+        float v = child_value(n, tree[n.first + k]);
+        in += v > -500.0f;
+        if (v > child_value(n, tree[b])) b = n.first + k;
+      }
+      i = b;
+    }
+    return (int)tree[best].at;
   }
 };
 
@@ -1503,6 +2073,79 @@ int rt_guard(const RtState* in, int player, double seconds, uint8_t* verdicts, i
     }
     *nodes = guard.nodes;
     return (int)moves.size();
+  } catch (...) { return UNSUPPORTED; }
+}
+
+// The distinct end-of-turn positions of the player to move, as `turns`, with a
+// line that leads to each in `line`. Returns how many, or -1 when not modelled
+// or out of room. *complete is 0 when the node or time limit made it a sample.
+int rt_turns(const RtState* in, double seconds, int64_t node_limit, uint64_t seed, const float* weights,
+             RtTurn* turns, int room, RtMove* line, int line_room, int* complete, int64_t* nodes) {
+  try {
+    Config C;
+    State s;
+    if (!load(*in, C, s) || s.completed) return UNSUPPORTED;
+    std::unique_ptr<Turns> t(new Turns(C, weights, MOST_LISTED));
+    t->rng = scramble(seed + 1) | 1;
+    Clock::time_point until =
+        Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(seconds, 1e6)));
+    if (!t->run(s, node_limit, until, false) || (int)t->ends.size() > room) return UNSUPPORTED;
+    int at = 0, me = s.cur;
+    std::vector<RtMove> steps;
+    for (size_t i = 0; i < t->ends.size(); i++) {
+      State end;
+      t->position(t->ends[i], end);
+      t->line(t->ends[i], steps);
+      if (at + (int)steps.size() > line_room) return UNSUPPORTED;
+      std::copy(steps.begin(), steps.end(), line + at);
+      RtTurn& r = turns[i];
+      r.key = position_key(end);
+      r.rings = end.elim[me] - s.elim[me];
+      r.territory = popc(end.coll[me]) - popc(s.coll[me]);
+      r.completed = end.completed;
+      r.winner = end.winner;
+      r.at = at;
+      r.length = (int)steps.size();
+      r.value = t->pool[t->ends[i]].value;
+      at += r.length;
+    }
+    *complete = t->complete;
+    *nodes = t->nodes;
+    return (int)t->ends.size();
+  } catch (...) { return UNSUPPORTED; }
+}
+
+// The terms of the static value of a position, for fitting the weights.
+int rt_terms(const RtState* in, float* out) {
+  Config C;
+  State s;
+  if (!load(*in, C, s)) return UNSUPPORTED;
+  terms(C, s, out);
+  return RT_TERMS;
+}
+
+// Chooses a whole turn for the player to move. Returns the number of steps
+// written to `line`, or -1 when not modelled.
+int rt_think(const RtState* in, double seconds, int max_expansions, uint64_t seed, const float* weights,
+             double explore, int64_t inner_nodes, int root_width, int width, RtMove* line, int room, RtThink* out,
+             RtState* after) {
+  try {
+    Config C;
+    State s;
+    if (!load(*in, C, s) || s.completed) return UNSUPPORTED;
+    Player::Options o = {(float)explore, inner_nodes, root_width, width};
+    std::unique_ptr<Player> player(new Player(C, weights, o, seconds, seed));
+    int node = player->think(s, max_expansions, *out);
+    if (node < 0) return UNSUPPORTED;
+    std::vector<RtMove> steps;
+    player->root_turns.line(node, steps);
+    if ((int)steps.size() > room) return UNSUPPORTED;
+    std::copy(steps.begin(), steps.end(), line);
+    if (after) {
+      player->root_turns.position(node, s);
+      save(*in, s, *after);
+    }
+    return (int)steps.size();
   } catch (...) { return UNSUPPORTED; }
 }
 

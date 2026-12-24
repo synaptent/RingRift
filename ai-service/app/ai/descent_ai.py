@@ -167,7 +167,9 @@ class DescentAI(BaseAI):
         use_nn_config = getattr(config, "use_neural_net", None)
         # Default to True (preserve existing behaviour) when unset.
         self.use_neural_net: bool = bool(
-            (use_nn_config if use_nn_config is not None else True) and not disable_nn_env
+            (use_nn_config if use_nn_config is not None else True)
+            and not disable_nn_env
+            and not config.race_scoring
         )
 
         # Try to load neural net for evaluation when enabled.
@@ -225,7 +227,7 @@ class DescentAI(BaseAI):
         self.use_gpu_heuristic = os.environ.get("RINGRIFT_DESCENT_GPU_HEURISTIC", "").lower() in {
             "1", "true", "yes", "on"
         }
-        if self.use_gpu_heuristic and GPU_HEURISTIC_AVAILABLE and not self.neural_net:
+        if self.use_gpu_heuristic and GPU_HEURISTIC_AVAILABLE and not self.neural_net and not config.race_scoring:
             try:
                 from .gpu_batch import get_device
                 self.gpu_heuristic = GPUHeuristicEvaluator(device=get_device())
@@ -2127,6 +2129,13 @@ class DescentAI(BaseAI):
         Returns:
             Evaluation score in range (-1.0, 1.0), positive favoring this player.
         """
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 0.99 * math.tanh(value / 2)
+
         # Use FastGeometry-backed evaluator when available
         if self._heuristic_evaluator is not None:
             try:

@@ -134,7 +134,8 @@ class MinimaxAI(HeuristicAI):
         should_use_nnue = (
             config.difficulty >= 4 and
             (use_nn_config if use_nn_config is not None else True) and
-            not disable_nn_env
+            not disable_nn_env and
+            not config.race_scoring
         )
 
         self.nnue_evaluator: NNUEEvaluator | None = None
@@ -296,6 +297,13 @@ class MinimaxAI(HeuristicAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 100.0 * value
 
         # Full-rules minimax calls this path for ordering and search leaves.
         # The evaluator already combines perspectives on its own score scale.
