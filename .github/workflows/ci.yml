@@ -933,10 +933,29 @@ jobs:
         #   npm run test:e2e:all
         # For full browser matrix in CI, change to: npx playwright install --with-deps
         #
-        # --with-deps adds fonts for the visual tests from Ubuntu's mirror, which
-        # sometimes stalls for many minutes. The latency contract compares no
-        # pictures, so it needs only the browser itself.
-        run: npx playwright install chromium ${{ matrix.slug == 'latency' && '--only-shell' || '--with-deps' }}
+        # Only the visual tests need the extra system packages, mostly fonts.
+        # They normally take seconds, but Ubuntu's Azure mirror sometimes slows to
+        # 25 kB/s, which held up pull requests for 8 to 19 minutes. Each try has
+        # two minutes; later tries use Ubuntu's main archive instead.
+        env:
+          SUITE: ${{ matrix.slug }}
+        run: |
+          retry() {
+            for try in 1 2 3; do
+              "$@" && return
+              echo "::warning::Try $try failed or ran out of time: $*"
+              sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+              sudo dpkg --configure -a || true
+            done
+            return 1
+          }
+          if [ "$SUITE" = latency ]; then
+            retry timeout -k 10 120 npx playwright install chromium --only-shell
+            exit
+          fi
+          # timeout runs as root here, or it could not stop apt.
+          retry sudo timeout -k 10 120 env "PATH=$PATH" node_modules/.bin/playwright install-deps chromium
+          retry timeout -k 10 120 npx playwright install chromium
 
       - name: Run Playwright E2E tests
         # Runs only Chromium in CI by default
