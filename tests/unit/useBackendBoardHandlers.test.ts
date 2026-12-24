@@ -196,6 +196,58 @@ describe('useBackendBoardHandlers', () => {
   });
 
   describe('queued movement ownership', () => {
+    it.each([
+      ['place_ring', 'place_ring', 1, true],
+      ['place_ring', 'place_ring', 2, false],
+      ['skip_placement', 'place_ring', 1, false],
+      ['skip_placement', 'no_placement_action', 1, false],
+      ['no_placement_action', 'skip_placement', 1, false],
+      ['no_placement_action', 'no_placement_action', 1, true],
+      ['skip_placement', 'skip_placement', 1, true],
+    ] as const)(
+      'queues %s, receives %s (count %i), should complete the landing: %s',
+      (requested, accepted, count, complete) => {
+        const from = { x: 2, y: 2 };
+        const to = { x: 4, y: 2 };
+        const placing = requested === 'place_ring';
+        const board = createBoardState(placing ? [] : [from]);
+        const deps = createDeps({
+          gameState: createGameState({ board, currentPhase: 'ring_placement' }),
+          selected: placing ? undefined : from,
+          validMoves: placing
+            ? [1, 2].map((placementCount) =>
+                createMove(requested, 1, from, undefined, { placementCount })
+              )
+            : [createMove(requested, 1, from)],
+        });
+        const view = renderHook(useBackendBoardHandlers, { initialProps: deps });
+        if (placing) act(() => view.result.current.handleCellClick(from, board));
+        act(() => view.result.current.handleCellClick(to, board));
+        expect(deps.submitMove).toHaveBeenCalledTimes(1);
+        expect(deps.submitMove).toHaveBeenCalledWith(expect.objectContaining({ type: requested }));
+
+        // Another tab may have won the race. The same landing can still be legal.
+        const recorded =
+          accepted === 'place_ring'
+            ? createMove(accepted, 1, from, undefined, { placementCount: count })
+            : createMove(accepted, 1, { x: 0, y: 0 });
+        const next = createGameState({ board: createBoardState([from]), moveHistory: [recorded] });
+        const landing = createMove('move_stack', 1, to, from);
+        view.rerender({ ...deps, gameState: next, validMoves: [landing] });
+        view.rerender({ ...deps, gameState: next, validMoves: [landing] });
+        expect(deps.submitMove).toHaveBeenCalledTimes(complete ? 2 : 1);
+        if (!complete) {
+          // The player can still deliberately choose that landing on the new board.
+          view.rerender({ ...deps, selected: from, gameState: next, validMoves: [landing] });
+          act(() => view.result.current.handleCellClick(to, next.board));
+          expect(deps.submitMove).toHaveBeenCalledTimes(2);
+        }
+        expect(deps.submitMove).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'move_stack', from, to })
+        );
+      }
+    );
+
     it.each(['skip_placement', 'place_ring'] as const)(
       'limits a %s shortcut to its immediate follow-up',
       (type) => {
