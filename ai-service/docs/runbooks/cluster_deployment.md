@@ -732,9 +732,11 @@ ssh worker-node "ls -lh ~/ringrift/ai-service/models/"
    # Check disk space
    ssh worker-node "df -h ~/ringrift/ai-service"
 
-   # Clean up old models/data
-   ssh worker-node "cd ~/ringrift/ai-service && python3 scripts/cleanup_old_data.py"
+   # See what uses the space
+   ssh worker-node "cd ~/ringrift/ai-service && du -sh data/* models | sort -h"
    ```
+
+   To free space without losing games, follow [Disk Space Management](DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 2. **rsync not installed:**
 
@@ -800,12 +802,13 @@ ssh worker-node "df -h"
 3. **Disk space critical:**
 
    ```bash
-   # Clean up old training data
-   ssh worker-node "cd ~/ringrift/ai-service && python3 scripts/cleanup_old_data.py --keep-days 7"
-
-   # Archive old databases
-   ssh worker-node "cd ~/ringrift/ai-service/data/games && tar czf old_$(date +%Y%m%d).tar.gz *.db && rm *.db"
+   # See what uses the space
+   ssh worker-node "cd ~/ringrift/ai-service && du -sh data/* | sort -h"
    ```
+
+   Don't delete game databases, also not after packing them with `tar` as an older version of this page did: the
+   archive misses games that are still in a `-wal` file. Follow
+   [Disk Space Management](DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 ### Leader Election Failures
 
@@ -864,17 +867,21 @@ done
 # Verify database integrity
 ssh worker-node "sqlite3 ~/ringrift/ai-service/data/games/selfplay.db 'PRAGMA integrity_check;'"
 
-# Export to SQL and rebuild
+# Save what can be read to a new file. The damaged database stays as it is
 ssh worker-node "
 cd ~/ringrift/ai-service/data/games
-sqlite3 selfplay.db .dump > backup.sql
-mv selfplay.db selfplay.db.corrupt
-sqlite3 selfplay.db < backup.sql
+sqlite3 selfplay.db .recover | sqlite3 selfplay.recovered.db
+sqlite3 selfplay.recovered.db 'PRAGMA integrity_check; SELECT COUNT(*) FROM games;'
 "
 
-# Or restore from another node
-rsync -avz worker-node-2:~/ringrift/ai-service/data/games/selfplay.db data/games/
+# Or fetch the copy of another node, under a name of its own
+ssh worker-node-2 "cd ~/ringrift/ai-service/data/games && sqlite3 selfplay.db \".backup 'selfplay.node2.db'\""
+rsync -avz --ignore-existing worker-node-2:~/ringrift/ai-service/data/games/selfplay.node2.db data/games/
 ```
+
+Keep the damaged database: the two may hold different games. Which one to use is the owner's decision. An older
+version of this page rebuilt it from `.dump`, which can end in an empty database, and wrote the other node's
+file over the local one.
 
 ---
 

@@ -3,8 +3,12 @@
 This runbook covers detection, diagnosis, and recovery procedures for corrupted game data in the RingRift AI training infrastructure.
 
 **Created**: December 28, 2025
-**Version**: 1.0
+**Version**: 2.0 (December 24, 2026)
 **Severity**: Critical
+
+> **Version 1.0 of this page was unsafe. Don't follow an old copy.** Its Option 1 could delete good games:
+> it deleted every game listed in `orphaned_games`, the table where the IntegrityCheckDaemon also keeps its
+> tags. Its Option 3 copied games without their moves. Nothing on this page deletes a game now.
 
 ---
 
@@ -17,7 +21,8 @@ Game data corruption can occur due to:
 - Network transfer failures
 - Move serialization errors
 
-Corrupted games have moves that can't be replayed, making them useless for training.
+Corrupted games have moves that can't be replayed, so they can't be used for training as they are. Keep them
+anyway: a game whose moves are damaged or missing can often be rebuilt from its saved positions.
 
 ---
 
@@ -77,30 +82,30 @@ python scripts/export_replay_dataset.py \
 
 ### Identify Corruption Pattern
 
-```python
-import sqlite3
-import json
+Work on a copy, never on the database itself. `.backup` is safe while another program is writing.
 
-conn = sqlite3.connect("data/games/canonical_hex8_4p.db")
-
-# Find games with replay failures
-games = conn.execute("""
-    SELECT game_id, moves_json
-    FROM games
-    WHERE game_status = 'completed'
-    LIMIT 10
-""").fetchall()
-
-for game_id, moves_json in games:
-    moves = json.loads(moves_json) if moves_json else []
-    for i, move in enumerate(moves):
-        if move.get("type") == "PLACE_RING" and move.get("to") is None:
-            print(f"CORRUPT: {game_id} move {i}: to=None")
-            break
-        if move.get("type") == "PLACE" and move.get("position") is None:
-            print(f"CORRUPT: {game_id} move {i}: position=None")
-            break
+```bash
+DB=data/games/canonical_hex8_4p.db
+COPY=data/games/recovery/canonical_hex8_4p.$(date +%Y%m%d_%H%M%S).copy.db
+mkdir -p data/games/recovery
+[ -s "$DB" ] && sqlite3 "$DB" ".backup '$COPY'"
+sqlite3 "$COPY" "PRAGMA integrity_check; SELECT COUNT(*) FROM games;"
 ```
+
+Go on only if this prints `ok` and the expected number of games. Then list the games with a ring placement
+that has no destination, or with a move that can't be read:
+
+```bash
+sqlite3 -csv -header "$COPY" "
+SELECT game_id, MIN(move_number) AS first_bad_move, COUNT(*) AS bad_moves
+FROM game_moves
+WHERE CASE WHEN json_valid(move_json)
+           THEN move_type = 'place_ring' AND json_extract(move_json, '\$.to') IS NULL
+           ELSE 1 END
+GROUP BY game_id"
+```
+
+Other moves, such as `skip_placement`, may have no destination and still be correct.
 
 ### Common Corruption Patterns
 
@@ -115,90 +120,58 @@ for game_id, moves_json in games:
 
 ## Recovery Procedures
 
-### Option 1: Quarantine Corrupted Games
+### Option 1: List the Corrupted Games
 
-Best for small numbers of corrupted games.
+Best for small numbers of corrupted games. This makes a list and stops there. The database is not changed.
 
-```bash
-# Create quarantine table
-sqlite3 data/games/canonical_hex8_4p.db <<EOF
-CREATE TABLE IF NOT EXISTS orphaned_games (
-    game_id TEXT PRIMARY KEY,
-    quarantine_reason TEXT,
-    quarantine_time TEXT DEFAULT CURRENT_TIMESTAMP
-);
+1. Make the copy (`$COPY`) as shown under [Identify Corruption Pattern](#identify-corruption-pattern), and
+   keep it.
+2. Save the result of the query there to a file with a name of its own:
 
--- Move corrupted games to quarantine
-INSERT INTO orphaned_games (game_id, quarantine_reason)
-SELECT game_id, 'Corrupted move data: to=None'
-FROM games
-WHERE moves_json LIKE '%"to": null%';
+   ```bash
+   LIST="${COPY%.copy.db}.corrupted_games.csv"
+   sqlite3 -csv -header "$COPY" "
+   SELECT game_id, MIN(move_number) AS first_bad_move, COUNT(*) AS bad_moves
+   FROM game_moves
+   WHERE CASE WHEN json_valid(move_json)
+              THEN move_type = 'place_ring' AND json_extract(move_json, '\$.to') IS NULL
+              ELSE 1 END
+   GROUP BY game_id" > "$LIST"
+   wc -l "$LIST"
+   ```
 
--- Delete from main table
-DELETE FROM games
-WHERE game_id IN (SELECT game_id FROM orphaned_games);
-EOF
-```
+3. Stop. Give the owner the list and the copy. What happens to these games is their decision.
+
+Don't put the list into `orphaned_games`, and never delete games because they are in that table. A game listed
+there only had no rows in `game_moves` when it was scanned.
 
 ### Option 2: Regenerate Database
 
-Best for heavily corrupted databases (>10% failure rate).
+Best for heavily corrupted databases (>10% failure rate). Leave the old database where it is, and write the
+new games to a folder of their own.
 
 ```bash
-# 1. Backup the corrupted database
-mv data/games/canonical_hex8_4p.db data/games/canonical_hex8_4p.db.corrupt
-
-# 2. Create fresh database
+# 1. Create fresh games next to the old database
 python scripts/selfplay.py \
   --board hex8 --num-players 4 \
   --num-games 1000 --engine heuristic \
   --output-dir data/games/hex8_4p_fresh
 
-# 3. Dispatch cluster-wide regeneration
+# 2. Dispatch cluster-wide regeneration
 curl -X POST http://leader-ip:8770/dispatch_selfplay \
   -H "Content-Type: application/json" \
   -d '{"config": "hex8_4p", "games": 500, "engine": "heuristic"}'
 ```
 
+Check the new database with the steps under [Post-Recovery Validation](#post-recovery-validation). Replacing
+the old one is the owner's decision. Before that, stop every program that uses the old database, and keep a
+`.backup` copy of it. Never rename or move only the `.db` file: games that are still in its `-wal` file would
+be lost.
+
 ### Option 3: Partial Recovery
 
-Extract valid games from corrupted database.
-
-```python
-import sqlite3
-import json
-
-source = sqlite3.connect("data/games/canonical_hex8_4p.db.corrupt")
-dest = sqlite3.connect("data/games/canonical_hex8_4p.db")
-
-# Copy schema
-dest.executescript("""
-    CREATE TABLE IF NOT EXISTS games (
-        game_id TEXT PRIMARY KEY,
-        -- ... copy full schema
-    );
-""")
-
-# Copy only valid games
-valid_count = 0
-for row in source.execute("SELECT * FROM games"):
-    game_id = row[0]
-    moves_json = row[4]  # Adjust index
-
-    # Validate moves
-    moves = json.loads(moves_json) if moves_json else []
-    is_valid = all(
-        move.get("to") is not None or move.get("type") != "PLACE_RING"
-        for move in moves
-    )
-
-    if is_valid:
-        dest.execute("INSERT INTO games VALUES (?, ?, ...)", row)
-        valid_count += 1
-
-dest.commit()
-print(f"Recovered {valid_count} valid games")
-```
+There is no tested command for this yet. The older version copied only the rows of the `games` table, so the
+new database had no moves and no saved positions. Make the list from Option 1 and keep the database.
 
 ---
 
@@ -230,12 +203,10 @@ python scripts/check_ts_python_replay_parity.py \
 
 ### 3. IntegrityCheckDaemon
 
-Enable automatic integrity scanning:
-
-```bash
-export RINGRIFT_INTEGRITY_ENABLED=true
-export RINGRIFT_INTEGRITY_CHECK_INTERVAL=3600  # 1 hour
-```
+**Don't start this daemon on real databases yet.** It tags every game that has no rows in `game_moves`, and
+deletes the tagged games after 7 days. That includes games still being played and games that can be rebuilt
+from their saved positions. Before starting it, check that `_cleanup_quarantine` in
+`app/coordination/integrity_check_daemon.py` deletes from `orphaned_games` only.
 
 ---
 
@@ -268,3 +239,4 @@ python -m app.training.data_quality --npz /tmp/test_hex8_4p.npz
 - [PARITY_MISMATCH_DEBUG.md](PARITY_MISMATCH_DEBUG.md) - TS/Python parity issues
 - [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md) - Data sync procedures
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - General debugging
+- [DISK_SPACE_MANAGEMENT.md](DISK_SPACE_MANAGEMENT.md) - Freeing disk space without losing games

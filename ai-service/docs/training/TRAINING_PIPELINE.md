@@ -229,8 +229,12 @@ Host gpu-node-*
 Run health check:
 
 ```bash
-python3 scripts/db_health_check.py --repair --quarantine
+python3 scripts/db_health_check.py
 ```
+
+This only reports. Don't add `--repair` or `--quarantine`, as an older version of this page did: they replace or
+move databases, including empty ones that a program has just created. For a damaged database, follow
+[Game Data Corruption Recovery](../runbooks/GAME_DATA_CORRUPTION_RECOVERY.md).
 
 ## Cron Jobs (Training Node)
 
