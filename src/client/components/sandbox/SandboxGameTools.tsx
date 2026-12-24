@@ -419,6 +419,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
         hostInReplayMode={isInReplayMode}
+        hostSession={sandboxEngine}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}

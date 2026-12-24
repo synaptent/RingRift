@@ -1,6 +1,7 @@
 import React from 'react';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -13,8 +14,9 @@ import type { GameState, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 
+let mockSignedIn = false;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: null }),
+  useAuth: () => ({ user: mockSignedIn ? { id: 'test-player' } : null }),
 }));
 jest.mock('../../../src/client/utils/aiOpponent', () => ({
   ...jest.requireActual('../../../src/client/utils/aiOpponent'),
@@ -201,9 +203,120 @@ function setup(numPlayers = 2, renderBoard = false) {
   };
 }
 
+function heldReplay() {
+  mockSignedIn = true;
+  const createdAt = '2026-01-01T00:00:00Z';
+  const row = {
+    id: 'old',
+    boardType: 'hex8',
+    status: 'completed',
+    playerCount: 2,
+    maxPlayers: 2,
+    moveCount: 0,
+    createdAt,
+  } as const;
+  jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
+    games: [row],
+    pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+  });
+  // Resolve even if the transport ignores cancellation.
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const history = jest.spyOn(gameApi, 'getGameHistory').mockImplementation(async () => {
+    await held;
+    return {
+      gameId: row.id,
+      totalMoves: 0,
+      moves: [],
+      result: { reason: 'timeout', winner: 2 },
+    };
+  });
+  jest.spyOn(gameApi, 'getGameDetails').mockImplementation(async () => {
+    await held;
+    return {
+      ...row,
+      updatedAt: createdAt,
+      isRated: false,
+      allowSpectators: false,
+      players: ['a', 'b'].map((id) => ({ id, username: id, rating: 1200 })),
+    };
+  });
+  return {
+    finish,
+    async open() {
+      if (!screen.queryByText('Game Replay')) {
+        fireEvent.click(screen.getByText('More'));
+        fireEvent(screen.getByTestId('sandbox-advanced-sidebar-panels'), new Event('toggle'));
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByText('Game Replay'));
+      });
+      fireEvent.click(screen.getByText('old'));
+      return history.mock.calls[0][1];
+    },
+  };
+}
+
 describe('sandbox choice lifetime across game boundaries', () => {
   afterEach(() => {
     jest.restoreAllMocks();
+    mockSignedIn = false;
+  });
+
+  it.each([
+    ['Reset', 'pending'],
+    ['Reset', 'loaded'],
+    ['Play again', 'pending'],
+    ['Play again', 'loaded'],
+  ] as const)('preserves the new sandbox on %s with a %s recording', async (action, when) => {
+    const { open, finish } = heldReplay();
+    const game = setup(2, true);
+    if (action === 'Reset') await game.restore(false);
+    const first = game.engine();
+    const signal = await open();
+    expect(signal).toBeDefined();
+    if (when === 'loaded') {
+      await act(async () => finish());
+      expect(game.view().boardState.type).toBe('hex8');
+    } else {
+      expect(signal?.aborted).toBe(false);
+    }
+
+    if (action === 'Play again') {
+      jest.useFakeTimers();
+      try {
+        act(() => {
+          expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+          game.state().setSandboxStateVersion((v) => v + 1);
+        });
+        await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+    const replace = async () => {
+      await act(async () => {
+        const area = action === 'Play again' ? within(screen.getByTestId('victory-modal')) : screen;
+        fireEvent.click(area.getByRole('button', { name: action }));
+      });
+    };
+    jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+    await replace();
+    expect(game.engine()).toBe(first);
+    expect(game.view().boardState.type).toBe(when === 'loaded' ? 'hex8' : 'square8');
+    if (when === 'pending') expect(signal?.aborted).toBe(false);
+    await replace();
+    expect(game.engine()).not.toBe(first);
+    await act(async () => finish());
+    expect(game.view().boardState.type).toBe('square8');
+    expect(game.view().isInReplayMode).toBe(false);
+    if (when === 'pending') expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      fireEvent.click(getSquareCell(cell.x, cell.y));
+    });
+    expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
   });
 
   it('resumes the timed local game at departure time on return from Help', async () => {
