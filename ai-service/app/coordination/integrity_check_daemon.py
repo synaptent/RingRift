@@ -6,8 +6,8 @@ specifically focusing on games without move data (orphan games).
 Features:
 - Periodic scanning of all game databases
 - Detection of games without move data
-- Quarantine of invalid games for later review
-- Cleanup of quarantined games older than threshold
+- Quarantine markers for later review
+- Expiry of old markers without deleting games or saved positions
 - Event emission for monitoring
 
 December 2025: Created for Phase 6 of Move Data Integrity Enforcement.
@@ -20,6 +20,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,7 +47,7 @@ class IntegrityCheckConfig:
     Attributes:
         check_interval_seconds: How often to scan for integrity issues (default: 1 hour)
         data_dir: Directory containing game databases
-        quarantine_after_days: Days to keep quarantined games before cleanup (default: 7)
+        quarantine_after_days: Days to keep quarantine markers (default: 7)
         max_orphans_per_scan: Max orphan games to process per scan (default: 1000)
         emit_events: Whether to emit events for monitoring
     """
@@ -58,37 +59,27 @@ class IntegrityCheckConfig:
     emit_events: bool = True
 
     @classmethod
-    def from_env(cls, prefix: str = "RINGRIFT_INTEGRITY") -> "IntegrityCheckConfig":
+    def from_env(cls, prefix: str = "RINGRIFT_INTEGRITY") -> IntegrityCheckConfig:
         """Load configuration from environment variables."""
         config = cls()
 
         # Check interval
         interval_key = f"{prefix}_INTERVAL"
         if os.environ.get(interval_key):
-            try:
+            with suppress(ValueError):
                 config.check_interval_seconds = int(os.environ[interval_key])
-            except ValueError:
-                pass
 
         # Daemon-specific env vars
         if os.environ.get(f"{prefix}_DATA_DIR"):
             config.data_dir = os.environ.get(f"{prefix}_DATA_DIR", "")
 
         if os.environ.get(f"{prefix}_QUARANTINE_DAYS"):
-            try:
-                config.quarantine_after_days = int(
-                    os.environ.get(f"{prefix}_QUARANTINE_DAYS", "7")
-                )
-            except ValueError:
-                pass
+            with suppress(ValueError):
+                config.quarantine_after_days = int(os.environ.get(f"{prefix}_QUARANTINE_DAYS", "7"))
 
         if os.environ.get(f"{prefix}_MAX_ORPHANS"):
-            try:
-                config.max_orphans_per_scan = int(
-                    os.environ.get(f"{prefix}_MAX_ORPHANS", "1000")
-                )
-            except ValueError:
-                pass
+            with suppress(ValueError):
+                config.max_orphans_per_scan = int(os.environ.get(f"{prefix}_MAX_ORPHANS", "1000"))
 
         return config
 
@@ -119,7 +110,7 @@ class IntegrityCheckResult:
     databases_scanned: int = 0
     orphan_games_found: int = 0
     orphan_games_quarantined: int = 0
-    orphan_games_cleaned: int = 0
+    orphan_games_cleaned: int = 0  # Expired marker count. No game is deleted.
     errors: list[str] = field(default_factory=list)
     details_by_db: dict[str, int] = field(default_factory=dict)
 
@@ -129,11 +120,38 @@ class IntegrityCheckResult:
 # =============================================================================
 
 
+def _open_archive(db_path: Path) -> sqlite3.Connection:
+    # Discovery and writes are separate steps. Never recreate a moved archive.
+    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True)
+
+
+def _require_marker_table(conn: sqlite3.Connection) -> None:
+    """Permit only direct DML on the known metadata table, inside the writer lock."""
+    fields = {"game_id", "detected_at", "reason", "original_status", "board_type", "num_players"}
+    columns = conn.execute("PRAGMA table_xinfo(orphaned_games)").fetchall()
+    if {row[1] for row in columns} != fields or [row[1] for row in columns if row[5]] != ["game_id"]:
+        raise sqlite3.DatabaseError("Unrecognized quarantine marker schema")
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='orphaned_games' COLLATE NOCASE"
+    ).fetchone():
+        raise sqlite3.DatabaseError("Unexpected quarantine trigger")
+
+    # Foreign-key cascades can also change other tables without an explicit trigger.
+    def authorize(action, table, column, database, source):
+        if action in (sqlite3.SQLITE_DELETE, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_INSERT) and (
+            database != "main" or table != "orphaned_games" or source is not None
+        ):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorize)
+
+
 class IntegrityCheckDaemon(HandlerBase):
     """Periodic data integrity validation daemon.
 
-    Scans game databases for games without move data, quarantines them,
-    and cleans up old quarantined games.
+    Records games with no normalized move rows at scan time. Expiration
+    applies only to the observation, never to the game or its history.
 
     December 2025: Migrated to HandlerBase pattern.
     - Uses HandlerBase singleton (get_instance/reset_instance)
@@ -152,9 +170,7 @@ class IntegrityCheckDaemon(HandlerBase):
 
         # Default data directory
         if not self._daemon_config.data_dir:
-            self._daemon_config.data_dir = str(
-                Path(__file__).parent.parent.parent / "data" / "games"
-            )
+            self._daemon_config.data_dir = str(Path(__file__).parent.parent.parent / "data" / "games")
 
         super().__init__(
             name="IntegrityCheckDaemon",
@@ -176,9 +192,7 @@ class IntegrityCheckDaemon(HandlerBase):
         """Run one integrity check cycle."""
         logger.info("Starting integrity check cycle...")
 
-        result = IntegrityCheckResult(
-            scan_time=datetime.now(timezone.utc).isoformat()
-        )
+        result = IntegrityCheckResult(scan_time=datetime.now(timezone.utc).isoformat())
 
         try:
             # Find all game databases
@@ -198,28 +212,18 @@ class IntegrityCheckDaemon(HandlerBase):
 
                     if orphans:
                         result.orphan_games_found += len(orphans)
-                        logger.warning(
-                            f"Found {len(orphans)} orphan games in {db_path.name}"
-                        )
+                        logger.warning(f"Found {len(orphans)} orphan games in {db_path.name}")
 
                         # Quarantine orphan games
                         quarantined = await self._quarantine_orphans(db_path, orphans)
                         result.orphan_games_quarantined += quarantined
 
+                    # Never expire markers after a failed scan or quarantine write.
+                    result.orphan_games_cleaned += await self._cleanup_quarantine(db_path)
                 except Exception as e:
                     error_msg = f"Error checking {db_path.name}: {e}"
                     result.errors.append(error_msg)
-                    logger.error(error_msg)
-
-            # Cleanup old quarantined games
-            for db_path in databases:
-                try:
-                    cleaned = await self._cleanup_quarantine(db_path)
-                    result.orphan_games_cleaned += cleaned
-                except Exception as e:
-                    error_msg = f"Error cleaning quarantine in {db_path.name}: {e}"
-                    result.errors.append(error_msg)
-                    logger.error(error_msg)
+                    logger.exception(error_msg)
 
             # Update totals
             self._total_orphans_found += result.orphan_games_found
@@ -234,7 +238,7 @@ class IntegrityCheckDaemon(HandlerBase):
                 f"{result.databases_scanned} DBs scanned, "
                 f"{result.orphan_games_found} orphans found, "
                 f"{result.orphan_games_quarantined} quarantined, "
-                f"{result.orphan_games_cleaned} cleaned"
+                f"{result.orphan_games_cleaned} markers expired"
             )
 
         except Exception as e:
@@ -257,10 +261,7 @@ class IntegrityCheckDaemon(HandlerBase):
         databases = [
             db
             for db in databases
-            if "jsonl" not in db.name
-            and "sync" not in db.name
-            and "elo" not in db.name
-            and "registry" not in db.name
+            if "jsonl" not in db.name and "sync" not in db.name and "elo" not in db.name and "registry" not in db.name
         ]
 
         return list(set(databases))
@@ -277,12 +278,10 @@ class IntegrityCheckDaemon(HandlerBase):
         orphans: list[OrphanGame] = []
 
         def _check_sync() -> list[OrphanGame]:
-            conn = sqlite3.connect(str(db_path))
+            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
             try:
                 # Check if game_moves table exists
-                cursor = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-                )
+                cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
                 has_moves_table = cursor.fetchone() is not None
 
                 if not has_moves_table:
@@ -326,23 +325,13 @@ class IntegrityCheckDaemon(HandlerBase):
 
         return orphans
 
-    async def _quarantine_orphans(
-        self, db_path: Path, orphans: list[OrphanGame]
-    ) -> int:
-        """Move orphan games to quarantine table.
-
-        Args:
-            db_path: Path to database
-            orphans: List of orphan games to quarantine
-
-        Returns:
-            Number of games quarantined
-        """
+    async def _quarantine_orphans(self, db_path: Path, orphans: list[OrphanGame]) -> int:
+        """Record observations without moving games. Count only newly inserted markers."""
 
         def _quarantine_sync() -> int:
-            conn = sqlite3.connect(str(db_path))
-            try:
-                # Create quarantine table if not exists
+            with closing(_open_archive(db_path)) as conn, conn:
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS orphaned_games (
@@ -353,109 +342,45 @@ class IntegrityCheckDaemon(HandlerBase):
                         board_type TEXT,
                         num_players INTEGER
                     )
-                """
+                    """
                 )
+                _require_marker_table(conn)
+                detected_at = datetime.now(timezone.utc).isoformat()
+                # A writer may have completed a turn or replaced a row since discovery.
+                # Read the current metadata and recheck eligibility under the same lock.
+                cursor = conn.executemany(
+                    """INSERT OR IGNORE INTO orphaned_games
+                           (game_id, detected_at, reason, original_status, board_type, num_players)
+                       SELECT g.game_id, ?, 'No normalized move rows at scan', g.game_status, g.board_type, g.num_players
+                       FROM games g
+                       WHERE g.game_id = ? COLLATE BINARY
+                         AND g.game_status IN ('completed', 'finished', 'complete')
+                         AND NOT EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id)""",
+                    ((detected_at, orphan.game_id) for orphan in orphans),
+                )
+                return cursor.rowcount
 
-                quarantined = 0
-                for orphan in orphans:
-                    try:
-                        conn.execute(
-                            """
-                            INSERT OR IGNORE INTO orphaned_games
-                            (game_id, detected_at, reason, original_status, board_type, num_players)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                            (
-                                orphan.game_id,
-                                datetime.now(timezone.utc).isoformat(),
-                                "No move data found",
-                                orphan.game_status,
-                                orphan.board_type,
-                                orphan.num_players,
-                            ),
-                        )
-                        quarantined += 1
-                    except sqlite3.Error:
-                        pass
-
-                conn.commit()
-                return quarantined
-            finally:
-                conn.close()
-
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, _quarantine_sync)
+        return await asyncio.to_thread(_quarantine_sync)
 
     async def _cleanup_quarantine(self, db_path: Path) -> int:
-        """Clean up old quarantined games.
-
-        Args:
-            db_path: Path to database
-
-        Returns:
-            Number of games cleaned up
-        """
+        """Expire observations only. An old marker says nothing about recoverability."""
 
         def _cleanup_sync() -> int:
-            conn = sqlite3.connect(str(db_path))
-            try:
-                # Check if quarantine table exists
-                cursor = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='orphaned_games'"
-                )
-                if not cursor.fetchone():
+            with closing(_open_archive(db_path)) as conn, conn:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='orphaned_games'").fetchone():
                     return 0
-
-                # Find games to clean up (older than threshold)
-                # Approximate days by string comparison (ISO format works for this)
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
+                _require_marker_table(conn)
+                # Accept both the daemon's ISO timestamps and SQLite's space separator.
+                # Missing or unparseable timestamps cannot establish expiry.
                 cursor = conn.execute(
-                    """
-                    SELECT game_id FROM orphaned_games
-                    WHERE detected_at < datetime('now', ?)
-                """,
+                    "DELETE FROM orphaned_games WHERE julianday(detected_at) < julianday('now', ?)",
                     (f"-{self.config.quarantine_after_days} days",),
                 )
+                return cursor.rowcount
 
-                game_ids = [row[0] for row in cursor.fetchall()]
-
-                if not game_ids:
-                    return 0
-
-                # Delete from games table and all related tables
-                RELATED_TABLES = [
-                    "game_moves",
-                    "game_initial_state",
-                    "game_state_snapshots",
-                    "game_players",
-                    "game_choices",
-                    "game_history_entries",
-                    "game_nnue_features",
-                    "games",
-                    "orphaned_games",
-                ]
-
-                for table in RELATED_TABLES:
-                    try:
-                        cursor = conn.execute(
-                            f"SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                            (table,),
-                        )
-                        if cursor.fetchone():
-                            placeholders = ",".join(["?" for _ in game_ids])
-                            conn.execute(
-                                f"DELETE FROM {table} WHERE game_id IN ({placeholders})",
-                                game_ids,
-                            )
-                    except sqlite3.Error:
-                        pass
-
-                conn.commit()
-                return len(game_ids)
-            finally:
-                conn.close()
-
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, _cleanup_sync)
+        return await asyncio.to_thread(_cleanup_sync)
 
     async def _emit_integrity_event(self, result: IntegrityCheckResult) -> None:
         """Emit event about integrity issues found."""
@@ -475,7 +400,7 @@ class IntegrityCheckDaemon(HandlerBase):
                 },
             )
         except Exception as e:
-            logger.debug(f"Failed to emit integrity event: {e}")
+            logger.exception("Failed to emit integrity event: %s", e)
 
     def health_check(self) -> HealthCheckResult:
         """Return daemon health status."""
