@@ -51,12 +51,12 @@ logger = logging.getLogger(__name__)
 MAX_SEARCH_DEPTH = 500
 # Scoring that may not fit the time left looks at the clock about this often.
 SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
-# Scoring that ends this soon after the deadline is finished: on the largest
-# boards one position is a third of the whole search.
+# Scoring that ends this soon after the deadline is finished, because the time
+# already spent on a dropped position is lost.
 SCORING_GRACE_SECONDS = 1.0
 
 # Calls with fewer positions than this say too little about the pace of a large one.
-# The large boards score only 8 or 10 at a time, so it must stay below that.
+# square19 scores only 8 at a time, so it must stay below that.
 MIN_POSITIONS_FOR_PACE = 4
 
 
@@ -1842,7 +1842,13 @@ class DescentAI(BaseAI):
         small groups, stopping at the deadline, until the rest would end at most
         SCORING_GRACE_SECONDS late in one call. That is usually true at once.
         The root always gets its scores: without them there is no move.
+
+        The hexagonal board keeps the single call, and so its old play. It scores
+        only 10 positions at first, so groups saved little time there, but they
+        changed many moves, and nobody has tested whether those are better.
         """
+        if states and states[0].board.type == BoardType.HEXAGONAL:
+            return self._batch_evaluate_positions(states)
         values: list[float] = []
         while len(values) < len(states):
             started = time.time()

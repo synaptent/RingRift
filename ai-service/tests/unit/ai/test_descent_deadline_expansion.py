@@ -16,6 +16,7 @@ static evaluation, as the deadline check at the top of the function does.
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -112,8 +113,8 @@ class _SlowNetwork:
         return [0.0] * len(states)
 
 
-def _open(ai: DescentAI, incremental: bool, depth: int, deadline: float):
-    state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+def _open(ai: DescentAI, incremental: bool, depth: int, deadline: float, board=BoardType.SQUARE8, players=2):
+    state = create_initial_state(board_type=board, num_players=players)
     if incremental:
         mutable = MutableGameState.from_immutable(state)
         value = ai._descent_iteration_mutable(mutable, depth=depth, deadline=deadline)
@@ -177,8 +178,9 @@ def test_stopped_scoring_leaves_the_parents_moves_as_they_were(incremental, monk
     assert len(ai.transposition_table) == size
 
 
-def _score(ai: DescentAI, count: int, deadline: float):
-    return ai._score_children([object()] * count, 1, deadline)
+def _score(ai: DescentAI, count: int, deadline: float, board=BoardType.SQUARE8):
+    state = SimpleNamespace(board=SimpleNamespace(type=board))
+    return ai._score_children([state] * count, 1, deadline)
 
 
 def test_a_small_slow_call_does_not_split_a_large_one_that_fits(monkeypatch) -> None:
@@ -212,7 +214,7 @@ def test_split_scoring_that_ends_in_time_returns_every_score(monkeypatch) -> Non
     assert values == [0.0] * 30 and len(network.calls) > 1
 
 
-@pytest.mark.parametrize("count", [160, 10])  # 10: all that hexagonal scores at a time
+@pytest.mark.parametrize("count", [160, 8])  # 8: all that square19 scores at a time
 def test_a_server_that_gets_slower_raises_the_pace(count, monkeypatch) -> None:
     ai = _ai(1)
     _SlowNetwork(ai, monkeypatch)
@@ -220,3 +222,29 @@ def test_a_server_that_gets_slower_raises_the_pace(count, monkeypatch) -> None:
     _score(ai, count, deadline=100.0)
 
     assert ai._seconds_per_child == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("board", list(BoardType))
+def test_only_hexagonal_scores_past_the_deadline_in_one_call(board, monkeypatch) -> None:
+    """Hexagonal plays as it did before scoring looked at the clock."""
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.02
+    values = _score(ai, 160, deadline=1.0, board=board)
+
+    if board == BoardType.HEXAGONAL:
+        assert values == [0.0] * 160 and network.calls == [160]
+    else:
+        assert values is None and len(network.calls) > 1
+
+
+@pytest.mark.parametrize("players", [2, 3, 4])
+@pytest.mark.parametrize("incremental", [False, True])
+def test_hexagonal_keeps_a_position_scored_late(incremental, players, monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 5.0  # by this pace nothing fits
+    _, stored = _open(ai, incremental, 1, deadline=0.01, board=BoardType.HEXAGONAL, players=players)
+
+    assert network.now > 0.01 and len(network.calls) == 1
+    assert len(ai._unpack_tt_entry(stored)[1]) == network.calls[0]
