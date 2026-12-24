@@ -116,6 +116,30 @@ class ReplayBatchQueriesMixin:
 
         return results
 
+    def _query_games_to_read(self, filters: dict[str, Any]) -> list[dict]:
+        """Query games for an iterator, at most 10,000 unless the filters have a limit.
+
+        With require_moves the query drops games without rows in game_moves. Those that
+        should have moves are added to unreadable_games here, so that they are counted.
+        """
+        filters = {"limit": 10000, **filters}
+        games = self.query_games(**filters)
+        if filters.get("require_moves") and "total_moves" in (self._schema_columns or set()):
+            with self._get_conn() as conn:
+                without_rows = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT game_id FROM games WHERE total_moves > 0 AND NOT EXISTS "
+                        "(SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)"
+                    )
+                }
+            if without_rows:
+                wanted = self.query_games(**{**filters, "require_moves": False})
+                game_ids = [g["game_id"] for g in wanted if g["game_id"] in without_rows]
+                for i in range(0, len(game_ids), 1000):
+                    self.get_moves_batch(game_ids[i:i + 1000])
+        return games
+
     def get_moves_batch(self, game_ids: list[str]) -> dict[str, list[Move]]:
         """Get moves for multiple games in a single query.
 
