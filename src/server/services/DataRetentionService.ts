@@ -320,6 +320,7 @@ export class DataRetentionService {
       await tx.rematchRequest.deleteMany({ where: { requesterId: id } });
       await tx.ratingHistory.deleteMany({ where: { userId: id } });
       await tx.matchmakingQueue.deleteMany({ where: { userId: id } });
+      await tx.matchmakingMetrics.deleteMany({ where: { userId: id } });
       await tx.refreshToken.deleteMany({ where: { userId: id } });
 
       if (await tx.move.findFirst({ where: { playerId: id }, select: { id: true } })) return 'kept';

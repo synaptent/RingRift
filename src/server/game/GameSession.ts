@@ -9,7 +9,7 @@ import { matchesFinalScore } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
-import { readGameSnapshot } from '../services/replayMetadata';
+import { readGameSnapshot, removedPlayers } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameEngine, type PlayOnResult } from './GameEngine';
@@ -379,23 +379,15 @@ export class GameSession {
     }
     const effectiveRingsPerPlayer = rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
 
-    if (game.player1) {
-      this.aiHostId = game.player1.id;
-      players.push(this.createPlayer(game.player1, 1, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player1.id, 1);
-    }
-    if (game.player2) {
-      players.push(this.createPlayer(game.player2, 2, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player2.id, 2);
-    }
-    if (game.player3) {
-      players.push(this.createPlayer(game.player3, 3, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player3.id, 3);
-    }
-    if (game.player4) {
-      players.push(this.createPlayer(game.player4, 4, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player4.id, 4);
-    }
+    const removed = removedPlayers(game);
+    [game.player1, game.player2, game.player3, game.player4].forEach((user, i) => {
+      const seat = i + 1;
+      const person = user ?? removed.get(seat);
+      if (!person) return;
+      if (seat === 1) this.aiHostId = person.id;
+      players.push(this.createPlayer(person, seat, effectiveRingsPerPlayer, initialTimeMs));
+      this.playerIdToNumber.set(person.id, seat);
+    });
 
     if (aiOpponents && aiOpponents.count > 0) {
       const startingNumber = players.length + 1;
@@ -669,9 +661,12 @@ export class GameSession {
         throw new Error('Terminal result in a live game');
       this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
       const final = readGameSnapshot(game.finalState);
+      // A removed account is no longer stored as the winner either.
       const winnerId =
-        recovered.players.find((p) => p.type === 'human' && p.playerNumber === result.winner)?.id ??
-        null;
+        recovered.players.find(
+          (p) =>
+            p.type === 'human' && p.playerNumber === result.winner && !removed.has(p.playerNumber)
+        )?.id ?? null;
       if (
         (game.winnerId !== undefined && game.winnerId !== winnerId) ||
         ('winner' in final && final.winner !== result.winner)
