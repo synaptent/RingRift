@@ -2014,7 +2014,8 @@ export class GameEngine {
 
   private endGame(
     winner?: number,
-    reason?: string
+    reason?: string,
+    leaver?: number
   ): {
     success: true;
     gameResult: GameResult;
@@ -2038,13 +2039,13 @@ export class GameEngine {
 
     return {
       success: true,
-      gameResult: this.withRanking(gameResult),
+      gameResult: this.withRanking(gameResult, leaver),
     };
   }
 
   /** Places are fixed once, when the game ends, and saved with the result. */
-  private withRanking(result: GameResult): GameResult {
-    const finalRanking = rankingForResult(this.gameState, result);
+  private withRanking(result: GameResult, leaver?: number): GameResult {
+    const finalRanking = rankingForResult(this.gameState, result, leaver);
     return finalRanking ? { ...result, finalRanking } : result;
   }
 
@@ -2123,7 +2124,7 @@ export class GameEngine {
     // resignation. This keeps GameResult.reason semantics aligned with
     // P18.3-1 decision/timeout spec while allowing rating logic to treat
     // timeouts and resignations equivalently if desired.
-    return this.endGame(winner, 'timeout');
+    return this.endGame(winner, 'timeout', loser.playerNumber);
   }
 
   /**
@@ -2143,7 +2144,7 @@ export class GameEngine {
       !this.gameState.players.some((seat) => seat.playerNumber === playerNumber)
     )
       return { success: false };
-    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason);
+    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason, playerNumber);
   }
 
   /**

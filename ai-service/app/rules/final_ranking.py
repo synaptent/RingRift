@@ -23,6 +23,8 @@ class RankingScore(NamedTuple):
     markers_on_board: int
     #: Turn of permanent elimination, NEVER_ELIMINATED, or None when it is not known.
     elimination_turn: float | None
+    #: When the player left the game (higher is later), or None if they played to the end.
+    left_at: int | None = None
 
     @property
     def cascade(self) -> tuple[int, int, int]:
@@ -37,16 +39,25 @@ class FinalRanking:
     #: Seats that share a place only because the record does not show which of
     #: them lost their last ring first. Empty when every place is certain.
     elimination_order_unknown: tuple[int, ...] = ()
+    #: Seats that resigned, ran out of time or were removed.
+    left: tuple[int, ...] = ()
 
 
 def _order_unknown(a: RankingScore, b: RankingScore) -> bool:
     """Tied so far, and an elimination turn needed to separate the two is missing."""
+    if a.left_at is not None or b.left_at is not None:
+        return False
     turns = (a.elimination_turn, b.elimination_turn)
     return a.cascade == b.cascade and None in turns and NEVER_ELIMINATED not in turns
 
 
 def _ranks_above(a: RankingScore, b: RankingScore) -> bool:
     """R178 compareRankingScore: True when ``a`` ranks strictly above ``b``."""
+    # Whoever left is below everyone who played to the end. The first to leave is last.
+    if a.left_at != b.left_at:
+        return a.left_at is None or (b.left_at is not None and a.left_at > b.left_at)
+    if a.left_at is not None:
+        return False
     if a.cascade != b.cascade:
         return a.cascade > b.cascade
     if _order_unknown(a, b):
@@ -70,7 +81,8 @@ def rank_players(winner: int | None, scores: Iterable[RankingScore]) -> FinalRan
     unknown = tuple(
         a.player_number for a in others if any(a is not b and _order_unknown(a, b) for b in others)
     )
-    return FinalRanking(ranks, unknown)
+    left = tuple(s.player_number for s in others if s.left_at is not None)
+    return FinalRanking(ranks, unknown, left)
 
 
 def _hand_rings_count_as_eliminated(state: Any) -> bool:
@@ -164,10 +176,9 @@ def find_elimination_turns(final: Any, seats: Sequence[int]) -> dict[int, float]
 
 
 def final_ranking(state: Any) -> FinalRanking | None:
-    """Places for a finished game with a winner.
+    """Places for a finished game with a winner, None without one.
 
-    None without a winner, and when a player left the game on record: the rules
-    do not say how someone who left is placed.
+    Departures are read from the recorded moves.
     """
     from app.models import MoveType
     from app.rules.core import count_rings_in_play_for_player
@@ -175,8 +186,11 @@ def final_ranking(state: Any) -> FinalRanking | None:
     winner = state.winner
     if winner not in {p.player_number for p in state.players}:
         return None
-    if any(m.type in (MoveType.RESIGN, MoveType.TIMEOUT) for m in state.move_history):
-        return None
+    left_at = {
+        m.player: i
+        for i, m in enumerate(state.move_history)
+        if m.type in (MoveType.RESIGN, MoveType.TIMEOUT)
+    }
 
     hand_counts = _hand_rings_count_as_eliminated(state)
     territory = list(state.board.collapsed_spaces.values())
@@ -188,11 +202,16 @@ def final_ranking(state: Any) -> FinalRanking | None:
             p.eliminated_rings + (p.rings_in_hand if hand_counts else 0),
             markers.count(p.player_number),
             NEVER_ELIMINATED if count_rings_in_play_for_player(state, p.player_number) else None,
+            left_at.get(p.player_number),
         )
         for p in state.players
     ]
     # Replaying a game takes time, and this step is almost never reached.
-    gone = [s for s in scores if s.player_number != winner and s.elimination_turn is None]
+    gone = [
+        s
+        for s in scores
+        if s.player_number != winner and s.elimination_turn is None and s.left_at is None
+    ]
     tied = [
         a.player_number for a in gone if any(a is not b and a.cascade == b.cascade for b in gone)
     ]

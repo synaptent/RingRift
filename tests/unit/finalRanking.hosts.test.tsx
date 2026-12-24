@@ -7,7 +7,7 @@ import { GameEngine } from '../../src/server/game/GameEngine';
 import { RatingService } from '../../src/server/services/RatingService';
 import { seatPlaces } from '../../src/server/services/ratingEligibility';
 import * as connection from '../../src/server/database/connection';
-import type { GameResult, Move } from '../../src/shared/types/game';
+import type { GameResult, GameState, Move } from '../../src/shared/types/game';
 import { findEliminationTurns, finalRanking } from '../../src/shared/engine/finalRanking';
 import { games } from '../utils/differentialRecords';
 import { pendingRating } from '../fixtures/pendingRating';
@@ -49,6 +49,42 @@ describe('hosted game', () => {
       });
     }
   );
+});
+
+describe('someone leaves', () => {
+  const seats: SeatRow[] = [
+    [0, 0],
+    [2, 0],
+    [9, 9],
+    [0, 0, 0, 0],
+  ];
+  const start = () => {
+    const engine = new GameEngine(
+      'leaver',
+      'square8',
+      rankingPlayers(4, 5),
+      { initialTime: 600, increment: 0, type: 'blitz' },
+      false
+    );
+    const { board, players } = buildPosition(undefined, seats);
+    const state = (engine as unknown as { gameState: GameState }).gameState;
+    Object.assign(state, { board, players, gameStatus: 'active', currentPlayer: 3 });
+    return engine;
+  };
+  it.each([
+    ['resignation', (e: GameEngine) => e.resignPlayer(3)],
+    ['timeout', (e: GameEngine) => e.forfeitGame('3')],
+    ['abandonment', (e: GameEngine) => e.abandonPlayer(3)],
+  ] as const)('is saved in last place after a %s, even when ahead', (reason, leave) => {
+    expect(leave(start()).gameResult).toMatchObject({
+      reason,
+      winner: 1,
+      finalRanking: { ranks: { 1: 1, 2: 2, 3: 4, 4: 3 }, left: [3] },
+    });
+  });
+  it('saves no places without a winner', () => {
+    expect(start().abandonGameAsDraw().gameResult?.finalRanking).toBeUndefined();
+  });
 });
 
 describe('sandbox game', () => {
@@ -124,6 +160,16 @@ describe('ratings', () => {
       expect((await pay(3, 'player1', { reason })).changes).toEqual([16, -8, -8]);
     }
   );
+
+  it('charges the player who left the most', async () => {
+    const { changes } = await pay(4, 'player1', {
+      reason: 'resignation',
+      finalRanking: { ranks: { 1: 1, 2: 2, 3: 4, 4: 3 }, left: [3] },
+    });
+    expect(changes[2]).toBe(Math.min(...changes));
+    expect(changes[2]).toBeLessThan(changes[3]);
+    expect(changes[3]).toBeLessThan(changes[1]);
+  });
 
   it('pays two players as before, whatever is saved', async () => {
     const plain = await pay(2, 'player2', { reason: 'ring_elimination' });
@@ -204,7 +250,14 @@ describe('result screen', () => {
     expect(show(3, 'ring_elimination', seats, { finalRanking }).players).toEqual([3, 1, 2, 4]);
   });
 
-  it('keeps the old table after a resignation', () => {
+  it('marks who left and puts them last', () => {
+    const finalRanking = { ranks: { 1: 2, 2: 4, 3: 1, 4: 3 }, left: [2] };
+    const { firstCells, players } = show(3, 'resignation', seats, { finalRanking });
+    expect(firstCells).toEqual(['1st', '2nd', '3rd', '4th (left the game)']);
+    expect(players).toEqual([3, 1, 4, 2]);
+  });
+
+  it('keeps the old table for a resignation saved without places', () => {
     const left = show(3, 'resignation');
     expect(left.head).not.toContain('Place');
     expect(left.players).toEqual([3, 1, 2, 4]);

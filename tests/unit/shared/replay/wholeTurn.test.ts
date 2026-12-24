@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { GameEngine } from '../../../../src/server/game/GameEngine';
 import { hashGameState } from '../../../../src/shared/engine/core';
+import { rankingForResult } from '../../../../src/shared/engine/finalRanking';
 import { CanonicalReplayEngine } from '../../../../src/shared/replay/CanonicalReplayEngine';
 import type { BoardType, Move } from '../../../../src/shared/types/game';
 
@@ -73,7 +74,10 @@ describe('last material still owes the rest of the turn', () => {
         if (move.moveNumber < moves.length) expect(step.victoryResult).toBeUndefined();
       }
       expect(reader.getState()).toMatchObject(terminal);
-      expect(reader.getVictoryResult()).toEqual(result);
+      // The host saves the places with the result. The replay works them out when shown.
+      const { finalRanking, ...played } = result!;
+      expect(reader.getVictoryResult()).toEqual(played);
+      expect(rankingForResult(reader.getState(), played)).toEqual(finalRanking);
       expect(hashGameState(reader.getState())).toBe(hashGameState(host.getGameState()));
     }
   );

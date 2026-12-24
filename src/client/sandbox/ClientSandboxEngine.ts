@@ -25,6 +25,7 @@
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
 import type {
   BoardState,
@@ -894,7 +895,9 @@ export class ClientSandboxEngine {
     const winner = winnerAfterDeparture(state, playerNumber);
     if (winner === undefined) return false;
     this.gameState = { ...state, gameStatus: 'completed', currentPhase: 'game_over', winner };
-    this.victoryResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
+    const result: GameResult = { ...buildLpsVictoryResult(state, winner), reason: 'timeout' };
+    const finalRanking = rankingForResult(this.gameState, result, playerNumber);
+    this.victoryResult = { ...result, ...(finalRanking && { finalRanking }) };
     return true;
   }
 

@@ -84,9 +84,8 @@ def value_from_final_winner(final_state: GameState, perspective: int) -> float:
 def final_places(final_state: GameState) -> dict[int, int]:
     """Place of every seat in a decided game, 1 = winner, ties shared (1, 2, 2, 4).
 
-    Follows the written ranking (RR-CANON-R175 to R179). The rules do not place
-    a player who resigned or ran out of time, so a game with a recorded
-    departure keeps the order used before: eliminated rings, then territory.
+    Follows the written ranking (RR-CANON-R175 to R179). Without a winner there
+    is none, so eliminated rings and then territory decide.
     """
     ranking = final_ranking(final_state)
     if ranking is not None:

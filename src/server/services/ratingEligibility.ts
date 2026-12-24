@@ -62,7 +62,7 @@ export function ratedParticipants(
  * Final places by user id for a 3 or 4 player game (RR-CANON-R178), read from
  * the saved result. `ids` are in seat order: only a two-player game can swap
  * seats. Undefined when the result carries no places, which is the case for
- * timeouts, resignations and games that ended before places were recorded.
+ * games that ended before places were recorded.
  * Null when the places do not fit the roster or the winner.
  */
 export function seatPlaces(

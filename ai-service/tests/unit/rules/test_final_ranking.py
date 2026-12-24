@@ -126,15 +126,29 @@ def test_elimination_turns_are_never_guessed():
         assert len({ranking.ranks[s] for s in unknown}) == 1
 
 
-def test_a_recorded_departure_has_no_written_ranking_and_keeps_the_old_order():
-    state = build_position(1, [(0, 0), (9, 1), (0, 5)])
-    left = Move(
-        id="1", type=MoveType.RESIGN, player=2, timestamp=datetime.now(), thinkTime=0, moveNumber=1
-    )
-    assert final_places(state) == {1: 1, 2: 2, 3: 3}
-    state = state.model_copy(update={"move_history": [left]})
-    assert final_ranking(state) is None
-    assert final_places(state) == {1: 1, 2: 3, 3: 2}
+def test_players_who_left_come_last_whatever_they_scored():
+    def seat(n, territory=0, turn=NEVER, left_at=None):
+        return RankingScore(n, territory, 0, 0, turn, left_at)
+
+    ranking = rank_players(1, [seat(1), seat(2, 30, left_at=5), seat(3, turn=4), seat(4, left_at=9)])
+    assert (ranking.ranks, ranking.left) == ({1: 1, 2: 4, 3: 2, 4: 3}, (2, 4))
+    # The same moment is a shared place, and it is certain.
+    ranking = rank_players(1, [seat(1), seat(2, 30, left_at=5), seat(3, turn=None, left_at=5)])
+    assert ranking.ranks == {1: 1, 2: 2, 3: 2}
+    assert ranking.elimination_order_unknown == ()
+
+
+def test_recorded_departures_the_first_to_leave_is_last():
+    # Seat 4 has nothing left at all, but played to the end.
+    state = build_position(1, [(3, 0), (9, 9), (8, 8), (0, 0, 0, 0)])
+    left = [
+        Move(id=str(i), type=kind, player=seat, timestamp=datetime.now(), thinkTime=0, moveNumber=i)
+        for i, (kind, seat) in enumerate([(MoveType.TIMEOUT, 2), (MoveType.RESIGN, 3)], 1)
+    ]
+    state = state.model_copy(update={"move_history": left})
+    ranking = final_ranking(state)
+    assert (ranking.ranks, ranking.left) == ({1: 1, 2: 4, 3: 3, 4: 2}, (2, 3))
+    assert final_places(state) == ranking.ranks
 
 
 class TestTournament:

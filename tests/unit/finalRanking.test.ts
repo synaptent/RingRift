@@ -135,6 +135,32 @@ describe('rankPlayers', () => {
     expect(places(2, [9, 9, 9, NEVER], [0, 0, 0, 1]).ranks).toEqual([2, 1]);
   });
 
+  it('puts players who left last, whatever they scored', () => {
+    const row = { territorySpaces: 0, eliminatedRings: 0, markersOnBoard: 0 };
+    const seat = (playerNumber: number, extra = {}) => ({
+      ...row,
+      playerNumber,
+      eliminationTurn: NEVER as number | undefined,
+      ...extra,
+    });
+    expect(
+      rankPlayers(1, [
+        seat(1),
+        seat(2, { territorySpaces: 30, leftAt: 5 }),
+        seat(3, { eliminationTurn: 4 }),
+        seat(4, { leftAt: 9 }),
+      ])
+    ).toEqual({ ranks: { 1: 1, 2: 4, 3: 2, 4: 3 }, left: [2, 4] });
+    // The same moment is a shared place, and it is certain.
+    expect(
+      rankPlayers(1, [
+        seat(1),
+        seat(2, { territorySpaces: 30, leftAt: 5 }),
+        seat(3, { leftAt: 5, eliminationTurn: undefined }),
+      ])
+    ).toEqual({ ranks: { 1: 1, 2: 2, 3: 2 }, left: [2, 3] });
+  });
+
   it('says so when a shared place comes from a missing elimination turn', () => {
     const w: Row = [0, 0, 0, NEVER];
     expect(places(1, w, [1, 1, 1, undefined], [1, 1, 1, undefined])).toEqual({
@@ -262,17 +288,20 @@ describe('finalRanking', () => {
     expect(flat()).toBe(before);
   });
 
-  it('ranks nobody once a player has left on record', () => {
+  it('puts players who left on record last, the first to leave at the bottom', () => {
     const state = buildPosition(1, [
       [3, 0],
-      [2, 0],
-      [1, 0],
+      [9, 9],
+      [8, 8],
+      [0, 0, 0, 0],
     ]);
-    const leave = { ...gameMoves(cases.games[0])[0], player: 2 };
-    for (const type of ['resign', 'timeout'] as const) {
-      state.moveHistory = [{ ...leave, type }];
-      expect(finalRanking(state, 1)).toBeUndefined();
-    }
+    const move = gameMoves(cases.games[0])[0];
+    state.moveHistory = [
+      { ...move, type: 'timeout', player: 2 },
+      { ...move, type: 'resign', player: 3 },
+    ];
+    // Seat 4 has nothing left at all, but played to the end.
+    expect(finalRanking(state, 1)).toEqual({ ranks: { 1: 1, 2: 4, 3: 3, 4: 2 }, left: [2, 3] });
   });
 });
 
@@ -290,9 +319,14 @@ describe('rankingForResult', () => {
   ] as const)('gives places after %s', (reason) => {
     expect(rankingForResult(three, { reason, winner: 2 })?.ranks).toEqual({ 1: 3, 2: 1, 3: 2 });
   });
-  it.each<GameResult['reason']>(['timeout', 'resignation', 'abandonment', 'draw'])(
-    'gives none after %s',
+  it.each<GameResult['reason']>(['timeout', 'resignation', 'abandonment'])(
+    'puts whoever ended the game by %s last',
     (reason) => {
+      expect(rankingForResult(three, { reason, winner: 2 }, 3)).toEqual({
+        ranks: { 1: 2, 2: 1, 3: 3 },
+        left: [3],
+      });
+      // Older results do not say who left.
       expect(rankingForResult(three, { reason, winner: 2 })).toBeUndefined();
     }
   );

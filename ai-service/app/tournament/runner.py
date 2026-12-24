@@ -1108,7 +1108,7 @@ class TournamentRunner:
 
         A decided game with three or more players follows the written ranking
         (RR-CANON-R175 to R179). The rules place nobody in a game without a
-        winner or with a recorded departure, so those keep the older order.
+        winner, so those keep the older order.
         """
         ranking = None
         if len(agent_ids) > 2 and state.winner is not None:

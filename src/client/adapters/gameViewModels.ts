@@ -444,8 +444,8 @@ export interface PlayerFinalStatsViewModel {
   isWinner: boolean;
   /** Final place in a 3 or 4 player game that was played out, 1 = winner. */
   place?: number;
-  /** Why another player has the same place, if one does. */
-  placeNote?: 'tied' | 'order not recorded';
+  /** Why the place is shared, or that the player did not play to the end. */
+  placeNote?: 'tied' | 'order not recorded' | 'left the game';
 }
 
 /**
@@ -2001,14 +2001,18 @@ export function toVictoryViewModel(
   if (ranking) {
     for (const stat of finalStats) stat.place = ranking.ranks[stat.player.playerNumber];
     for (const stat of finalStats) {
+      if (ranking.left?.includes(stat.player.playerNumber)) {
+        stat.placeNote = 'left the game';
+        continue;
+      }
       if (!finalStats.some((other) => other !== stat && other.place === stat.place)) continue;
       const unknown = ranking.eliminationOrderUnknown?.includes(stat.player.playerNumber);
       stat.placeNote = unknown ? 'order not recorded' : 'tied';
     }
   }
 
-  // By place where the rules define one (RR-CANON-R178). Otherwise, for example
-  // after a resignation, the winner first and then by rings eliminated.
+  // By place where the result has them (RR-CANON-R178). Otherwise, for example
+  // in older games that someone left, the winner first and then by rings eliminated.
   finalStats.sort((a, b) => {
     if (a.place !== undefined && b.place !== undefined) return a.place - b.place;
     if (a.isWinner) return -1;

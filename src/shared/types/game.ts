@@ -947,7 +947,7 @@ export interface GameResult {
   };
   /**
    * Places of all players (RR-CANON-R175 to R179), for 3 and 4 player games
-   * that were played out. Absent in results saved before places were recorded.
+   * with a winner. Absent in results saved before places were recorded.
    */
   finalRanking?: FinalRanking;
   ratingChanges?: { [playerId: string]: number };
