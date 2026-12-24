@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Run one part of the ai-service tests that no other required check runs.
 #
-# Usage: scripts/run-python-unit-tests.sh PART PARTS   (for example: 1 5)
+# Usage: scripts/run-python-unit-tests.sh PART PARTS [BASE]   (for example: 1 5)
+#
+# With a BASE commit, part 1 also warns about each line that known_failures.txt has
+# gained since then, so that no one can excuse a test without the job saying so.
 #
 # Test files are found, not listed, so new ones are included automatically. Each
 # file runs in its own process: one file's crash, hang or leftover global state
@@ -12,9 +15,10 @@
 # their file still runs. They run separately, and one that passes gives a warning.
 # Four files run at once. One that fails runs again alone, since some tests allow
 # only a fraction of a second: it must pass then, and that gives a warning too.
+# A file passes only if pytest finished it and ran or left out at least one test.
 set -euo pipefail
 
-part=$1 parts=$2
+part=$1 parts=$2 base=${3:-}
 cd "$(dirname "$0")/../ai-service"
 export PYTHONPATH=. RINGRIFT_FORCE_CPU=1 OMP_NUM_THREADS=1
 KNOWN=tests/known_failures.txt
@@ -47,9 +51,28 @@ run_pytest() {
 }
 export -f run_pytest
 
-# Run one file without its listed tests, and set the caller's skip and recheck.
+# pytest's own code is not enough. Code under test can end the process with code 0
+# or stop the run early, and code 5 also means that the file has no tests at all.
+finished() {
+  local log=$1 status=$2
+  if [ "$status" != 0 ] && [ "$status" != 5 ]; then
+    return 1
+  fi
+  if grep -qE '^!+ .* !+$' "$log"; then
+    echo "pytest stopped before the last test." >> "$log"
+    return 1
+  fi
+  if ! grep -qE '^[0-9]+ (passed|skipped|deselected|xfailed|xpassed)' "$log"; then
+    echo "pytest did not report any test, or was ended before its summary." >> "$log"
+    return 1
+  fi
+}
+export -f finished
+
+# Run one file without its listed tests, write its output to a log, and set the
+# caller's skip and recheck.
 run_unlisted() {
-  local file=$1 id note status=0
+  local file=$1 log=$2 id note status=0
   while read -r id note; do
     [[ $id == "$file" || $id == "$file::"* ]] || continue
     [ "$note" = random ] || recheck+=("$id")
@@ -57,17 +80,17 @@ run_unlisted() {
     skip+=("--deselect=$id")
   done < "$KNOWN"
   run_pytest "$file" -m "not slow and not integration and not gpu and not mcts" \
-    ${skip[@]+"${skip[@]}"} || status=$?
-  # 5 means that every test in the file was left out by its marker or by name.
-  [ "$status" = 0 ] || [ "$status" = 5 ]
+    ${skip[@]+"${skip[@]}"} > "$log" 2>&1 || status=$?
+  finished "$log" "$status"
 }
 export -f run_unlisted
 
 run_file() {
   local file=$1 started=$SECONDS
   local -a skip=() recheck=()
-  if run_unlisted "$file" > "$LOGS/${file//\//__}" 2>&1; then
+  if run_unlisted "$file" "$LOGS/${file//\//__}"; then
     echo "ok   $((SECONDS - started))s $file"
+    echo "$file" >> "$LOGS/passed"
   else
     echo "FAIL $((SECONDS - started))s $file"
     echo "$file" >> "$LOGS/failed"
@@ -81,6 +104,21 @@ run_file() {
 }
 export -f run_file
 
+if [ "$part" = 1 ] && [ -n "$base" ]; then
+  git rev-parse --quiet --verify "$base^{commit}" > /dev/null || {
+    echo "::error::Cannot compare the known failures: there is no commit $base."
+    exit 1
+  }
+  entries() { sed -e '/^#/d' -e '/^[[:space:]]*$/d' | sort; }
+  # The list may be missing in the base commit; then every line is new.
+  git show "$base:./$KNOWN" 2> /dev/null | entries > "$LOGS/known-before" || true
+  added=$(entries < "$KNOWN" | comm -13 "$LOGS/known-before" - | sed 's/%/%25/g' | awk '{ printf "%%0A%s", $0 }')
+  if [ -n "$added" ]; then
+    # One warning for all of them, since GitHub shows only the first ten of a step.
+    echo "::warning file=ai-service/$KNOWN::This change stops requiring these tests to pass:$added"
+  fi
+fi
+
 # contracts/ and the top-level files have their own jobs. Largest files first, so
 # that a long one does not start last.
 find tests -mindepth 2 -name 'test_*.py' \
@@ -88,14 +126,24 @@ find tests -mindepth 2 -name 'test_*.py' \
   -exec wc -c {} + | awk '$2 != "total"' | sort -k1,1nr -k2 |
   awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts { print $2 }' > "$LOGS/files"
 echo "Part $part of $parts: $(wc -l < "$LOGS/files") files"
+if [ ! -s "$LOGS/files" ]; then
+  echo "::error::Part $part of $parts has no test files, so it would pass without testing anything."
+  exit 1
+fi
+touch "$LOGS/passed" "$LOGS/failed"
 xargs -P 4 -I{} bash -c 'run_file {}' < "$LOGS/files"
 
+if ! missing=$(diff <(sort "$LOGS/files") <(sort "$LOGS/passed" "$LOGS/failed")); then
+  echo "::error::Some test files have no result, or more than one."
+  echo "$missing"
+  exit 1
+fi
+
 failed=0
-touch "$LOGS/failed"
 while read -r file; do
   skip=() recheck=()
   log="$LOGS/${file//\//__}"
-  if run_unlisted "$file" > "$log.alone" 2>&1; then
+  if run_unlisted "$file" "$log.alone"; then
     names=$(sed -n 's/^FAILED \([^ ]*\).*/\1/p' "$log" | paste -sd ' ' -)
     echo "::warning file=ai-service/$file::Failed beside other tests and passed alone, so it depends on timing: ${names:-$file}"
   else

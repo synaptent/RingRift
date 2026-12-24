@@ -313,7 +313,9 @@ needs, so none waits for another.
   empty `/tmp`, a clean checkout and no outside network. A file that
   fails runs once more by itself and must then pass, which gives a warning. Tests
   that already fail are listed, with the reason, in
-  `ai-service/tests/known_failures.txt`; to take one off, fix it and delete its line. Tests marked `slow`,
+  `ai-service/tests/known_failures.txt`; to take one off, fix it and delete its line. A change
+  that adds a line gets a warning naming the test. A file whose tests were not all
+  reached, or a part without files, fails the job. Tests marked `slow`,
   `integration`, `gpu` or `mcts`, and `tests/benchmarks`, are not run.
 - `all-checks` waits for every other job in `ci.yml` and fails if any of them did
   not succeed. Add each new job to its `needs` list; a contract test checks this.

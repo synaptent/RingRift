@@ -574,7 +574,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          # The commit before this change is needed to compare known_failures.txt.
+          fetch-depth: 2
 
       # The parity tests compare the Python rules with the TypeScript ones.
       - name: Setup Node toolchain
@@ -591,7 +594,8 @@ jobs:
         run: |
           # The cluster update tests look up a local main branch.
           git show-ref --verify --quiet refs/heads/main || git branch main
-          scripts/run-python-unit-tests.sh ${{ matrix.part }} 5
+          # HEAD^1 is main in a pull request and the commit before in the merge queue.
+          scripts/run-python-unit-tests.sh ${{ matrix.part }} 5 HEAD^1
 
   python-ai-healthcheck:
     name: Python AI Self-Play Healthcheck

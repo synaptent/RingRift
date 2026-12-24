@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 CHECKER_PATH = ROOT / "scripts" / "check_github_workflows.py"
 REGISTRY_PATH = ROOT / "docs" / "data" / "workflow_policy_registry.json"
+PYTHON_UNIT_SCRIPT = "scripts/run-python-unit-tests.sh"
 
 
 def _load_checker() -> Any:
@@ -87,9 +89,111 @@ def test_python_unit_parts_cover_every_file() -> None:
     parts = job["strategy"]["matrix"]["part"]
     assert parts == [str(n) for n in range(1, len(parts) + 1)]
     # Another total would leave some files out of every part.
-    command = f"scripts/run-python-unit-tests.sh ${{{{ matrix.part }}}} {len(parts)}\n"
+    command = f"scripts/run-python-unit-tests.sh ${{{{ matrix.part }}}} {len(parts)} HEAD^1\n"
     assert job["steps"][-1]["run"].endswith(command)
     assert job["name"].endswith(f"of {len(parts)})")
+    # Without the commit before, new lines in known_failures.txt cannot be found.
+    assert job["steps"][0]["with"]["fetch-depth"] == "2"
+
+
+def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> None:
+    files = {f"tests/unit/{name}": source for name, source in files.items()} | {"tests/known_failures.txt": known}
+    (root / "ai-service/tests/unit").mkdir(parents=True)
+    for name, text in files.items():
+        (root / "ai-service" / name).write_text(text, encoding="utf-8")
+    (root / "scripts").mkdir()
+    (root / PYTHON_UNIT_SCRIPT).write_bytes((ROOT / PYTHON_UNIT_SCRIPT).read_bytes())
+
+
+def _run_python_unit_part(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS" and not k.startswith(("PYTEST_", "GIT_"))}
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
+    command = ["bash", str(root / PYTHON_UNIT_SCRIPT), *arguments]
+    return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=env)
+
+
+def test_python_unit_part_without_files_fails(tmp_path: Path) -> None:
+    """For example after the tests folder has moved."""
+    _python_unit_tree(tmp_path, {})
+
+    result = _run_python_unit_part(tmp_path, "1", "5")
+
+    assert result.returncode == 1
+    assert "Part 1 of 5 has no test files" in result.stdout
+
+
+def test_python_unit_part_accepts_passed_skipped_and_listed_tests(tmp_path: Path) -> None:
+    """Checks that the failures below come from the fault that each file shows."""
+    _python_unit_tree(
+        tmp_path,
+        {
+            "test_passes.py": "def test_a(): pass\n",
+            "test_marked.py": "import pytest\n@pytest.mark.slow\ndef test_a(): assert False\n",
+            "test_skipped.py": "import pytest\npytest.skip('no GPU', allow_module_level=True)\n",
+            "test_listed.py": "def test_a(): assert False\n",
+            "test_whole.py": "import not_there\n",
+        },
+        "# Reason.\ntests/unit/test_listed.py::test_a\ntests/unit/test_whole.py\n",
+    )
+
+    result = _run_python_unit_part(tmp_path, "1", "1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("\nok ") == 5
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("def helper(): pass\n", "did not report any test"),
+        ("import os\ndef test_a(): os._exit(0)\ndef test_b(): assert False\n", "ended before its summary"),
+        ("import sys\nsys.exit(0)\ndef test_a(): assert False\n", "test_bad.py"),
+        (
+            "import pytest\ndef test_a(): pass\ndef test_b(): pytest.exit('x', returncode=0)\ndef test_c(): assert False\n",
+            "stopped before the last test",
+        ),
+        (
+            "import os\ndef test_a():\n    os.chmod(os.environ['LOGS'] + '/failed', 0o444)\n    assert False\n",
+            "no result",
+        ),
+    ],
+    ids=["no tests", "process ended", "import ended", "run stopped", "result not written"],
+)
+def test_python_unit_part_fails_when_tests_did_not_run(tmp_path: Path, source: str, message: str) -> None:
+    _python_unit_tree(tmp_path, {"test_good.py": "def test_a(): pass\n", "test_bad.py": source})
+
+    result = _run_python_unit_part(tmp_path, "1", "1")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stdout
+
+
+def test_python_unit_part_names_each_added_known_failure(tmp_path: Path) -> None:
+    old, new, random = (f"tests/unit/test_a.py::test_{name}" for name in ("old", "new[50%]", "random"))
+    _python_unit_tree(tmp_path, {"test_a.py": "def test_passes(): pass\n"}, f"# Reason.\n{old}\n")
+
+    def git(*arguments: str) -> None:
+        identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *arguments], cwd=tmp_path, check=True, capture_output=True, timeout=60)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "before")
+    assert "stops requiring" not in _run_python_unit_part(tmp_path, "1", "1", "HEAD").stdout
+
+    listed = tmp_path / "ai-service/tests/known_failures.txt"
+    listed.write_text(f"# Another reason.\n{old}\n{new}\n{random} random\n", encoding="utf-8")
+    git("commit", "-qam", "after")
+    result = _run_python_unit_part(tmp_path, "1", "1", "HEAD^1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    (warning,) = (line for line in result.stdout.splitlines() if "stops requiring" in line)
+    assert warning.startswith("::warning file=ai-service/tests/known_failures.txt::")
+    assert warning.split("%0A")[1:] == [new.replace("%", "%25"), f"{random} random"]
+
+    missing = _run_python_unit_part(tmp_path, "1", "1", "no-such-commit")
+    assert missing.returncode == 1
+    assert "Cannot compare the known failures" in missing.stdout
 
 
 def test_known_python_failures_exist_and_say_why() -> None:
