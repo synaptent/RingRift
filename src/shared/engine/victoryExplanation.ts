@@ -556,7 +556,8 @@ export function buildGameEndExplanationForVictory(
   ) {
     // The stalemate ladder reports its last two steps (markers, then the last
     // turn action, R173) with the reason 'last_player_standing'. They are not
-    // Last Player Standing (R172): early LPS needs a stack on the board, and
+    // Last Player Standing (R172): the engine's immediate win for the only
+    // player with rings left needs a stack on the board, and
     // the three-round LPS result carries no handCountsAsEliminated.
     outcomeType = 'structural_stalemate';
     victoryReasonCode = 'victory_structural_stalemate_tiebreak';

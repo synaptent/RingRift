@@ -725,7 +725,11 @@ function toPlayerViewModel(
 const STALEMATE_BODY =
   'Nobody can play on. The most territory wins, then the most rings out (rings still in hand count), then the most markers, then the tied player who last completed a turn action.';
 
-/** True when a single player owns every ring that is still in hand or on the board. */
+/**
+ * True when a single player owns every ring that is still in hand or on the board.
+ * The engine ends such a game at once. That is a known engine difference: the
+ * rules ask for the usual three rounds (RR-CANON-R172).
+ */
 function onlyOnePlayerHasRings(gameState: GameState): boolean {
   const owners = new Set<number>();
   for (const player of gameState.players) {

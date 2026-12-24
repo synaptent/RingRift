@@ -49,7 +49,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Only Player 1 has any rings left (R172 early Last Player Standing).
+    // Only Player 1 has any rings left (the engine ends the game at once).
     addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
     const victory = toVictoryState(state);
@@ -107,7 +107,7 @@ describe('shared engine – GameEndExplanation wiring', () => {
     state.victoryThreshold = 1000;
     state.territoryVictoryThreshold = 1000;
 
-    // Only Player 1 has any rings left (R172 early Last Player Standing).
+    // Only Player 1 has any rings left (the engine ends the game at once).
     addStack(state.board, { x: 3, y: 3 }, 1, 2);
 
     // Record at least one forced_elimination move in structured history so the

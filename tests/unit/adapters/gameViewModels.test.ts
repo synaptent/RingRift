@@ -151,7 +151,8 @@ describe('gameViewModels', () => {
         'For 3 full rounds in a row, only one player could place, move or capture'
       );
 
-      // When nobody else has a ring left, the game ends without three rounds.
+      // When nobody else has a ring left, the engine ends the game at once.
+      // The rules ask for three rounds (a known engine difference).
       gameState.players = gameState.players.map((p) =>
         p.playerNumber === 1 ? p : { ...p, ringsInHand: 0 }
       );
