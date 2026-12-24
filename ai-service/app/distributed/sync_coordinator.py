@@ -93,7 +93,7 @@ except ImportError:
     HAS_P2P = False
 
 try:
-    from .gossip_sync import GossipPeer, GossipSyncDaemon
+    from .gossip_sync import GossipSyncDaemon, load_peer_config
     HAS_GOSSIP = True
 except ImportError:
     HAS_GOSSIP = False
@@ -376,7 +376,7 @@ class SyncCoordinator:
             logger.debug("P2P transport initialized")
         return self._p2p
 
-    async def _init_gossip(self, peers: list[dict[str, Any]] | None = None) -> GossipSyncDaemon | None:
+    async def _init_gossip(self) -> GossipSyncDaemon | None:
         """Initialize gossip sync daemon if available."""
         if not HAS_GOSSIP or not self._config.enable_gossip:
             return None
@@ -384,17 +384,14 @@ class SyncCoordinator:
             logger.debug("Gossip sync disabled for shared storage provider")
             return None
         if self._gossip is None:
-            gossip_peers = []
-            if peers:
-                for p in peers:
-                    gossip_peers.append(GossipPeer(
-                        host=p.get("host", ""),
-                        port=p.get("port", self._config.gossip_port),
-                    ))
+            from app.coordination.sync_strategies import AutoSyncConfig
+
             self._gossip = GossipSyncDaemon(
-                port=self._config.gossip_port,
-                peers=gossip_peers,
-                data_dir=self._provider.selfplay_dir,
+                node_id=socket.gethostname(),
+                data_dir=self._resolve_games_dir(),
+                peers_config=load_peer_config(),
+                listen_port=self._config.gossip_port,
+                exclude_hosts=AutoSyncConfig.from_config_file().exclude_hosts,
             )
             logger.debug("Gossip sync daemon initialized")
         return self._gossip
@@ -1674,7 +1671,11 @@ class SyncCoordinator:
         if self._config.enable_gossip and not self._provider.has_shared_storage:
             gossip = await self._init_gossip()
             if gossip:
-                await gossip.start()
+                try:
+                    await gossip.start()
+                except (RuntimeError, OSError) as e:
+                    # No cluster token, or the port is taken. The other transports still work.
+                    logger.error(f"Gossip sync not started: {e}")
 
         # Run sync loop with watchdog
         while self._running:

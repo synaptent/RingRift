@@ -204,7 +204,8 @@ def test_recovery_vec_stack_strike_cpu_vs_mps_parity() -> None:
 
     _assert_states_equal(st_cpu, st_mps)
     assert int(st_cpu.buried_at[0, 1, 4, 4].item()) == 0
-    assert int(st_cpu.cap_height[0, 4, 4].item()) == 2
+    # The strike uncovers both rings and one of them pays (RR-CANON-R112, R113)
+    assert int(st_cpu.cap_height[0, 4, 4].item()) == 1
 
 
 # =============================================================================

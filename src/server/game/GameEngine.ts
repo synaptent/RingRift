@@ -1011,6 +1011,10 @@ export class GameEngine {
 
       // Check for game end - victoryResult is set if game is over
       if (result.victoryResult) {
+        // The winning turn may have begun with a capture chain. Saving it as
+        // still open would disagree with the replay when the game is reopened.
+        this.chainCaptureState = undefined;
+
         // Game is over - update the player who made the final move's time (for accurate final state)
         // but don't touch clocks while recovering and always stop all timers on live victory.
         if (!this.recovering) {
@@ -1268,11 +1272,15 @@ export class GameEngine {
   /** Older checkpoints omit some checks and include lossy JSON caches.
    * Never replace validated engine state with the serialized object. */
   public verifyInternalStateAfterReplay(
-    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>
+    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>,
+    finished = false
   ): void {
     const actual = this.getInternalStateForPersistence();
     for (const key of Object.keys(actual) as (keyof typeof actual)[]) {
       if (snapshot[key] === undefined) continue;
+      // Games won in the turn of a capture chain used to be saved with that chain
+      // still open. In a finished game nothing can follow from it, so ignore it.
+      if (finished && key === 'chainCaptureState' && !actual[key]) continue;
       let saved = snapshot[key];
       if (key === 'chainCaptureState' && snapshot.chainCaptureState) {
         const { playerNumber, startPosition, currentPosition, segments } =
