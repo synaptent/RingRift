@@ -68,13 +68,19 @@ export function useSandboxAILoop({
 
   // Ownership follows the actual board. A previous turn may resolve after a
   // replacement game has already started, including during inter-move delays.
-  type Loop = { engine: ClientSandboxEngine; continuation?: number };
+  type Loop = {
+    engine: ClientSandboxEngine;
+    continuation?: number | undefined;
+    pendingCancel?: (() => void) | undefined;
+  };
   const active = useRef<Loop | null>(null);
   const stop = useCallback((engine: ClientSandboxEngine) => {
     const loop = active.current;
     if (loop?.engine === engine) {
       active.current = null;
       if (loop.continuation !== undefined) window.clearTimeout(loop.continuation);
+      loop.pendingCancel?.();
+      loop.pendingCancel = undefined;
     }
     engine.cancelPendingAI?.();
   }, []);
@@ -138,12 +144,27 @@ export function useSandboxAILoop({
           // and layout work before running the next AI turn.
           const yieldToBrowser = (): Promise<void> => {
             return new Promise((resolve) => {
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                loop.pendingCancel = undefined;
+                resolve();
+              };
               if (typeof requestIdleCallback !== 'undefined') {
-                // Use requestIdleCallback for smoother scheduling
-                requestIdleCallback(() => resolve(), { timeout: 100 });
+                const idleId = requestIdleCallback(finish, { timeout: 100 });
+                loop.pendingCancel = () => {
+                  if (typeof cancelIdleCallback !== 'undefined') {
+                    cancelIdleCallback(idleId);
+                  }
+                  finish();
+                };
               } else {
-                // Fallback to setTimeout(0) for Safari and older browsers
-                window.setTimeout(resolve, 0);
+                const timerId = window.setTimeout(finish, 0);
+                loop.pendingCancel = () => {
+                  window.clearTimeout(timerId);
+                  finish();
+                };
               }
             });
           };
@@ -200,9 +221,20 @@ export function useSandboxAILoop({
 
           // Small delay between moves so AI-only games progress in a smooth
           // sequence rather than a single visual burst of many moves.
-          await new Promise((resolve) =>
-            window.setTimeout(resolve, Math.max(baseDelay, pace.current.minMoveMs))
-          );
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              loop.pendingCancel = undefined;
+              resolve();
+            };
+            const timerId = window.setTimeout(finish, Math.max(baseDelay, pace.current.minMoveMs));
+            loop.pendingCancel = () => {
+              window.clearTimeout(timerId);
+              finish();
+            };
+          });
         }
 
         // If the game is still active and the next player is an AI, schedule

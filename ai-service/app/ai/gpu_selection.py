@@ -224,6 +224,9 @@ GPU_TUNABLE_WEIGHTS: dict[str, float] = {
     full_key: _DEFAULT_WEIGHTS[key] for key, full_key in _FULL_PROFILE_KEY_MAP.items() if full_key
 }
 
+# How far tuning may move each weight. A negative weight avoids the feature.
+GPU_TUNING_RANGE = (-10.0, 10.0)
+
 
 def _get_weight(weights: dict[str, float] | None, key: str, default: float) -> float:
     """Get finite weight from dict supporting both simplified and full profile formats."""
@@ -242,6 +245,35 @@ def _get_weight(weights: dict[str, float] | None, key: str, default: float) -> f
         return default
     fval = float(val)
     return fval if math.isfinite(fval) else default
+
+
+def captured_stack_heights(moves: BatchMoves, state: BatchGameState) -> torch.Tensor:
+    """Height of the stack each capture jumps over, or 0 for any other move.
+
+    A capture stores only its start and landing cells. The captured stack is the
+    only stack between them.
+    """
+    size = state.board_size
+    from_y, from_x = moves.from_y.long(), moves.from_x.long()
+    to_y, to_x = moves.to_y.long(), moves.to_x.long()
+    heights = torch.zeros(moves.total_moves, dtype=torch.float32, device=moves.device)
+
+    is_capture = moves.move_type == MoveType.CAPTURE
+    for coord in (from_y, from_x, to_y, to_x):
+        is_capture = is_capture & (coord >= 0) & (coord < size)
+    idx = torch.where(is_capture)[0]
+    if idx.numel() == 0:
+        return heights
+
+    dy = (to_y - from_y)[idx].unsqueeze(1)
+    dx = (to_x - from_x)[idx].unsqueeze(1)
+    steps = torch.arange(1, size, device=moves.device).unsqueeze(0)
+    between = steps < torch.maximum(dy.abs(), dx.abs())
+    y = (from_y[idx].unsqueeze(1) + dy.sign() * steps).clamp(0, size - 1)
+    x = (from_x[idx].unsqueeze(1) + dx.sign() * steps).clamp(0, size - 1)
+    along_path = state.stack_height[moves.game_idx[idx].long().unsqueeze(1), y, x].float()
+    heights[idx] = (along_path * between.float()).amax(dim=1)
+    return heights
 
 
 def _compute_heuristic_base_scores(
@@ -311,13 +343,7 @@ def _compute_heuristic_base_scores(
     center_score = (max_dist - dist_to_center) * center_weight_per_move * in_bounds_f
 
     # === Feature 2: Capture value (for capture moves) ===
-    target_heights = state.stack_height[game_idx, safe_y, safe_x].float()
-    is_capture = (moves.move_type == MoveType.CAPTURE) & in_bounds
-    capture_score = torch.where(
-        is_capture,
-        target_heights * capture_weight_per_move,
-        torch.zeros_like(target_heights),
-    )
+    capture_score = captured_stack_heights(moves, state) * capture_weight_per_move
 
     # === Feature 3: Adjacency to own stacks ===
     current_players = state.current_player[game_idx]
@@ -372,7 +398,7 @@ def select_moves_heuristic(
 
     Features used for scoring:
     - Center distance (closer = better)
-    - Capture value (for captures: target stack height)
+    - Capture value (for captures: height of the captured stack)
     - Adjacency bonus (moves near own stacks)
     - Line potential (moves that extend lines)
 

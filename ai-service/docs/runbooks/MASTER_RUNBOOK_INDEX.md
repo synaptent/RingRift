@@ -58,6 +58,7 @@ Is the cluster responding?
     │
     └── General issues?
         ├── Coordinator errors → COORDINATOR_ERROR.md
+        ├── Cluster was off, or needs a new password → CLUSTER_RESTART_CHECKLIST.md
         ├── Cluster deployment → cluster_deployment.md
         └── General troubleshooting → TROUBLESHOOTING.md
 ```
@@ -74,6 +75,7 @@ Is the cluster responding?
 | [P2P_ORCHESTRATOR_OPERATIONS.md](P2P_ORCHESTRATOR_OPERATIONS.md) | High     | P2P orchestrator not responding         |
 | [CLUSTER_HEALTH_CRITICAL.md](CLUSTER_HEALTH_CRITICAL.md)         | Critical | Cluster health dropped below 50%        |
 | [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md)               | High     | Nodes unreachable, P2P issues           |
+| [CLUSTER_RESTART_CHECKLIST.md](CLUSTER_RESTART_CHECKLIST.md)     | Info     | Starting the cluster after it was off   |
 | [cluster_deployment.md](cluster_deployment.md)                   | Info     | Adding/removing cluster nodes           |
 
 ### Daemon Management

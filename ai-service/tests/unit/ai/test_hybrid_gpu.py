@@ -12,6 +12,7 @@ Tests cover:
 from __future__ import annotations
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import numpy as np
 
@@ -598,7 +599,7 @@ class TestHybridGPUCorrectnessRegressions:
     def test_hybrid_nn_value_player_prioritizes_canonical_captures_and_stable_softmax(self, mock_game_state):
         """Subsampling must match canonical MoveType values and softmax must not overflow on large values."""
         from app.ai.hybrid_gpu import HybridNNValuePlayer
-        from app.models import MoveType
+        from app.models import GameStatus, MoveType
 
         with patch("app.ai.hybrid_gpu.create_hybrid_evaluator", return_value=MagicMock()):
             player = HybridNNValuePlayer(
@@ -626,8 +627,8 @@ class TestHybridGPUCorrectnessRegressions:
 
         class FakeHeuristic:
             def evaluate_position(self, st):
-                scored_ids.append(st)
-                return 100.0 if st == "capture_0" else 1.0
+                scored_ids.append(st.id)
+                return 100.0 if st.id == "capture_0" else 1.0
 
         player._heuristic = FakeHeuristic()
         fake_nn = MagicMock()
@@ -635,7 +636,10 @@ class TestHybridGPUCorrectnessRegressions:
         fake_nn.evaluate_batch.return_value = (np.array([100.0, 99.5]), None)
         player.neural_net = fake_nn
 
-        with patch("app.game_engine.GameEngine.apply_move", side_effect=lambda gs, mv: mv.id):
+        def next_state(_state, move):
+            return SimpleNamespace(id=move.id, current_player=1, game_status=GameStatus.ACTIVE)
+
+        with patch("app.game_engine.GameEngine.apply_move", side_effect=next_state):
             chosen = player.select_move(mock_game_state, valid_moves=moves)
 
         assert "capture_0" in scored_ids, "Canonical OVERTAKING_CAPTURE was dropped by subsampler!"

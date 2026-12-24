@@ -52,7 +52,7 @@ from app.ai.gpu_parallel_games import (
     benchmark_parallel_games,
     evaluate_candidate_fitness_gpu,
 )
-from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
 from app.ai.multi_opponent_fitness import (
     evaluate_multi_opponent,
     MultiOpponentResult,
@@ -502,7 +502,7 @@ def run_distributed_cmaes(
             "popsize": population_size,
             "seed": seed,
             "verbose": -1,
-            "bounds": [0.0, 10.0],
+            "bounds": list(GPU_TUNING_RANGE),
         },
     )
 

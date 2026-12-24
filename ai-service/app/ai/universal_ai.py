@@ -533,6 +533,20 @@ class UniversalAI(BaseAI):
             logger.debug(f"UniversalAI: Failed to encode move: {e}")
         return -1
 
+    def _own_value(self, value: torch.Tensor, game_state: GameState) -> float:
+        """This player's value from a CNN/Hex value output.
+
+        Networks trained with one value per seat hold it in this seat's column.
+        In all others only column 0 is trained: the value for the side to move,
+        so an opponent's turn is negated. With 3-4 players that is approximate,
+        and positions with different players to move should not be compared by it
+        (see multiplayer_value.py).
+        """
+        if getattr(self.loaded_model.model, "per_player_value_heads_trained", False):
+            return float(value[0, self.player_number - 1].item())
+        result = float(value.reshape(-1)[0].item())
+        return result if game_state.current_player == self.player_number else -result
+
     def evaluate_position(self, game_state: GameState) -> float:
         """Evaluate position using the loaded model."""
         if self.loaded_model is None:
@@ -593,12 +607,7 @@ class UniversalAI(BaseAI):
                     else:
                         value = output
 
-                    # Handle multiplayer value
-                    if value.ndim >= 2 and value.shape[-1] > 1:
-                        player_idx = min(max(self.player_number - 1, 0), value.shape[-1] - 1)
-                        result = float(value[0, player_idx].item())
-                    else:
-                        result = float(value.reshape(-1)[0].item())
+                    result = self._own_value(value, game_state)
                     if not math.isfinite(result):
                         raise ValueError(f"Non-finite CNN evaluation: {result!r}")
                     return result

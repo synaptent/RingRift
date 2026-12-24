@@ -19,7 +19,7 @@ import type { PartialMove } from './useGameActions';
  * Move types that should be auto-submitted when they're the only valid option.
  * These represent situations where the player has no meaningful choice.
  */
-const NO_ACTION_MOVE_TYPES = [
+export const NO_ACTION_MOVE_TYPES = [
   'no_placement_action',
   'no_movement_action',
   'no_line_action',

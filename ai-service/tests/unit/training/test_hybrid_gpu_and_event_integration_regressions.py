@@ -22,7 +22,7 @@ from app.ai.hybrid_gpu import (
     benchmark_hybrid_evaluation,
     create_hybrid_evaluator,
 )
-from app.models import AIConfig, BoardType
+from app.models import AIConfig, BoardType, GameStatus
 from app.training.event_integration import (
     TrainingTopics,
     publish_elo_changed,
@@ -31,6 +31,130 @@ from app.training.event_integration import (
     wire_background_evaluator_events,
     wire_checkpoint_manager_events,
 )
+
+
+def _position(current_player=1, winner=None, finished=False):
+    return SimpleNamespace(
+        current_player=current_player,
+        winner=winner,
+        game_status=GameStatus.COMPLETED if finished else GameStatus.ACTIVE,
+    )
+
+
+class _FakeNetwork:
+    """Column 0 holds the value for the player to move, as in the production networks.
+
+    With ``per_seat`` each column holds that seat's own value instead.
+    """
+
+    def __init__(self, columns, per_seat=False):
+        self.columns = columns
+        self._per_seat = per_seat
+        self.per_player_value_heads_trained = False  # not loaded yet
+
+    def evaluate_batch(self, states, value_head=None):
+        self.per_player_value_heads_trained = self._per_seat
+        return [self.columns[id(s)][value_head or 0] for s in states], None
+
+
+def _hybrid_player(network, num_players, player_number):
+    with (
+        patch("app.ai.hybrid_gpu.create_hybrid_evaluator", return_value=MagicMock()),
+        patch("app.ai.neural_net.NeuralNetAI", return_value=network),
+    ):
+        player = HybridNNValuePlayer(
+            board_type="square8",
+            num_players=num_players,
+            player_number=player_number,
+            temperature=0.0,
+            prefer_gpu=False,
+        )
+    player._heuristic = MagicMock()
+    player._heuristic.evaluate_position.return_value = 1.0
+    return player
+
+
+def _choice(player, root, next_states):
+    with patch("app.game_engine.GameEngine.apply_move", side_effect=lambda _s, m: next_states[m]):
+        return player.select_move(root, valid_moves=list(next_states))
+
+
+class TestHybridNetworkValues:
+    """The hybrid player must rank moves by its own value, not the next player's."""
+
+    @pytest.mark.parametrize("player_number", [1, 2])
+    def test_two_players_prefers_the_position_that_is_bad_for_the_opponent(self, player_number):
+        root = _position(player_number)
+        good = _position(3 - player_number)
+        bad = _position(3 - player_number)
+        net = _FakeNetwork({id(root): [0.0], id(good): [-0.8], id(bad): [0.8]})
+        player = _hybrid_player(net, 2, player_number)
+
+        assert _choice(player, root, {"bad": bad, "good": good}) == "good"
+
+    def test_two_players_compares_own_turn_with_opponent_turn(self):
+        root, own, opp = _position(1), _position(1), _position(2)
+        net = _FakeNetwork({id(root): [0.0], id(own): [0.3], id(opp): [-0.6]})
+        player = _hybrid_player(net, 2, 1)
+
+        assert _choice(player, root, {"own": own, "opp": opp}) == "opp"
+        assert player.own_values([own, opp], root) == [0.3, 0.6]
+
+    @pytest.mark.parametrize("num_players", [3, 4])
+    def test_more_players_reads_the_trained_column(self, num_players):
+        """The other columns are untrained and must not decide the move."""
+        root, good, bad = _position(2), _position(3), _position(3)
+        columns = {
+            id(root): [0.2, 0.0, 0.0, 0.0],
+            id(good): [-0.4, 0.0, 0.0, 0.0],
+            id(bad): [0.8, 0.01, 0.0, 0.0],
+        }
+        player = _hybrid_player(_FakeNetwork(columns), num_players, 2)
+
+        assert _choice(player, root, {"bad": bad, "good": good}) == "good"
+        assert player.own_values([good, bad], root) == pytest.approx([0.3, -0.3])
+
+    def test_more_players_gives_no_bonus_for_passing_the_turn(self):
+        """A network that rates every player the same adds nothing to either kind of move."""
+        root, own, opp = _position(2), _position(2), _position(3)
+        columns = {id(s): [-0.7, 0.0, 0.0, 0.0] for s in (root, own, opp)}
+        player = _hybrid_player(_FakeNetwork(columns), 4, 2)
+
+        assert player.own_values([own, opp], root) == pytest.approx([0.0, 0.0])
+
+    def test_network_with_one_value_per_seat_uses_its_own_seat(self):
+        root, good, bad = _position(2), _position(3), _position(3)
+        columns = {
+            id(root): [0.0, 0.0, 0.0],
+            id(good): [0.9, 0.6, -0.9],
+            id(bad): [-0.9, -0.6, 0.9],
+        }
+        player = _hybrid_player(_FakeNetwork(columns, per_seat=True), 3, 2)
+
+        assert _choice(player, root, {"bad": bad, "good": good}) == "good"
+        assert player.own_values([good, bad], root) == [0.6, -0.6]
+
+    def test_finished_games_score_by_result(self):
+        root = _position(1)
+        next_states = {
+            "loss": _position(1, winner=2, finished=True),
+            "open": _position(2),
+            "win": _position(2, winner=1, finished=True),
+            "draw": _position(2, finished=True),
+        }
+        net = _FakeNetwork({id(root): [0.0], id(next_states["open"]): [-0.9]})
+        player = _hybrid_player(net, 2, 1)
+
+        assert player.own_values(list(next_states.values()), root) == [-1.0, 0.9, 1.0, 0.0]
+        assert _choice(player, root, next_states) == "win"
+
+    def test_evaluate_position_is_negative_when_the_opponent_stands_well(self):
+        state = _position(2)
+        player = _hybrid_player(_FakeNetwork({id(state): [0.8]}), 2, 1)
+        with patch("app.ai.hybrid_gpu.HybridNNValuePlayer", return_value=player):
+            ai = HybridNNAI(1, AIConfig(difficulty=7))
+
+        assert ai.evaluate_position(state) == pytest.approx(-0.8)
 
 
 class TestHybridGPURegressions:
@@ -106,15 +230,14 @@ class TestHybridGPURegressions:
         player.top_k = 2
         player._heuristic = MagicMock()
         player._heuristic.evaluate_position.return_value = 1.0
+        state = _position(current_player=2)
         with patch("app.game_engine.GameEngine.apply_move", side_effect=lambda s, m: s):
-            chosen = player.select_move(SimpleNamespace(), valid_moves=["m1", "m2"])
+            chosen = player.select_move(state, valid_moves=["m1", "m2"])
         assert chosen == "m2"
 
     def test_hybrid_nn_ai_evaluate_position_falls_back_on_nan_nn_output(self):
         fake_hybrid = MagicMock()
-        fake_hybrid.num_players = 2
-        fake_hybrid.neural_net = MagicMock()
-        fake_hybrid.neural_net.evaluate_batch.return_value = (np.array([float("nan")]), None)
+        fake_hybrid.own_values.return_value = [float("nan")]
 
         with patch("app.ai.hybrid_gpu.HybridNNValuePlayer", return_value=fake_hybrid):
             ai = HybridNNAI(1, AIConfig(difficulty=7))
