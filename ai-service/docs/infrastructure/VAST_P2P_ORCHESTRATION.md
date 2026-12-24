@@ -157,10 +157,14 @@ result = await transport.sync_from_sources(
 
 ```bash
 # Download from multiple sources with 16 connections each
+# The cluster token goes through standard input, so the process list does not show it
 # Replace node-1, node-2 with your instance Tailscale IPs or hostnames
-aria2c --max-connection-per-server=16 --split=16 \
+# (mirrors of one file are separated by tabs)
+printf '%s\t%s\n  header=Authorization: Bearer %s\n' \
     http://node-1:8766/models/latest.pth \
-    http://node-2:8766/models/latest.pth
+    http://node-2:8766/models/latest.pth \
+    "$(cat /etc/ringrift/cluster_auth_token)" |
+  aria2c --max-connection-per-server=16 --split=16 --input-file=-
 ```
 
 ## Environment Variables
@@ -209,7 +213,7 @@ curl http://localhost:6800/jsonrpc \
 
 1. Check process: `pgrep aria2c`
 2. Test RPC: `curl http://localhost:6800/jsonrpc -d '{"jsonrpc":"2.0","method":"aria2.getVersion","id":1}'`
-3. Check data server: `curl http://localhost:8766/`
+3. Check data server: `curl http://localhost:8766/health`
 
 ## Keepalive Manager
 

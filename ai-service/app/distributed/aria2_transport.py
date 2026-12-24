@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import ipaddress
 import logging
 import math
 import shutil
-import tempfile
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from app.config.cluster_auth import cluster_auth_headers
 from app.utils.checksum_utils import (
     LARGE_CHUNK_SIZE,
     compute_file_checksum,
@@ -46,7 +47,7 @@ from app.utils.checksum_utils import (
 # Import torrent generator and cluster manifest for P2P sync
 try:
     from app.distributed.cluster_manifest import get_cluster_manifest
-    from app.distributed.torrent_generator import get_torrent_generator
+    from app.distributed.torrent_generator import get_torrent_generator, usable_web_seeds
     HAS_TORRENT_SUPPORT = True
 except ImportError:
     HAS_TORRENT_SUPPORT = False
@@ -77,7 +78,7 @@ def _is_safe_filename(name: str) -> bool:
     return name not in (".", "..") and not name.startswith("-")
 
 
-def _is_safe_relative_path(path_str: str) -> bool:
+def is_safe_relative_path(path_str: str) -> bool:
     """Return True if path_str is a safe relative path with no traversal or control chars."""
     if not isinstance(path_str, str) or not path_str:
         return False
@@ -98,6 +99,53 @@ def _is_safe_url(url: str) -> bool:
         return False
     parsed = urlsplit(url)
     return parsed.scheme.lower() in ("http", "https", "ftp") and bool(parsed.netloc)
+
+
+def data_server_headers(*urls: str) -> dict[str, str]:
+    """Return the cluster token header for requests to these data servers.
+
+    Empty if one of them is a public address without encryption. Data servers
+    listen on private addresses only, so the request could not succeed anyway.
+    """
+    for url in urls:
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" and ipaddress.ip_address(parsed.hostname or "").is_global:
+                return {}
+        except ValueError:
+            continue  # A host name, not an address
+    return cluster_auth_headers()
+
+
+def aria2_input_entry(
+    urls: list[str],
+    filename: str,
+    directory: Path | None = None,
+    headers: dict[str, str] | None = None,
+) -> str:
+    """Build one download for aria2c's input list.
+
+    Feed the list to ``aria2c --input-file=-`` on standard input. That keeps the
+    cluster token in the headers off the disk and out of the process list.
+
+    Args:
+        urls: mirrors of the same file. All of them get the headers.
+        filename: name to save as
+        directory: folder to save in, if not the one given with --dir
+        headers: HTTP headers to send
+
+    Raises:
+        ValueError: if a value has a control character. The list is line-based,
+            so a line break could add options.
+    """
+    options = [("dir", str(directory))] if directory else []
+    options.append(("out", filename))
+    options += [("header", f"{name}: {value}") for name, value in (headers or {}).items()]
+    for value in (*urls, *(value for _, value in options)):
+        if any(ch in value for ch in "\x00\r\n\t"):
+            raise ValueError("control character in an aria2c download")
+    lines = ["\t".join(urls), *(f"  {name}={value}" for name, value in options)]
+    return "\n".join(lines) + "\n"
 
 
 def _extract_host(source_url: str) -> str:
@@ -236,12 +284,29 @@ class Aria2Transport:
         self.config = config or Aria2Config()
         self._aria2_available: bool | None = None
         self._session: Any | None = None
+        # (scheme, host, port) of the data servers that callers named
+        self._data_servers: set[tuple[str, str | None, int | None]] = set()
 
     def is_available(self) -> bool:
         """Check if aria2 transport is available."""
         if self._aria2_available is None:
             self._aria2_available = check_aria2_available()
         return self._aria2_available
+
+    def _is_data_server(self, url: str) -> bool:
+        """True if the URL leads to a cluster data server, which may see the token."""
+        try:
+            parsed = urlsplit(url)
+            origin = (parsed.scheme, parsed.hostname, parsed.port)
+        except ValueError:
+            return False
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        return origin in self._data_servers or parsed.port == self.config.data_server_port
+
+    def _auth_headers(self, *urls: str) -> dict[str, str]:
+        """Return the cluster token header, unless a URL leads outside the cluster."""
+        return data_server_headers(*urls) if all(map(self._is_data_server, urls)) else {}
 
     async def _get_session(self):
         """Get or create aiohttp session for inventory fetches."""
@@ -290,11 +355,15 @@ class Aria2Transport:
             timeout = int(get_adaptive_timeout("aria2", host, float(timeout)))
 
         inventory_url = f"{source_url.rstrip('/')}/inventory.json"
+        with suppress(ValueError):
+            parsed = urlsplit(source_url)
+            self._data_servers.add((parsed.scheme, parsed.hostname, parsed.port))
+        headers = self._auth_headers(source_url)
 
         try:
             session = await self._get_session()
             if session:
-                async with session.get(inventory_url, timeout=timeout) as resp:
+                async with session.get(inventory_url, headers=headers, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         if isinstance(data, dict):
@@ -308,6 +377,7 @@ class Aria2Transport:
                 resp = await asyncio.to_thread(
                     requests.get,
                     inventory_url,
+                    headers=headers,
                     timeout=timeout,
                 )
                 if resp.status_code == 200:
@@ -341,7 +411,7 @@ class Aria2Transport:
 
         def add_file(path: str, file_data: Any, category_hint: str | None = None) -> None:
             nonlocal total_size
-            if not isinstance(file_data, dict) or not _is_safe_relative_path(path):
+            if not isinstance(file_data, dict) or not is_safe_relative_path(path):
                 return
             clean_path = path.lstrip("/")
             name = file_data.get("name") or Path(clean_path).name
@@ -534,19 +604,21 @@ class Aria2Transport:
 
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd = self._build_aria2_command(output_dir, urls=safe_sources)
-        if filename:
-            cmd.append(f"--out={filename}")
+        cmd = self._build_aria2_command(output_dir, url_file=Path("-"))
+        entry = aria2_input_entry(
+            safe_sources, target_name, headers=self._auth_headers(*safe_sources)
+        )
 
         process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=entry.encode()),
                 timeout=self.config.timeout,
             )
 
@@ -957,6 +1029,7 @@ class Aria2Transport:
 
         try:
             generator = get_torrent_generator()
+            web_seeds = usable_web_seeds(web_seeds)
             torrent_path, info_hash = generator.create_torrent(
                 file_path,
                 web_seeds=web_seeds,
@@ -1051,21 +1124,14 @@ class Aria2Transport:
                 continue
             existing_files[filename] = (info.st_size, info.st_mtime_ns)
 
-        # Create URL list file for aria2
-        # aria2 input-file spec: mirror URLs for a single file are tab-separated on one line
-        # followed by indented options: url1\turl2\n  out=filename\n
-        url_file = None
+        # Mirrors of one file only get the token if all of them are data servers
+        input_list = "".join(
+            aria2_input_entry(sources, filename, headers=self._auth_headers(*sources))
+            for filename, sources in valid_entries.items()
+        )
         process: asyncio.subprocess.Process | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".txt", delete=False, encoding="utf-8"
-            ) as f:
-                url_file = Path(f.name)
-                for filename, sources in valid_entries.items():
-                    f.write("\t".join(sources) + "\n")
-                    f.write(f"  out={filename}\n")
-
-            cmd = self._build_aria2_command(category_dir, url_file=url_file)
+            cmd = self._build_aria2_command(category_dir, url_file=Path("-"))
 
             # Calculate reasonable timeout: base timeout + per-file overhead
             # Cap at MAX_BATCH_TIMEOUT to prevent hour-long stalls
@@ -1077,11 +1143,12 @@ class Aria2Transport:
 
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=input_list.encode()),
                 timeout=total_timeout,
             )
 
@@ -1157,9 +1224,6 @@ class Aria2Transport:
                 errors=[*rejected_errors, str(e)],
                 method="aria2",
             )
-        finally:
-            if url_file and url_file.exists():
-                url_file.unlink()
 
     async def sync_games(
         self,
@@ -1502,7 +1566,7 @@ class Aria2Transport:
             f"--retry-wait={self.config.retry_wait}",
             f"--max-tries={self.config.max_tries}",
             f"--dir={output_path.parent}",
-            f"--out={output_path.name}",
+            "--input-file=-",
             "--file-allocation=falloc",
             "--console-log-level=warn",
             "--summary-interval=0",
@@ -1513,20 +1577,22 @@ class Aria2Transport:
             cmd.append("--allow-overwrite=true")
 
         # Add Range header if resuming
+        headers = self._auth_headers(url)
         if resume and start_byte > 0:
-            cmd.append(f"--header=Range: bytes={start_byte}-")
+            headers["Range"] = f"bytes={start_byte}-"
 
-        cmd.append(url)
+        entry = aria2_input_entry([url], output_path.name, headers=headers)
 
         process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=entry.encode()),
                 timeout=self.config.timeout,
             )
 
@@ -1576,7 +1642,7 @@ class Aria2Transport:
         try:
             session = await self._get_session()
             if session:
-                headers = {"Range": "bytes=0-0"}
+                headers = {"Range": "bytes=0-0", **self._auth_headers(url)}
                 async with session.head(url, headers=headers, timeout=10) as resp:
                     # 206 = Partial Content (Range supported)
                     # 200 with Accept-Ranges header also indicates support

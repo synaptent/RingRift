@@ -21,10 +21,14 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.config.cluster_auth import remote_aria2_command
 
 # aria2 settings
 ARIA2_DATA_PORT = 8766
@@ -115,8 +119,15 @@ def distribute_model_to_instance(
     """Distribute a model to a single Vast instance using aria2."""
     model_name = os.path.basename(model_path)
 
-    # Build aria2 command with multiple sources
-    urls = ' '.join(source_urls)
+    # Build aria2 command with multiple sources. The instance adds its own copy
+    # of the cluster token, which the data servers require.
+    download = remote_aria2_command(
+        f"--max-connection-per-server={ARIA2_CONNECTIONS} --split={ARIA2_SPLIT} "
+        "--min-split-size=1M --continue=true --allow-overwrite=true",
+        url=source_urls,
+        directory="models",
+        filename=model_name,
+    )
 
     cmd = f'''
 cd ~/ringrift/ai-service 2>/dev/null || cd /root/ringrift/ai-service || exit 1
@@ -129,16 +140,8 @@ if [ -f "models/{model_name}" ]; then
 fi
 
 # Download using aria2 with multiple connections
-aria2c \\
-    --max-connection-per-server={ARIA2_CONNECTIONS} \\
-    --split={ARIA2_SPLIT} \\
-    --min-split-size=1M \\
-    --continue=true \\
-    --allow-overwrite=true \\
-    --dir=models \\
-    --out={model_name} \\
-    {urls} \\
-    2>&1 | tail -3
+{{
+{download}}} 2>&1 | tail -3
 
 if [ -f "models/{model_name}" ]; then
     echo "Downloaded {model_name}"

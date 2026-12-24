@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -68,6 +70,7 @@ from .unified_manifest import (
 )
 
 # December 2025: Centralized port constants
+from app.config.cluster_auth import AUTH_TOKEN_ENV, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -784,8 +787,12 @@ class SyncCoordinator:
                 update_data_server_status(port, False)
                 return False
 
+            # The server refuses everything without the token, which this process
+            # may have been given on its command line only.
+            token = load_cluster_auth_token()
             self._data_server_process = await asyncio.create_subprocess_exec(
-                "python", str(script_path), "serve", "--port", str(port),
+                sys.executable, str(script_path), "serve", "--port", str(port),
+                env={**os.environ, **({AUTH_TOKEN_ENV: token} if token else {})},
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
