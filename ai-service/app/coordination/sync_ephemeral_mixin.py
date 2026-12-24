@@ -21,7 +21,6 @@ import logging
 import os
 import sqlite3
 import subprocess
-import tempfile
 import time
 import uuid
 from collections import Counter
@@ -104,14 +103,16 @@ def _append_jsonl_locked(path: Path, entry: dict[str, Any]) -> None:
 
 
 def _rewrite_jsonl_locked(
-    path: Path, drop: Sequence[dict[str, Any]], *, replace: Sequence[dict[str, Any]] = (), add: Sequence[dict[str, Any]] = ()
+    path: Path, drop: Sequence[dict[str, Any]], *, replace: Sequence[dict[str, Any]] = (), keep: Sequence[dict[str, Any]] = ()
 ) -> None:
+    """Drop and replace these entries, and add those to keep that are missing. All other lines stay."""
     drop_counts = Counter(_jsonl_entry_key(e) for e in drop)
     updates: dict[str, list[dict[str, Any]]] = {}
     for e in replace:
         updates.setdefault(_jsonl_entry_key(e), []).append(e)
     with _jsonl_lock(path):
         lines: list[str] = []
+        kept: set[str | None] = set()
         if path.exists():
             with open(path, encoding="utf-8", errors="surrogateescape") as f:
                 for raw in f:
@@ -124,23 +125,23 @@ def _rewrite_jsonl_locked(
                     key = _jsonl_entry_key(parsed) if isinstance(parsed, dict) else None
                     if key and drop_counts.get(key, 0) > 0:
                         drop_counts[key] -= 1
-                    elif key and updates.get(key):
+                        continue
+                    kept.add(key)
+                    if key and updates.get(key):
                         lines.append(json.dumps(updates[key].pop(0)))
                     else:
                         lines.append(line)
-        for e in add:
-            e.setdefault("wal_id", uuid.uuid4().hex)
-            lines.append(json.dumps(e))
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        lines.extend(json.dumps(e) for e in keep if _jsonl_entry_key(e) not in kept)
+        tmp_path = path.with_name(f".{path.name}.tmp")  # Only the holder of the lock uses this name
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape") as f:
                 f.writelines(f"{line}\n" for line in lines)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_name, path)
+            os.replace(tmp_path, path)
         except BaseException:
             with suppress(OSError):
-                os.unlink(tmp_name)
+                tmp_path.unlink()
             raise
 
 
@@ -222,10 +223,8 @@ class SyncEphemeralMixin(SyncMixinBase):
             return
 
         try:
-            persisted = self.__dict__.setdefault("_wal_persisted", set())
             entries = [e for e in _read_jsonl_locked(self._wal_path) if not e.get("synced", False)]
             self._pending_games.extend(entries)
-            persisted.update(id(e) for e in entries)
             if entries:
                 logger.info(f"[AutoSyncDaemon] Recovered {len(entries)} pending games from WAL")
         except (OSError, TimeoutError) as e:
@@ -242,23 +241,16 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         try:
             _append_jsonl_locked(self._wal_path, game_entry)
-            self.__dict__.setdefault("_wal_persisted", set()).add(id(game_entry))
         except (OSError, TimeoutError) as e:
             logger.error(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
 
     def _rewrite_wal(self, removed: Sequence[dict[str, Any]] = ()) -> None:
-        """Drop only entries removed by this process, keeping all other lines."""
+        """Drop the games that this program sent. The lines of other programs stay."""
         if not self._wal_initialized or not hasattr(self, "_wal_path"):
             return
 
-        persisted = self.__dict__.setdefault("_wal_persisted", set())
-        unwritten = [g for g in self._pending_games if id(g) not in persisted]
-        if not removed and not unwritten:
-            return
         try:
-            _rewrite_jsonl_locked(self._wal_path, removed, add=unwritten)
-            persisted.update(id(g) for g in unwritten)
-            persisted.intersection_update(id(g) for g in self._pending_games)
+            _rewrite_jsonl_locked(self._wal_path, removed, keep=self._pending_games)
             logger.debug(
                 f"[AutoSyncDaemon] WAL rewritten with {len(self._pending_games)} waiting games"
             )

@@ -340,6 +340,25 @@ def test_lock_timeout_and_no_locks_keep_game_in_memory_and_log_error(
     assert "Failed to append to WAL" in caplog.text
 
 
+def test_game_that_could_not_be_listed_is_listed_with_the_next_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A game that waits only in memory reaches the list once, as soon as the lock can be had again."""
+    wal_path = tmp_path / "ephemeral_sync_wal.jsonl"
+    daemon = _make_ephemeral(tmp_path, wal_path, {})
+    listed, unlisted = ({"game_id": name, "db_path": str(tmp_path / "a.db"), "synced": False} for name in ("listed", "unlisted"))
+    daemon._pending_games.extend([listed, unlisted])
+    daemon._append_to_wal(listed)
+    with monkeypatch.context() as m:
+        m.setattr(sync_ephemeral_mixin.fcntl, "flock", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
+        daemon._append_to_wal(unlisted)
+        daemon._rewrite_wal([listed])
+    assert [json.loads(line)["game_id"] for line in wal_path.read_text().splitlines()] == ["listed"]
+
+    for _ in range(2):
+        daemon._rewrite_wal()
+        assert [json.loads(line)["game_id"] for line in wal_path.read_text().splitlines()] == ["listed", "unlisted"]
+    assert sorted(path.name for path in tmp_path.glob(".ephemeral*")) == [".ephemeral_sync_wal.jsonl-lock"]
+
+
 def test_pending_writes_two_processes_keeps_concurrent_append_and_damaged_line(tmp_path: Path) -> None:
     """_process_pending_writes keeps another process's concurrent append, updates retries, and keeps damaged lines."""
     pending_file = tmp_path / "ephemeral_pending_writes.jsonl"

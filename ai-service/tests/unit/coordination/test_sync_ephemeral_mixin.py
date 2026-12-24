@@ -203,8 +203,8 @@ class TestWALPersistence:
             content = f.read()
             assert "new_game" in content
 
-    def test_rewrite_wal_drops_entries_that_no_longer_wait(self, mock_mixin, temp_wal_dir):
-        """Test that rewrite_wal keeps only the games that still wait."""
+    def test_rewrite_wal_drops_only_the_games_that_were_sent(self, mock_mixin, temp_wal_dir):
+        """Test that rewrite_wal keeps every other line."""
         wal_path = temp_wal_dir["wal"]
         # Mixin uses self._wal_path attribute
         mock_mixin._wal_path = wal_path
@@ -215,11 +215,9 @@ class TestWALPersistence:
             f.write('{"game_id": "game1"}\n')
             f.write('{"game_id": "game2"}\n')
 
-        mock_mixin._rewrite_wal()
+        mock_mixin._rewrite_wal([{"game_id": "game1"}])
 
-        # File should be empty or not exist
-        if wal_path.exists():
-            assert wal_path.stat().st_size == 0
+        assert wal_path.read_text() == '{"game_id": "game2"}\n'
 
 
 # ============================================
