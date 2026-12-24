@@ -298,6 +298,7 @@ html:is([data-look='poster'], [data-look='chart'], [data-look='notebook']) {
 html[data-look='poster']:not(.light) {
   --color-slate-700: color-mix(in oklab, var(--color-line) 38%, var(--color-raised));
 
+  --color-emerald-300: color-mix(in oklab, var(--color-accent) 45%, var(--color-ink));
   --color-red-300: #ffccd4;
   --color-red-400: #ffbdc7;
   --color-orange-400: #ffc79c;
