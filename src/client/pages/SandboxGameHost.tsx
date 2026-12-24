@@ -74,6 +74,7 @@ import {
   RingEliminationChoice,
 } from '../../shared/types/game';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
+import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
@@ -1530,17 +1531,12 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     // Determine elimination context (territory vs recovery)
-    let territoryEliminationContext: 'territory' | 'recovery' = 'territory';
-    for (let i = moveHistory.length - 1; i >= 0; i--) {
-      const move = moveHistory[i];
-      if (move.player !== currentPlayer) {
-        break;
-      }
-      if (move.type === 'recovery_slide') {
-        territoryEliminationContext = 'recovery';
-        break;
-      }
-    }
+    const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(
+      sandboxGameState,
+      currentPlayer
+    )
+      ? 'recovery'
+      : 'territory';
 
     // Build descriptive prompt from the processed region
     const regionSpaces = lastMove.disconnectedRegions?.[0]?.spaces ?? [];

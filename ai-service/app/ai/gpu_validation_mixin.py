@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 
+from .gpu_game_types import is_hex_board
 from .gpu_move_generation import BatchMoves
 
 logger = logging.getLogger("app.ai.gpu_parallel_games")
@@ -77,10 +78,7 @@ class GPUValidationMixin:
                 move_index = move_start + offset
                 row = int(from_y_np[move_index])
                 col = int(from_x_np[move_index])
-                if self.board_type and self.board_type.lower() in (
-                    "hexagonal",
-                    "hex",
-                ):
+                if is_hex_board(self.board_size):
                     center = self.board_size // 2
                     x = col - center
                     y = row - center
@@ -122,11 +120,7 @@ class GPUValidationMixin:
         cap_to_x_np = capture_moves.to_x.cpu().numpy()
         current_player_np = self.state.current_player.cpu().numpy()
 
-        is_hex = self.board_type and self.board_type.lower() in (
-            "hexagonal",
-            "hex",
-            "hex8",
-        )
+        is_hex = is_hex_board(self.board_size)
         hex_center = self.board_size // 2 if is_hex else 0
 
         def to_cpu_coords(row: int, col: int) -> tuple[int, int]:

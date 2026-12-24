@@ -185,8 +185,8 @@ def convert_gpu_move_to_canonical(
         to_x: Destination X coordinate (-1 if N/A)
         phase: GPU GamePhase enum value
         board_type: Board type string for coordinate conversion
-        capture_target_y: Capture target Y coordinate (-1 if N/A)
-        capture_target_x: Capture target X coordinate (-1 if N/A)
+        capture_target_y: Capture target Y coordinate, or the paying stack's for a recovery (-1 if N/A)
+        capture_target_x: Capture target X coordinate, or the paying stack's for a recovery (-1 if N/A)
 
     Returns:
         Canonical move dictionary compatible with import scripts
@@ -207,9 +207,13 @@ def convert_gpu_move_to_canonical(
     if to_y >= 0 and to_x >= 0:
         move["to"] = _canvas_to_cube_coords(to_y, to_x, board_type)
 
-    # Add capture_target for capture moves (December 2025)
+    # Capture moves name their target here, recoveries the stack that paid for them
     if capture_target_y >= 0 and capture_target_x >= 0:
-        move["captureTarget"] = _canvas_to_cube_coords(capture_target_y, capture_target_x, board_type)
+        target = _canvas_to_cube_coords(capture_target_y, capture_target_x, board_type)
+        if canonical_type == "recovery_slide":
+            move["extractionStacks"] = [",".join(str(value) for value in target.values())]
+        else:
+            move["captureTarget"] = target
 
     return move
 

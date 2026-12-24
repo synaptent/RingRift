@@ -369,8 +369,8 @@ describe('VictoryAggregate - Trapped Position Stalemate', () => {
     });
   });
 
-  describe('Early LPS before trapped stalemate', () => {
-    it('should detect LPS when only one player has stacks and others have no material', () => {
+  describe('last player with rings', () => {
+    it('still needs three rounds (RR-CANON-R172)', () => {
       // Only player 1 has a stack, player 2 has no stacks and no rings
       const stacks = new Map<string, RingStack>();
       stacks.set('3,3', createStack({ x: 3, y: 3 }, 1, 2, 2));
@@ -409,9 +409,7 @@ describe('VictoryAggregate - Trapped Position Stalemate', () => {
 
       const result = evaluateVictory(state);
 
-      expect(result.isGameOver).toBe(true);
-      expect(result.winner).toBe(1);
-      expect(result.reason).toBe('last_player_standing');
+      expect(result.isGameOver).toBe(false);
     });
   });
 
@@ -584,7 +582,7 @@ describe('Validation consistency diagnostics', () => {
       createTestPlayer({ playerNumber: 2, ringsInHand: 0, eliminatedRings: 0 }),
     ];
 
-    // Player 2 has no stacks and no rings - this should be LPS for player 1
+    // Player 2 has no stacks and no rings
     const state = createTestGameState({
       board,
       boardType: 'hexagonal',
@@ -594,10 +592,8 @@ describe('Validation consistency diagnostics', () => {
 
     const result = evaluateVictory(state);
 
-    // Player 1 should win via LPS (only player with material)
-    expect(result.isGameOver).toBe(true);
-    expect(result.winner).toBe(1);
-    expect(result.reason).toBe('last_player_standing');
+    // Player 1 is the last with rings, which alone does not end the game
+    expect(result.isGameOver).toBe(false);
   });
 
   it('should correctly detect stalemate with large height stacks that cannot move far enough', () => {
