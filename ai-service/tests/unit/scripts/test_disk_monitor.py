@@ -13,6 +13,48 @@ import pytest
 from scripts import disk_monitor
 
 
+@pytest.fixture(autouse=True)
+def only_touch_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail before anything outside tmp_path is searched or deleted.
+
+    Independent of the redirects below: a clean-up that still has a fixed path such
+    as /tmp, or that reaches another folder through a link, stops here.
+    """
+    allowed = tmp_path.resolve()
+    real_glob, real_unlink, real_rmtree = disk_monitor.glob.glob, Path.unlink, disk_monitor.shutil.rmtree
+
+    def check(path: str | Path) -> None:
+        # A link itself may go, so only its folder is resolved
+        path = Path(path)
+        place = path.parent.resolve() / path.name
+        assert place.is_relative_to(allowed), f"outside the test folder: {place}"
+
+    def guarded_glob(pattern: str, *args, **kwargs) -> list[str]:
+        check(pattern.split("*")[0] + "x")
+        found = real_glob(pattern, *args, **kwargs)
+        for path in found:
+            check(path)
+        return found
+
+    def guarded_unlink(self: Path, *args, **kwargs) -> None:
+        check(self)
+        real_unlink(self, *args, **kwargs)
+
+    def guarded_rmtree(path: str | Path, *args, **kwargs) -> None:
+        check(path)
+        real_rmtree(path, *args, **kwargs)
+
+    def refuse(*args, **kwargs) -> None:
+        raise AssertionError("disk_monitor must not delete in another way")
+
+    monkeypatch.setattr(disk_monitor.glob, "glob", guarded_glob)
+    monkeypatch.setattr(Path, "unlink", guarded_unlink)
+    monkeypatch.setattr(disk_monitor.shutil, "rmtree", guarded_rmtree)
+    monkeypatch.setattr(disk_monitor.os, "remove", refuse)
+    monkeypatch.setattr(disk_monitor, "TEMP_DIR", str(tmp_path / "no_tmp"))
+    monkeypatch.setattr(disk_monitor, "SYSTEM_LOG_DIR", str(tmp_path / "no_var_log"))
+
+
 def _age(path: Path, days: float = 10.0) -> None:
     old_time = time.time() - (days * 86400)
     os.utime(path, (old_time, old_time))
