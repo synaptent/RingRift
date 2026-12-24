@@ -110,6 +110,10 @@ describe('gameViewModels', () => {
       expect(vm.weirdState).toBeDefined();
       expect(vm.weirdState?.type).toBe('structural-stalemate');
       expect(vm.weirdState?.tone).toBe('critical');
+      // The full tiebreak order (RR-CANON-R173).
+      expect(vm.weirdState?.body).toMatch(
+        /territory.*rings out.*in hand count.*markers.*last completed a turn action/i
+      );
     });
 
     it('derives last-player-standing weirdState from LPS explanation', () => {
@@ -143,6 +147,21 @@ describe('gameViewModels', () => {
       expect(vm.weirdState?.type).toBe('last-player-standing');
       expect(vm.weirdState?.tone).toBe('warning');
       expect(vm.weirdState?.title).toContain('Last Player Standing');
+      expect(vm.weirdState?.body).toContain(
+        'For 3 full rounds in a row, only one player could place, move or capture'
+      );
+
+      // When nobody else has a ring left, the game ends without three rounds.
+      gameState.players = gameState.players.map((p) =>
+        p.playerNumber === 1 ? p : { ...p, ringsInHand: 0 }
+      );
+      const early = toHUDViewModel(gameState, {
+        connectionStatus: 'connected',
+        lastHeartbeatAt: null,
+        isSpectator: false,
+        gameEndExplanation: explanation,
+      });
+      expect(early.weirdState?.body).toMatch(/^Nobody else has any rings left/);
     });
 
     it('prefers explanation-based weirdState over legacy detection', () => {
@@ -265,9 +284,9 @@ describe('gameViewModels', () => {
       expect(vm.weirdState?.type).toBe('active-no-moves-movement');
       expect(vm.weirdState?.tone).toBe('warning');
       // Avoid brittle exact copy matches; assert on the key semantic:
-      // when the player has no moves, rings are removed from the top of stacks.
+      // a blocked player chooses one stack and gives up its whole cap.
       expect(vm.weirdState?.body).toMatch(/no(where to go|moves available)/i);
-      expect(vm.weirdState?.body).toMatch(/removed from the top/i);
+      expect(vm.weirdState?.body).toMatch(/must choose one of their stacks/i);
     });
 
     it('sets decisionPhase.canSkip for territory region_order choices that include a skip option', () => {

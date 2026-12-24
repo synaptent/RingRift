@@ -11,15 +11,16 @@ export const RulesUxPhrases = {
       'Eliminated rings are permanently removed',
     ],
     territory: [
-      // Territory Control – owning more than half of all board spaces as Territory.
-      'more than half of all board spaces as Territory',
+      // Territory Control (RR-CANON-R062) – floor(spaces / players) + 1 spaces AND
+      // more than all opponents combined.
+      '33',
+      'more than (your opponent|all opponents combined)',
     ],
     structuralStalemate: [
       // Structural stalemate / plateau – no legal moves or forced eliminations remain.
       'structural stalemate',
-      // Tiebreak ladder enumeration in VictoryModal shows territory and eliminated rings separately.
-      'territory spaces',
-      'eliminated rings',
+      // Tiebreak ladder in order (RR-CANON-R173).
+      'most territory, most eliminated rings.*in hand count.*most markers, then the tied player who most recently completed a turn action',
     ],
   },
   movement: {
@@ -43,16 +44,14 @@ export const RulesUxPhrases = {
   feAnm: {
     activeNoMoves: [
       // Active–No–Moves (ANM) – no real moves available this turn.
-      'no legal placements, movements, or captures',
-      'forced elimination will now resolve automatically',
+      'cannot place, move or capture',
     ],
     forcedElimination: [
-      // Forced Elimination (FE) – caps removed until a real move is available.
+      // Forced Elimination (FE, RR-CANON-R100) – once per blocked turn the player
+      // chooses one stack and eliminates its whole cap.
       'Forced Elimination',
-      // Note: "automatically" may be omitted in some copy variants
-      'caps are removed from your stacks.*until either a real move becomes available or your stacks are gone',
-      // Curly quotes may be used in rendered text, so match both
-      'does not count as a .real move. for Last Player Standing',
+      'choose one of your stacks and eliminate its whole cap',
+      'not a real action for Last Player Standing',
     ],
   },
   lines: {
@@ -65,14 +64,18 @@ export const RulesUxPhrases = {
   },
   territory: {
     basicRegion: [
-      // Territory processing – disconnected regions and elimination in the region.
-      'disconnected region you control is processed',
-      'rings in the region are eliminated',
+      // Territory processing (RR-CANON-R140-R145) – claiming is optional and depends on
+      // who has stacks inside, not on who controls the border; the price is a whole cap.
+      'you may claim any sealed-off region in which at least one player with rings on the board has no stack',
+      'rings in it are eliminated and credited to you',
+      'the entire cap of one stack you control outside the region',
     ],
     miniRegionQ23: [
-      // Q23 mini-region edge case phrasing; currently used for docs / future scenarios.
-      'disconnected groups of empty cells',
-      'rings inside the region are eliminated',
+      // Q23 mini-region: optional claim, side-on border markers, whole cap from outside.
+      'may be claimed by the player whose turn it is',
+      'rings inside are eliminated and credited to that player',
+      'border markers that touch it side-on',
+      'the entire cap of one stack they control outside the region',
     ],
   },
 } as const;

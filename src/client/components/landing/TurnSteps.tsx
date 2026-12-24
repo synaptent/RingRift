@@ -34,7 +34,7 @@ const STEPS: ReadonlyArray<{ step: Step; title: string; body: string }> = [
   {
     step: 'claim',
     title: 'Claim',
-    body: 'Four markers in a row turn into your ground, usually for the price of a ring. So does any area you seal off.',
+    body: 'Enough of your markers in a row (four with two players) turn into your ground, usually for the price of a ring. You can also claim an area you seal off, for the top of one of your stacks.',
   },
 ];
 
