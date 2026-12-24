@@ -55,6 +55,9 @@ logger = logging.getLogger(__name__)
 # a row, so a seat that keeps the move (others blocked) cannot recurse forever.
 MAX_SAME_TURN_STEPS = 16
 
+# How far past the think time a search may run until its first root move is finished.
+FIRST_MOVE_EXTRA_SECONDS = 1.0
+
 # Interactive phases where player actions (and thus quiescence search) are valid.
 # Non-interactive phases (LINE_PROCESSING, TERRITORY_PROCESSING, FORCED_ELIMINATION)
 # are bookkeeping phases where get_valid_moves would return inappropriate move types.
@@ -481,6 +484,11 @@ class MinimaxAI(HeuristicAI):
         self.transposition_table.clear()
         self.killer_moves.clear()
 
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
+
         self._search_aborted = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -516,6 +524,7 @@ class MinimaxAI(HeuristicAI):
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -534,6 +543,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.
@@ -570,6 +580,11 @@ class MinimaxAI(HeuristicAI):
         # Clear transposition table for new search
         self.transposition_table.clear()
         self.killer_moves.clear()
+
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
 
         # Create mutable state once for the entire search
         mutable_state = ExactMutableGameState.from_immutable(game_state)
@@ -611,6 +626,7 @@ class MinimaxAI(HeuristicAI):
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -629,6 +645,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.
