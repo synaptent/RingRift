@@ -429,3 +429,212 @@ def test_the_node_checks_its_own_model_files(received, tmp_path):
         node.path, "SELECT metadata FROM match_history WHERE participant_ids LIKE '%canonical_x%' ORDER BY rowid DESC LIMIT 1"
     )
     assert json.loads(metadata)["content_sha256"]["canonical_x"] == hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+# --- Reused names, damaged rows and older databases ------------------------------------
+
+
+class Coordinator(Recorder):
+    """Its model files are not on the node: they are gone while the node takes the database in."""
+
+    def __init__(self, folder: Path):
+        super().__init__(folder / "coordinator.db")
+        self.folder = folder
+        self.models: dict[str, bytes] = {}
+
+    def hold(self, name: str, model: bytes) -> None:
+        self.models[name] = model
+        self._write_files()
+        self.elo.register_model(name, *BOARD, model_path=str(self.folder / f"{name}.pth"))
+
+    def _write_files(self) -> None:
+        for name, model in self.models.items():
+            file = self.folder / f"{name}.pth"
+            if not file.exists() or file.read_bytes() != model * 100:
+                file.write_bytes(model * 100)
+
+    def push_to(self, node: Recorder, *files_here: str) -> dict[str, int]:
+        copy = copy_of(self.path, self.folder / "push.db")
+        for name in self.models:
+            if name not in files_here:
+                (self.folder / f"{name}.pth").unlink(missing_ok=True)
+        result = elo_merge.take_in_database(node.path, copy)
+        self._write_files()
+        return result
+
+
+def links(path: Path) -> set[tuple]:
+    return set(query(path, "SELECT primary_participant_id, alias_participant_id, content_sha256 FROM participant_aliases"))
+
+
+def identities(path: Path) -> dict[str, str]:
+    return dict(query(path, "SELECT model_path, content_sha256 FROM model_identities ORDER BY last_verified_at, rowid"))
+
+
+@pytest.mark.parametrize("another_name", [False, True])
+def test_a_promotion_reaches_a_node_without_the_files(tmp_path, another_name):
+    """What the node knows about these files came from an earlier push, so it is not its own."""
+    coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
+    coordinator.hold("canonical_x", b"A")
+    if another_name:
+        coordinator.hold("v1", b"A")
+    coordinator.play("canonical_x", "m1", "canonical_x")
+    coordinator.push_to(node)
+    assert ratings(node.path)["canonical_x"] == ratings(coordinator.path)["canonical_x"]
+
+    coordinator.hold("canonical_x", b"B")
+    for _ in range(3):
+        coordinator.play("canonical_x", "m1", "m1")
+    coordinator.push_to(node)
+    assert ratings(node.path) == ratings(coordinator.path)
+    assert links(node.path) == links(coordinator.path)
+    assert identities(node.path) == identities(coordinator.path)
+    shown, right = (recorder.elo.get_rating("canonical_x", *BOARD) for recorder in (node, coordinator))
+    assert (shown.rating, shown.games_played) == (right.rating, right.games_played)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_name_never_loses_its_rating_when_the_node_has_the_old_file(tmp_path, linked):
+    """No name of the coordinator holds that model any more, so nothing says how strong it is."""
+    coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
+    coordinator.hold("canonical_x", b"A")
+    file = str(tmp_path / "canonical_x.pth")
+    if linked:
+        own = tmp_path / "own.pth"
+        own.write_bytes(b"A" * 100)
+        node.elo.register_model("own", *BOARD, model_path=str(own))
+    node.elo.register_model("canonical_x", *BOARD, model_path=file)
+    assert bool(links(node.path)) == linked
+    coordinator.hold("canonical_x", b"B")
+    for _ in range(3):
+        coordinator.play("canonical_x", "m1", "canonical_x")
+    copy = copy_of(coordinator.path, tmp_path / "push.db")
+    Path(file).write_bytes(b"A" * 100)
+
+    elo_merge.take_in_database(node.path, copy)
+    assert ratings(node.path) == ratings(coordinator.path)
+    assert node.elo.get_rating("canonical_x", *BOARD).games_played == 3
+
+
+def test_a_match_without_a_hash_is_not_rated_if_only_the_coordinator_knows_the_name_is_reused(tmp_path):
+    coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
+    coordinator.hold("canonical_x", b"A")
+    coordinator.hold("canonical_x", b"B")
+    coordinator.play("canonical_x", "m1", "canonical_x")
+    node.play("canonical_x", "m1", "m1")
+    assert coordinator.push_to(node, "canonical_x") == {"added": 1, "only_here": 1, "unrated": 1}
+    assert unrated(node.path) == ["missing content_sha256 for canonical_x"]
+
+
+def test_a_push_without_news_changes_no_rating(tmp_path):
+    """Old databases have rows of linked names that the name they are linked to does not have."""
+    coordinator, node = Coordinator(tmp_path), Recorder(tmp_path / "node.db")
+    coordinator.hold("v1", b"A")
+    coordinator.hold("canonical_x", b"A")
+    coordinator.play("canonical_x", "m1", "canonical_x")
+    for board, rating in (("square8", 1025), ("hex8", 1562)):
+        change(
+            coordinator.path,
+            "INSERT OR REPLACE INTO elo_ratings (participant_id, board_type, num_players, rating, games_played) "
+            "VALUES ('canonical_x', ?, 2, ?, 9)", board, rating,
+        )
+    rows = "SELECT participant_id, board_type, num_players, rating, games_played, peak_rating FROM elo_ratings ORDER BY 1, 2"
+    for _ in range(2):
+        coordinator.push_to(node)
+        assert query(node.path, rows) == query(coordinator.path, rows)
+
+
+def damage(path: Path, kind: str) -> None:
+    """Change the only match."""
+    if kind == "bytes":  # What EloService saved for a numpy number until December 2026
+        change(path, "UPDATE match_history SET num_players = ?", (2).to_bytes(8, "little"))
+        return
+    three = '["m1", "m2", "m3"]'
+    change(path, "UPDATE match_history SET num_players = 3, participant_ids = ?, rankings = ?", three, kind)
+
+
+DAMAGED = ["bytes", "not JSON", "[0, 1]", '["a", 1, 2]']
+
+
+@pytest.mark.parametrize("kind", DAMAGED)
+def test_a_damaged_match_does_not_stop_a_merge(tmp_path, coordinator_path, make_manager, kind):
+    Recorder(coordinator_path)
+    worker = Recorder(tmp_path / "worker.db", "database")
+    damaged = worker.play("m1", "m2", "m1")
+    damage(worker.path, kind)
+    fine = worker.play("m4", "m5", "m4")
+    assert make_manager(coordinator_path)._merge_databases_sync(copy_of(worker.path, tmp_path / "c.db")) == 2
+    assert match_ids(coordinator_path) == [damaged, fine]
+    assert set(ratings(coordinator_path)) == {"m4", "m5"}
+    assert len(unrated(coordinator_path)) == 1
+
+
+@pytest.mark.parametrize("kind", DAMAGED)
+def test_a_damaged_match_does_not_stop_a_push(received, tmp_path, kind):
+    node = Recorder(tmp_path / "node.db", "database")
+    node.play("m1", "m2", "m1")
+    damage(node.path, kind)
+    node.play("m4", "m5", "m4")
+    assert elo_merge.take_in_database(node.path, received) == {"added": 1, "only_here": 2, "unrated": 1}
+    assert set(ratings(node.path)) == {"m1", "m2", "m4", "m5"}
+    assert ratings(node.path)["m1"][1] == 1
+
+
+def test_archived_models_stay_archived_on_an_older_node(received, tmp_path):
+    change(received, "ALTER TABLE elo_ratings ADD COLUMN archived_at REAL")
+    change(received, "ALTER TABLE elo_ratings ADD COLUMN archive_reason TEXT")
+    change(received, "UPDATE elo_ratings SET archived_at = 5.0, archive_reason = 'weak' WHERE participant_id = 'm2'")
+    node = Recorder(tmp_path / "node.db")
+    node.play("m1", "m3", "m1")
+    elo_merge.take_in_database(node.path, received)
+    marks = dict(query(node.path, "SELECT participant_id, archived_at || archive_reason FROM elo_ratings"))
+    assert marks == {"m1": None, "m2": "5.0weak", "m3": None}
+    node.play("m1", "m3", "m1")
+
+
+def test_the_same_file_can_be_sent_twice(received, tmp_path):
+    """The second way to reach a node is tried when the first one takes too long."""
+    node = Recorder(tmp_path / "node.db")
+    node.play("m1", "m3", "m3")
+    sent, digest = received.read_bytes(), hashlib.sha256(received.read_bytes()).hexdigest()
+    arguments = ["take-in", str(received), "--db", str(node.path), "--sha256", digest]
+    assert elo_merge.main(arguments) == 0
+    first = ratings(node.path), match_ids(node.path)
+    assert first[0]["m1"][1:] == (2, 1, 1, 0)
+    received.write_bytes(sent)
+    assert elo_merge.main(arguments) == 0
+    assert (ratings(node.path), match_ids(node.path)) == first
+    # The first run has deleted the file that the second one was about to read
+    with pytest.raises(FileNotFoundError):
+        elo_merge.main(arguments)
+    assert (ratings(node.path), match_ids(node.path)) == first
+
+
+def test_a_file_without_ratings_is_refused(received, tmp_path):
+    node = Recorder(tmp_path / "node.db")
+    node.play("m1", "m2", "m2")
+    before = ratings(node.path)
+    change(received, "DELETE FROM elo_ratings")
+    with pytest.raises(ValueError, match="no ratings"):
+        elo_merge.take_in_database(node.path, received)
+    assert ratings(node.path) == before
+
+
+@pytest.mark.parametrize("on_both", [False, True])
+def test_databases_without_the_newer_tables(received, tmp_path, on_both):
+    node = Recorder(tmp_path / "node.db")
+    node.play("m1", "m3", "m1")
+    for path in (node.path, received) if on_both else (received,):
+        for table in elo_merge.MODEL_TABLES:
+            change(path, f"DROP TABLE {table}")
+    assert elo_merge.take_in_database(node.path, received) == {"added": 1, "only_here": 1, "unrated": 0}
+    assert ratings(node.path)["m1"][1:] == (2, 2, 0, 0)
+
+
+def test_a_database_without_the_tables_gets_them(received, tmp_path):
+    empty = tmp_path / "node.db"
+    change(empty, "CREATE TABLE something_else (a TEXT)")
+    assert elo_merge.take_in_database(empty, received) == {"added": 1, "only_here": 0, "unrated": 0}
+    node = Recorder(empty)
+    assert ratings(empty) == ratings(received)
+    node.play("m1", "m2", "m1")

@@ -46,6 +46,8 @@ from app.training.elo_aliases import (
     parse_match_metadata,
     refresh_known_content_hashes,
     resolve_merge_participant,
+    resolve_model_file_path,
+    resolve_participant_alias,
     serialize_match_metadata,
 )
 from app.training.elo_match_layout import (
@@ -64,6 +66,9 @@ logger = logging.getLogger(__name__)
 BUSY_TIMEOUT = 30.0
 # Each new candidate gets the same name, so its results say nothing about the next one
 CANDIDATE_PREFIX = "candidate_"
+MODEL_TABLES = ("participants", "model_identities", "participant_aliases")
+# What rating a match that is damaged can raise
+BAD_MATCH_ERRORS = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
 
 
 def get_pairings(match: dict[str, Any]) -> list[tuple[str, str, str | None]]:
@@ -136,15 +141,22 @@ class MatchRater:
             False if it can't be rated. No rating has changed then, and the metadata says why.
         """
         metadata, hashes, unreadable = parse_match_metadata(match.get("metadata"))
+        reason: str | None = "the game has no result"
         if finished:
-            reason, pairings, resolved_players = self._resolve(match, hashes)
-        else:
-            reason, pairings, resolved_players = "the game has no result", [], {}
+            self.cursor.execute("SAVEPOINT rating")
+            try:
+                reason, pairings, resolved_players = self._resolve(match, hashes)
+                if reason is None:
+                    self._update(match, pairings, resolved_players)
+            except BAD_MATCH_ERRORS as error:
+                self.cursor.execute("ROLLBACK TO rating")
+                reason = f"the match is damaged: {error}"
+            finally:
+                self.cursor.execute("RELEASE rating")
         if reason is not None:
             match["metadata"] = mark_unrated_metadata(metadata, unreadable, reason)
             return False
         match["metadata"] = serialize_match_metadata(unreadable if metadata is None else metadata)
-        self._update(match, pairings, resolved_players)
         return True
 
     def _resolve(
@@ -352,9 +364,10 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
     In one transaction on this node's own database, which other programs can keep open:
     1. Add the coordinator's matches that are missing here, as rated or unrated as they are there.
     2. Take over the names, models and links that are unknown here, and the ratings.
-       What this node knows about its own model files stays, so a name that holds
-       another model here gets the rating of that model. A rating that the
-       coordinator lacks goes, because it may come from matches that count again in 3.
+       What this node knows about the model files that it has stays, so a name that
+       holds another model here gets the rating of that model, if the coordinator has
+       one. A rating that the coordinator lacks goes, also one that was set by hand,
+       because it may come from matches that count again in 3.
     3. Rate the matches that the coordinator does not have yet on top.
 
     Ratings of candidates stay, because they belong to the node that tests them.
@@ -362,14 +375,15 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
     Returns:
         Counts of the matches that were added, are only here, and could not be rated.
     """
-    received = sqlite3.connect(received_path)
-    try:
+    with contextlib.closing(sqlite3.connect(f"file:{received_path.absolute()}?mode=rw", uri=True)) as received:
         if received.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError(f"{received_path} is damaged")
         rejected: list[Any] = []
         theirs = {match["game_id"]: match for match in _normalize(read_matches(received), rejected)}
         if not theirs:
             raise ValueError(f"{received_path} has no matches, so its ratings are not taken over")
+        if not received.execute("SELECT EXISTS (SELECT 1 FROM elo_ratings)").fetchone()[0]:
+            raise ValueError(f"{received_path} has no ratings to take over")
         if table_columns(received, "model_identities"):
             # They were checked against the coordinator's files. An early time makes this
             # node check its own file, if it has one there, before it relies on them.
@@ -380,64 +394,69 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, int]:
                 ) WHERE model_identities.rowid = number
             """)
             received.commit()
-        tables = {name: _read_table(received, name) for name in (
-            "participants", "elo_ratings", "model_identities", "participant_aliases"
-        )}
-    finally:
-        received.close()
-    if not db_path.exists():
-        # link() fails if another program has just made the database
-        with contextlib.suppress(FileExistsError):
-            os.link(received_path, db_path)
-            return {"added": len(theirs), "only_here": 0, "unrated": 0}
-
-    with (
-        contextlib.closing(sqlite3.connect(received_path)) as received,
-        _writing(db_path) as (cursor, unchecked),
-    ):
-        columns = match_columns(cursor)
-        added, only_here = 0, []
-        known_ids = get_known_match_ids(cursor, columns)
-        for row in sort_by_time(read_matches(cursor.connection)):
-            try:
-                match = normalize_match(row)
-            except (KeyError, TypeError, ValueError):
-                continue  # A damaged row was never rated
-            their_match = theirs.get(match["game_id"])
-            if their_match is None:
-                if _has_result(match):
-                    only_here.append(match)
-            elif "metadata" in columns:
-                metadata = _with_mark_of(match.get("metadata"), their_match.get("metadata"))
-                _save_metadata(cursor, match, metadata)
-        for game_id, match in theirs.items():
-            if game_id not in known_ids:
-                if has_text_id(columns) and not _has_result(match):
-                    rejected.append(match)
-                    continue
-                try:
-                    insert_match(cursor, columns, match)
-                    added += 1
-                except sqlite3.IntegrityError:
-                    rejected.append(match)
-
-        _take_over_models(cursor, tables)
-        _take_over_ratings(cursor, received, tables["elo_ratings"])
-
-        rater, unrated = MatchRater(cursor, unchecked), 0
-        for match in only_here:
-            rated = dict(match)
-            unrated += not rater.rate(rated)
-            if "metadata" in columns:
-                _save_metadata(cursor, match, rated["metadata"])
+        if not db_path.exists():
+            received.close()  # Moves everything into the main file
+            # link() fails if another program has just made the database
+            with contextlib.suppress(FileExistsError):
+                os.link(received_path, db_path)
+                return {"added": len(theirs), "only_here": 0, "unrated": 0}
+            return take_in_database(db_path, received_path)
+        with _writing(db_path) as (cursor, unchecked):
+            result = _take_in(cursor, unchecked, received, theirs, rejected)
     if rejected:
         logger.warning("Left out %d match(es) with no result, players or time", len(rejected))
-    result = {"added": added, "only_here": len(only_here), "unrated": unrated}
     logger.info("Took in %s: %s", received_path, result)
     return result
 
 
-def _read_table(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
+def _take_in(
+    cursor: sqlite3.Cursor,
+    unchecked: set[str],
+    received: sqlite3.Connection,
+    theirs: dict[str, dict[str, Any]],
+    rejected: list[Any],
+) -> dict[str, int]:
+    """Do the three steps of take_in_database()."""
+    _add_missing_columns(cursor, received)
+    columns = match_columns(cursor)
+    added, only_here = 0, []
+    known_ids = get_known_match_ids(cursor, columns)
+    for row in sort_by_time(read_matches(cursor.connection)):
+        try:
+            match = normalize_match(row)
+        except (KeyError, TypeError, ValueError):
+            continue  # A damaged row was never rated
+        their_match = theirs.get(match["game_id"])
+        if their_match is None:
+            if _has_result(match):
+                only_here.append(match)
+        elif "metadata" in columns:
+            metadata = _with_mark_of(match.get("metadata"), their_match.get("metadata"))
+            _save_metadata(cursor, match, metadata)
+    for game_id, match in theirs.items():
+        if game_id not in known_ids:
+            if has_text_id(columns) and not _has_result(match):
+                rejected.append(match)
+                continue
+            try:
+                insert_match(cursor, columns, match)
+                added += 1
+            except sqlite3.IntegrityError:
+                rejected.append(match)
+
+    _take_over_models(cursor, received)
+    _take_over_ratings(cursor, received)
+
+    rater, unrated = MatchRater(cursor, unchecked), 0
+    for match in only_here:
+        rated = dict(match)
+        unrated += not rater.rate(rated)
+        if "metadata" in columns:
+            _save_metadata(cursor, match, rated["metadata"])
+    return {"added": added, "only_here": len(only_here), "unrated": unrated}
+
+
+def _read_table(conn: sqlite3.Connection | sqlite3.Cursor, table: str) -> list[dict[str, Any]]:
     names = list(table_columns(conn, table))
     if not names:
         return []
@@ -457,44 +476,116 @@ def _insert_row(cursor: sqlite3.Cursor, table: str, columns: dict[str, str], row
     )
 
 
-def _take_over_ratings(
-    cursor: sqlite3.Cursor, received: sqlite3.Connection, rows: list[dict[str, Any]]
-) -> None:
+def _add_missing_columns(cursor: sqlite3.Cursor, received: sqlite3.Connection) -> None:
+    """Bring tables that this node lacks, and columns of ratings such as archived_at."""
+    for table in ("match_history", "elo_ratings", *MODEL_TABLES):
+        columns = table_columns(cursor, table)
+        if not columns:
+            for (sql,) in received.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('table', 'index') "
+                "AND sql IS NOT NULL ORDER BY type DESC, rowid", (table,)
+            ).fetchall():
+                cursor.execute(sql)
+        elif table == "elo_ratings":
+            for name, kind in table_columns(received, table).items():
+                if name not in columns:
+                    kind = kind if kind in ("INTEGER", "REAL", "TEXT") else ""
+                    cursor.execute(f'ALTER TABLE {table} ADD COLUMN "{name}" {kind}')
+
+
+def _take_over_models(cursor: sqlite3.Cursor, received: sqlite3.Connection) -> None:
+    """Take over the names, models and links, except what this node knows from its own files."""
+    participants, identities, links = MODEL_TABLES
+    path_of = {
+        row["participant_id"]: row.get("model_path") for row in _read_table(cursor, participants)
+    }
+    columns = table_columns(cursor, participants)
+    their_identities: dict[str, list[dict[str, Any]]] = {}
+    for row in _read_table(received, identities):
+        their_identities.setdefault(row["model_path"], []).append(row)
+
+    held_before: dict[str, set[str]] = {}
+    for row in _read_table(cursor, identities):
+        held_before.setdefault(row["model_path"], set()).add(row["content_sha256"])
+    for row in _read_table(received, participants):
+        name, path = row["participant_id"], row.get("model_path")
+        if name not in path_of:
+            _insert_row(cursor, participants, columns, row)
+            path_of[name] = path
+        elif (
+            "model_path" in columns and path in their_identities
+            and path != path_of[name] and not _has_file(path_of[name])
+        ):
+            cursor.execute(
+                f"UPDATE {participants} SET model_path = ? WHERE participant_id = ?", (path, name)
+            )
+            # So that it is still known that the name has stood for these
+            held_before.setdefault(path, set()).update(held_before.get(path_of[name], ()))
+            path_of[name] = path
+
+    columns = table_columns(cursor, identities)
+    for path, rows in their_identities.items():
+        contents = held_before.get(path, set())
+        if contents and _has_file(path):
+            rows = [{**row, "last_verified_at": 0} for row in rows if row["content_sha256"] not in contents]
+        else:
+            cursor.execute(f"DELETE FROM {identities} WHERE model_path = ?", (path,))
+            for content in sorted(contents - {row["content_sha256"] for row in rows}):
+                old = {"model_path": path, "content_sha256": content, "last_verified_at": 0}
+                _insert_row(cursor, identities, columns, old)
+        for row in rows:
+            _insert_row(cursor, identities, columns, row)
+
+    has_file = {name: _has_file(path) for name, path in path_of.items()}
+    columns = table_columns(cursor, links)
+    for row in _read_table(cursor, links):
+        if not (has_file.get(row["primary_participant_id"]) and has_file.get(row["alias_participant_id"])):
+            cursor.execute(f"DELETE FROM {links} WHERE id = ?", (row["id"],))
+    for row in _read_table(received, links):
+        _insert_row(cursor, links, columns, row)
+
+
+def _has_file(model_path: str | None) -> bool:
+    """Whether this node has a file there. If that can't be found out, it counts as one."""
+    try:
+        return bool(model_path) and resolve_model_file_path(model_path) is not None
+    except OSError:
+        return True
+
+
+def _take_over_ratings(cursor: sqlite3.Cursor, received: sqlite3.Connection) -> None:
     """Replace all ratings except those of candidates."""
-    columns = table_columns(cursor, "elo_ratings")
-    if not columns:
-        return
     start = len(CANDIDATE_PREFIX)
     cursor.execute(
         "DELETE FROM elo_ratings WHERE substr(participant_id, 1, ?) != ?", (start, CANDIDATE_PREFIX)
     )
+    columns = table_columns(cursor, "elo_ratings")
     theirs: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
+    for row in _read_table(received, "elo_ratings"):
         theirs.setdefault(row["participant_id"], []).append(row)
-    names = dict.fromkeys(theirs)
-    if table_columns(cursor, "participants"):
-        names.update(dict.fromkeys(
-            name for (name,) in cursor.execute("SELECT participant_id FROM participants")
-        ))
+    names = dict.fromkeys([
+        *theirs, *(row["participant_id"] for row in _read_table(cursor, "participants"))
+    ])
+    replaced, has_links = [], bool(table_columns(cursor, "participant_aliases"))
     for name in names:
         if not name.startswith(CANDIDATE_PREFIX):
-            source = find_rating_in_other_database(cursor, received, name)
-            for row in theirs.get(source, ()):
+            known_as, source = find_rating_in_other_database(cursor, received, name)
+            rows = list(theirs.get(name, ()))
+            # The row of a name that is linked both there and here is not used, and stays as it is there
+            if known_as != name or not has_links or resolve_participant_alias(cursor, name) == name:
+                rows += theirs.get(source, ())
+            by_configuration = {(row["board_type"], row["num_players"]): row for row in rows}
+            for row in by_configuration.values():
                 _insert_row(cursor, "elo_ratings", columns, {**row, "participant_id": name})
-
-
-def _take_over_models(cursor: sqlite3.Cursor, tables: dict[str, list[dict[str, Any]]]) -> None:
-    """Add the names, models and links that are not known here."""
-    known_paths: set[str] = set()
-    if table_columns(cursor, "model_identities"):
-        known_paths = {path for (path,) in cursor.execute("SELECT model_path FROM model_identities")}
-    for table, rows in tables.items():
-        columns = table_columns(cursor, table)
-        if table == "elo_ratings" or not columns:
-            continue
-        for row in rows:
-            if table != "model_identities" or row["model_path"] not in known_paths:
-                _insert_row(cursor, table, columns, row)
+            if known_as is None:
+                replaced.append(name)
+    # These show the rating of the model that the coordinator has under this name. A link
+    # would lead to a name of the model that the node has, which has no rating.
+    for name in replaced if has_links else ():
+        cursor.execute(
+            "DELETE FROM participant_aliases WHERE primary_participant_id = ? OR alias_participant_id = ?",
+            (name, name),
+        )
 
 
 def _with_mark_of(ours: Any, theirs: Any) -> Any:
