@@ -2,7 +2,7 @@
 
 > **Scope:** Design-level map of rules and orchestrator single sources of truth (SSOTs) and legacy/diagnostic surfaces.  
 > **Role:** Derived overview for maintainers; does not introduce new rules semantics or APIs.  
-> **Upstream semantics SSoT:** [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md), `COMPLETE_RULES.md`, `COMPACT_RULES.md`, and the shared TS engine + orchestrator under [`src/shared/engine`](../../src/shared/engine).  
+> **Upstream semantics SSoT:** [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md), explained by `COMPLETE_RULES.md` and `COMPACT_RULES.md` and implemented by the shared TS engine + orchestrator under [`src/shared/engine`](../../src/shared/engine).  
 > **Upstream lifecycle/API SSoT:** [`docs/architecture/CANONICAL_ENGINE_API.md`](../architecture/CANONICAL_ENGINE_API.md), shared types in [`src/shared/types/game.ts`](../../src/shared/types/game.ts), orchestrator types in [`src/shared/engine/orchestration/types.ts`](../../src/shared/engine/orchestration/types.ts), and WebSocket contracts in [`src/shared/types/websocket.ts`](../../src/shared/types/websocket.ts) and [`src/shared/validation/websocketSchemas.ts`](../../src/shared/validation/websocketSchemas.ts).  
 > **Upstream implementation-status SSoT:** [`CURRENT_STATE_ASSESSMENT.md`](../archive/historical/CURRENT_STATE_ASSESSMENT.md).  
 > **This doc:** Clarifies what is canonical vs historical/diagnostic for rules execution across TS backend, sandbox, and Python, and records known drift items for follow-up tasks.
@@ -15,7 +15,7 @@ The hierarchy below orders sources by normative authority. Higher bullets win on
 
 **1. Rules semantics (normative)**
 
-- Rules-level spec: [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) (RR-CANON rules; conflicts resolved in favour of Compact Spec as documented there).
+- Rules-level spec: [`RULES_CANONICAL_SPEC.md`](../../RULES_CANONICAL_SPEC.md) (RR-CANON rules; this document decides; if any other text or an engine disagrees, that one must change).
 - Narrative sources (commentary only): [`COMPLETE_RULES.md`](COMPLETE_RULES.md), [`COMPACT_RULES.md`](COMPACT_RULES.md).
 
 **Non-canonical / diagnostic surfaces (use cautiously)**
@@ -97,7 +97,7 @@ _Location_: [`turnOrchestrator.ts`](../../src/shared/engine/orchestration/turnOr
 
 **Execution semantics**
 
-- The orchestrator calls domain aggregates in deterministic order for a full turn (placement → movement/capture/chain_capture → line_processing → territory_processing → victory), using the canonical FSM stack ([`FSMAdapter.ts`](../../src/shared/engine/fsm/FSMAdapter.ts), [`TurnStateMachine.ts`](../../src/shared/engine/fsm/TurnStateMachine.ts)) and shared turn helpers like [`turnLogic.ts`](../../src/shared/engine/turnLogic.ts).
+- The orchestrator calls domain aggregates in deterministic order for a full turn (placement → movement/capture/chain_capture → line_processing → territory_processing → forced_elimination when required → victory), using the canonical FSM stack ([`FSMAdapter.ts`](../../src/shared/engine/fsm/FSMAdapter.ts), [`TurnStateMachine.ts`](../../src/shared/engine/fsm/TurnStateMachine.ts)) and shared turn helpers like [`turnLogic.ts`](../../src/shared/engine/turnLogic.ts).
 - All rule semantics for placement, movement, capture, lines, territory, and victory **must** flow through the aggregates listed in §1.2, not through host-specific reimplementations.
 - Aggregates may be used **directly** only in:
   - Shared engine unit tests and contract-vector generation.
@@ -277,7 +277,7 @@ enforced across hosts and CI/rollout.
 
 **Canonical invariant definition (S‑invariant and progress)**
 
-- Formal rules: `RR-CANON-R120`–`R125` (progress and S‑invariant) in `RULES_CANONICAL_SPEC.md` and the commentary in `COMPACT_RULES.md` §9.
+- Formal rules: `RR-CANON-R191` (progress and S‑invariant) in `RULES_CANONICAL_SPEC.md` and the commentary in `COMPACT_RULES.md` §9.
 - Executable S‑invariant helper (TS SSOT):
   - `computeProgressSnapshot(state: GameState): ProgressSnapshot` in
     `src/shared/engine/core.ts` with:

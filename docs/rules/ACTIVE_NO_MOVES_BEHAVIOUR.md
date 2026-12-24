@@ -11,7 +11,7 @@
 > - Implementation mapping [`RULES_IMPLEMENTATION_MAPPING.md`](RULES_IMPLEMENTATION_MAPPING.md) and rules engine architecture [`RULES_ENGINE_ARCHITECTURE.md`](../architecture/RULES_ENGINE_ARCHITECTURE.md).
 > - Python strict-invariant and parity tests under [`ai-service/tests/invariants`](../../ai-service/tests/invariants/test_active_no_moves_movement_forced_elimination_regression.py) and [`ai-service/tests/parity`](../../ai-service/tests/parity/test_active_no_moves_line_processing_regression.py).
 >
-> Where this catalogue disagrees with RR-CANON or the shared TS engine, RR-CANON + code + tests win and this file must be updated.
+> Where this catalogue or an engine disagrees with `RULES_CANONICAL_SPEC.md`, the spec wins.
 >
 > **Usage note:** Each scenario should cite the tests that exercise it; when adding or changing scenarios, include the primary Jest/pytest file name so readers can jump straight to coverage.
 
@@ -79,7 +79,7 @@ The scenarios below capture concrete shapes that have historically exercised the
   - TS short soaks and plateau diagnostics described in [`INVARIANTS_AND_PARITY_FRAMEWORK.md`](INVARIANTS_AND_PARITY_FRAMEWORK.md).
 - **RR-CANON mapping:**
   - Global placement availability in `RR-CANON-R200`.
-  - ANM definition in `RR-CANON-R201` / `RR-CANON-R203` (global actions rather than phase-local only).
+  - ANM definition in `RR-CANON-R202` / `RR-CANON-R203` (global actions rather than phase-local only).
 
 ### ANM-SCEN-03 – Movement phase with a permanently eliminated current player
 
@@ -115,7 +115,7 @@ The scenarios below capture concrete shapes that have historically exercised the
   - After each territory-processing decision, engines must recompute the territory decision surface for the moving player.
   - If no further territory decisions remain for P, the engine must either:
     - Apply forced elimination for P if required by [`RR-CANON-R072`–`R100`](../../RULES_CANONICAL_SPEC.md), or
-    - Call end-of-turn rotation to the next player with turn-material, then evaluate victory (`RR-CANON-R170`–`R173`).
+    - Call end-of-turn rotation to the next player who is not permanently eliminated (`RR-CANON-R201`), then evaluate victory (`RR-CANON-R170`–`R173`).
   - It is invalid to leave an ACTIVE / TERRITORY_PROCESSING state where the current player has no global legal actions.
 - **Implementations / tests:**
   - Python regression [`test_active_no_moves_territory_processing_regression.py`](../../ai-service/tests/invariants/test_active_no_moves_territory_processing_regression.py).
@@ -128,13 +128,13 @@ The scenarios below capture concrete shapes that have historically exercised the
 - **Shape:**
   - `gameStatus == ACTIVE`.
   - `currentPhase == line_processing`.
-  - All eligible lines have already been processed, or the moving player P has declined to process further lines where optional.
+  - All eligible lines have already been processed; line processing is mandatory and continues until none remain (`RR-CANON-R121`).
   - `get_valid_moves(state, P) == []` for the line-processing surface (no `process_line` / `choose_line_option` moves; legacy alias: `choose_line_reward`).
 - **Historical issue:** A Python invariant snapshot captured a state where the game remained ACTIVE / LINE_PROCESSING with no legal decisions for the current player, whereas TS turn logic always auto-advanced when the line decision surface emptied.
 - **Expected canonical behaviour:**
   - When no line decisions remain for P, the engine must immediately advance:
-    - Either into `territory_processing` if disconnected regions exist, or
-    - Directly to victory evaluation (`RR-CANON-R170`–`R173`) and turn rotation.
+    - Normally into `territory_processing`, recording `no_line_action` first. If there is no region to process, that phase records `no_territory_action`.
+    - Straight to `forced_elimination` when P is blocked and has no processable region (`RULES_CANONICAL_SPEC.md` §12.7).
   - No engine may leave an ACTIVE state in `line_processing` with no legal line decisions for the current player.
 - **Implementations / tests:**
   - Python parity regression [`test_active_no_moves_line_processing_regression.py`](../../ai-service/tests/parity/test_active_no_moves_line_processing_regression.py).
@@ -207,20 +207,20 @@ The scenarios below capture concrete shapes that have historically exercised the
   - P has **zero rings in hand** in this scenario (`ringsInHand[P] == 0`; eligibility itself is independent of rings in hand).
   - P has **at least one marker** of their colour on the board.
   - P has **at least one buried ring** (a ring of P's colour beneath another ring in some stack).
-  - At least one of P's markers can be slid (Moore adjacency for square, hex-adjacency for hex) to an empty cell such that it completes a line of **at least `lineLength`** consecutive markers.
+  - At least one of P's markers can be slid (Moore adjacency for square, hex-adjacency for hex) to an empty cell such that it completes a line of **at least `lineLength`** consecutive markers; or, if no such slide exists anywhere, P has a fallback slide to an empty neighbouring cell or a stack-strike into a neighbouring stack (`RR-CANON-R112`).
 - **Expected canonical behaviour:**
   - This state is **not** ANM: P has a legal **recovery action** per [`RR-CANON-R110`–`R115`](../../RULES_CANONICAL_SPEC.md).
   - Recovery action is **NOT** a real action for Last-Player-Standing purposes (unlike placements, movements, and captures). Like forced elimination, recovery does not reset the LPS countdown.
-  - P may slide one marker to complete a line, triggering:
+  - P may slide one marker. A line-forming slide triggers:
     1. Line collapse (markers → territory).
-    2. Buried ring extraction as self-elimination cost.
+    2. Extraction of one buried ring as the cost (none for Option 2).
     3. Potential territory cascade processing.
   - After recovery, P may still control zero stacks and have `ringsInHand[P] == 0`. Recovery is a survival / scoring mechanism; it does not “restore” rings to hand. P remains in turn rotation as long as they are not permanently eliminated.
   - Turn rotation does **not** depend on whether a recovery slide is currently available; if P is not permanently eliminated but has no legal recovery action, their turns are forced no‑ops recorded via bookkeeping moves rather than being skipped. In `movement` that record is `no_movement_action`, never `skip_recovery` (which needs at least one legal slide).
 - **Key constraints:**
   - Line-forming recovery requires completing a line of **at least** `lineLength` markers; overlength lines qualify and introduce the Option 1 / Option 2 choice.
   - Marker slide uses Moore adjacency (8 directions) for square boards, hex-adjacency for hexagonal.
-  - Each self-elimination cost (line + any territory claims) requires extracting a buried ring from a stack **outside** the claimed region.
+  - The line or fallback cost is one buried ring from any stack (none for Option 2). Each territory claim costs one more, from a stack **outside** the claimed region (`RR-CANON-R113`–`R114`).
 - **Implementations / tests:**
   - TS unit tests: `tests/unit/RecoveryAggregate.shared.test.ts`.
   - Python unit tests: `ai-service/tests/rules/test_recovery.py`.

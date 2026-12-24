@@ -35,7 +35,7 @@
 
 - **Ring Elimination (RR-CANON-R061):** `victoryThreshold = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))` — scales with player count (e.g., 18/24/30 for square8 with 2/3/4 players; 72/96/120 for square19; 96/128/160 for hex).
 - **Territory (RR-CANON-R062-v2):** Dual condition: `territorySpaces >= floor(totalSpaces / numPlayers) + 1` AND `territorySpaces > sum(opponents' territory)`
-- **LPS (RR-CANON-R172):** Player is only one with "real actions" for 2 consecutive full rounds
+- **LPS (RR-CANON-R172):** Player is only one with "real actions" for 3 consecutive full rounds (2 when this was written)
 
 ---
 
@@ -296,7 +296,7 @@ Games are relatively short, with LPS typically triggering before mid-game.
 
 4. **Territory Is Suppressed, Not Broken:** At 5-28% of threshold currently, territory appears non-viable. However, territory accumulation is _non-linear_—it accelerates as the board fills with markers and collapsed spaces that partition regions. Given enough moves, territory would snowball. The current low percentages reflect games ending prematurely, not a fundamental ceiling.
 
-5. **Root Cause Hypothesis:** LPS triggers too quickly relative to the pace of both material elimination AND territory accumulation. Extending game length would benefit both alternative victory paths—elimination linearly, territory exponentially. _(Note: The canonical LPS rule now requires 2 consecutive full rounds, per RR-CANON-R172.)_
+5. **Root Cause Hypothesis:** LPS triggers too quickly relative to the pace of both material elimination AND territory accumulation. Extending game length would benefit both alternative victory paths—elimination linearly, territory exponentially. _(Note: The canonical LPS rule now requires 3 consecutive full rounds, per RR-CANON-R172.)_
 
 ---
 
@@ -314,7 +314,7 @@ The empirical data suggests the root cause is **LPS triggering too quickly**, no
 
 3. **The LPS round window was the bottleneck** - Games ended before material dynamics could play out.
 
-**Implemented Intervention:** The canonical rules now require **2 consecutive full rounds** for LPS (RR-CANON-R172), which was adopted based on this analysis.
+**Implemented Intervention:** The canonical rules now require **3 consecutive full rounds** for LPS (RR-CANON-R172). Two rounds were adopted first, based on this analysis.
 
 This change:
 

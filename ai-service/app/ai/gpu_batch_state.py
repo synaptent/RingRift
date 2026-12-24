@@ -159,7 +159,9 @@ class BatchGameState:
     buried_at: torch.Tensor  # int8 count of buried rings at this position
 
     # LPS tracking (RR-CANON-R172): tensor mirrors of GameState fields.
-    # We track a full-round cycle over all non-permanently-eliminated players.
+    # A round may start at any seat, so one count runs from each starting seat
+    # (the ``_by_start`` tensors, index 1 = that seat). The fields without that
+    # suffix report the count that is furthest along.
     lps_round_index: torch.Tensor  # int32 (batch_size,)
     lps_current_round_first_player: torch.Tensor  # int8 (batch_size,) 0=unset
     lps_current_round_seen_mask: torch.Tensor  # bool (batch_size, num_players+1)
@@ -167,6 +169,10 @@ class BatchGameState:
     lps_exclusive_player_for_completed_round: torch.Tensor  # int8 (batch_size,) 0=none
     lps_consecutive_exclusive_rounds: torch.Tensor  # int16 (batch_size,)
     lps_consecutive_exclusive_player: torch.Tensor  # int8 (batch_size,) 0=none
+    lps_seen_by_start: torch.Tensor  # bool (batch_size, num_players+1, num_players+1): [start, player]
+    lps_real_action_by_start: torch.Tensor  # bool (batch_size, num_players+1, num_players+1): [start, player]
+    lps_exclusive_rounds_by_start: torch.Tensor  # int16 (batch_size, num_players+1)
+    lps_exclusive_player_by_start: torch.Tensor  # int8 (batch_size, num_players+1) 0=none
 
     # RR-CANON-R123: Pending line elimination tracking
     # When True, player must eliminate one ring via explicit move before
@@ -301,6 +307,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=torch.zeros(batch_size, dtype=torch.int8, device=device),
             lps_consecutive_exclusive_rounds=torch.zeros(batch_size, dtype=torch.int16, device=device),
             lps_consecutive_exclusive_player=torch.zeros(batch_size, dtype=torch.int8, device=device),
+            lps_seen_by_start=torch.zeros((batch_size, num_players + 1, num_players + 1), dtype=torch.bool, device=device),
+            lps_real_action_by_start=torch.zeros((batch_size, num_players + 1, num_players + 1), dtype=torch.bool, device=device),
+            lps_exclusive_rounds_by_start=torch.zeros((batch_size, num_players + 1), dtype=torch.int16, device=device),
+            lps_exclusive_player_by_start=torch.zeros((batch_size, num_players + 1), dtype=torch.int8, device=device),
 
             # Move history (9 columns: move_type, player, from_y, from_x, to_y, to_x, phase, capture_target_y, capture_target_x)
             move_history=torch.full((batch_size, max_history_moves, 9), -1, dtype=torch.int16, device=device),
@@ -399,6 +409,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=self.lps_exclusive_player_for_completed_round.clone(),
             lps_consecutive_exclusive_rounds=self.lps_consecutive_exclusive_rounds.clone(),
             lps_consecutive_exclusive_player=self.lps_consecutive_exclusive_player.clone(),
+            lps_seen_by_start=self.lps_seen_by_start.clone(),
+            lps_real_action_by_start=self.lps_real_action_by_start.clone(),
+            lps_exclusive_rounds_by_start=self.lps_exclusive_rounds_by_start.clone(),
+            lps_exclusive_player_by_start=self.lps_exclusive_player_by_start.clone(),
 
             # Move history
             move_history=self.move_history.clone(),
@@ -482,6 +496,10 @@ class BatchGameState:
             lps_exclusive_player_for_completed_round=self.lps_exclusive_player_for_completed_round.expand(n_copies).clone(),
             lps_consecutive_exclusive_rounds=self.lps_consecutive_exclusive_rounds.expand(n_copies).clone(),
             lps_consecutive_exclusive_player=self.lps_consecutive_exclusive_player.expand(n_copies).clone(),
+            lps_seen_by_start=self.lps_seen_by_start.expand(n_copies, -1, -1).clone(),
+            lps_real_action_by_start=self.lps_real_action_by_start.expand(n_copies, -1, -1).clone(),
+            lps_exclusive_rounds_by_start=self.lps_exclusive_rounds_by_start.expand(n_copies, -1).clone(),
+            lps_exclusive_player_by_start=self.lps_exclusive_player_by_start.expand(n_copies, -1).clone(),
 
             # Move history
             move_history=self.move_history.expand(n_copies, -1, -1).clone(),
@@ -718,6 +736,14 @@ class BatchGameState:
                 batch.lps_consecutive_exclusive_rounds[g] = game_state.lps_consecutive_exclusive_rounds
             if hasattr(game_state, 'lps_consecutive_exclusive_player') and game_state.lps_consecutive_exclusive_player:
                 batch.lps_consecutive_exclusive_player[g] = game_state.lps_consecutive_exclusive_player
+            # The engine keeps one count, from one starting seat. The others start afresh.
+            start = getattr(game_state, 'lps_current_round_first_player', None)
+            if start:
+                for p, had_real_action in (getattr(game_state, 'lps_current_round_actor_mask', None) or {}).items():
+                    batch.lps_seen_by_start[g, start, int(p)] = True
+                    batch.lps_real_action_by_start[g, start, int(p)] = bool(had_real_action)
+                batch.lps_exclusive_rounds_by_start[g, start] = batch.lps_consecutive_exclusive_rounds[g]
+                batch.lps_exclusive_player_by_start[g, start] = batch.lps_consecutive_exclusive_player[g]
 
             # Copy move history (columns: [move_type, player, from_y, from_x, to_y, to_x, phase, cap_y, cap_x])
             for i, move in enumerate(game_state.move_history[:max_history_moves]):

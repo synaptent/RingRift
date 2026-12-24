@@ -25,6 +25,7 @@ profile.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Mapping
 
@@ -880,6 +881,18 @@ def get_legacy_profile_key(num_players: int) -> str:
 TRAINED_PROFILES_ENV = "RINGRIFT_TRAINED_HEURISTIC_PROFILES"
 
 
+def _check_trained_profiles(profiles: object, path: str) -> None:
+    """Raise ValueError unless every profile maps names to finite numbers."""
+    if not isinstance(profiles, dict):
+        raise ValueError(f"{path}: expected an object with a 'profiles' mapping")
+    for profile_id, weights in profiles.items():
+        if not isinstance(weights, dict):
+            raise ValueError(f"{path}: profile {profile_id!r} is not a mapping of weights")
+        for name, value in weights.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{path}: {profile_id!r} has a bad value for {name!r}: {value!r}")
+
+
 def load_trained_profiles_if_available(
     path: str | None = None,
     *,
@@ -909,6 +922,12 @@ def load_trained_profiles_if_available(
     -------
     Dict[str, HeuristicWeights]
         Mapping of *newly* registered profile ids to their weights.
+
+    Raises
+    ------
+    ValueError
+        If the file is malformed or a weight is not a finite number. Nothing is
+        registered in that case.
     """
 
     if path is None:
@@ -939,7 +958,8 @@ def load_trained_profiles_if_available(
     with open(path, encoding="utf-8") as f:
         payload = json.load(f)
 
-    profiles = payload.get("profiles", {})
+    profiles = payload.get("profiles", {}) if isinstance(payload, dict) else None
+    _check_trained_profiles(profiles, path)
     loaded: dict[str, HeuristicWeights] = {}
 
     for pid, weights in profiles.items():
