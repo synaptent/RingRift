@@ -797,9 +797,16 @@ class UnifiedModelLoader:
         # Apply NNUE-specific migration if needed (V1 -> V2 feature padding)
         if architecture in {ModelArchitecture.NNUE_VALUE_ONLY, ModelArchitecture.NNUE_WITH_POLICY}:
             from app.ai.nnue import (
+                _collapse_multiplayer_output,
                 _migrate_legacy_state_dict,
                 FEATURE_DIMS,
             )
+            if architecture is ModelArchitecture.NNUE_VALUE_ONLY:
+                # 3- and 4-player networks have one output per player. Fold them
+                # into the single output of this network, as the service does.
+                folded, outputs = _collapse_multiplayer_output(state_dict)
+                if outputs == config.num_players:
+                    state_dict = folded
             arch_version = metadata.get("architecture_version", "v1.0.0")
             target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
             state_dict, detected_version = _migrate_legacy_state_dict(
