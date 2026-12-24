@@ -57,6 +57,7 @@ from app.training.elo_algorithms import (
     is_random_participant,
     pairwise_base_k,
 )
+from app.training.elo_aliases import resolve_participant_alias
 from app.training.elo_api import (
     get_database_stats,  # noqa: F401
     get_elo_trend,  # noqa: F401
@@ -729,6 +730,11 @@ class EloService(EloReportingMixin):
             FROM model_identities mi
             JOIN participants p ON mi.model_path = p.model_path
             WHERE mi.content_sha256 = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM model_identities newer
+                WHERE newer.model_path = mi.model_path
+                  AND (newer.last_verified_at, newer.id) > (mi.last_verified_at, mi.id)
+              )
             ORDER BY p.created_at ASC
             LIMIT 1
         """, (content_sha256,))
@@ -751,16 +757,8 @@ class EloService(EloReportingMixin):
                 "DELETE FROM participant_aliases WHERE (alias_participant_id = ? OR primary_participant_id = ?) AND content_sha256 != ?",
                 (alias_id, alias_id, content_sha256),
             )
-            seen, cur = {alias_id}, primary_id
-            while cur:
-                if cur in seen:
-                    return
-                seen.add(cur)
-                row = conn.execute(
-                    "SELECT primary_participant_id FROM participant_aliases WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1",
-                    (cur,),
-                ).fetchone()
-                cur = row[0] if row else None
+            if resolve_participant_alias(conn, primary_id) == alias_id:
+                return
             conn.execute(
                 "INSERT INTO participant_aliases (primary_participant_id, alias_participant_id, content_sha256) VALUES (?, ?, ?) "
                 "ON CONFLICT(primary_participant_id, alias_participant_id) DO UPDATE SET content_sha256 = excluded.content_sha256, created_at = strftime('%s', 'now')",
@@ -770,20 +768,7 @@ class EloService(EloReportingMixin):
 
     def _resolve_participant_alias(self, participant_id: str) -> str:
         """Resolve a participant ID to its primary ID if it's an alias."""
-        conn = self._get_connection()
-        current = participant_id
-        visited = {current}
-        while True:
-            cursor = conn.execute(
-                "SELECT primary_participant_id FROM participant_aliases "
-                "WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1",
-                (current,),
-            )
-            row = cursor.fetchone()
-            if not row or row[0] in visited:
-                return current
-            current = row[0]
-            visited.add(current)
+        return resolve_participant_alias(self._get_connection(), participant_id)
 
     def get_model_identity(self, model_path: str) -> dict[str, Any] | None:
         """Get stored identity information for a model file.

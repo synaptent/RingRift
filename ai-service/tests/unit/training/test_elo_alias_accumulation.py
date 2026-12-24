@@ -190,3 +190,115 @@ def test_re_registering_promoted_primary_does_not_create_alias_cycle(tmp_path, m
     updated = svc.get_rating("v13", "square8", 2)
     assert updated.rating > before.rating
     assert updated.games_played == before.games_played + 1
+
+
+def test_preexisting_alias_cycle_resolves_identically_in_service_and_db_sync(tmp_path: Path) -> None:
+    """Pre-existing alias cycles (e.g. canonical_* <-> ringrift_best_*) and tails resolve identically in EloService and elo_db_sync."""
+    svc_db = tmp_path / "svc_cycle.db"
+    sync_db = tmp_path / "sync_cycle.db"
+    src_db = tmp_path / "src_cycle.db"
+
+    svc = EloService(db_path=svc_db, enforce_single_writer=False, use_raft=False)
+    target = EloService(db_path=sync_db, enforce_single_writer=False, use_raft=False)
+    src = EloService(db_path=src_db, enforce_single_writer=False, use_raft=False)
+
+    for inst in (svc, target):
+        for _ in range(2):
+            inst.record_match("alpha", "seed_opp", "alpha", "square8", 2)
+            inst.record_match("beta", "seed_opp2", "seed_opp2", "square8", 2)
+        with inst._transaction() as conn:
+            conn.executemany(
+                "INSERT INTO participant_aliases (primary_participant_id, alias_participant_id, content_sha256) VALUES (?, ?, 'cycle_hash')",
+                [("alpha", "beta"), ("beta", "alpha"), ("beta", "0_tail")],
+            )
+
+    with sqlite3.connect(sync_db) as conn:
+        for name in ("alpha", "beta", "0_tail"):
+            assert svc._resolve_participant_alias(name) == "alpha"
+            assert elo_db_sync.resolve_alias(conn.cursor(), name) == "alpha"
+
+    matches = [
+        ("alpha", "opp_a", "alpha"),
+        ("beta", "opp_b", "beta"),
+        ("0_tail", "opp_c", "0_tail"),
+    ]
+    for a, b, w in matches:
+        svc.record_match(a, b, w, "square8", 2)
+        src.record_match(a, b, w, "square8", 2)
+
+    merged = elo_db_sync.merge_matches_into_db(sync_db, elo_db_sync.get_new_matches(src_db, 0))
+    assert merged == 3
+
+    for name in ("alpha", "beta", "0_tail", "opp_a", "opp_b", "opp_c"):
+        r_svc = svc.get_rating(name, "square8", 2)
+        r_sync = target.get_rating(name, "square8", 2)
+        assert r_svc.rating == pytest.approx(r_sync.rating, abs=1e-9)
+        assert r_svc.games_played == r_sync.games_played
+        assert r_svc.wins == r_sync.wins
+        assert r_svc.losses == r_sync.losses
+        assert r_svc.draws == r_sync.draws
+
+
+def test_resolve_alias_treats_missing_identity_tables_as_contents_unknown(tmp_path: Path) -> None:
+    """A minimal database lacking participants or model_identities tables must still resolve aliases without error."""
+    from app.training.elo_aliases import resolve_participant_alias
+
+    db_path = tmp_path / "minimal_aliases.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE participant_aliases ("
+            "primary_participant_id TEXT, alias_participant_id TEXT, content_sha256 TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO participant_aliases VALUES (?, ?, ?)",
+            [("primary_m", "alias_m", "sha1"), ("b_loop", "a_loop", "sha2"), ("a_loop", "b_loop", "sha2")],
+        )
+        assert resolve_participant_alias(conn, "alias_m") == "primary_m"
+        assert resolve_participant_alias(conn, "a_loop") == "a_loop"
+        assert resolve_participant_alias(conn, "b_loop") == "a_loop"
+
+
+def test_held_content_propagates_non_missing_table_operational_error(tmp_path: Path) -> None:
+    """OperationalErrors other than missing identity tables (e.g. database is locked) must not be swallowed."""
+    from app.training.elo_aliases import _held_content, resolve_participant_alias
+
+    db_path = tmp_path / "locked_aliases.db"
+    writer = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        writer.execute(
+            "CREATE TABLE participant_aliases ("
+            "primary_participant_id TEXT, alias_participant_id TEXT, content_sha256 TEXT)"
+        )
+        writer.execute("CREATE TABLE participants (participant_id TEXT, model_path TEXT)")
+        writer.execute(
+            "CREATE TABLE model_identities (model_path TEXT, content_sha256 TEXT, last_verified_at REAL)"
+        )
+        writer.execute("INSERT INTO participant_aliases VALUES ('old_primary', 'alias_m', 'old_sha')")
+        writer.execute("INSERT INTO participants VALUES ('alias_m', '/models/alias.pth')")
+        writer.execute("INSERT INTO model_identities VALUES ('/models/alias.pth', 'new_sha', 2.0)")
+
+        # Case 1: real SQLite exclusive lock raises OperationalError from _held_content.
+        writer.execute("BEGIN EXCLUSIVE")
+        reader = sqlite3.connect(db_path, timeout=0.0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                _held_content(reader, "alias_m")
+        finally:
+            reader.close()
+            writer.execute("ROLLBACK")
+
+        # Case 2: OperationalError during the identity lookup inside resolve_participant_alias
+        # must propagate rather than falling back to "contents unknown" and following a stale link.
+        class _LockOnIdentityLookup:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+
+            def execute(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Cursor:
+                if "JOIN model_identities" in sql:
+                    raise sqlite3.OperationalError("database is locked")
+                return self._inner.execute(sql, params)
+
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            resolve_participant_alias(_LockOnIdentityLookup(writer), "alias_m")
+    finally:
+        writer.close()

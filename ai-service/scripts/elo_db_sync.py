@@ -69,6 +69,7 @@ from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING, get_pinned_baseline_rating
 from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
+from app.training.elo_aliases import resolve_participant_alias
 from app.training.elo_algorithms import (
     build_resolved_elo_updates,
     compute_elo_update,
@@ -511,16 +512,7 @@ def get_pairings(match: dict[str, Any]) -> list[tuple[str, str, str | None]]:
 
 def resolve_alias(cursor: sqlite3.Cursor, participant_id: str) -> str:
     """Follow EloService's participant_aliases to the primary id of the same model."""
-    seen = {participant_id}
-    while True:
-        row = cursor.execute(
-            "SELECT primary_participant_id FROM participant_aliases"
-            " WHERE alias_participant_id = ? ORDER BY rowid DESC LIMIT 1", (participant_id,)
-        ).fetchone()
-        if not row or row[0] in seen:
-            return participant_id
-        participant_id = row[0]
-        seen.add(participant_id)
+    return resolve_participant_alias(cursor, participant_id)
 
 
 def start_rating(
