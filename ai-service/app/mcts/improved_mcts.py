@@ -18,6 +18,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -327,7 +328,8 @@ class ImprovedMCTS:
     def search(
         self,
         state: GameState,
-        add_noise: bool = True
+        add_noise: bool = True,
+        should_stop: Callable[[], bool] | None = None,
     ) -> int:
         """
         Run MCTS search and return best move.
@@ -335,6 +337,8 @@ class ImprovedMCTS:
         Args:
             state: Current game state
             add_noise: Whether to add Dirichlet noise to root
+            should_stop: Asked between steps; once true, no more simulations
+                are run. The first one always runs, so a move has a visit.
 
         Returns:
             Best move according to search
@@ -372,14 +376,16 @@ class ImprovedMCTS:
             self._add_noise(self.root, legal_moves)
 
         # Run simulations
-        for _ in range(self.config.num_simulations):
-            self._simulate(state)
+        for done in range(self.config.num_simulations):
+            if done and should_stop is not None and should_stop():
+                break
+            self._simulate(state, should_stop if done else None)
 
         # Select best move
         return self._select_best_move(self.root)
 
-    def _simulate(self, root_state: GameState):
-        """Run one MCTS simulation."""
+    def _simulate(self, root_state: GameState, should_stop: Callable[[], bool] | None = None):
+        """Run one MCTS simulation (dropped if ``should_stop`` turns true on the way down)."""
         node = self.root
         state = root_state
         path = [node]
@@ -389,6 +395,8 @@ class ImprovedMCTS:
             move, child = self._select_child(node, state)
             if child is None:
                 break
+            if should_stop is not None and should_stop():
+                return
 
             state = state.apply_move(move)
             node = child
