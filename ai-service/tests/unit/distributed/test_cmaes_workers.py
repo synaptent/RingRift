@@ -391,7 +391,8 @@ def test_gpu_coordinator_gets_in(worker, monkeypatch, quiet, written_as):
     coordinator = gpu_cmaes.DistributedCoordinator([written_as.format(address)], games_per_eval=2)
     population = [np.ones(len(gpu_cmaes.WEIGHT_NAMES))] * 2
     assert coordinator.check_workers()[url]["status"] == "healthy"
-    assert coordinator.evaluate_population(population)[0] == [0.0, 0.0]
+    with pytest.raises(RuntimeError, match="All 2 evaluations failed.*HTTP 401"):
+        coordinator.evaluate_population(population)
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert coordinator.evaluate_population(population)[0] == [FITNESS, FITNESS]
 
@@ -401,9 +402,60 @@ def test_unified_coordinator_gets_in(worker, monkeypatch, quiet):
     coordinator = unified_cmaes.DistributedCoordinator([url], unified_cmaes.CMAESConfig())
     candidates = [{"w": 1.0}, {"w": 2.0}]
     assert coordinator.check_workers()[url]["status"] == "healthy"
-    assert coordinator.evaluate_candidates(candidates, {"w": 1.0}) == [0.0, 0.0]
+    with pytest.raises(RuntimeError, match="All 2 evaluations failed.*HTTP 401"):
+        coordinator.evaluate_candidates(candidates, {"w": 1.0})
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert coordinator.evaluate_candidates(candidates, {"w": 1.0}) == [FITNESS, FITNESS]
+
+
+@pytest.mark.parametrize("name", ["gpu", "unified"])
+def test_a_generation_without_any_result_stops_the_run(worker, token, monkeypatch, tmp_path, name):
+    """One failed candidate scores 0, but a run that measures nothing must not look finished."""
+    url = f"http://{LOOPBACK}:{worker(name)}"
+    module = {"gpu": gpu_cmaes, "unified": unified_cmaes}[name]
+    target = {"gpu": "evaluate_candidate_fitness_gpu", "unified": "evaluate_fitness"}[name]
+    score = {"gpu": FITNESS, "unified": (FITNESS, {})}[name]
+    monkeypatch.setattr(module, target, MagicMock(side_effect=[ValueError("no games"), score]))
+    if name == "gpu":
+        vectors = [np.ones(len(gpu_cmaes.WEIGHT_NAMES))] * 2
+        scores = gpu_cmaes.DistributedCoordinator([url]).evaluate_population(vectors)[0]
+    else:
+        coordinator = unified_cmaes.DistributedCoordinator([url], unified_cmaes.CMAESConfig())
+        scores = coordinator.evaluate_candidates([{"w": 1.0}] * 2, {"w": 1.0})
+    assert sorted(scores) == [0.0, FITNESS]
+
+    monkeypatch.setattr(module, target, MagicMock(side_effect=ValueError("no games")))
+    strategy = MagicMock()
+    strategy.CMAEvolutionStrategy.return_value.ask.return_value = [
+        np.ones(len(gpu_cmaes.WEIGHT_NAMES if name == "gpu" else unified_cmaes.HEURISTIC_WEIGHT_KEYS))
+    ] * 2
+    strategy.CMAEvolutionStrategy.return_value.stop.side_effect = [False, True]
+    monkeypatch.setitem(sys.modules, "cma", strategy)
+    monkeypatch.setattr(unified_cmaes, "cma", strategy)
+    monkeypatch.setattr(unified_cmaes, "PYCMA_AVAILABLE", True)
+    with pytest.raises(RuntimeError, match="All 2 evaluations failed"):
+        if name == "gpu":
+            gpu_cmaes.run_distributed_cmaes([url], "square8", 2, 1, 2, 2, str(tmp_path))
+        else:
+            unified_cmaes.run_distributed_cmaes(
+                unified_cmaes.CMAESConfig(backend="pycma", workers=[url], output_dir=str(tmp_path))
+            )
+    assert not list(tmp_path.rglob("final_results.json"))
+
+
+@pytest.mark.parametrize("num_players", [2, 3])
+def test_unified_worker_without_cuda_plays_real_games(token, num_players):
+    config = unified_cmaes.CMAESConfig(
+        worker_port=_free_port(), use_gpu=False, num_players=num_players, games_per_eval=2, max_moves=8
+    )
+    threading.Thread(target=unified_cmaes.run_http_worker, args=(config,), daemon=True).start()
+    _wait_until_up(config.worker_port)
+    url = f"http://{LOOPBACK}:{config.worker_port}"
+    coordinator = unified_cmaes.DistributedCoordinator([url], config)
+    weights = config.baseline_weights
+    assert coordinator.check_workers()[url]["status"] == "healthy"
+    # Too few moves to finish a game, which counts as a draw
+    assert coordinator.evaluate_candidates([weights], weights) == [0.5]
 
 
 def test_robust_coordinator_gets_in(worker, monkeypatch, quiet):
@@ -552,11 +604,12 @@ def machine(tmp_path):
     bin_dir.mkdir()
     health = '{"status": "healthy", "tasks_completed": 7}'
     for name, body in {
-        # Runs the command as this machine, with its own copy of /etc
+        # Runs the command as this machine, with its own /etc and /tmp. /tmp goes first, as
+        # tmp_path can be below it
         "ssh": f"""
             while [ "$1" != host ]; do shift; done; shift
             echo "ssh $*" >> {log}
-            command=$(printf '%s' "$*" | sed 's#/etc/ringrift#{tmp_path}/etc#; s#/tmp/#{tmp_path}/#')
+            command=$(printf '%s' "$*" | sed 's#/tmp/#{tmp_path}/#; s#/etc/ringrift#{tmp_path}/etc#')
             exec bash -c "$command" """,
         "python": f'echo "python $* file=$RINGRIFT_CLUSTER_AUTH_TOKEN_FILE" >> {log}',
         "curl": f"""

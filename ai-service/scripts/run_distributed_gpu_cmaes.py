@@ -399,7 +399,7 @@ class DistributedCoordinator:
                 )
                 if resp.ok:
                     result = resp.json()
-                    return idx, result["fitness"], None
+                    return idx, result["fitness"], result.get("error")
                 return idx, 0.0, f"HTTP {resp.status_code}"
             except Exception as e:
                 return idx, 0.0, str(e)
@@ -411,13 +411,17 @@ class DistributedCoordinator:
         ]
 
         # Execute in parallel
+        errors = []
         with ThreadPoolExecutor(max_workers=len(self.worker_urls)) as executor:
             futures = [executor.submit(evaluate_on_worker, item) for item in work_items]
             for future in as_completed(futures):
                 idx, fitness, error = future.result()
                 if error:
                     logger.warning(f"Task {idx} failed: {error}")
+                    errors.append(error)
                 fitness_scores[idx] = fitness
+        if errors and len(errors) == len(population):
+            raise RuntimeError(f"All {len(errors)} evaluations failed, the last with: {errors[-1]}")
 
         elapsed = time.time() - start
         total_games = len(population) * self.games_per_eval

@@ -310,10 +310,15 @@ def evaluate_fitness_cpu(
     max_moves: int = 200,
 ) -> tuple[float, dict[str, Any]]:
     """Evaluate fitness using CPU game simulation."""
-    from app.ai.heuristic_ai import HeuristicAI
+    from app.models import GameStatus
     from app.rules.default_engine import DefaultRulesEngine
+    from app.training.env import TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD
+    from app.training.initial_state import create_initial_state
+    from scripts.run_cmaes_optimization import create_heuristic_ai_with_weights
 
-    board_enum = BOARD_TYPE_MAP.get(board_type.lower())
+    board_enum = BOARD_TYPE_MAP[board_type.lower()]
+    eval_mode = TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD.get(board_enum, "full")
+    engine = DefaultRulesEngine()
 
     candidate_wins = 0
     baseline_wins = 0
@@ -322,29 +327,26 @@ def evaluate_fitness_cpu(
 
     for game_idx in range(games_per_eval):
         # Create game state
-        game_state = DefaultRulesEngine.create_initial_state(
-            board_type=board_enum,
-            num_players=num_players,
-        )
+        game_state = create_initial_state(board_type=board_enum, num_players=num_players)
 
-        # Create AIs
-        ais = []
-        for p in range(num_players):
-            ai = HeuristicAI(player_number=p + 1)
-            if (game_idx + p) % 2 == 0:
-                ai.apply_weights(candidate_weights)
-            else:
-                ai.apply_weights(baseline_weights)
-            ais.append(ai)
+        # Create AIs. Both games of a pair use the same seeds with the sides swapped
+        ais = [
+            create_heuristic_ai_with_weights(
+                p + 1,
+                candidate_weights if (game_idx + p) % 2 == 0 else baseline_weights,
+                rng_seed=game_idx // 2 * num_players + p,
+                heuristic_eval_mode=eval_mode,
+            )
+            for p in range(num_players)
+        ]
 
         # Play game
         moves = 0
-        while not game_state.is_terminal and moves < max_moves:
-            current_player = game_state.current_player
-            ai = ais[current_player - 1]
-            move = ai.select_move(game_state)
-            if move:
-                game_state = DefaultRulesEngine.apply_move(game_state, move)
+        while game_state.game_status == GameStatus.ACTIVE and moves < max_moves:
+            move = ais[game_state.current_player - 1].select_move(game_state)
+            if not move:
+                raise RuntimeError(f"No move for player {game_state.current_player} in an active game")
+            game_state = engine.apply_move(game_state, move)
             moves += 1
 
         total_moves += moves
@@ -867,13 +869,17 @@ class DistributedCoordinator:
         ]
 
         # Execute in parallel
+        errors = []
         with ThreadPoolExecutor(max_workers=len(self.worker_urls)) as executor:
             futures = [executor.submit(evaluate_on_worker, item) for item in work_items]
             for future in as_completed(futures):
                 idx, fitness, error = future.result()
                 if error:
                     logger.warning(f"Task {idx} failed: {error}")
+                    errors.append(error)
                 fitness_scores[idx] = fitness
+        if errors and len(errors) == len(candidates):
+            raise RuntimeError(f"All {len(errors)} evaluations failed, the last with: {errors[-1]}")
 
         elapsed = time.time() - start
         total_games = len(candidates) * self.config.games_per_eval
