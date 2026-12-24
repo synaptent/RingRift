@@ -1,11 +1,26 @@
 """AIFactory must forward board_type to Gumbel MCTS (hex boards otherwise load the square8 model class)."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.ai.factory import AIFactory
 from app.models import AIConfig, AIType, BoardType
 
-PY = pytest.importorskip("torch")
+pytest.importorskip("torch")
+
+
+@pytest.fixture(autouse=True)
+def network_boards(monkeypatch):
+    """Stand in for the network, whose files are not in the repository, and note its board."""
+    boards = []
+
+    def network(player_number, config, board_type=None):
+        boards.append(board_type)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("app.ai.gumbel_mcts_ai.NeuralNetAI", network)
+    return boards
 
 
 def _cfg(bt: str) -> AIConfig:
@@ -16,28 +31,21 @@ def _cfg(bt: str) -> AIConfig:
     )
 
 
-def _build(fn):
-    try:
-        return fn()
-    except (FileNotFoundError, OSError) as exc:  # model file absent
-        pytest.skip(f"model file absent: {exc}")
-
-
 @pytest.mark.parametrize("bt", ["hex8", "square8"])
-def test_create_forwards_board_type(bt):
-    ai = _build(lambda: AIFactory.create(AIType.GUMBEL_MCTS, 1, _cfg(bt), board_type=bt))
+def test_create_forwards_board_type(bt, network_boards):
+    ai = AIFactory.create(AIType.GUMBEL_MCTS, 1, _cfg(bt), board_type=bt)
     assert ai.board_type == BoardType(bt)
+    assert network_boards == [BoardType(bt)]
 
 
-def test_create_from_difficulty_forwards_board_type_hex8():
-    ai = _build(
-        lambda: AIFactory.create_from_difficulty(
-            8, 1, num_players=2, board_type="hex8", think_time_override=1, rng_seed=1
-        )
+def test_create_from_difficulty_forwards_board_type_hex8(network_boards):
+    ai = AIFactory.create_from_difficulty(
+        8, 1, num_players=2, board_type="hex8", think_time_override=1, rng_seed=1
     )
     assert ai.board_type == BoardType.HEX8
+    assert network_boards == [BoardType.HEX8]
 
 
 def test_create_without_board_type_unchanged():
-    ai = _build(lambda: AIFactory.create(AIType.GUMBEL_MCTS, 1, _cfg("square8")))
+    ai = AIFactory.create(AIType.GUMBEL_MCTS, 1, _cfg("square8"))
     assert ai.board_type == BoardType.SQUARE8

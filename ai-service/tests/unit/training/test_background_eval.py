@@ -1102,16 +1102,9 @@ class TestAutoWiring:
 
     def test_auto_wire_returns_none_no_coordinator(self):
         """Should return None when no training coordinator available."""
-        # The import happens inside the function, so we patch at module level
+        # None makes the import inside the function raise ImportError
         with patch.dict('sys.modules', {'app.coordination.training_coordinator': None}):
-            with patch(
-                "app.coordination.training_coordinator.get_training_coordinator",
-                side_effect=ImportError,
-                create=True,
-            ):
-                result = auto_wire_from_training_coordinator()
-                # Should return None when ImportError occurs
-                assert result is None
+            assert auto_wire_from_training_coordinator() is None
 
     def test_auto_wire_returns_none_coordinator_none(self):
         """Should return None when coordinator returns None."""
