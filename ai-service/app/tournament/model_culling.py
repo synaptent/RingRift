@@ -32,11 +32,12 @@ import sys
 import tempfile
 import time
 import urllib.error
-import urllib.request
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from app.config.cluster_auth import AUTH_TOKEN_ENV, load_cluster_auth_token
 
 logger = logging.getLogger(__name__)
 
@@ -371,6 +372,8 @@ class ModelCullingController:
         # Try using the elo_db_sync script
         sync_script = Path(__file__).parent.parent.parent / "scripts" / "elo_db_sync.py"
         if sync_script.exists():
+            # This process may know the token from its command line only
+            token = load_cluster_auth_token()
             try:
                 result = subprocess.run(
                     [sys.executable, str(sync_script), "--mode", "cluster-sync"],
@@ -378,7 +381,11 @@ class ModelCullingController:
                     text=True,
                     timeout=120,
                     cwd=str(sync_script.parent.parent),
-                    env={**os.environ, "PYTHONPATH": str(sync_script.parent.parent)}
+                    env={
+                        **os.environ,
+                        "PYTHONPATH": str(sync_script.parent.parent),
+                        **({AUTH_TOKEN_ENV: token} if token else {}),
+                    },
                 )
                 if result.returncode == 0:
                     logger.info(f"[Culling] Cluster sync completed: {result.stdout.strip()[-200:]}")
@@ -391,13 +398,14 @@ class ModelCullingController:
         else:
             # Fallback: push directly to coordinator
             try:
-                from app.sync.cluster_hosts import get_coordinator_address
+                from app.sync.cluster_hosts import check_http_endpoint, get_coordinator_address
                 coord_ip, coord_port = get_coordinator_address()
 
                 # Read new matches since last sync and push
-                url = f"http://{coord_ip}:{coord_port}/status"
-                with urllib.request.urlopen(url, timeout=10) as resp:
-                    status = json.loads(resp.read().decode())
+                status = check_http_endpoint(coord_ip, coord_port, "/status", timeout=10)
+                if status is None:
+                    logger.debug("[Culling] Could not reach coordinator")
+                else:
                     logger.info(f"[Culling] Coordinator status: {status.get('matches', 0)} matches")
             except (
                 ImportError,
