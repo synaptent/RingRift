@@ -253,6 +253,8 @@ services:
       dockerfile: Dockerfile
     environment:
       - RINGRIFT_MODELS_PATH=/app/models
+      # 0 switches off the AI levels' whole-turn checks (ai-service/app/ai/turn_guard.py).
+      - RINGRIFT_TURN_GUARD=${RINGRIFT_TURN_GUARD:-1}
       - RINGRIFT_LOG_LEVEL=${AI_LOG_LEVEL:-INFO}
     volumes:
       - ./ai-service/models:/app/models:ro
