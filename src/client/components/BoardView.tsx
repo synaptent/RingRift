@@ -205,20 +205,9 @@ export interface BoardViewProps {
   stackDrag?: StackDrag | undefined;
 }
 
-const generateFileLabels = (size: number, skipI = false): string[] => {
-  const labels: string[] = [];
-  let code = 'a'.charCodeAt(0);
-  while (labels.length < size) {
-    const char = String.fromCharCode(code);
-    if (skipI && char === 'i') {
-      code += 1;
-      continue;
-    }
-    labels.push(char);
-    code += 1;
-  }
-  return labels;
-};
+// Keep the same uninterrupted files as formatPosition, including i on square19.
+const generateFileLabels = (size: number): string[] =>
+  Array.from({ length: size }, (_, x) => String.fromCharCode('a'.charCodeAt(0) + x));
 
 /**
  * Generate rank labels for square boards.
@@ -471,11 +460,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
     () =>
       showCoordinateLabels && !layout.hex
         ? {
-            files: generateFileLabels(boardSize, effectiveBoardType === 'square19'),
+            files: generateFileLabels(boardSize),
             ranks: generateRankLabels(boardSize, squareRankFromBottom),
           }
         : undefined,
-    [showCoordinateLabels, layout, boardSize, effectiveBoardType, squareRankFromBottom]
+    [showCoordinateLabels, layout, boardSize, squareRankFromBottom]
   );
   const notationOptions = useMemo<MoveNotationOptions>(
     () => ({
