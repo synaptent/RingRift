@@ -8,12 +8,14 @@ match that was saved with the content hash of its models. Without one, a name is
 only if nothing shows that it ever stood for another model. If a single match fails that
 test, the rebuild changes nothing and says which names are the reason.
 
-What the history can't bring back: ratings that were set by hand or imported.
+What the history can't bring back: ratings that were set by hand or imported, and games
+that a program counted without saving a match. Losing those has to be asked for.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import sqlite3
 import tempfile
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.thresholds import INITIAL_ELO_RATING, get_pinned_baseline_rating
-from app.training.elo_aliases import parse_match_metadata, resolve_participant_alias
+from app.training.elo_aliases import held_content, parse_match_metadata, resolve_participant_alias
 from app.training.elo_match_layout import match_columns, normalize_match, table_columns
 from app.training.elo_merge import (
     CANDIDATE_PREFIX,
@@ -63,6 +65,8 @@ class RebuildReport:
     changes: dict[Key, tuple[tuple[float, int] | None, tuple[float, int] | None]] = field(
         default_factory=dict
     )
+    # Ratings that come from more than the matches, and why. They are only changed on request.
+    unexplained: dict[Key, str] = field(default_factory=dict)
     # The copy of the database from before the rebuild, if it was changed
     backup: Path | None = None
 
@@ -71,34 +75,45 @@ class _Refused(Exception):
     """Undoes the transaction."""
 
 
-def rebuild_ratings(db_path: Path, *, apply: bool = False) -> RebuildReport:
+def rebuild_ratings(
+    db_path: Path, *, apply: bool = False, drop_unexplained: bool = False
+) -> RebuildReport:
     """Replay the match history, with the arithmetic of EloService.
 
     Only boards and numbers of players that have matches are rebuilt. Ratings of
-    candidates stay. The trial run is on a temporary copy, so without `apply`, or after a
-    refusal, the database is exactly as before.
+    candidates stay. The trial run is on a temporary copy, so without `apply`, or if that
+    run is refused, the database is exactly as before.
 
     Args:
         apply: Write the ratings, after saving a copy of the database beside it.
+        drop_unexplained: Also if that loses results that are not in the match history,
+            because some programs change ratings without saving a match, and ratings can
+            be imported or set by hand.
     """
+    def is_allowed(report: RebuildReport) -> bool:
+        return bool(report.rated) and not report.refusals and (drop_unexplained or not report.unexplained)
+
     with tempfile.TemporaryDirectory(prefix="elo_rebuild_") as folder:
         trial = Path(folder) / "trial.db"
         copy_database(db_path, trial)
         with write_transaction(trial) as (cursor, unchecked):
             report = _replay(cursor, unchecked)
-    if not apply or report.refusals or not report.rated:
+    if not apply or not is_allowed(report):
         return report
 
-    backup = db_path.with_name(f"{db_path.name}.backup_{time.time_ns()}")
-    copy_database(db_path, backup)
-    # Other programs may have added matches since the trial, so the answer can differ
-    with contextlib.suppress(_Refused), write_transaction(db_path) as (cursor, unchecked):
-        report = _replay(cursor, unchecked)
-        if report.refusals or not report.rated:
-            raise _Refused
-        report.backup = backup
-    if report.backup is None:
-        backup.unlink()
+    backup, done = db_path.with_name(f"{db_path.name}.backup_{time.time_ns()}"), False
+    try:
+        with contextlib.suppress(_Refused), write_transaction(db_path) as (cursor, unchecked):
+            copy_database(db_path, backup)  # Nobody else can write from here on
+            # Other programs may have added matches since the trial, so the answer can differ
+            report = _replay(cursor, unchecked)
+            if not is_allowed(report):
+                raise _Refused
+            report.backup = backup
+        done = report.backup is not None
+    finally:
+        if not done:
+            backup.unlink(missing_ok=True)
     return report
 
 
@@ -140,24 +155,46 @@ def _replay(cursor: sqlite3.Cursor, unchecked: set[str]) -> RebuildReport:
 
     rater = MatchRater(cursor, unchecked)
     to_rate = []
+    against_candidates: Counter[Key] = Counter()
+    # The models that each name has stood for, as far as the matches show
+    models: dict[str, set[str]] = defaultdict(set)
+    for match in matches:
+        for name, content in parse_match_metadata(match.get("metadata"))[1].items():
+            models[name].add(content)
     # The rating rows of each model, by content hash
     rows: dict[str, set[str]] = defaultdict(set)
     for match in matches:
-        reasons, is_candidate = _reasons_against(rater, match, rows)
+        reasons, is_candidate = _reasons_against(rater, match, models, rows)
         if reasons:
             report.refused += 1
             report.refusals.update(reasons)
         elif is_candidate:
             report.unrated += 1
             _rate(rater, match, "metadata" in columns)  # Only marks it
+            _, hashes, _ = parse_match_metadata(match.get("metadata"))
+            for player in (name for a, b, _ in get_pairings(match) for name in (a, b)):
+                row, _, _ = rater.resolve_player(player, hashes)
+                against_candidates[(row or player, match["board_type"], match["num_players"])] += 1
         else:
             to_rate.append(match)
-    split = {content: sorted(names) for content, names in rows.items() if len(names) > 1}
-    for match in to_rate if split else ():
-        reasons = {
-            f"{' and '.join(split[content])} are one model, but have separate ratings"
-            for content in parse_match_metadata(match.get("metadata"))[1].values() if content in split
-        }
+    contradictions: dict[str, set[str]] = defaultdict(set)  # By content hash
+    contents: dict[str, set[str]] = defaultdict(set)
+    for content, names in rows.items():
+        if len(names) > 1:
+            contradictions[content].add(
+                f"{' and '.join(sorted(names))} are one model, but have separate ratings"
+            )
+        for name in names:
+            contents[name].add(content)
+    for name, several in contents.items():
+        if len(several) > 1:
+            for content in several:
+                contradictions[content].add(f"{name} stands for {len(several)} models in the history")
+    for match in to_rate if contradictions else ():
+        reasons = set().union(*(
+            contradictions.get(content, ())
+            for content in parse_match_metadata(match.get("metadata"))[1].values()
+        ))
         report.refused += bool(reasons)
         report.refusals.update(reasons)
     if report.refusals:
@@ -166,7 +203,13 @@ def _replay(cursor: sqlite3.Cursor, unchecked: set[str]) -> RebuildReport:
     configurations = {(match["board_type"], match["num_players"]) for match in to_rate}
     before = _read_ratings(cursor, configurations)
     _reset(cursor, before, "peak_rating" in rating_columns)
+    starts: dict[Key, float] = {}
+    games: Counter[Key] = Counter()  # By content hash, or by name without one
     for match in to_rate:
+        _read_starts(rater, match, starts)
+        _, hashes, _ = parse_match_metadata(match.get("metadata"))
+        for player in (name for a, b, _ in get_pairings(match) for name in (a, b)):
+            games[(hashes.get(player, player), match["board_type"], match["num_players"])] += 1
         if not _rate(rater, match, "metadata" in columns):
             raise ValueError(f"match {match['game_id']} can't be rated, so nothing was changed")
         report.rated += 1
@@ -177,7 +220,45 @@ def _replay(cursor: sqlite3.Cursor, unchecked: set[str]) -> RebuildReport:
         old, new = (table[key][:2] if key in table else None for table in (before, after))
         if old is None or new is None or old[1] != new[1] or abs(old[0] - new[0]) > 1e-6:
             report.changes[key] = old, new
+        lost = old[1] - (new[1] if new is not None else 0) if old is not None else 0
+        if lost > 0:
+            # The row of a reused name can still have the games of a model it stood for before
+            contents = models[key[0]] | _known_contents(cursor, key[0])
+            others = sum(games[(content, *key[1:])] for content in {*contents, key[0]})
+            if len(contents) > 1 and old[1] <= others:
+                continue
+            unrated = min(lost, against_candidates[key])
+            missing_games = lost - unrated
+            report.unexplained[key] = " and ".join(filter(None, (
+                f"{missing_games} of {old[1]} games are not in the match history" if missing_games else "",
+                f"{unrated} of {old[1]} games are matches of candidates" if unrated else "",
+            )))
+        elif old is not None and abs(starts.get(key, INITIAL_ELO_RATING) - INITIAL_ELO_RATING) > 1e-6:
+            report.unexplained[key] = f"started at {starts[key]:.0f}, not at {INITIAL_ELO_RATING:.0f}"
     return report
+
+
+def _known_contents(cursor: sqlite3.Cursor, name: str) -> set[str]:
+    """Get the content hashes that the file of a name has had."""
+    if not table_columns(cursor, "model_identities") or not table_columns(cursor, "participants"):
+        return set()
+    return {content for (content,) in cursor.execute(
+        "SELECT mi.content_sha256 FROM participants p JOIN model_identities mi ON mi.model_path = p.model_path "
+        "WHERE p.participant_id = ?", (name,)
+    )}
+
+
+def _read_starts(rater: MatchRater, match: dict[str, Any], starts: dict[Key, float]) -> None:
+    """Note the rating of each player before its first match. Only EloService saves it."""
+    try:
+        before = json.loads(match["elo_before"])
+        _, hashes, _ = parse_match_metadata(match.get("metadata"))
+        for player, rating in before.items():
+            row, _, _ = rater.resolve_player(player, hashes)
+            if row is not None and get_pinned_baseline_rating(row) is None:
+                starts.setdefault((row, match["board_type"], match["num_players"]), float(rating))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return
 
 
 def _is_usable(match: dict[str, Any]) -> bool:
@@ -194,11 +275,13 @@ def _is_usable(match: dict[str, Any]) -> bool:
 
 
 def _reasons_against(
-    rater: MatchRater, match: dict[str, Any], rows: dict[str, set[str]]
+    rater: MatchRater, match: dict[str, Any], models: dict[str, set[str]], rows: dict[str, set[str]]
 ) -> tuple[set[str], bool]:
     """Get why this match can't be replayed, and whether it is one of a candidate.
 
-    Adds the names of the rating rows that it would change to `rows`.
+    Args:
+        models: The content hashes that all matches together have for each name.
+        rows: Gets the names of the rating rows that the match would change, by content hash.
     """
     _, hashes, _ = parse_match_metadata(match.get("metadata"))
     reasons, is_candidate = set(), False
@@ -215,9 +298,14 @@ def _reasons_against(
                 rows[hashes[player]].add(row)
             # Such as "champion:gumbel_mcts:d2". Its matches are saved without a hash.
             model = player.split(":")[0]
-            if reason is None and player not in hashes and model != player:
-                _, _, reason = rater.resolve_player(model, {})
-                reason = reason and f"{reason}, and {player} is that model with a search method"
+            if reason is None and player not in hashes:
+                held = held_content(rater.cursor, model)
+                if len(models[model] | ({held} if held else set())) > 1:
+                    reason = f"missing content_sha256 for {model}"
+                elif model != player:
+                    _, _, reason = rater.resolve_player(model, {})
+                if reason and model != player:
+                    reason += f", and {player} is that model with a search method"
             if reason is not None:
                 reasons.add(reason)
     return reasons, is_candidate

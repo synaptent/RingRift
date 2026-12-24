@@ -15,13 +15,18 @@ Usage:
 
 --recalculate and --fix-all refuse, and change nothing, if a match does not say which model
 played and one of its names has stood for several models (see app/training/elo_rebuild.py).
+They also stop if results would be lost that are not in the match history, such as imported
+ratings. --drop-unexplained accepts that.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import sqlite3
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -30,7 +35,7 @@ from typing import Optional
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
-from app.training.elo_rebuild import copy_database, rebuild_ratings
+from app.training.elo_rebuild import RebuildReport, copy_database, rebuild_ratings
 
 DEFAULT_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
@@ -219,31 +224,53 @@ def add_game_ids(db_path: Path, dry_run: bool = False) -> int:
     return updated
 
 
-def recalculate_ratings(db_path: Path, dry_run: bool = False) -> bool:
-    """Recalculate all ratings from the match history, unless it can't say which models played."""
-    report = rebuild_ratings(db_path, apply=not dry_run)
-    print(f"{report.rated} matches rated")
+def print_report(report: RebuildReport, unchanged: str) -> None:
+    """Print what a recalculation does, or why it can't.
+
+    Args:
+        unchanged: What to say has stayed as it was if it can't.
+    """
     if report.unrated:
         print(f"{report.unrated} matches of candidates not rated")
     if report.left_out:
         print(f"{report.left_out} matches left out: no result, players, board or time")
     if report.refusals:
-        print(f"REFUSED, nothing was changed. {report.refused} matches do not say which model played:")
+        print(f"REFUSED, {unchanged}. {report.refused} matches do not say which model played:")
         for reason, count in report.refusals.most_common():
             print(f"  {count:6} x {reason}")
-        return False
+        return
     if not report.rated:
-        print("No match can be rated, so nothing was changed")
-        return False
+        print(f"No match can be rated, so {unchanged}")
+        return
 
     def show(stats: tuple[float, int] | None) -> str:
         return "none" if stats is None else f"{stats[0]:.1f} ({stats[1]} games)"
 
-    print(f"{len(report.changes)} ratings {'would change' if dry_run else 'changed'}:")
+    print(f"{report.rated} matches rated, {len(report.changes)} ratings change:")
     for (name, board, players), (old, new) in sorted(report.changes.items()):
         print(f"  {name} {board} {players}p: {show(old)} -> {show(new)}{'  DELETED' if new is None else ''}")
-    print("DRY RUN - no changes made" if dry_run else f"The database from before is in {report.backup}")
-    return True
+    if report.unexplained:
+        print(f"{len(report.unexplained)} ratings come from more than the matches, and that would be lost:")
+        for (name, board, players), reason in sorted(report.unexplained.items()):
+            print(f"  {name} {board} {players}p: {reason}")
+
+
+def is_accepted(report: RebuildReport, drop_unexplained: bool) -> bool:
+    """Whether the ratings may be written."""
+    return bool(report.rated) and not report.refusals and (drop_unexplained or not report.unexplained)
+
+
+def try_out(db_path: Path, deduplicate: bool, game_ids: bool) -> RebuildReport:
+    """Do everything on a temporary copy, so that a refusal comes before the first change."""
+    with tempfile.TemporaryDirectory(prefix="fix_elo_") as folder:
+        copy = Path(folder) / "trial.db"
+        copy_database(db_path, copy)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if deduplicate:
+                deduplicate_matches(copy)
+            if game_ids:
+                add_game_ids(copy)
+        return rebuild_ratings(copy)
 
 
 def verify_integrity(db_path: Path) -> bool:
@@ -328,6 +355,8 @@ def main():
                         help="Verify database integrity")
     parser.add_argument("--fix-all", action="store_true",
                         help="Apply all fixes")
+    parser.add_argument("--drop-unexplained", action="store_true",
+                        help="Recalculate even if that loses results that are not in the match history")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would be done without making changes")
 
@@ -338,10 +367,15 @@ def main():
         print(f"Database not found: {db_path}")
         return 1
 
-    if args.fix_all and rebuild_ratings(db_path).refusals:
-        # Ratings would no longer match the history if only the other fixes were made
-        recalculate_ratings(db_path, dry_run=True)
-        return 1
+    if args.recalculate or args.fix_all:
+        report = try_out(db_path, args.deduplicate or args.fix_all, args.add_game_ids or args.fix_all)
+        accepted = is_accepted(report, args.drop_unexplained)
+        if args.dry_run or not accepted:
+            print_report(report, "nothing was changed")
+        if not accepted:
+            if report.unexplained:
+                print("Nothing was changed. To lose these results, add --drop-unexplained")
+            return 1
 
     # Backup before any changes. Recalculating makes its own.
     if (args.deduplicate or args.fix_all) and not args.dry_run:
@@ -373,10 +407,14 @@ def main():
         added = add_game_ids(db_path, dry_run=args.dry_run)
         print(f"Added game_ids to {added} matches")
 
-    if args.recalculate or args.fix_all:
+    if (args.recalculate or args.fix_all) and not args.dry_run:
         print("\n=== RECALCULATING RATINGS ===")
-        if not recalculate_ratings(db_path, dry_run=args.dry_run):
+        report = rebuild_ratings(db_path, apply=True, drop_unexplained=args.drop_unexplained)
+        print_report(report, "the ratings were not changed")
+        if report.backup is None:
+            print("A match that arrived meanwhile prevents it. The ratings were not changed.")
             return 1
+        print(f"The database from before the recalculation is in {report.backup}")
 
     if args.verify or args.fix_all:
         success = verify_integrity(db_path)

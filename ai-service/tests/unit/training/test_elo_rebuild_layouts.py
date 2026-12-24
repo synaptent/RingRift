@@ -114,7 +114,7 @@ def build_database(tmp_path: Path, layout: str, rows: list[dict]) -> Path:
 
 def rebuild(db_path: Path) -> tuple[RebuildReport, dict[str, tuple]]:
     """Rebuild, and return the report and the ratings."""
-    report = rebuild_ratings(db_path, apply=True)
+    report = rebuild_ratings(db_path, apply=True, drop_unexplained=True)
     return report, read_ratings(db_path)
 
 
@@ -162,7 +162,7 @@ def test_ratings_equal_typed_out_values(tmp_path, layout):
 def test_layouts_that_cannot_support_it_are_refused(tmp_path, layout, missing):
     db = build_database(tmp_path, layout, history_rows())
     with pytest.raises(ValueError, match=missing):
-        rebuild_ratings(db, apply=True)
+        rebuild_ratings(db, apply=True, drop_unexplained=True)
     assert_sentinel_untouched(read_ratings(db))
     assert [path.name for path in tmp_path.iterdir()] == [db.name]
 
@@ -221,7 +221,7 @@ def test_an_error_while_writing_changes_nothing(tmp_path):
         WHEN NEW.participant_id = 'gamma' BEGIN SELECT RAISE(ABORT, 'failed'); END""")
     conn.close()
     with pytest.raises(sqlite3.IntegrityError):
-        rebuild_ratings(db, apply=True)
+        rebuild_ratings(db, apply=True, drop_unexplained=True)
     assert_sentinel_untouched(read_ratings(db))
 
 

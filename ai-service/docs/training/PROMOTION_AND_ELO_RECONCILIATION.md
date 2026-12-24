@@ -259,9 +259,11 @@ python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate --dry-
 python scripts/fix_elo_database.py --db data/unified_elo.db --recalculate
 ```
 
-Syncing never needs this. It is for a database whose ratings are known to be wrong. Ratings that were imported or set by hand are listed as deleted, because no match explains them.
+Syncing never needs this. It is for a database whose ratings are known to be wrong.
 
-**If it refuses,** nothing has changed, and the ratings that were there are still in use. It refuses if matches do not say which model played, and lists the names. That information cannot be recovered from the database, so:
+It stops, and lists the ratings, if results would be lost that are not in the match history: imported ratings, ratings set by hand, and games that a program such as the distributed gauntlet counted without saving a match. `--drop-unexplained` accepts that loss. Check the list first.
+
+**If it refuses** because matches do not say which model played, nothing has changed, and the ratings that were there are still in use. No option overrides this. That information cannot be recovered from the database, so:
 
 1. Keep the ratings as they are. Do not add hashes or remove matches or links to get past the refusal: the result would mix the results of different models under one name.
 2. To get a rating that can be trusted, register the model under a name of its own and play new matches. They are saved with the hash of the model file. Names with a search method, such as `ringrift_best_hex8_2p:gumbel_mcts:d2`, and models that are not registered have no hash yet.

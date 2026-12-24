@@ -292,7 +292,7 @@ def test_resolve_alias_treats_missing_identity_tables_as_contents_unknown(tmp_pa
 
 def test_held_content_propagates_non_missing_table_operational_error(tmp_path: Path) -> None:
     """OperationalErrors other than missing identity tables (e.g. database is locked) must not be swallowed."""
-    from app.training.elo_aliases import _held_content, resolve_participant_alias
+    from app.training.elo_aliases import held_content, resolve_participant_alias
 
     db_path = tmp_path / "locked_aliases.db"
     writer = sqlite3.connect(db_path, isolation_level=None)
@@ -309,12 +309,12 @@ def test_held_content_propagates_non_missing_table_operational_error(tmp_path: P
         writer.execute("INSERT INTO participants VALUES ('alias_m', '/models/alias.pth')")
         writer.execute("INSERT INTO model_identities VALUES ('/models/alias.pth', 'new_sha', 2.0)")
 
-        # Case 1: real SQLite exclusive lock raises OperationalError from _held_content.
+        # Case 1: real SQLite exclusive lock raises OperationalError from held_content.
         writer.execute("BEGIN EXCLUSIVE")
         reader = sqlite3.connect(db_path, timeout=0.0)
         try:
             with pytest.raises(sqlite3.OperationalError, match="locked"):
-                _held_content(reader, "alias_m")
+                held_content(reader, "alias_m")
         finally:
             reader.close()
             writer.execute("ROLLBACK")

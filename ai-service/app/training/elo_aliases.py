@@ -79,7 +79,7 @@ def _latest_stored_identity(
     return row[0], row[1], row[2]
 
 
-def _held_content(conn: sqlite3.Connection | sqlite3.Cursor, participant_id: str) -> str | None:
+def held_content(conn: sqlite3.Connection | sqlite3.Cursor, participant_id: str) -> str | None:
     """Return the hash of what the participant's file held when it was last checked, if known."""
     identity = _latest_stored_identity(conn, participant_id)
     return identity[1] if identity else None
@@ -168,13 +168,13 @@ def resolve_participant_alias(conn: sqlite3.Connection | sqlite3.Cursor, partici
     seen = [participant_id]
     while True:
         current = seen[-1]
-        held = _held_content(conn, current)
+        held = held_content(conn, current)
         for primary, content in conn.execute(
             "SELECT primary_participant_id, content_sha256 FROM participant_aliases "
             "WHERE alias_participant_id = ? ORDER BY rowid DESC",
             (current,),
         ).fetchall():
-            if held in (None, content) and _held_content(conn, primary) in (None, content):
+            if held in (None, content) and held_content(conn, primary) in (None, content):
                 if primary in seen:
                     return min(seen[seen.index(primary):])
                 seen.append(primary)
@@ -196,7 +196,7 @@ def find_rating_in_other_database(
         The name that the model has there (None if it has none), and the name with the rating.
     """
     known_as: str | None = participant_id
-    here, there = _held_content(conn, participant_id), _held_content(other, participant_id)
+    here, there = held_content(conn, participant_id), held_content(other, participant_id)
     if here is not None and here != there:
         known_as = find_participant_by_hash(other, here)
         if known_as is None and there is None:
@@ -390,7 +390,7 @@ def attach_match_content_hashes(
     """Return match metadata with content_sha256 for players with known stored contents, never mutating caller's dict."""
     hashes: dict[str, str] = {}
     for pid in dict.fromkeys(participant_ids):
-        held = _held_content(conn, pid)
+        held = held_content(conn, pid)
         if held:
             hashes[pid] = held
     return merge_match_content_hashes(metadata, hashes)
@@ -464,7 +464,7 @@ def resolve_merge_participant(
 
     match_hash = match_hashes.get(participant_id)
     if match_hash:
-        held = _held_content(conn, participant_id)
+        held = held_content(conn, participant_id)
         if held == match_hash:
             target = resolve_participant_alias(conn, participant_id) if has_aliases else participant_id
             return target, target != participant_id, None
