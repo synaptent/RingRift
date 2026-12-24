@@ -67,6 +67,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from app.training.elo_algorithms import pairwise_results
+
 logger = logging.getLogger(__name__)
 
 # Import EloService
@@ -267,44 +269,25 @@ class EloServiceFacade:
             return result.match_id if hasattr(result, "match_id") else 0, new_ratings
 
         # For multiplayer games (3-4 players), record pairwise matches
-        # Sort by ranking to get ordered participants
-        sorted_participants = sorted(
-            zip(participant_ids, rankings, strict=True),
-            key=lambda x: x[1]
-        )
-
-        # Record pairwise matches for multiplayer
         match_id = 0
-        for i, (pid_i, rank_i) in enumerate(sorted_participants):
-            for j, (pid_j, rank_j) in enumerate(sorted_participants):
-                if i >= j:
-                    continue  # Skip self and already-processed pairs
-
-                # Determine winner of this pair
-                if rank_i < rank_j:
-                    winner = pid_i
-                elif rank_j < rank_i:
-                    winner = pid_j
-                else:
-                    winner = None  # Draw (same rank)
-
-                try:
-                    result = self._service.record_match(
-                        participant_a=pid_i,
-                        participant_b=pid_j,
-                        winner=winner,
-                        board_type=board_type,
-                        num_players=num_players,
-                        game_length=game_length,
-                        duration_sec=duration_sec,
-                        tournament_id=tournament_id,
-                        metadata=full_metadata,
-                        harness_type=effective_harness_type,
-                    )
-                    if hasattr(result, "match_id"):
-                        match_id = result.match_id
-                except (sqlite3.Error, RuntimeError, OSError, ValueError, TypeError) as e:
-                    logger.warning(f"Failed to record pairwise match {pid_i} vs {pid_j}: {e}")
+        for pid_i, pid_j, winner in pairwise_results(participant_ids, rankings):
+            try:
+                result = self._service.record_match(
+                    participant_a=pid_i,
+                    participant_b=pid_j,
+                    winner=winner,
+                    board_type=board_type,
+                    num_players=num_players,
+                    game_length=game_length,
+                    duration_sec=duration_sec,
+                    tournament_id=tournament_id,
+                    metadata=full_metadata,
+                    harness_type=effective_harness_type,
+                )
+                if hasattr(result, "match_id"):
+                    match_id = result.match_id
+            except (sqlite3.Error, RuntimeError, OSError, ValueError, TypeError) as e:
+                logger.warning(f"Failed to record pairwise match {pid_i} vs {pid_j}: {e}")
 
         # Get final ratings
         for pid in participant_ids:

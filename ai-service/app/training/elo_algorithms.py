@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Callable
 
 
@@ -50,6 +52,30 @@ def adaptive_k_factor(games_a: int, games_b: int, base_k: float) -> float:
     if min_games < 300:
         return base_k
     return base_k * 0.75
+
+
+def pairwise_base_k(k_factor: float, num_players: int) -> float:
+    """Share the K-factor of one game between the pairings of a player.
+
+    In an N-player game each pairing carries 1/(N-1) of the rating information,
+    so ratings move by a similar amount whatever the player count.
+    """
+    return k_factor / (num_players - 1) if num_players > 2 else k_factor
+
+
+def pairwise_results(
+    participant_ids: Sequence[str],
+    rankings: Sequence[float],
+) -> list[tuple[str, str, str | None]]:
+    """Split a ranked game into (player, player, winner) pairings, best players first.
+
+    The lower rank wins a pairing, and equal ranks draw it (winner None).
+    """
+    ordered = sorted(zip(participant_ids, rankings, strict=True), key=lambda entry: entry[1])
+    return [
+        (pid_a, pid_b, pid_a if rank_a < rank_b else None)
+        for (pid_a, rank_a), (pid_b, rank_b) in combinations(ordered, 2)
+    ]
 
 
 @dataclass
@@ -110,5 +136,7 @@ __all__ = [
     "compute_elo_update",
     "expected_scores",
     "is_random_participant",
+    "pairwise_base_k",
+    "pairwise_results",
     "resolve_match_scores",
 ]
