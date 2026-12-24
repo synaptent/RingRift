@@ -81,6 +81,7 @@ from .ai.random_ai import RandomAI
 from .ai.search_gc import full_collections
 from .ai.serving_checkpoint import QUARANTINED, checkpoint_digest, checksum_matches, serving_path
 from .board_manager import BoardManager
+from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .models import (
     AIConfig,
@@ -728,6 +729,10 @@ class MoveResponse(BaseModel):
     # "requested_neural_net_unavailable"); null when it did. Previously only
     # logged, so clients could not tell players they got a weaker engine.
     fallback_reason: str | None = None
+    # File name of the optional move-ordering network this player looked for and
+    # could not use. The move is still this level's own; null when it was loaded
+    # or not wanted.
+    optional_network_missing: str | None = None
     # C2: echoes the persona that actually served this move, or null when
     # no persona was requested / the personas feature flag is off.
     persona_id: str | None = None
@@ -1674,6 +1679,9 @@ async def _get_ai_move(
         else profile["ai_type"]
     )
     ai_type = request.ai_type or base_ai_type
+    if ai_type in _UNAVAILABLE_AI_TYPES:
+        # 422, not 503: the service is healthy and asking again cannot help.
+        raise HTTPException(status_code=422, detail="ai_type_unavailable")
     labels_ai_type, labels_difficulty = observe_ai_move_start(
         ai_type.value,
         request.difficulty,
@@ -2081,6 +2089,7 @@ async def _get_ai_move(
             heuristic_profile_id=heuristic_profile_id,
             use_neural_net=effective_use_neural_net,
             fallback_reason=fallback_reason,
+            optional_network_missing=getattr(ai, "optional_network_missing", None),
             nn_model_id=model_id,
             nn_checkpoint=nn_checkpoint if effective_use_neural_net else None,
             nnue_checkpoint=nnue_checkpoint if effective_use_neural_net else None,
@@ -3480,6 +3489,19 @@ def _get_randomness_for_difficulty(difficulty: int) -> float:
     return _get_difficulty_profile(difficulty)["randomness"]
 
 
+# Named players this service cannot build: it has no trained network for IG_GMO
+# and does not build the others. No level uses them. The request is refused, because
+# another player's move under this name would mislead the caller.
+_UNAVAILABLE_AI_TYPES = frozenset({
+    AIType.IG_GMO,
+    AIType.POLICY_ONLY,
+    AIType.HYBRID_NN,
+    AIType.IMPROVED_MCTS,
+    AIType.GNN,
+    AIType.HYBRID,
+})
+
+
 def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig, board_type: BoardType):
     """Build the player for a live move.
 
@@ -3567,10 +3589,8 @@ def _create_ai_instance(
                 effective_config = config.model_copy(update={"board_type": board_type_value})
 
         return DescentAI(player_number, effective_config)
-    elif ai_type == AIType.IG_GMO:
-        from .ai.ig_gmo import IGGMO
-
-        return IGGMO(player_number, config)
+    elif ai_type in _UNAVAILABLE_AI_TYPES:
+        raise NetworkRequiredError(f"{ai_type.value} cannot play here: this service has no trained player of that name")
     elif ai_type == AIType.NEURAL_DEMO:
         # Experimental / demo-only neural engine. This is never selected by
         # the canonical difficulty ladder and must be explicitly enabled via

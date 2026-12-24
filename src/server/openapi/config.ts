@@ -527,7 +527,7 @@ Rate limit headers are included in responses:
                 'ig_gmo',
               ],
               description:
-                'Single AI algorithm type (legacy; policy_only/ig_gmo are override-only)',
+                'Single AI algorithm type (legacy; the AI service refuses policy_only and ig_gmo, so the server plays a stand-in)',
             },
             aiTypes: {
               type: 'array',
@@ -545,14 +545,14 @@ Rate limit headers are included in responses:
                 ],
               },
               description:
-                'Per-opponent AI types (overrides aiType when provided; policy_only/ig_gmo are override-only)',
+                'Per-opponent AI types (overrides aiType when provided; the AI service refuses policy_only and ig_gmo, so the server plays a stand-in)',
             },
           },
           example: {
             count: 3,
             difficulty: [3, 7, 9],
             mode: 'service',
-            aiTypes: ['policy_only', 'gumbel_mcts', 'ig_gmo'],
+            aiTypes: ['minimax', 'gumbel_mcts', 'mcts'],
           },
         },
         RulesOptions: {
