@@ -497,7 +497,8 @@ class TestNeuralLossesCorrectnessRegressions:
         )
         assert ranks[0].item() == 0  # Winner
         assert ranks[1].item() == 3  # Eliminated player must finish last (rank 3)
-        assert {ranks[2].item(), ranks[3].item()} == {1, 2}
+        # Level on everything, so they share the rank (RR-CANON-R178)
+        assert ranks[2].item() == ranks[3].item() == 1
 
     def test_rank_distribution_loss_validates_num_players_and_target_dtype(self):
         """Invalid num_players must raise ValueError (not 0/0 NaN or OOB), and int32 targets must work."""

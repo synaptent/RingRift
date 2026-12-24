@@ -252,6 +252,8 @@ def _get_cache_key(
         # Dec 2026: 3p/4p labels come from the replayed result. Files exported
         # before that must not count as up to date.
         key_parts.append("replayed_outcome")
+        # 23 Dec 2026: places follow RR-CANON-R175 to R179.
+        key_parts.append("canon_ranking")
     if history_length is not None:
         key_parts.append(f"h{int(history_length)}")
     if feature_version is not None:

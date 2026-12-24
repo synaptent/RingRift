@@ -552,12 +552,16 @@ game ends.
    elimination, territory, or LPS) is ranked 1st. In stalemate, the
    tiebreaker winner is 1st.
 
-2. **Remaining players**: All non‑winners are ranked by the following
-   tiebreakers (in order):
+2. **Remaining players**: All other players who did not leave the game are
+   ranked by the following tiebreakers (in order):
    1. More collapsed spaces (territory).
    2. More eliminated rings credited.
    3. More markers on the board.
    4. Later permanent elimination turn (never eliminated beats any turn).
+
+3. **Players who left**: Anyone who resigned, ran out of time or was removed
+   comes below everyone else, whatever they had on the board. If several
+   players left, the first to leave is last.
 
 Players with identical values across all four share the same rank
 (for example 1‑2‑2‑4). Only first place is never shared.

@@ -611,7 +611,9 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 
 ### 8.3 Ranking remaining players (2nd through Nth)
 
-For all players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
+**Players who left come last.** A player who resigned, ran out of time or was removed from the game ranks below every player who did not, including players with no rings left. Among several such players, the one who left later ranks higher; players who left at the same moment share a rank.
+
+For all other players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
 
 | Priority | Criterion                 | Description                                                                    | Comparison                             |
 | -------- | ------------------------- | ------------------------------------------------------------------------------ | -------------------------------------- |
@@ -636,6 +638,7 @@ interface PlayerRankingData {
   eliminatedRingsTotal: number; // Rings credited as eliminated
   markersOnBoard: number; // Markers of this player's colour on board
   eliminationTurn: number; // Turn **permanently** eliminated, or NEVER_ELIMINATED
+  leftAt: number; // When the player left the game, or Infinity if they did not
 }
 
 /**
@@ -645,6 +648,10 @@ interface PlayerRankingData {
  *   0 if tied on all criteria
  */
 function compareRankingScore(a: PlayerRankingData, b: PlayerRankingData): number {
+  // Players who left come last, the first to leave at the very bottom
+  if (a.leftAt !== b.leftAt) return a.leftAt > b.leftAt ? 1 : -1;
+  if (a.leftAt !== Infinity) return 0; // left at the same moment
+
   // Priority 1: Territory (more is better)
   if (a.territorySpaces !== b.territorySpaces) return a.territorySpaces - b.territorySpaces;
 

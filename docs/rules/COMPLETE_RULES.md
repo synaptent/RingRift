@@ -1647,7 +1647,9 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 
 #### 13.6.3 Ranking Remaining Players (2nd through Nth)
 
-For all players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
+**Players who left come last.** A player who resigned, ran out of time or was removed from the game ranks below every player who did not, including players with no rings left. Among several such players, the one who left later ranks higher; players who left at the same moment share a rank.
+
+For all other players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
 
 | Priority | Criterion                  | Description                                                        | Comparison                             |
 | -------- | -------------------------- | ------------------------------------------------------------------ | -------------------------------------- |

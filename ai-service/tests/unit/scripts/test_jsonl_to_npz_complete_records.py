@@ -7,6 +7,7 @@ import pytest
 
 from app.models import BoardType, GameStatus, MoveType
 from scripts import jsonl_to_npz as exporter
+from scripts.generate_final_ranking_cases import build_position
 
 
 @pytest.mark.parametrize("gpu", [False, True])
@@ -14,15 +15,12 @@ from scripts import jsonl_to_npz as exporter
 @pytest.mark.parametrize("case", ["lying_snapshot", "failed_seventh", "unfinished", "late_failure", "bool_winner"])
 def test_all_rows_require_a_verified_outcome(tmp_path, monkeypatch, gpu, seats, case):
     monkeypatch.setenv("RINGRIFT_MIN_MOVES", "6")
-    players = [
-        SimpleNamespace(player_number=i + 1, eliminated_rings=v, territory_spaces=0)
-        for i, v in enumerate([30, 8, 5, 2][:seats])
-    ]
+    final = build_position(1, [(0, v) for v in [30, 8, 5, 2][:seats]])
 
     def state(step, winner=None):
         return SimpleNamespace(
             step=step, winner=winner, current_player=1, current_phase="movement",
-            board=SimpleNamespace(type=BoardType.SQUARE8, size=8), players=players,
+            board=final.board, players=final.players, move_history=[],
             game_status=GameStatus.COMPLETED if winner else GameStatus.ACTIVE,
         )
 

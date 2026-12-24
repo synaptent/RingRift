@@ -572,30 +572,15 @@ class GPUMCTSSelfplayRunner:
                 sample.value = 0.0
             return
 
-        # Compute ranks from final state
-        player_ranks = {}
-        player_ranks[final_state.winner] = 1
-
-        # Rank remaining players by score
-        remaining = [p for p in final_state.players if p.player_number != final_state.winner]
-        sorted_remaining = sorted(
-            remaining,
-            key=lambda p: (p.territory_spaces, -p.eliminated_rings),
-            reverse=True
-        )
-        for rank, player in enumerate(sorted_remaining, start=2):
-            player_ranks[player.player_number] = rank
+        from .export_core import value_from_final_ranking
 
         num_players = len(final_state.players)
-
-        # Assign values based on rank
+        values = {
+            seat: value_from_final_ranking(final_state, seat, num_players)
+            for seat in {sample.player for sample in game.samples}
+        }
         for sample in game.samples:
-            rank = player_ranks.get(sample.player, num_players)
-            if num_players <= 1:
-                sample.value = 0.0
-            else:
-                # Linear: 1st=+1, last=-1
-                sample.value = 1.0 - 2.0 * (rank - 1) / (num_players - 1)
+            sample.value = values[sample.player]
 
     def export_to_npz(
         self,

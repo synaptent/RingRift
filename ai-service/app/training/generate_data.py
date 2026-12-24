@@ -498,14 +498,10 @@ def calculate_multi_player_outcome(
             values[player_num - 1] = outcome
     else:
         # Graded outcomes for 3+ player games
-        # Rank players by their final position metrics
-        player_scores = []
-        for player_num in range(1, num_players + 1):
-            score = _calculate_player_score(state, player_num)
-            player_scores.append((player_num, score))
+        # Places follow the written final ranking (RR-CANON-R175 to R179)
+        from app.training.export_core import final_places
 
-        # Sort by score (highest = best performance)
-        player_scores.sort(key=lambda x: x[1], reverse=True)
+        places = final_places(state)
 
         # Assign graded values based on ranking
         # For 3 players: 1st=+1.0, 2nd=0.0, 3rd=-1.0
@@ -520,25 +516,17 @@ def calculate_multi_player_outcome(
                 for rank in range(num_players)
             ]
 
-        # Average graded slots across tied players so seat order never biases ties.
-        rank_base_values: list[float] = [0.0] * num_players
-        idx = 0
-        while idx < num_players:
-            end = idx + 1
-            while end < num_players and player_scores[end][1] == player_scores[idx][1]:
-                end += 1
-            avg_val = sum(graded_values[idx:end]) / (end - idx)
-            for pos in range(idx, end):
-                rank_base_values[pos] = avg_val
-            idx = end
-
         # Apply temporal discounting
         gamma = 0.99
         discount = gamma ** depth
 
-        for rank, (player_num, score) in enumerate(player_scores):
-            base_val = rank_base_values[rank]
+        for player_num, place in places.items():
+            # Average slots and bonuses across tied players so seat order never
+            # biases ties.
+            tied = [seat for seat, other in places.items() if other == place]
+            base_val = sum(graded_values[place - 1 : place - 1 + len(tied)]) / len(tied)
             # Add small bonuses based on score margin
+            score = sum(_calculate_player_score(state, seat) for seat in tied) / len(tied)
             bonus = score * 0.001  # Normalize large scores
             discounted_val = (base_val + bonus) * discount
 
@@ -556,10 +544,10 @@ def calculate_multi_player_outcome(
 
 def _calculate_player_score(state, player_number: int) -> float:
     """
-    Calculate a composite score for ranking players in multiplayer games.
+    Calculate a composite score for a player in a multiplayer game.
 
-    Higher score = better performance. Used for determining placement
-    in graded outcome calculation.
+    Higher score = better performance. Only the small margin bonus of the graded
+    outcome uses it. Placement follows the written final ranking.
 
     Scoring components:
     - Winner bonus: +1000

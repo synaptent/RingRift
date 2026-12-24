@@ -16,6 +16,7 @@ from scripts.export_replay_dataset import (
     value_from_final_ranking,
     value_from_final_winner,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 class MockPlayer:
@@ -32,6 +33,11 @@ class MockGameState:
     def __init__(self, winner: int | None = None, players: list | None = None):
         self.winner = winner
         self.players = players or []
+
+
+def _finished(winner: int, players: list):
+    """A real final position with these scores."""
+    return build_position(winner, [(p.territory_spaces, p.eliminated_rings) for p in players])
 
 
 class TestValueFromFinalWinner:
@@ -97,7 +103,7 @@ class TestValueFromFinalRanking:
             MockPlayer(1, eliminated_rings=5),
             MockPlayer(2, eliminated_rings=3),
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
         assert value_from_final_ranking(state, perspective=1, num_players=2) == 1.0
 
     def test_2player_loser_gets_negative_one(self):
@@ -106,7 +112,7 @@ class TestValueFromFinalRanking:
             MockPlayer(1, eliminated_rings=5),
             MockPlayer(2, eliminated_rings=3),
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
         assert value_from_final_ranking(state, perspective=2, num_players=2) == -1.0
 
     def test_3player_first_gets_positive_one(self):
@@ -116,7 +122,7 @@ class TestValueFromFinalRanking:
             MockPlayer(2, eliminated_rings=3),
             MockPlayer(3, eliminated_rings=1),
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
         # Player 1 has most eliminated rings = 1st place
         assert value_from_final_ranking(state, perspective=1, num_players=3) == 1.0
 
@@ -127,7 +133,7 @@ class TestValueFromFinalRanking:
             MockPlayer(2, eliminated_rings=3),
             MockPlayer(3, eliminated_rings=1),
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
         # Player 2 is 2nd place
         assert value_from_final_ranking(state, perspective=2, num_players=3) == 0.0
 
@@ -138,7 +144,7 @@ class TestValueFromFinalRanking:
             MockPlayer(2, eliminated_rings=3),
             MockPlayer(3, eliminated_rings=1),
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
         # Player 3 is 3rd place
         assert value_from_final_ranking(state, perspective=3, num_players=3) == -1.0
 
@@ -150,7 +156,7 @@ class TestValueFromFinalRanking:
             MockPlayer(3, eliminated_rings=4),   # 3rd
             MockPlayer(4, eliminated_rings=1),   # 4th
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
 
         # 1st place: +1
         assert value_from_final_ranking(state, perspective=1, num_players=4) == pytest.approx(1.0)
@@ -164,14 +170,14 @@ class TestValueFromFinalRanking:
         # 4th place: -1
         assert value_from_final_ranking(state, perspective=4, num_players=4) == pytest.approx(-1.0)
 
-    def test_territory_tiebreaker(self):
-        """When eliminated_rings are tied, territory_spaces should break ties."""
+    def test_territory_counts_before_eliminated_rings(self):
+        """RR-CANON-R177: territory first, however many rings the other player eliminated."""
         players = [
-            MockPlayer(1, eliminated_rings=5, territory_spaces=10),  # 1st (same rings, more territory)
-            MockPlayer(2, eliminated_rings=5, territory_spaces=5),   # 2nd
-            MockPlayer(3, eliminated_rings=3, territory_spaces=0),   # 3rd
+            MockPlayer(1, eliminated_rings=5, territory_spaces=10),  # 1st (winner)
+            MockPlayer(2, eliminated_rings=3, territory_spaces=5),   # 2nd
+            MockPlayer(3, eliminated_rings=9, territory_spaces=0),   # 3rd
         ]
-        state = MockGameState(winner=1, players=players)
+        state = _finished(1, players)
 
         # Player 1 should be 1st (more territory on tie)
         assert value_from_final_ranking(state, perspective=1, num_players=3) == 1.0

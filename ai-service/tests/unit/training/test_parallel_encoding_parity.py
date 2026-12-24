@@ -19,6 +19,7 @@ from app.training.parallel_encoding import (
     _value_from_final_ranking,
     samples_to_arrays,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 class TestParallelEncodingLiveBugs:
@@ -73,10 +74,7 @@ class TestParallelEncodingLiveBugs:
         assert _value_from_final_ranking(state_2p, perspective=1, num_players=2) == pytest.approx(-1.0)
 
         # 3-player case: player 2 is winner; players 1 and 3 tied in non-winner metrics if equal
-        p1_tie = SimpleNamespace(player_number=1, eliminated_rings=4, territory_spaces=2)
-        p2_win = SimpleNamespace(player_number=2, eliminated_rings=0, territory_spaces=1)
-        p3_tie = SimpleNamespace(player_number=3, eliminated_rings=4, territory_spaces=2)
-        state_3p = SimpleNamespace(winner=2, players=[p1_tie, p2_win, p3_tie])
+        state_3p = build_position(2, [(2, 4), (1, 0), (2, 4)])
 
         mp_3p = _compute_multi_player_values(state_3p, num_players=3)
         assert mp_3p[1] == pytest.approx(1.0)

@@ -1,3 +1,5 @@
+import type { FinalRanking } from '../engine/rankPlayers';
+
 export type BoardType = 'square8' | 'square19' | 'hex8' | 'hexagonal';
 /**
  * High-level game phases for the RingRift turn engine.
@@ -943,6 +945,11 @@ export interface GameResult {
     territorySpaces: { [playerNumber: number]: number };
     ringsRemaining: { [playerNumber: number]: number };
   };
+  /**
+   * Places of all players (RR-CANON-R175 to R179), for 3 and 4 player games
+   * with a winner. Absent in results saved before places were recorded.
+   */
+  finalRanking?: FinalRanking;
   ratingChanges?: { [playerId: string]: number };
 }
 

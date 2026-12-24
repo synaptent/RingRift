@@ -1050,10 +1050,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Last-player-standing victory (RR-CANON-R172).
     - Global stalemate (RR-CANON-R173).
   - The winner is always the player who met the victory condition, or in a global stalemate the player chosen by the RR-CANON-R173 tiebreaks. The cascade orders only the **other** players. The two ladders share their first three steps. They differ in the fourth: R173 must name a single winner, so it uses the most recent turn action; R177 may leave players tied.
+  - Leaving the game is not a victory condition, but it affects the ranking: see the first step of RR-CANON-R177.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.2.
 
 - **[RR-CANON-R177] Ranking tiebreaker cascade.**
-  - To rank the players other than the winner from best to worst, evaluate the following criteria in strict priority order:
+  - **Players who left come last.** A player who resigned, ran out of time or was removed from the game ranks below every player who did not, including players with no rings left. Nothing they had on the board changes this. Among several such players, the one who left later ranks higher. Players who left at the same moment share a rank. (Decision of 23 December 2026: leaving must never give a better place than playing on.)
+  - To rank the other players apart from the winner from best to worst, evaluate the following criteria in strict priority order:
     1. **Territory (collapsed spaces)**: More is better.
     2. **Eliminated rings total**: More is better. Includes rings converted from hand at game end (RR-CANON-R173).
     3. **Markers on board**: Count of markers belonging to player P specifically (not total markers). More is better.
@@ -1066,7 +1068,10 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Define the comparison function:
 
     ```text
+    // leftAt = when the player left the game, or STAYED (later than any departure)
     compareRankingScore(A, B):
+      if A.leftAt ≠ B.leftAt: return sign(A.leftAt − B.leftAt)
+      if A.leftAt ≠ STAYED: return 0  // left at the same moment
       if A.territorySpaces ≠ B.territorySpaces: return sign(A.territorySpaces − B.territorySpaces)
       if A.eliminatedRingsTotal ≠ B.eliminatedRingsTotal: return sign(A.eliminatedRingsTotal − B.eliminatedRingsTotal)
       if A.markersOnBoard ≠ B.markersOnBoard: return sign(A.markersOnBoard − B.markersOnBoard)
@@ -1110,6 +1115,10 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - P1: territory=12, elimRings=15, markers=6.
     - P2: territory=12, elimRings=15, markers=6.
     - Tied on territory, eliminated rings and markers → the winner is the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count) (RR-CANON-R173). If that is P2, P2 ranks 1 and P1 ranks 2: no shared first place and no seat-number tie-break.
+  - **Example 6 (A player leaves, 4 players):**
+    - P3 runs out of time holding the most territory, and P1 is the winner.
+    - P2: territory=2. P4: territory=0, permanently eliminated.
+    - P3 left → P3 is last. Final: P1=1, P2=2, P4=3, P3=4.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.5.
 
 ---
@@ -1275,7 +1284,10 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 ### 12.7 Known differences between the engines and these rules
 
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
-- **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
+- **Final ranking (RR-CANON-R175–R179).** Implemented for games of three and four players that have a winner. Three limits remain:
+  - The elimination turn is not part of the game state. It is found by replaying the moves, and only when a tie needs it. If the moves are missing or do not lead to the final position, the tied players share a place and the result says that their order is unknown.
+  - These rules do not say who wins when a player leaves a game of three or four. In online and local games the whole game ends at that moment, and the first remaining player in seat order is the winner, whatever the position. The others are then ranked by RR-CANON-R177.
+  - Games that were cut off without a winner have no final ranking. Tools that still need an order for them use their own.
 
 ### 12.8 Deliberate trade-offs
 

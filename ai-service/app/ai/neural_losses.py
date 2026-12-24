@@ -232,6 +232,7 @@ def ranks_from_game_result(
     Follows Section 8 of docs/rules/COMPACT_RULES.md:
     1. Winner gets rank 0 (1st place)
     2. Remaining players ranked by: territory -> eliminated rings -> markers -> elimination order
+    3. Players level on all four share a rank (0, 1, 1, 3)
 
     Parameters
     ----------
@@ -254,38 +255,33 @@ def ranks_from_game_result(
         Rank indices of shape (MAX_PLAYERS,) where ranks[p] = rank of player p.
         Inactive players get rank num_players (outside valid range).
     """
+    from app.rules.final_ranking import NEVER_ELIMINATED, RankingScore, rank_players
+
+    def at(values: list[int] | None, p: int) -> int:
+        return values[p] if values and p < len(values) else 0
+
+    def elimination_turn(p: int) -> float | None:
+        if elimination_order is None:
+            return None
+        return elimination_order.index(p) + 1 if p in elimination_order else NEVER_ELIMINATED
+
+    places = rank_players(
+        winner,
+        [
+            RankingScore(
+                p,
+                at(player_territories, p),
+                at(player_eliminated_rings, p),
+                at(player_markers_on_board, p),
+                elimination_turn(p),
+            )
+            for p in range(num_players)
+        ],
+    ).ranks
+
     ranks = torch.full((MAX_PLAYERS,), MAX_PLAYERS, dtype=torch.long)
-
-    # Winner gets rank 0
-    ranks[winner] = 0
-
-    # For remaining players, assign ranks 1, 2, ...
-    remaining = [p for p in range(num_players) if p != winner]
-
-    if len(remaining) == 0:
-        return ranks
-
-    # Build scoring tuples for sorting (higher is better)
-    survivor_order = len(elimination_order) if elimination_order else 0
-
-    def score(p: int) -> tuple:
-        territory = player_territories[p] if player_territories and p < len(player_territories) else 0
-        elim_rings = player_eliminated_rings[p] if player_eliminated_rings and p < len(player_eliminated_rings) else 0
-        markers = player_markers_on_board[p] if player_markers_on_board and p < len(player_markers_on_board) else 0
-        elim_order = (
-            elimination_order.index(p)
-            if elimination_order and p in elimination_order
-            else survivor_order
-        )
-        return (territory, elim_rings, markers, elim_order)
-
-    # Sort remaining players by score (descending)
-    remaining_sorted = sorted(remaining, key=score, reverse=True)
-
-    # Assign ranks
-    for rank_idx, player in enumerate(remaining_sorted, start=1):
-        ranks[player] = rank_idx
-
+    for p, place in places.items():
+        ranks[p] = place - 1
     return ranks
 
 
