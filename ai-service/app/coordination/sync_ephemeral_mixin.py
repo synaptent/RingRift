@@ -21,7 +21,7 @@ import os
 import sqlite3
 import subprocess
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from app.distributed.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
+
+_PREPARE_RETRY_INTERVAL = 600.0  # 10 minutes before retrying an unchanged failed preparation
 
 
 def _database_identity(db_path: Path) -> str | None:
@@ -162,6 +164,27 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         except OSError as e:
             logger.debug(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
+
+    def _rewrite_wal(self) -> None:
+        """Rewrite the pending-games WAL atomically with only waiting games."""
+        if not self._wal_initialized or not hasattr(self, "_wal_path"):
+            return
+
+        tmp_path = self._wal_path.with_name(f".{self._wal_path.name}.tmp")
+        try:
+            with open(tmp_path, "w") as f:
+                for entry in self._pending_games:
+                    f.write(json.dumps(entry) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self._wal_path)
+            logger.debug(
+                f"[AutoSyncDaemon] WAL rewritten with {len(self._pending_games)} waiting games"
+            )
+        except OSError as e:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            logger.debug(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
 
     def _clear_wal(self) -> None:
         """Clear WAL after successful sync of all pending games.
@@ -413,11 +436,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             # Write-through mode - wait for confirmation
             if self.config.ephemeral_write_through:
                 try:
-                    all_sent = await asyncio.wait_for(
+                    await asyncio.wait_for(
                         self._push_pending_games_with_confirmation(),
                         timeout=self.config.ephemeral_write_through_timeout,
                     )
-                    if all_sent or game_entry["synced"]:  # Another game may still be waiting
+                    if game_entry["synced"]:
                         logger.debug(f"[AutoSyncDaemon] Write-through success for game {game_id}")
                         return True
                     else:
@@ -464,7 +487,55 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         return True
 
-    async def _push_pending_games_with_confirmation(self) -> bool:
+    def _prepare_for_push(self, db_path: str, *, force: bool = False) -> bool:
+        """Prepare a database once before pushing, backing off on unchanged failures."""
+        from app.coordination.canonical_schema import import_version
+        from app.db.write_lock import is_database_safe_to_sync
+
+        if not is_database_safe_to_sync(db_path):
+            logger.debug(
+                f"[AutoSyncDaemon] Database {db_path} has active write lock, skipping sync"
+            )
+            return False
+
+        source = Path(db_path)
+        try:
+            version = import_version(source)
+        except OSError:
+            return False
+
+        failures: dict[str, tuple[float, tuple[int, ...]]] = self.__dict__.setdefault(
+            "_prepare_failures", {}
+        )
+        if not force and db_path in failures:
+            failed_at, failed_version = failures[db_path]
+            if (
+                failed_version == version
+                and (time.monotonic() - failed_at) < _PREPARE_RETRY_INTERVAL
+            ):
+                return False
+
+        try:
+            from app.coordination.sync_integrity import prepare_database_for_transfer
+
+            prep_success, msg = prepare_database_for_transfer(source)
+            if not prep_success:
+                failures[db_path] = (time.monotonic(), version)
+                logger.error(
+                    f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
+                )
+                return False
+        except ImportError:
+            logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping prepare step")
+        except (OSError, sqlite3.Error) as e:
+            failures[db_path] = (time.monotonic(), version)
+            logger.error(f"[AutoSyncDaemon] Error preparing database {db_path}: {e}")
+            return False
+
+        failures.pop(db_path, None)
+        return True
+
+    async def _push_pending_games_with_confirmation(self, *, force: bool = False) -> bool:
         """Push the databases of all pending games, and return True if every one was sent.
 
         December 2025: Consolidated from ephemeral_sync.py
@@ -484,7 +555,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             sent_to: dict[str, str] = {}
             for db_path in dict.fromkeys(game.get("db_path") for game in games):
                 own = [game for game in games if game.get("db_path") == db_path]
-                target = await self._push_to_first(db_path, targets[:3]) if db_path else None
+                target = (
+                    await self._push_to_first(db_path, targets[:3], force=force)
+                    if db_path and Path(db_path).exists()
+                    else None
+                )
                 if target is not None:
                     sent_to[db_path] = target
                     for game in own:
@@ -507,22 +582,36 @@ class SyncEphemeralMixin(SyncMixinBase):
                 )
             if not self._pending_games:
                 self._clear_wal()
+            elif sent_to:
+                self._rewrite_wal()
 
             return all(game.get("synced") for game in games)
 
-    async def _push_to_first(self, db_path: str, targets: list[str]) -> str | None:
+    async def _push_to_first(
+        self,
+        db_path: str,
+        targets: list[str],
+        *,
+        force: bool = False,
+    ) -> str | None:
         """Send a database to the first of the targets that takes it, and return that one."""
-        for target in targets:
-            try:
-                if await self._rsync_to_target(db_path, target):
-                    return target
-            except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-                logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
-        return None
+        if not targets or not self._prepare_for_push(db_path, force=force):
+            return None
+        self._prepared_in_push = db_path
+        try:
+            for target in targets:
+                try:
+                    if await self._rsync_to_target(db_path, target):
+                        return target
+                except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+                    logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
+            return None
+        finally:
+            self._prepared_in_push = None
 
     async def _push_pending_games(self, force: bool = False) -> None:
         """Push the databases of all pending games."""
-        await self._push_pending_games_with_confirmation()
+        await self._push_pending_games_with_confirmation(force=force)
 
     async def _get_ephemeral_sync_targets(self) -> list[str]:
         """Get sync targets for ephemeral mode.
@@ -585,32 +674,10 @@ class SyncEphemeralMixin(SyncMixinBase):
         """
         from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
-        from app.db.write_lock import is_database_safe_to_sync
 
         source = Path(db_path)
 
-        # Check write lock - don't sync if database is being written to
-        if not is_database_safe_to_sync(db_path):
-            logger.debug(
-                f"[AutoSyncDaemon] Database {db_path} has active write lock, skipping sync"
-            )
-            return False
-
-        # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
-        # Without this, WAL mode databases may transfer without their -wal files,
-        # and returning True would clear pending-sync records on an ephemeral host.
-        try:
-            from app.coordination.sync_integrity import prepare_database_for_transfer
-            prep_success, msg = prepare_database_for_transfer(source)
-            if not prep_success:
-                logger.warning(
-                    f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
-                )
-                return False
-        except ImportError:
-            logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping prepare step")
-        except (OSError, sqlite3.Error) as e:
-            logger.warning(f"[AutoSyncDaemon] Error preparing database: {e}")
+        if getattr(self, "_prepared_in_push", None) != db_path and not self._prepare_for_push(db_path):
             return False
 
         rel_name = self._ephemeral_remote_name(source)

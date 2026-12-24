@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -697,10 +699,21 @@ class TestPendingGamesStayUntilSent:
         assert await daemon._push_pending_games_with_confirmation() is False
 
         assert self._pending(daemon) == ["1", "3"]
-        assert len(daemon._wal_path.read_text().splitlines()) == 3
+        assert [json.loads(line)["game_id"] for line in daemon._wal_path.read_text().splitlines()] == [
+            "1",
+            "3",
+        ]
         daemon._emit_game_synced.assert_awaited_once_with(
             games_pushed=1, target_nodes=["node-a"], db_paths=[str(tmp_path / "b.db")]
         )
+
+        # After a restart, only the unsent games are recovered from the WAL
+        restarted = _make_sender(tmp_path)
+        restarted._is_ephemeral = True
+        restarted._wal_initialized = True
+        restarted._wal_path = daemon._wal_path
+        restarted._load_ephemeral_wal()
+        assert self._pending(restarted) == ["1", "3"]
 
         sent["a.db"] = True
         await daemon._final_sync()
@@ -765,6 +778,182 @@ class TestPendingGamesStayUntilSent:
         assert self._pending(daemon) == ([] if gone else ["1", "3"])
         assert ("Can't send games ['1', '3']" in caplog.text) is gone
         assert bool(daemon._wal_path.read_text()) is not gone
+
+    @pytest.mark.asyncio
+    async def test_wal_rewrite_fsyncs_sibling_file_and_keeps_old_on_failure(
+        self, tmp_path: Path
+    ) -> None:
+        daemon = self._daemon(tmp_path, {"a.db": False, "b.db": True})
+        assert daemon._wal_path.is_relative_to(tmp_path)
+        original = daemon._wal_path.read_text()
+
+        # If os.replace fails, the old WAL file stays untouched and no temp file remains
+        with patch("app.coordination.sync_ephemeral_mixin.os.replace", side_effect=OSError("disk full")):
+            assert await daemon._push_pending_games_with_confirmation() is False
+        assert daemon._wal_path.read_text() == original
+        assert not daemon._wal_path.with_name(f".{daemon._wal_path.name}.tmp").exists()
+
+        # On normal rewrite, writes sibling temp file, fsyncs, then replaces
+        fsync_called = False
+        real_fsync = os.fsync
+        replaced: list[tuple[Path, Path]] = []
+        real_replace = os.replace
+
+        def spy_fsync(fd: int) -> None:
+            nonlocal fsync_called
+            fsync_called = True
+            real_fsync(fd)
+
+        def spy_replace(src, dst) -> None:
+            src_p, dst_p = Path(src), Path(dst)
+            assert src_p.parent == dst_p.parent
+            assert src_p.is_relative_to(tmp_path) and dst_p.is_relative_to(tmp_path)
+            replaced.append((src_p, dst_p))
+            real_replace(src, dst)
+
+        with (
+            patch("app.coordination.sync_ephemeral_mixin.os.fsync", side_effect=spy_fsync),
+            patch("app.coordination.sync_ephemeral_mixin.os.replace", side_effect=spy_replace),
+        ):
+            daemon._rewrite_wal()
+
+        assert fsync_called is True
+        assert len(replaced) == 1
+        assert [json.loads(line)["game_id"] for line in daemon._wal_path.read_text().splitlines()] == [
+            "1",
+            "3",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_on_game_complete_returns_false_if_another_push_dropped_entry(
+        self, tmp_path: Path
+    ) -> None:
+        daemon = _make_sender(tmp_path)
+        daemon._is_ephemeral = True
+        daemon._wal_initialized = True
+        daemon._wal_path = tmp_path / "pending.jsonl"
+        daemon._wal_path.touch()
+        daemon._emit_sync_failed = AsyncMock()
+        daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-a"])
+
+        # Simulate another push removing the pending entry without marking it synced,
+        # so _push_pending_games_with_confirmation() sees an empty list and returns True.
+        async def drop_unsynced(*_args, **_kwargs) -> bool:
+            daemon._pending_games.clear()
+            return True
+
+        daemon._push_pending_games_with_confirmation = AsyncMock(side_effect=drop_unsynced)  # type: ignore[method-assign]
+        ok = await daemon.on_game_complete({"game_id": "dropped-1"}, tmp_path / "missing.db")
+        await asyncio.sleep(0)
+
+        assert ok is False
+        daemon._emit_sync_failed.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_damaged_db_prepared_once_per_push_with_backoff_change_reset_and_final_force(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        bad_db = tmp_path / "bad.db"
+        bad_db.write_bytes(b"corrupt payload" * 16)
+        good_db = tmp_path / "good.db"
+        _create_valid_db(good_db)
+
+        daemon = _make_sender(tmp_path)
+        daemon._is_ephemeral = True
+        daemon._wal_initialized = True
+        daemon._wal_path = tmp_path / "pending.jsonl"
+        daemon._wal_path.touch()
+        daemon._emit_game_synced = AsyncMock()
+        daemon._emit_sync_failed = AsyncMock()
+        daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["t1", "t2", "t3"])
+        daemon._rsync_to_target = AsyncMock(side_effect=lambda db_path, target: target == "t2")
+        daemon._pending_games.append({"game_id": "g-bad", "db_path": str(bad_db), "synced": False})
+
+        now = [1000.0]
+        prepare_calls: list[Path] = []
+        prepare_results: dict[Path, tuple[bool, str]] = {
+            bad_db: (False, "database disk image is malformed"),
+            good_db: (True, "ok"),
+        }
+
+        def fake_prepare(path: Path) -> tuple[bool, str]:
+            prepare_calls.append(path)
+            return prepare_results[path]
+
+        with (
+            patch("app.coordination.sync_ephemeral_mixin.time.monotonic", side_effect=lambda: now[0]),
+            patch("app.coordination.sync_integrity.prepare_database_for_transfer", side_effect=fake_prepare),
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            caplog.at_level(logging.ERROR),
+        ):
+            # 1. First push: tried once across 3 targets, 1 error logged, never sent to targets
+            assert await daemon._push_pending_games_with_confirmation() is False
+            assert prepare_calls == [bad_db]
+            assert daemon._rsync_to_target.await_count == 0
+            assert sum(1 for r in caplog.records if r.levelno == logging.ERROR) == 1
+
+            # 2. Five minutes later (unchanged): skipped without preparing or logging again;
+            #    healthy DB is prepared once even though t1 fails and t2 succeeds.
+            now[0] += 300.0
+            daemon._pending_games.append({"game_id": "g-good", "db_path": str(good_db), "synced": False})
+            assert await daemon._push_pending_games_with_confirmation() is False
+            assert prepare_calls == [bad_db, good_db]
+            assert daemon._rsync_to_target.await_count == 2  # t1 then t2 for good_db only
+            assert sum(1 for r in caplog.records if r.levelno == logging.ERROR) == 1
+
+            # 3. Final push before 10 minutes: force=True ALWAYS tries again
+            now[0] += 60.0
+            await daemon._final_sync()
+            assert prepare_calls == [bad_db, good_db, bad_db]
+            assert sum(1 for r in caplog.records if r.levelno == logging.ERROR) == 2
+
+            # 4. Ten minutes later (unchanged): retried once
+            now[0] += 600.0
+            assert await daemon._push_pending_games_with_confirmation() is False
+            assert prepare_calls == [bad_db, good_db, bad_db, bad_db]
+            assert sum(1 for r in caplog.records if r.levelno == logging.ERROR) == 3
+
+            # 5. File changes within 10 minutes -> retried immediately and succeeds
+            now[0] += 10.0
+            bad_db.write_bytes(b"repaired payload with different size" * 16)
+            prepare_results[bad_db] = (True, "ok")
+            assert await daemon._push_pending_games_with_confirmation() is True
+            assert prepare_calls == [bad_db, good_db, bad_db, bad_db, bad_db]
+            assert self._pending(daemon) == []
+
+    @pytest.mark.asyncio
+    async def test_push_to_first_prepares_once_across_multiple_targets(
+        self, tmp_path: Path
+    ) -> None:
+        good_db = tmp_path / "good.db"
+        _create_valid_db(good_db)
+        daemon = _make_sender(tmp_path)
+        daemon._direct_rsync = AsyncMock(side_effect=[False, True])  # type: ignore[method-assign]
+        node_cfg = MagicMock()
+        node_cfg.best_ip = "192.0.2.55"
+        node_cfg.ssh_user = "tester"
+        node_cfg.ssh_key = "/nonexistent/key"
+        node_cfg.get_storage_path.return_value = "/remote/data/games"
+
+        with (
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch(
+                "app.coordination.sync_integrity.prepare_database_for_transfer",
+                return_value=(True, "ok"),
+            ) as mock_prepare,
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch(
+                "app.config.cluster_config.get_cluster_nodes",
+                return_value={"t1": node_cfg, "t2": node_cfg},
+            ),
+            _checksum((True, "")),
+        ):
+            chosen = await daemon._push_to_first(str(good_db), ["t1", "t2"])
+
+        assert chosen == "t2"
+        assert mock_prepare.call_count == 1
+        assert daemon._direct_rsync.await_count == 2
 
 
 class TestEphemeralPushTargetSafety:

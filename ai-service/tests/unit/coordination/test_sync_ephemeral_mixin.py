@@ -416,10 +416,18 @@ class TestOnGameComplete:
             "winner": "player_1"
         }
 
-        # on_game_complete uses _push_pending_games_with_confirmation when write-through is enabled
-        with patch.object(mock_mixin, "_push_pending_games_with_confirmation", new_callable=AsyncMock) as mock_push:
-            mock_push.return_value = True
+        async def mark_synced():
+            for entry in mock_mixin._pending_games:
+                entry["synced"] = True
+            return True
 
+        # on_game_complete uses _push_pending_games_with_confirmation when write-through is enabled
+        with patch.object(
+            mock_mixin,
+            "_push_pending_games_with_confirmation",
+            new_callable=AsyncMock,
+            side_effect=mark_synced,
+        ):
             result = await mock_mixin.on_game_complete(game_result, db_path="/tmp/games.db")
 
             assert result is True
@@ -449,9 +457,17 @@ class TestOnGameComplete:
 
         game_result = {"game_id": "test_game"}
 
-        with patch.object(mock_mixin, "_push_pending_games_with_confirmation", new_callable=AsyncMock) as mock_push:
-            mock_push.return_value = True
+        async def mark_synced():
+            for entry in mock_mixin._pending_games:
+                entry["synced"] = True
+            return True
 
+        with patch.object(
+            mock_mixin,
+            "_push_pending_games_with_confirmation",
+            new_callable=AsyncMock,
+            side_effect=mark_synced,
+        ):
             await mock_mixin.on_game_complete(game_result, db_path="/tmp/games.db")
 
             assert mock_mixin._events_processed >= initial_count
