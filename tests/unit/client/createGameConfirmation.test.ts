@@ -35,6 +35,27 @@ describe('Game creation when the response is lost', () => {
     }
   );
 
+  it.each([
+    [502, '<html><body>502 Bad Gateway</body></html>'],
+    [502, JSON.stringify({ message: 'Unable to reach the origin service' })],
+    [504, ''],
+  ])('does not take a %s from a gateway as a refusal: "%s"', async (status, responseText) => {
+    const send = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: status },
+        responseText: { value: responseText },
+      });
+      this.dispatchEvent(new ProgressEvent('loadend'));
+    });
+    const error = await gameApi.createGame(game).catch((reason: unknown) => reason);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(extractErrorMessage(error, 'Failed to start a game')).toBe(
+      'Could not confirm the new game. Check your games before trying again.'
+    );
+  });
+
   it('keeps an explicit server refusal instead of suggesting the game might exist', async () => {
     const send = jest.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
       this: XMLHttpRequest

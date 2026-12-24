@@ -20,10 +20,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from app.models import GameState, Move
+    from app.training.equal_games import Copy
 
 # Written into every training file. Raise it when a change of the check, or of the
 # rules, could make it decide differently, so that cached exports are made again.
-REPLAY_FILTER_VERSION = 1
+REPLAY_FILTER_VERSION = 2  # Since 2, a file has each game only once (equal_games.py)
 
 # Reasons for leaving a game out, counted under these names
 INCOMPLETE = "incomplete"  # Fewer or more moves than total_moves says, or a gap in the numbers
@@ -186,50 +187,55 @@ def stored_game_problem(
 
 
 def first_good_copy(
-    db_paths: list[str], game_id: str, initial_state: GameState, moves: list[Move]
-) -> tuple[str | None, GameState, list[Move]]:
-    """Find a copy of a game that passes. The copy from db_paths[0] is already read, with the right board size.
+    copies: list[Copy], loaded: Copy, initial_state: GameState, moves: list[Move]
+) -> tuple[str | None, Copy, GameState, list[Move]]:
+    """Find the first of the copies that passes. The position and moves of one, loaded, are already read.
 
-    Returns the problem of the first copy, or None with the position and moves of the copy that passes.
+    Returns None, the copy, its position and its moves. If none passes, returns the problem of the first.
     """
     from app.db.game_replay import GameReplayDB
 
-    first_problem = stored_game_problem(db_paths[0], game_id, initial_state, moves)
-    if first_problem is None:
-        return None, initial_state, moves
-    for db_path in db_paths[1:]:
-        db = GameReplayDB(db_path)
-        try:
-            start, other_moves = db.get_initial_state(game_id), db.get_moves(game_id)
-        finally:
-            db.close()
-        if start is None:
-            continue
-        start = with_right_board_size(start)
-        if stored_game_problem(db_path, game_id, start, other_moves) is None:
-            return None, start, other_moves
-    return first_problem, initial_state, moves
+    first_problem = None
+    for copy in copies:
+        start, copy_moves = initial_state, moves
+        if copy != loaded:
+            db = GameReplayDB(copy.db_path)
+            try:
+                start, copy_moves = db.get_initial_state(copy.game_id), db.get_moves(copy.game_id)
+            finally:
+                db.close()
+            start = with_right_board_size(start)
+        problem = stored_game_problem(copy.db_path, copy.game_id, start, copy_moves)
+        if problem is None:
+            return None, copy, start, copy_moves
+        first_problem = first_problem or problem
+    return first_problem, copies[0], initial_state, moves
 
 
-def filter_marks(left_out: Mapping[str, int]) -> dict[str, Any]:
+def filter_marks(left_out: Mapping[str, int], copies: Mapping[str, int]) -> dict[str, Any]:
     """The arrays that tell in a training file which check its games passed, and what it left out."""
     import numpy as np
 
     return {
         "replay_filter_version": np.asarray(REPLAY_FILTER_VERSION),
         "games_left_out": np.asarray(json.dumps(dict(sorted(left_out.items())))),
+        "copies_left_out": np.asarray(json.dumps(dict(sorted(copies.items())))),
     }
 
 
 def add_left_out(first: str, second: str) -> str:
-    """Add up two games_left_out texts, for a file that gets more rows."""
+    """Add up two games_left_out or copies_left_out texts, for a file that gets more rows."""
     return json.dumps(dict(sorted((Counter(json.loads(first)) + Counter(json.loads(second))).items())))
 
 
-def left_out_report(left_out: Mapping[str, int], checked: int) -> str:
+def left_out_report(left_out: Mapping[str, int], checked: int, copies: Mapping[str, int]) -> str:
     """One line for the log."""
-    reasons = ", ".join(f"{reason} {count}" for reason, count in Counter(left_out).most_common())
+
+    def reasons(counts: Mapping[str, int]) -> str:
+        text = ", ".join(f"{reason} {count}" for reason, count in Counter(counts).most_common())
+        return f" ({text})" if text else ""
+
     return (
-        f"Replay filter: left out {sum(left_out.values())} of {checked} games"
-        + (f" ({reasons})" if reasons else "")
+        f"Replay filter: left out {sum(left_out.values())} of {checked} games{reasons(left_out)}. "
+        f"Each game once: left out {sum(copies.values())} copies{reasons(copies)}"
     )

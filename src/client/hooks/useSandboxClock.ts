@@ -11,6 +11,7 @@
  * - Initializes player times when clock is enabled
  * - Applies time increment when turns change
  * - Decrements the active player's clock each second
+ * - Starts a turn's clock once the computer's move before it has been shown
  * - Reports the player to move once their clock reaches zero
  *
  * DO NOT add rules logic here - it belongs in `src/shared/engine/`.
@@ -110,12 +111,15 @@ export interface UseSandboxClockReturn {
  * @param gameState - The current game state (or null if no game active)
  * @param initiallyEnabled - Restore the retained game's setting before the first tick
  * @param engine - Stable identity of the board retained across local navigation
+ * @param showingComputer - The board is still playing a computer's move. A turn that
+ *   starts meanwhile costs no time until that is over
  * @returns Clock state and control functions
  */
 export function useSandboxClock(
   gameState: GameState | null,
   initiallyEnabled = true,
-  engine?: object | null
+  engine?: object | null,
+  showingComputer = false
 ): UseSandboxClockReturn {
   // Clock enabled toggle - enabled by default so sandbox games show a timer
   const [clockEnabled, setClockEnabled] = useState(initiallyEnabled);
@@ -142,9 +146,13 @@ export function useSandboxClock(
     restored && gameState ? gameState.currentPlayer : null
   );
 
+  // The turn has passed, but the board still shows how the computer moved.
+  const waitingForBoardRef = useRef(false);
+
   // Reset player times (e.g., when toggling clock or starting new game)
   const resetPlayerTimes = useCallback(() => {
     setPlayerTimes({});
+    waitingForBoardRef.current = false;
     turnStartTimeRef.current = null;
     prevCurrentPlayerRef.current = null;
   }, []);
@@ -190,6 +198,7 @@ export function useSandboxClock(
         [...timesByMoveRef.current].filter(([move]) => move <= historyLen)
       );
       setPlayerTimes(earlierTimes);
+      waitingForBoardRef.current = false;
       turnStartTimeRef.current = Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
@@ -237,6 +246,7 @@ export function useSandboxClock(
         initialTimes[p.playerNumber] = timeControl.initialTimeMs;
       });
       setPlayerTimes(initialTimes);
+      waitingForBoardRef.current = false;
       turnStartTimeRef.current = terminal ? null : Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
@@ -260,7 +270,10 @@ export function useSandboxClock(
       : null;
 
   useEffect(() => {
-    if (terminal) turnStartTimeRef.current = null;
+    if (terminal) {
+      waitingForBoardRef.current = false;
+      turnStartTimeRef.current = null;
+    }
     if (finalTime !== null && lastMover !== null) {
       setPlayerTimes((prev) => ({ ...prev, [lastMover]: finalTime }));
     }
@@ -294,11 +307,26 @@ export function useSandboxClock(
         });
 
       // Reset turn start time for the new player
-      turnStartTimeRef.current = Date.now();
+      waitingForBoardRef.current = showingComputer;
+      turnStartTimeRef.current = showingComputer ? null : Date.now();
     }
 
     prevCurrentPlayerRef.current = currentPlayer;
-  }, [clockEnabled, gameState, timeControl.incrementMs, timeControl.initialTimeMs]);
+  }, [
+    clockEnabled,
+    gameState,
+    timeControl.incrementMs,
+    timeControl.initialTimeMs,
+    showingComputer,
+  ]);
+
+  // The board always finishes: by itself, when it is pressed, and at once when the
+  // page is hidden or shows something else. From then on the turn costs time.
+  useEffect(() => {
+    if (showingComputer || !waitingForBoardRef.current) return;
+    waitingForBoardRef.current = false;
+    turnStartTimeRef.current = Date.now();
+  }, [showingComputer]);
 
   // Capture the exact departure time between display ticks. No timer runs
   // while the page is away. Use the values from this committed turn rather
@@ -333,7 +361,16 @@ export function useSandboxClock(
         runningHuman,
       });
     };
-  }, [engine, gameState, historyLen, timeControl, clockEnabled, playerTimes, isNewGame]);
+  }, [
+    engine,
+    gameState,
+    historyLen,
+    timeControl,
+    clockEnabled,
+    playerTimes,
+    isNewGame,
+    showingComputer,
+  ]);
 
   // Force re-render every second to update display (without modifying playerTimes)
   const [, setTick] = useState(0);

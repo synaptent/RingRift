@@ -1,7 +1,8 @@
 /**
  * Plays what happened on the board, one step at a time, between the game state
- * and the board. The game itself never waits for it: rules, clocks and input all
- * use the real state, and touching the board finishes whatever is playing.
+ * and the board. The game itself never waits for it: rules and input use the real
+ * state, and touching the board finishes whatever is playing. Only the practice
+ * page's own clock waits, while it shows a computer's move.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -47,6 +48,8 @@ export interface BoardPlayback {
   /** The state whose board and totals to draw. */
   shown: GameState | null;
   playing: boolean;
+  /** Whose move is on show, or null when nothing is playing. */
+  mover: number | null;
   /** The game is over but its last moves are still on show. */
   ending: boolean;
   animation: MoveAnimationData | undefined;
@@ -259,6 +262,7 @@ export function useBoardPlayback(
   return {
     shown: head?.state ?? latest,
     playing,
+    mover: head?.player ?? null,
     ending: playing && over,
     animation,
     claim: head?.claim && {

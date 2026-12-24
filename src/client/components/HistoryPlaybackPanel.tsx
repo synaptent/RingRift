@@ -6,7 +6,15 @@
  * this works with locally-loaded games that have a move history.
  */
 
-import { useCallback, useEffect, useEffectEvent, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useState,
+  type ChangeEvent,
+  type Ref,
+} from 'react';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { Button } from './ui/Button';
 
@@ -33,6 +41,10 @@ export interface HistoryPlaybackPanelProps {
   hasSnapshots?: boolean;
   /** Finished games have no live position to return to. */
   reviewOnly?: boolean;
+  /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
+  shortcutScope?: 'sidebar' | 'review';
+  /** The adjacent move list can pause even when selecting the already highlighted row. */
+  pauseRef?: Ref<() => void>;
 }
 
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
@@ -48,9 +60,12 @@ export function HistoryPlaybackPanel({
   visible = true,
   hasSnapshots = true,
   reviewOnly = false,
+  shortcutScope = reviewOnly ? 'review' : 'sidebar',
+  pauseRef,
 }: HistoryPlaybackPanelProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
+  useImperativeHandle(pauseRef, () => () => setIsPlaying(false), []);
   const hasNext = currentMoveIndex < totalMoves;
 
   // Stop playback when we reach the end
@@ -92,6 +107,7 @@ export function HistoryPlaybackPanel({
       if (!isViewingHistory) {
         onEnterHistoryView();
       }
+      setIsPlaying(false);
       onMoveIndexChange(currentMoveIndex - 1);
     }
   }, [currentMoveIndex, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
@@ -101,6 +117,7 @@ export function HistoryPlaybackPanel({
       if (!isViewingHistory) {
         onEnterHistoryView();
       }
+      setIsPlaying(false);
       onMoveIndexChange(currentMoveIndex + 1);
     }
   }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
@@ -109,11 +126,11 @@ export function HistoryPlaybackPanel({
     if (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory) {
       return;
     }
-    if (reviewOnly && currentMoveIndex >= totalMoves) {
-      onMoveIndexChange(0);
-    } else if (!isViewingHistory) {
+    if (!isViewingHistory) {
       onEnterHistoryView();
-      onMoveIndexChange(0); // Start from beginning
+      onMoveIndexChange(0);
+    } else if (reviewOnly && currentMoveIndex >= totalMoves) {
+      onMoveIndexChange(0);
     }
     setIsPlaying((prev) => !prev);
   }, [
@@ -152,6 +169,7 @@ export function HistoryPlaybackPanel({
       if (!isViewingHistory) {
         onEnterHistoryView();
       }
+      setIsPlaying(false);
       onMoveIndexChange(newIndex);
     },
     [totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
@@ -162,7 +180,7 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!shouldHandlePlaybackKey(e, reviewOnly ? 'review' : 'sidebar')) return;
+      if (!shouldHandlePlaybackKey(e, shortcutScope)) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -198,7 +216,7 @@ export function HistoryPlaybackPanel({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     visible,
-    reviewOnly,
+    shortcutScope,
     hasSnapshots,
     totalMoves,
     isViewingHistory,
@@ -220,10 +238,10 @@ export function HistoryPlaybackPanel({
 
   return (
     <div className="grid gap-3">
-      {!reviewOnly && (
+      {shortcutScope === 'sidebar' && (
         <div className="flex min-h-9 items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
-          {isViewingHistory && hasSnapshots && (
+          {!reviewOnly && isViewingHistory && hasSnapshots && (
             <Button size="sm" variant="secondary" onClick={onExitHistoryView}>
               Back to the game
             </Button>

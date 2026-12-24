@@ -116,11 +116,68 @@ describe('Opponent consent', () => {
       expect(fallback()).toBeNull();
     });
 
+    it.each([false, true])(
+      'asks before switching all three computer players at the same level (accepted %s)',
+      async (accept) => {
+        global.fetch = jest.fn().mockResolvedValue({ ok: false });
+        const request: CreateGameRequest = {
+          boardType: 'square8',
+          maxPlayers: 4,
+          isRated: false,
+          isPrivate: true,
+          timeControl: { type: 'rapid', initialTime: 600, increment: 15 },
+          aiOpponents: { count: 3, difficulty: [8, 8, 8], mode: 'service' },
+        };
+        const pending = prepareAIRequest(request).catch((error: unknown) => error);
+        await jest.advanceTimersByTimeAsync(0);
+        const prompt = fallback();
+        expect(prompt?.textContent).toContain('All 3 computer players');
+        expect(request.aiOpponents?.mode).toBe('service');
+        expect(prompt?.textContent).toContain('without a trained model');
+        if (!prompt) throw new Error('Missing setup decision');
+        const buttons = prompt.querySelectorAll('button');
+        expect(buttons[1].textContent).toBe('Switch all computer players');
+        buttons[accept ? 1 : 0].click();
+        if (accept) await expect(pending).resolves.toBeUndefined();
+        else await expect(pending).resolves.toBeInstanceOf(Error);
+        expect(request.aiOpponents).toEqual({
+          count: 3,
+          difficulty: [8, 8, 8],
+          mode: accept ? 'local_heuristic' : 'service',
+        });
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(fallback()).toBeNull();
+      }
+    );
+
+    test('a mixed setup discloses that even the available opponent will switch', async () => {
+      Reflect.deleteProperty(prototype, 'showModal');
+      const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            tiers: [
+              { board_type: 'hex8', num_players: 4, difficulty: 4, availability: 'available' },
+            ],
+          }),
+        })
+        .mockResolvedValueOnce({ ok: false });
+      await expect(checkOpponents('hex8', 4, [4, 9])).resolves.toBeNull();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      const message = confirm.mock.calls[0][0];
+      expect(message).toContain('Both computer players');
+      expect(message).toContain('even those whose levels are available');
+      expect(message).toContain('Switch all computer players?');
+    });
+
     test('setup can return to the board picker without authorizing a weaker opponent', async () => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false });
       const pending = checkOpponents('hex8', 2, [9]).catch((error: unknown) => error);
       await jest.advanceTimersByTimeAsync(0);
       expect(fallback()?.textContent).toContain('Back to setup');
+      expect(fallback()?.textContent).not.toContain('Switch all computer players');
       fallback()?.querySelector('button')?.click();
       await expect(pending).resolves.toBeNull();
       expect(document.querySelector('dialog')).toBeNull();

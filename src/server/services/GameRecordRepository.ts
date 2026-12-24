@@ -517,7 +517,7 @@ export class GameRecordRepository {
    * The lobby fills human seats first and AI seats last. */
   private buildHumanVsAiWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     return {
-      status: 'completed',
+      status: { in: ['completed', 'finished'] },
       allowSpectators: true,
       player1Id: { not: null },
       recordMetadata: { path: ['source'], equals: 'human_vs_ai' },

@@ -4,6 +4,7 @@ import { useParams, Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { userApi } from '../services/api';
+import { historyResult } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { Button } from '../components/ui/Button';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -28,6 +29,7 @@ const publicGame = z
     winnerId: z.string().min(1).nullable(),
     winnerSeat: z.number().int().positive().optional(),
     outcomeAvailable: z.boolean().optional(),
+    resultReason: z.string().optional(),
     maxPlayers: z.number().int().min(2).max(4),
     endedAt: dateString.nullable(),
     player1: publicSeat,
@@ -207,8 +209,8 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
         ) : (
           <div className="divide-y divide-slate-700">
             {recentGames.map((game) => {
-              const won = game.winnerId === userId;
-              const drew = !game.winnerId && game.winnerSeat == null;
+              // The same result as history, home and the player's own profile.
+              const result = historyResult(game, userId);
               const opponents = [game.player1, game.player2, game.player3, game.player4].flatMap(
                 (player) =>
                   player && player.id !== userId && player.username.trim() ? [player.username] : []
@@ -220,19 +222,21 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
                   className="px-5 py-3 flex items-center justify-between hover:bg-slate-700/30 transition-colors"
                 >
                   <div className="flex items-center gap-3">
-                    {game.outcomeAvailable === false ? (
-                      <span className="text-xs text-slate-400">Result unavailable</span>
+                    {result === 'Unavailable' || result === 'Abandoned' ? (
+                      <span className="text-xs text-slate-400">
+                        {result === 'Abandoned' ? result : 'Result unavailable'}
+                      </span>
                     ) : (
                       <span
                         className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
-                          won
+                          result === 'Win'
                             ? 'bg-emerald-500/20 text-emerald-400'
-                            : drew
+                            : result === 'Draw'
                               ? 'bg-slate-500/20 text-slate-400'
                               : 'bg-red-500/20 text-red-400'
                         }`}
                       >
-                        {won ? 'W' : drew ? 'D' : 'L'}
+                        {result[0]}
                       </span>
                     )}
                     <div>

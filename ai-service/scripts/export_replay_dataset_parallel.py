@@ -56,6 +56,7 @@ logger = setup_script_logging("export_replay_dataset_parallel")
 
 from app.db import GameReplayDB
 from app.models import BoardType
+from app.training.equal_games import Tally
 from app.training.export_cache import get_export_cache
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 from scripts.lib.cli import BOARD_TYPE_MAP
@@ -74,19 +75,24 @@ def load_games_from_db(
     include_sources: set[str] | None = None,
     exclude_sources: set[str] | None = None,
     strict_sources: bool = False,
+    tally: Tally | None = None,
 ) -> list[dict[str, Any]]:
     """
     Load games from database(s) into memory for parallel processing.
 
-    With strict_sources, raise on missing or unopenable inputs reached before
-    the game cap. Direct callers retain best-effort loading by default.
+    With strict_sources, raise on missing or unopenable inputs. Direct callers retain
+    best-effort loading by default. All databases are read even with max_games, as a later
+    one can hold a better copy of a game.
 
-    Returns list of dicts with 'initial_state', 'moves', 'game_id'. A game that is in
-    several databases is one entry, with all of them in 'db_paths'.
+    Returns list of dicts with 'initial_state', 'moves', 'game_id'. All records of the same
+    game are one entry, even under different ids, with the best first in 'copies'. A game
+    equal to one that is kept for evaluation is not in the list, but counted in tally.
     NOTE: final_state is NOT computed here - workers compute it during encoding.
     This keeps the loading phase fast.
     """
+    from app.training.equal_games import EQUALS_EVALUATION, evaluation_keys, game_key, make_copy
     from app.training.export_source_policy import _metadata_dict_from_game_meta, source_is_eligible
+    from app.training.replay_filter import with_right_board_size
 
     if max_games is not None and max_games <= 0:
         return []
@@ -94,15 +100,15 @@ def load_games_from_db(
     from app.training.training_exclusions import reserved_in_sources
 
     reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
-    games = []
-    loaded: dict[str, dict[str, Any]] = {}
+    kept_out = evaluation_keys(db_paths, reserved, board_type, num_players)
+    loaded: dict[str, dict[str, Any]] = {}  # By the key of the game
     refused = set()
-    total_loaded = 0
 
     query_filters = {
         "board_type": board_type,
         "num_players": num_players,
         "require_moves": require_moves,
+        "limit": max(500_000, max_games or 0),
     }
     if min_moves is not None:
         query_filters["min_moves"] = min_moves
@@ -122,24 +128,6 @@ def load_games_from_db(
         else:
             yield from db.iterate_games(**filters)
 
-    def candidates(db):
-        # iterate_games materializes all candidate metadata. Page capped exports
-        # so a small quota does not load half a million rows before filtering.
-        if max_games is None:
-            yield from rows(db, limit=500_000, **query_filters)
-            return
-        ceiling = max(500_000, max_games)
-        page_size = min(1000, max(100, max_games))
-        for offset in range(0, ceiling, page_size):
-            size = min(page_size, ceiling - offset)
-            count = 0
-            for record in rows(db, limit=size, offset=offset, **query_filters):
-                count += 1
-                yield record
-            # A missing initial state can make a full SQL page yield fewer rows.
-            if count < size and not db.query_games(limit=1, offset=offset + size, **query_filters):
-                break
-
     for db_path in db_paths:
         if not os.path.exists(db_path):
             if strict_sources:
@@ -157,7 +145,7 @@ def load_games_from_db(
             logger.warning(f"Error opening {db_path}: {e}")
             continue
 
-        for meta, initial_state, moves in candidates(db):
+        for meta, initial_state, moves in rows(db, **query_filters):
             game_id = meta.get("game_id")
 
             if game_id in refused:
@@ -172,35 +160,42 @@ def load_games_from_db(
                 if status != "completed":
                     continue
 
-            # Another copy of a loaded game. The worker uses it if the first one is damaged.
-            if game_id in loaded:
-                loaded[game_id]["db_paths"].append(db_path)
+            initial_state = with_right_board_size(initial_state)
+            key = game_key(initial_state, moves)
+            copy = make_copy(db_path, meta)
+            if key in kept_out:
+                if tally is not None:
+                    tally.left_out([copy], EQUALS_EVALUATION)
+                continue
+            if key in loaded:
+                loaded[key]["copies"].append(copy)
+                continue
+            if max_games is not None and len(loaded) >= max_games:
                 continue
 
             # Don't replay here - let workers compute final_state during encoding
             # This is the key optimization that makes loading fast
             # IMPORTANT: Pass winner from DB metadata so workers can set it on final_state
             # (GameEngine.apply_move doesn't detect game end and set winner automatically)
-            games.append({
+            loaded[key] = {
                 "game_id": game_id,
                 "initial_state": initial_state,
                 "moves": moves,
                 "final_state": None,  # Computed by worker
                 "winner": meta.get("winner"),  # From DB - used for value computation
-                "db_paths": [db_path],  # The worker checks the game against its record there
-            })
-            loaded[game_id] = games[-1]
-
-            total_loaded += 1
-            if max_games is not None and total_loaded >= max_games:
-                break
+                "copies": [copy],  # The worker checks the game against its records
+                "loaded": copy,  # The one that the position and the moves are from
+            }
 
         if strict_sources and db.unreadable_games:
             raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
 
-        if max_games is not None and total_loaded >= max_games:
-            break
-
+    games = []
+    for game in loaded.values():
+        # An id refused in one database is refused everywhere, whatever their order
+        game["copies"] = sorted((c for c in game["copies"] if c.game_id not in refused), key=lambda c: c.rank)
+        if game["copies"]:
+            games.append(game)
     logger.info(f"Loaded {len(games)} games from {len(db_paths)} database(s)")
     return games
 
@@ -333,8 +328,10 @@ def export_parallel(
 
     # Load games
     logger.info("Loading games from database(s)...")
+    tally = Tally()
     games = load_games_from_db(
         strict_sources=True,
+        tally=tally,
         include_sources=include_sources,
         exclude_sources=exclude_sources,
         db_paths=db_paths,
@@ -368,15 +365,16 @@ def export_parallel(
         use_board_aware_encoding=use_board_aware_encoding,
         include_heuristics=include_heuristics,
         full_heuristics=full_heuristics,
+        tally=tally,
     ) as encoder:
         samples, errors = encoder.encode_games_batch(
             games, num_players, show_progress=True
         )
-        games_left_out = encoder.games_left_out
+    games_left_out, copies_left_out = tally.games, tally.copies
 
     encode_time = time.time() - encode_start
     logger.info(f"Encoded {len(samples)} samples in {encode_time:.1f}s")
-    logger.info(left_out_report(games_left_out, len(games)))
+    logger.info(left_out_report(games_left_out, tally.games_used + games_left_out.total(), copies_left_out))
     if max_games is not None and games_left_out:
         logger.info("With several workers, --max-games counts games before the replay filter")
 
@@ -414,7 +412,7 @@ def export_parallel(
     arrays["encoder_version"] = np.asarray(effective_encoder)
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
-    arrays.update(filter_marks(games_left_out))
+    arrays.update(filter_marks(games_left_out, copies_left_out))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:
@@ -466,7 +464,7 @@ def export_parallel(
 
     total_time = time.time() - start_time
     logger.info(
-        f"Exported {len(samples)} samples from {len(games) - games_left_out.total()} games "
+        f"Exported {len(samples)} samples from {tally.games_used} games "
         f"to {output_path} in {total_time:.1f}s"
     )
     logger.info(
@@ -490,7 +488,7 @@ def export_parallel(
             feature_version=feature_version,
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             samples_exported=len(samples),
-            games_exported=len(games) - games_left_out.total(),
+            games_exported=tally.games_used,
         )
 
     return len(samples)

@@ -1,4 +1,3 @@
-import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
@@ -407,6 +406,22 @@ describe('ProfilePage games request outcomes', () => {
     mockUseAuth.mockReturnValue({ user: createMockUser() });
     (authApi.getProfile as jest.Mock).mockResolvedValue(createMockUser());
     (userApi.getStats as jest.Mock).mockResolvedValue({ stats: { ratingHistory: [] } });
+  });
+
+  it('counts an unavailable result as played without inventing a draw, loss or win rate', async () => {
+    (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+      games: [
+        createMockGame({ id: 'unknown', winnerId: null, outcomeAvailable: false }),
+        createMockGame({ id: 'draw', winnerId: null }, 'draw'),
+        createMockGame({ id: 'loss', winnerId: 'user-2' }),
+        createMockGame({ id: 'win' }),
+      ],
+    });
+    renderPage();
+    await screen.findByText('Victory');
+    expect(screen.getByText('Unavailable')).toBeVisible();
+    const counts = screen.getByText('1W / 1D / 1L / 1 unknown');
+    expect(counts.parentElement).not.toHaveTextContent('%');
   });
 
   it('says the games could not be loaded when the games request fails', async () => {

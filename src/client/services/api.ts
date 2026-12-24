@@ -10,6 +10,7 @@ import {
   RulesOptions,
   Move,
 } from '../../shared/types/game';
+import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
@@ -108,6 +109,8 @@ export interface GameSummary {
   playerCount: number;
   maxPlayers: number;
   winnerId?: string | null;
+  /** Explicit false distinguishes a missing result from a winnerless draw. */
+  outcomeAvailable?: boolean;
   /** A winning AI has a seat but no human account. */
   winnerSeat?: number;
   winnerName?: string | null;
@@ -250,8 +253,8 @@ function checkOwner(owner: number | undefined) {
 // Locks API, each tab is on its own.
 const RENEWAL_PATIENCE_MS = 15_000; // One slow renewal and one slow sign-out.
 const SIGN_OUT_PATIENCE_MS = 4_000;
-async function inTurn<T>(patience: number, work: () => Promise<T>): Promise<T> {
-  if (typeof navigator === 'undefined' || !navigator.locks) return work();
+async function inTurn<T>(patience: number, work: (haveTurn: boolean) => Promise<T>): Promise<T> {
+  if (typeof navigator === 'undefined' || !navigator.locks) return work(false);
   const wait = new AbortController();
   const timer = setTimeout(() => wait.abort(), patience);
   let started = false;
@@ -260,14 +263,67 @@ async function inTurn<T>(patience: number, work: () => Promise<T>): Promise<T> {
     await navigator.locks.request('ringrift-session', { signal: wait.signal }, async () => {
       started = true;
       clearTimeout(timer);
-      result = await work();
+      result = await work(true);
     });
     return result;
   } catch (error) {
     if (started) throw error;
-    return work();
+    return work(false);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** The server cannot renew the sign-in just now. The sign-in itself is still good. */
+export class RenewalUnavailableError extends Error {
+  constructor(readonly original?: unknown) {
+    super('The server is having a problem. You are still signed in. Please try again in a moment.');
+    this.name = 'RenewalUnavailableError';
+  }
+}
+
+// Only a clear answer from RingRift's own server shows that the session was not
+// renewed. After a lost reply, a timeout or a proxy's error page it may have
+// been. Sending the same cookie again would then look like theft.
+function isTemporaryRefusal(error: unknown): boolean {
+  if (!axios.isAxiosError<{ error?: { code?: unknown } } | null>(error) || !error.response)
+    return false;
+  const { status, data } = error.response;
+  return (status === 429 || status >= 500) && typeof data?.error?.code === 'string';
+}
+
+// After a temporary refusal, no tab tries again before a pause is over. Each
+// further refusal doubles it. The tabs share it through the storage.
+const FIRST_PAUSE_MS = 1_000;
+const LONGEST_PAUSE_MS = 8_000;
+const RENEWAL_LIMIT_MS = 20_000;
+const PAUSE_KEY = 'renewalPause';
+
+// Used only while the storage is full.
+let ownPause = { until: 0, length: 0 };
+
+function readPause(): { until: number; length: number } {
+  let shared = ownPause;
+  try {
+    shared = JSON.parse(localStorage.getItem(PAUSE_KEY) ?? 'null') ?? ownPause;
+  } catch {
+    // Storage unavailable
+  }
+  const pause = shared.until > ownPause.until ? shared : ownPause;
+  // An end far in the future means that the clock was set back.
+  return pause.until - Date.now() <= LONGEST_PAUSE_MS ? pause : { until: 0, length: 0 };
+}
+
+function startPause() {
+  const last = readPause();
+  const recent = Date.now() - last.until < LONGEST_PAUSE_MS;
+  const length = recent ? Math.min(last.length * 2, LONGEST_PAUSE_MS) : FIRST_PAUSE_MS;
+  const pause = { until: Date.now() + length, length };
+  ownPause = { until: 0, length: 0 };
+  try {
+    localStorage.setItem(PAUSE_KEY, JSON.stringify(pause));
+  } catch {
+    ownPause = pause;
   }
 }
 
@@ -278,6 +334,10 @@ let pendingRefresh: Promise<string | null> | undefined;
 let refreshRequest: Promise<unknown> | undefined;
 // The last session that a failed renewal ended.
 let endedSession: number | undefined;
+/**
+ * The new token, or null if the sign-in is over. Rejects with a
+ * RenewalUnavailableError if the server could not say.
+ */
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
     const owner = readSession();
@@ -285,33 +345,66 @@ export function refreshAccessToken(): Promise<string | null> {
     // The cookie can outlive a sign-out. It must not sign that account back in.
     if (!old) return Promise.resolve(null);
     refreshOwner = owner.id;
-    // Another tab may end or renew the session while this one waits.
-    const settled = () => {
-      if (readSession() !== owner) return null;
-      return owner.token === old ? undefined : owner.token;
-    };
-    pendingRefresh = inTurn(RENEWAL_PATIENCE_MS, async () => {
-      let next = settled();
-      if (next !== undefined) return next;
-      next = await sendRenewal(owner, old).catch(() => null);
-      if (next) return next;
-      next = settled();
-      if (next !== undefined) return next;
-      // The server may have used up the cookie, even if no answer came. End the
-      // sign-in before another tab gets its turn, so that nothing sends it again.
-      endedSession = owner.id;
-      safeRemoveToken();
-      announceSignOut();
-      return null;
-    })
-      .catch(() => null)
+    pendingRefresh = renew(owner, old)
+      .catch((error: unknown) => {
+        if (error instanceof RenewalUnavailableError) throw error;
+        return null;
+      })
       .finally(() => {
         pendingRefresh = undefined;
-        refreshRequest = undefined;
         refreshOwner = undefined;
       });
   }
   return pendingRefresh;
+}
+
+async function renew(owner: typeof session, old: string): Promise<string | null> {
+  const giveUpAt = Date.now() + RENEWAL_LIMIT_MS;
+  let refusal: unknown;
+  // Another tab may end or renew the session while this one waits.
+  const settled = () => {
+    if (readSession() !== owner) return null;
+    return owner.token === old ? undefined : owner.token;
+  };
+  for (;;) {
+    const next = await inTurn(RENEWAL_PATIENCE_MS, async (haveTurn) => {
+      let result = settled();
+      if (result !== undefined) return result;
+      if (readPause().until <= Date.now()) {
+        try {
+          result = await sendRenewal(owner, old);
+          if (result) return result;
+        } catch (error) {
+          if (isTemporaryRefusal(error)) refusal = error;
+          else result = null;
+        }
+        if (result === null) {
+          result = settled();
+          if (result !== undefined) return result;
+          // The server may have used up the cookie, even if no answer came. End the
+          // sign-in before another tab gets its turn, so that nothing sends it again.
+          endedSession = owner.id;
+          safeRemoveToken();
+          announceSignOut();
+          return null;
+        }
+        startPause();
+      }
+      // Tabs without turns would all wake after the pause and send the same
+      // cookie together. Leave the next try to the next request.
+      if (!haveTurn) throw new RenewalUnavailableError(refusal);
+      return undefined;
+    });
+    if (next !== undefined) return next;
+
+    const resumeAt = Math.max(Date.now(), readPause().until) + Math.random() * 500;
+    if (resumeAt > giveUpAt) throw new RenewalUnavailableError(refusal);
+    while (Date.now() < resumeAt) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500, resumeAt - Date.now())));
+      const result = settled();
+      if (result !== undefined) return result;
+    }
+  }
 }
 
 async function sendRenewal(owner: typeof session, old: string): Promise<string | null> {
@@ -321,7 +414,7 @@ async function sendRenewal(owner: typeof session, old: string): Promise<string |
     { withCredentials: true, timeout: 10000 }
   );
   refreshRequest = request.catch(() => undefined);
-  const response = await request;
+  const response = await request.finally(() => (refreshRequest = undefined));
   const next = response.data?.data?.accessToken;
   if (typeof next !== 'string' || !next || readSession() !== owner) return null;
   // A sign-in that lost a race can leave its cookie behind. Never go on
@@ -495,7 +588,7 @@ export const authApi = {
   },
 
   async updateProfile(userData: UpdateProfileRequest): Promise<User> {
-    const response = await api.put('/users/profile', userData);
+    const response = await api.put('/users/profile', userData, { timeout: 30_000 });
     const { data } = response.data;
     return data.user as User;
   },
@@ -546,15 +639,7 @@ export const gameApi = {
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
-      if (
-        axios.isAxiosError(error) &&
-        !error.response &&
-        (error.code === 'ECONNABORTED' ||
-          error.code === 'ETIMEDOUT' ||
-          error.code === 'ERR_NETWORK')
-      ) {
-        throw new Error(unconfirmed);
-      }
+      if (isUnconfirmed(error)) throw new Error(unconfirmed);
       throw error;
     }
     return confirmedGame<Game>(response.data, unconfirmed);
@@ -840,6 +925,8 @@ export const userApi = {
       winnerId: string | null;
       outcomeAvailable?: boolean;
       winnerSeat?: number;
+      /** Set only for a game abandoned without a winner. */
+      resultReason?: string;
       endedAt: string | null;
       maxPlayers: number;
       player1: { id: string; username: string } | null;

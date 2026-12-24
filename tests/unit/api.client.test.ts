@@ -315,9 +315,11 @@ describe('API Client', () => {
 
         const result = await authApi.updateProfile({ username: 'updateduser' });
 
-        expect(mockAxiosInstance.put).toHaveBeenCalledWith('/users/profile', {
-          username: 'updateduser',
-        });
+        expect(mockAxiosInstance.put).toHaveBeenCalledWith(
+          '/users/profile',
+          { username: 'updateduser' },
+          { timeout: 30_000 }
+        );
         expect(result.username).toBe('updateduser');
       });
 

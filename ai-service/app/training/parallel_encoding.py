@@ -40,6 +40,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from app.models import BoardType, GameState
+    from app.training.equal_games import Copy, Tally
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class GameEncodingResult:
     samples: list[EncodedSample]
     error: str | None = None
     left_out: str | None = None  # Why the replay filter left the game out. Not an error.
+    copy: Copy | None = None  # The record of a stored game that was used
 
 
 def _validate_move_data(move: Any, move_idx: int, game_id: str) -> tuple[bool, str | None]:
@@ -235,8 +237,8 @@ def _encode_single_game(
 
     Args:
         game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'.
-            A stored game also has 'db_paths', the databases with a copy of it. The first
-            copy that passes the replay filter is used.
+            A stored game also has 'copies', its records with the best first, and 'loaded',
+            the one read. The first copy that passes the replay filter is used.
         board_type_str: Board type as string (e.g., "hexagonal")
         num_players: Number of players
         encoder_version: "v2" or "v3" for hex boards
@@ -272,10 +274,14 @@ def _encode_single_game(
         initial_state = with_right_board_size(initial_state)
 
         # A stored game must replay completely under today's rules and end as recorded
-        if "db_paths" in game_data:
-            problem, initial_state, moves = first_good_copy(game_data["db_paths"], game_id, initial_state, moves)
+        copy = None
+        if "copies" in game_data:
+            problem, copy, initial_state, moves = first_good_copy(
+                game_data["copies"], game_data["loaded"], initial_state, moves
+            )
             if problem is not None:
                 return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)
+            game_id = copy.game_id
             game_data = {**game_data, "winner": None}  # The replay gives the winner of the copy used
 
         # Get appropriate encoder
@@ -476,7 +482,7 @@ def _encode_single_game(
                 logger.debug(
                     f"Game {game_id}: Discarding {len(pending_samples)} samples - no valid winner"
                 )
-            return GameEncodingResult(game_id=game_id, samples=[])
+            return GameEncodingResult(game_id=game_id, samples=[], copy=copy)
 
         # Now compute values using final_state
         values_vec = np.zeros(4, dtype=np.float32)
@@ -513,7 +519,7 @@ def _encode_single_game(
                 f"{replay_error_at_move}/{total_moves} moves (error at move {replay_error_at_move})"
             )
 
-        return GameEncodingResult(game_id=game_id, samples=samples, error=partial_info)
+        return GameEncodingResult(game_id=game_id, samples=samples, error=partial_info, copy=copy)
 
     except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError, OSError) as e:
         return GameEncodingResult(game_id=game_id, samples=[], error=str(e))
@@ -603,6 +609,7 @@ class ParallelEncoder:
         use_board_aware_encoding: bool = False,
         include_heuristics: bool = False,
         full_heuristics: bool = False,
+        tally: Tally | None = None,
     ):
         """
         Initialize the parallel encoder.
@@ -617,6 +624,7 @@ class ParallelEncoder:
             use_board_aware_encoding: Use board-specific policy encoding
             include_heuristics: If True, extract heuristic features for v5_heavy training
             full_heuristics: If True, use full 49-feature extraction. If False, use fast 21-feature.
+            tally: Counts the stored games and copies that are left out.
         """
 
         if isinstance(history_length, bool) or not isinstance(history_length, int) or history_length < 0:
@@ -646,8 +654,7 @@ class ParallelEncoder:
             num_workers = min(num_workers, 2)
         self.num_workers = max(1, num_workers)
 
-        # Stored games that failed the replay filter, by reason
-        self.games_left_out: Counter[str] = Counter()
+        self.tally = tally
 
         # Create process pool
         self._executor: ProcessPoolExecutor | None = None
@@ -727,11 +734,13 @@ class ParallelEncoder:
             try:
                 results = list(executor.map(encode_fn, chunk, timeout=300))
 
-                for result in results:
+                for game, result in zip(chunk, results, strict=True):
                     if result.samples:
                         all_samples.extend(result.samples)
-                    if result.left_out:
-                        self.games_left_out[result.left_out] += 1
+                    if self.tally is not None and result.left_out:
+                        self.tally.failed((copy.game_id for copy in game["copies"]), result.left_out)
+                    elif self.tally is not None and result.copy:
+                        self.tally.used(game["copies"], result.copy)
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
 

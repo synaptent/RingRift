@@ -736,6 +736,52 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(screen.getByTestId('turn-guide')).toHaveTextContent('You can jump a stack');
   });
 
+  it.each([
+    ['human', 'capture'],
+    ['ai', 'capture'],
+    ['ai', 'chain_capture'],
+  ] as const)('marks the jumps of a %s in the %s phase only for a person', (type, phase) => {
+    const from: Position = { x: 0, y: 0 };
+    const landing: Position = { x: 0, y: 2 };
+    const sandboxState = createSandboxGameState({ currentPhase: phase, gameStatus: 'active' });
+    sandboxState.players = sandboxState.players.map((p) =>
+      p.playerNumber === sandboxState.currentPlayer ? { ...p, type } : p
+    );
+    const move = {
+      id: 'm1',
+      type: phase === 'capture' ? 'overtaking_capture' : 'continue_capture_segment',
+      player: sandboxState.currentPlayer,
+      from,
+      captureTarget: { x: 0, y: 1 },
+      to: landing,
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as Move;
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: jest.fn(() => sandboxState),
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+        getValidMoves: jest.fn(() => [move]),
+        getChainCaptureContextForCurrentPlayer: jest.fn(() => ({ from, landings: [landing] })),
+      },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const marked = document.querySelectorAll('[data-decision-highlight]');
+    expect(marked).toHaveLength(type === 'human' ? 2 : 0);
+    if (type === 'ai') {
+      expect(lastBoardViewProps.validTargets).toEqual([]);
+      expect(lastBoardViewProps.selectedPosition).toBeUndefined();
+    }
+  });
+
   it('applies decision-phase highlights to the sandbox BoardView when a pending choice is active', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'territory_processing',
