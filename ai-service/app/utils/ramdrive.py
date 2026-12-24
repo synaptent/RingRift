@@ -334,7 +334,7 @@ class RamdriveSyncer:
                 includes.extend(["--include", pattern])
 
             cmd = [
-                "rsync", "-av", "--delete",
+                "rsync", "-av",
                 *includes,
                 "--exclude", "*",
                 str(self.source_dir) + "/",
