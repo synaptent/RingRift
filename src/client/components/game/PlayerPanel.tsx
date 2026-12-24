@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { useRef, type CSSProperties } from 'react';
 import clsx from 'clsx';
 import type { PlayerViewModel } from '../../adapters/gameViewModels';
 import { useAccessibility } from '../../contexts/AccessibilityContext';
@@ -43,18 +43,30 @@ function Progress({
   goal,
   color,
   compact,
+  ringsOutOf,
 }: {
   label: string;
   value: number;
   goal: number;
   color: string;
   compact: boolean;
+  /** Rings that go out travel to this player's total. */
+  ringsOutOf?: number;
 }) {
+  const first = useRef(value);
+  const changed = first.current !== value;
   return (
     <div className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 text-sm leading-tight lg:text-base">
       <span>{label}</span>
       <span className="tabular-nums">
-        <b>{value}</b> of {goal}
+        <b
+          key={value}
+          className={changed ? 'total-changed' : undefined}
+          data-rings-out={ringsOutOf}
+        >
+          {value}
+        </b>{' '}
+        of {goal}
       </span>
       <span
         aria-hidden="true"
@@ -131,6 +143,7 @@ export function PlayerPanel({
         goal={ringGoal}
         color={face}
         compact={compact}
+        ringsOutOf={player.playerNumber}
       />
       <Progress
         label="Territory"

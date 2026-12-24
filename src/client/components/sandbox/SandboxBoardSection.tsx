@@ -1,5 +1,6 @@
 import React from 'react';
 import { BoardView, type MoveAnimationData } from '../BoardView';
+import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { StackDrag } from '../board/useStackDrag';
 import type { BoardState, Position } from '../../../shared/types/game';
 import type {
@@ -16,6 +17,9 @@ export interface SandboxBoardSectionProps {
   isInReplayMode: boolean;
   pendingAnimation: MoveAnimationData | null;
   replayAnimation: MoveAnimationData | null;
+  /** What the live game shows happening besides a move. */
+  claim?: BoardClaim | undefined;
+  leaving?: BoardDeparture | undefined;
   chainCapturePath: Position[] | undefined;
   /** The space that shakes because the last press did nothing. */
   shakingCellKey: string | null;
@@ -48,6 +52,8 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   isInReplayMode,
   pendingAnimation,
   replayAnimation,
+  claim,
+  leaving,
   chainCapturePath,
   shakingCellKey,
   overlays,
@@ -86,6 +92,8 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         showLineOverlays={overlays.showLineOverlays}
         showTerritoryRegionOverlays={overlays.showTerritoryOverlays}
         pendingAnimation={(live ? pendingAnimation : replayAnimation) ?? undefined}
+        claim={live ? claim : undefined}
+        leaving={live ? leaving : undefined}
         onAnimationComplete={live ? onAnimationComplete : onReplayAnimationComplete}
         chainCapturePath={live ? chainCapturePath : undefined}
         shakingCellKey={live ? shakingCellKey : null}

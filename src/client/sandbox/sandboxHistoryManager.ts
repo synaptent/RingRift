@@ -123,7 +123,7 @@ export function appendHistoryEntry(
   const newState: GameState = {
     ...after,
     // Keep moveHistory in sync with canonical actions so board
-    // animation hooks (useAutoMoveAnimation) can observe new moves
+    // animation hooks (useBoardPlayback) can observe new moves
     // in both backend and sandbox hosts.
     // When skipMoveHistory is true, the orchestrator adapter has already
     // added the move to moveHistory, so we don't add it again.

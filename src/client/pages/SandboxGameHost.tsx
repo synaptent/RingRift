@@ -55,6 +55,7 @@ import {
   whoIsMissing,
   whyClaimable,
   type OptionalStep,
+  LAST_MOVE_GUIDE,
 } from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
@@ -91,7 +92,7 @@ import { useDisplayPreference } from '../hooks/useDisplayPreference';
 import { useSandboxInteractions } from '../hooks/useSandboxInteractions';
 import { canPickStacks } from '../hooks/useInvalidMoveFeedback';
 import { useLastStackWarning } from '../hooks/useLastStackWarning';
-import { useAutoMoveAnimation } from '../hooks/useMoveAnimation';
+import { useBoardPlayback, withShownTotals } from '../hooks/useBoardPlayback';
 import {
   toBoardViewModel,
   toEventLogViewModel,
@@ -781,6 +782,24 @@ export const SandboxGameHost: React.FC = () => {
     handleLoadScenario(scenario);
   }, [handleLoadScenario, originalScenarioRef]);
 
+  // With only computers at the board, the person watching sets the pace.
+  const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
+  const [watchPaused, setWatchPaused] = useState(false);
+  const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
+  const [stepping, setStepping] = useState(false);
+  const isPaused = onlyComputers && watchPaused;
+  useEffect(() => setWatchPaused(false), [sandboxEngine]);
+
+  // What the board shows runs a little behind the game, so each move can be followed.
+  const playback = useBoardPlayback(sandboxGameState, {
+    over: !!sandboxEngine?.getVictoryResult(),
+    enabled: !isInReplayMode && !isViewingHistory,
+    rate: onlyComputers && watchSpeed === 'Fast' ? 2.5 : 1,
+    localSeats: (sandboxGameState?.players ?? [])
+      .filter((p) => p.type === 'human')
+      .map((p) => p.playerNumber),
+  });
+
   // Game storage state - using extracted persistence hook
   const {
     autoSaveGames,
@@ -798,6 +817,7 @@ export const SandboxGameHost: React.FC = () => {
     stateVersion: _sandboxStateVersion,
     serverPersistenceEnabled: Boolean(user),
     accountId: user?.id,
+    ending: playback.ending,
   });
 
   // Screen reader announcements for accessibility - using priority queue (mirrors BackendGameHost)
@@ -815,14 +835,6 @@ export const SandboxGameHost: React.FC = () => {
   // Sandbox-only visual cue: transient highlight of newly-collapsed line
   // segments, populated from the engine after automatic line processing.
   const [recentLineHighlights, setRecentLineHighlights] = useState<Position[]>([]);
-
-  // With only computers at the board, the person watching sets the pace.
-  const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
-  const [watchPaused, setWatchPaused] = useState(false);
-  const [watchSpeed, setWatchSpeed] = useState<WatchSpeed>('Normal');
-  const [stepping, setStepping] = useState(false);
-  const isPaused = onlyComputers && watchPaused;
-  useEffect(() => setWatchPaused(false), [sandboxEngine]);
 
   const {
     handleCellClick: handleSandboxCellClick,
@@ -850,6 +862,7 @@ export const SandboxGameHost: React.FC = () => {
     choiceResolverRef: sandboxChoiceResolverRef,
     aiPaused: isPaused || isInReplayMode,
     aiMinMoveMs: onlyComputers ? WATCH_SPEEDS[watchSpeed] : 0,
+    whenShown: playback.whenShown,
   });
 
   const stepComputers = async () => {
@@ -1102,7 +1115,7 @@ export const SandboxGameHost: React.FC = () => {
 
   useGameSoundEffects({
     gameState: sandboxGameState,
-    victoryState: sandboxVictoryResult,
+    victoryState: playback.ending ? null : sandboxVictoryResult,
     ...(humanSeat !== undefined && { myPlayerNumber: humanSeat }),
   });
 
@@ -1400,11 +1413,8 @@ export const SandboxGameHost: React.FC = () => {
       ? replayState
       : isViewingHistory && historyState
         ? historyState
-        : sandboxGameState;
+        : playback.shown;
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
-
-  // Move animations - auto-detects moves from game state changes
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState);
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
@@ -2031,11 +2041,15 @@ export const SandboxGameHost: React.FC = () => {
     }
   }
 
+  // What a player can do belongs to the real position, so it waits for the board.
+  const boardMarks = playback.playing
+    ? { selected: undefined, targets: [], highlights: undefined }
+    : { selected, targets: displayedValidTargets, highlights: decisionHighlights };
   const sandboxBoardViewModel = sandboxBoardState
     ? toBoardViewModel(sandboxBoardState, {
-        selectedPosition: selected,
-        validTargets: displayedValidTargets,
-        decisionHighlights,
+        selectedPosition: boardMarks.selected,
+        validTargets: boardMarks.targets,
+        decisionHighlights: boardMarks.highlights,
         colorVisionMode,
       })
     : null;
@@ -2090,6 +2104,7 @@ export const SandboxGameHost: React.FC = () => {
   }
   if (sandboxHudVM) {
     sandboxHudVM = { ...sandboxHudVM, players: namePlayers(sandboxHudVM.players, humanSeat) };
+    if (playback.playing) sandboxHudVM = withShownTotals(sandboxHudVM, playback.shown);
   }
 
   const canSkipTerritoryProcessing =
@@ -2254,6 +2269,8 @@ export const SandboxGameHost: React.FC = () => {
       );
     }
 
+    if (playback.ending) return <TurnGuidePanel phase={phase} guide={LAST_MOVE_GUIDE} />;
+
     if (sandboxGameState.gameStatus !== 'active') {
       return (
         <TurnGuidePanel
@@ -2303,7 +2320,8 @@ export const SandboxGameHost: React.FC = () => {
         guide={
           isPaused && !stepping
             ? {
-                title: 'Paused',
+                // The board finishes the turn on show.
+                title: playback.playing ? 'Pausing after this turn' : 'Paused',
                 text: 'Press Play to go on, or Next move to see one move at a time.',
                 topic: null,
               }
@@ -2594,7 +2612,7 @@ export const SandboxGameHost: React.FC = () => {
 
       {sandboxGameState && (
         <VictoryModal
-          isOpen={!!sandboxVictoryResult && !isSandboxVictoryModalDismissed}
+          isOpen={!!sandboxVictoryResult && !playback.ending && !isSandboxVictoryModalDismissed}
           key={sandboxGameState.id}
           viewModel={sandboxVictoryViewModel}
           onReview={
@@ -2663,26 +2681,28 @@ export const SandboxGameHost: React.FC = () => {
                 <SandboxBoardSection
                   boardState={sandboxBoardState}
                   boardViewModel={sandboxBoardViewModel}
-                  selectedPosition={selected}
-                  validTargets={displayedValidTargets}
+                  selectedPosition={boardMarks.selected}
+                  validTargets={boardMarks.targets}
                   isInReplayMode={isInReplayMode}
-                  pendingAnimation={pendingAnimation}
+                  pendingAnimation={playback.animation ?? null}
+                  claim={playback.claim}
+                  leaving={playback.leaving}
                   replayAnimation={replayAnimation}
-                  chainCapturePath={chainCapturePath}
+                  chainCapturePath={playback.playing ? undefined : chainCapturePath}
                   shakingCellKey={sandboxShakingCellKey}
                   overlays={{
                     showMovementGrid: overlays.showMovementGrid,
                     showLineOverlays: overlays.showLineOverlays,
                     showTerritoryOverlays: overlays.showTerritoryOverlays,
                   }}
-                  decisionHighlights={decisionHighlights}
+                  decisionHighlights={boardMarks.highlights}
                   onCellClick={lastStack.press}
                   stackDrag={stackDrag}
                   onCellDoubleClick={handleSandboxCellDoubleClick}
                   onCellContextMenu={handleSandboxCellContextMenu}
                   onCellLongPress={handleSandboxCellContextMenu}
                   onClearSelection={canUnpick ? clearSandboxSelection : undefined}
-                  onAnimationComplete={clearAnimation}
+                  onAnimationComplete={playback.onAnimationComplete}
                   onReplayAnimationComplete={() => setReplayAnimation(null)}
                   onShowBoardControls={() => setShowBoardControls(true)}
                 />
