@@ -42,6 +42,8 @@ def clone_state(state: BatchGameState) -> BatchGameState:
         'lps_round_index', 'lps_current_round_first_player', 'lps_current_round_seen_mask',
         'lps_current_round_real_action_mask', 'lps_exclusive_player_for_completed_round',
         'lps_consecutive_exclusive_rounds', 'lps_consecutive_exclusive_player',
+        'lps_seen_by_start', 'lps_real_action_by_start',
+        'lps_exclusive_rounds_by_start', 'lps_exclusive_player_by_start',
         'move_history',
     ]:
         setattr(new_state, attr, getattr(state, attr).clone())

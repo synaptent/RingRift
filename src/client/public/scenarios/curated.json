@@ -11,7 +11,7 @@
       "rulesConcept": "board_intro_square8",
       "uxSpecAnchor": "sandbox.board_intro.square8",
       "onboarding": true,
-      "rulesSnippet": "Place rings onto empty spaces or existing stacks while keeping at least one legal movement or capture available for your next turn. Avoid trapping your own stacks where they cannot move.",
+      "rulesSnippet": "Place 1-3 rings on an empty space, or 1 ring on top of any stack. The stack you place on must be able to move or capture, and you must move that stack this turn.",
       "rulesSnippetRef": "ringrift_compact_rules#ring-placement",
       "boardType": "square8",
       "playerCount": 2,
@@ -55,7 +55,7 @@
     {
       "id": "learning.empty.hexagonal",
       "name": "Empty Hex Board",
-      "description": "Start with a fresh hexagonal board and experience 6-directional movement and adjacency.",
+      "description": "Start with a fresh small hexagonal board and experience 6-directional movement and adjacency.",
       "category": "learning",
       "difficulty": "beginner",
       "tags": ["empty", "tutorial", "hex", "beginner"],
@@ -64,15 +64,15 @@
       "onboarding": true,
       "rulesSnippet": "On the hex board, stacks move in straight lines along the six hex directions. Movement still follows the same rule: a stack must move at least as far as its height, and farther if the path stays clear of stacks and Territory.",
       "rulesSnippetRef": "ringrift_compact_rules#movement",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 2,
       "createdAt": "2025-01-01T00:00:00.000Z",
       "source": "curated",
       "state": {
         "gameId": "curated-empty-hex",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {},
           "markers": {},
           "collapsedSpaces": {},
@@ -263,7 +263,7 @@
       "rulesConcept": "lines_basic",
       "uxSpecAnchor": "lines.core",
       "onboarding": true,
-      "rulesSnippet": "When a contiguous line of your markers reaches the minimum scoring length, it immediately becomes a line to resolve. You collapse markers into permanent Territory and must eliminate one ring from the top of any stack you control (including standalone rings). For overlength lines you can instead collapse a minimal scoring segment and skip elimination.",
+      "rulesSnippet": "When a contiguous line of your markers reaches the minimum scoring length, it is resolved after your move and any chain capture end. You collapse markers into permanent Territory and must eliminate one ring from the top of any stack you control (including standalone rings). For overlength lines you can instead collapse a minimal scoring segment and skip elimination.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#6-lines-and-rewards",
       "boardType": "square8",
       "playerCount": 2,
@@ -338,14 +338,14 @@
     {
       "id": "learning.territory.disconnect",
       "name": "Territory Disconnection",
-      "description": "Learn territory mechanics. A move by Player 1 can cut off Player 2's region from the rest of the board; when that disconnected region is processed it collapses into Territory and its rings are eliminated, with a self-elimination cost from another stack.",
+      "description": "Learn territory mechanics. Player 2's ring on A8 is already sealed off by two markers. Move a stack without disturbing them, then claim the corner: the ring is eliminated and credited to you, and you pay with the entire cap of a stack outside it.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["territory", "disconnect", "advanced", "Rules_Territory"],
       "rulesConcept": "territory_basic",
       "uxSpecAnchor": "territory.core",
       "onboarding": true,
-      "rulesSnippet": "Territory spaces are collapsed cells you permanently own. When a disconnected region you control is processed, all of its spaces become your Territory, all rings in the region are eliminated, and you must pay an elimination cost: the entire cap from an eligible stack outside the region (any controlled stack is eligible, including height-1).",
+      "rulesSnippet": "Territory spaces are collapsed cells you permanently own. On your turn you may claim any sealed-off region in which at least one player with rings on the board has no stack. All of its spaces become your Territory, and all rings in it are eliminated and credited to you. You pay for it by eliminating the entire cap of one stack you control outside the region (height 1 is enough).",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#7-territory-and-disconnected-regions",
       "boardType": "square8",
       "playerCount": 2,
@@ -508,7 +508,7 @@
       "tags": ["midgame", "strategy", "intermediate"],
       "rulesConcept": "movement_basic",
       "uxSpecAnchor": "movement.semantics",
-      "rulesSnippet": "Move a stack you control in a straight line at least as many spaces as the stack’s height. You can keep going farther as long as the path has no stacks or Territory blocking you; markers are allowed and may eliminate your top ring when you land on them.",
+      "rulesSnippet": "Move a stack you control in a straight line at least as many spaces as the stack’s height. You can keep going farther as long as the path has no stacks or Territory blocking you; markers do not block movement, but landing on a marker eliminates your top ring.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#4-movement-semantics",
       "boardType": "square8",
       "playerCount": 2,
@@ -600,23 +600,23 @@
     {
       "id": "learning.fourplayer.start",
       "name": "4-Player Free-for-All",
-      "description": "Experience a 4-player game on the hex board. All players start fresh with equal resources and use the same movement, capture, line, and Territory rules as on other boards.",
+      "description": "Experience a 4-player game on the small hex board. All players start fresh with equal resources and use the same movement, capture, line, and Territory rules as on other boards.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["multiplayer", "4player", "hex", "advanced"],
       "rulesConcept": "board_intro_hex",
       "uxSpecAnchor": "sandbox.board_intro.hex",
-      "rulesSnippet": "On the hex board, movement, lines, and Territory all use 6-directional hex adjacency. Ring counts, victory thresholds, and elimination rules still follow the same global rules as on square boards.",
+      "rulesSnippet": "On the hex board, movement, lines, and Territory all use 6-directional hex adjacency. Ring supply and thresholds depend on the board and the number of players.",
       "rulesSnippetRef": "RULES_CANONICAL_SPEC#1-entities-and-components",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 4,
       "createdAt": "2025-01-01T00:00:00.000Z",
       "source": "curated",
       "state": {
         "gameId": "curated-4player-hex",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {},
           "markers": {},
           "collapsedSpaces": {},
@@ -625,28 +625,28 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 4,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -657,14 +657,14 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 25,
+        "victoryThreshold": 30,
         "territoryVictoryThreshold": 31
       }
     },
     {
       "id": "learning.endgame.elimination",
       "name": "Ring Elimination Victory",
-      "description": "Explore Ring Elimination victory. Use the HUD to compare each player's “Rings Eliminated” to the Ring Elimination threshold, then try moves that eliminate additional rings (for example via markers, lines, or Territory) to see how elimination victory is triggered.",
+      "description": "Explore Ring Elimination victory. Player 1 has eliminated 17 rings and needs 18, so one more wins. Compare each player’s “Rings Eliminated” with the threshold, then find moves that eliminate a ring: landing on a marker costs your top ring, and rings you eliminate count for you even when they are your own.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["endgame", "elimination", "victory", "advanced", "Rules_Victory"],
@@ -716,20 +716,20 @@
             "1,0": 1,
             "1,1": 1
           },
-          "eliminatedRings": { "1": 2, "2": 17 }
+          "eliminatedRings": { "1": 17, "2": 3 }
         },
         "players": [
           {
             "playerNumber": 1,
             "ringsInHand": 9,
-            "eliminatedRings": 2,
+            "eliminatedRings": 17,
             "territorySpaces": 5,
             "isActive": true
           },
           {
             "playerNumber": 2,
             "ringsInHand": 0,
-            "eliminatedRings": 17,
+            "eliminatedRings": 3,
             "territorySpaces": 0,
             "isActive": true
           }
@@ -746,7 +746,7 @@
     {
       "id": "learning.near_victory.territory",
       "name": "Territory Victory Setup",
-      "description": "Player 1 is one Territory region away from victory. Process the pending region to claim enough Territory spaces to pass the Territory Control threshold and win immediately.",
+      "description": "Player 1 owns 32 spaces and needs 33. Three markers and Player 1’s Territory seal off E4. Claim it: E4 and the three markers become Territory, which makes 36 and wins the game at the end of the turn. The price is the cap of the stack on H1.",
       "category": "territory_processing",
       "difficulty": "advanced",
       "tags": [
@@ -760,7 +760,7 @@
       "rulesConcept": "territory_near_victory",
       "uxSpecAnchor": "victory.territory",
       "onboarding": true,
-      "rulesSnippet": "Win by dominating Territory (control at least your fair share AND more than opponents combined). Territory spaces are collapsed cells you permanently own; this scenario begins one Territory region short of the threshold so you can see Territory victory trigger when the pending region is processed.",
+      "rulesSnippet": "To win by Territory you need at least 33 spaces on 8×8 with two players, and more than your opponent. Territory spaces are collapsed cells you permanently own. The border markers that touch a claimed region side-on become your Territory too.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#3-2-territory-control",
       "boardType": "square8",
       "playerCount": 2,
@@ -787,7 +787,11 @@
               "controllingPlayer": 2
             }
           },
-          "markers": {},
+          "markers": {
+            "4,3": { "player": 1, "position": { "x": 4, "y": 3 }, "type": "regular" },
+            "5,4": { "player": 1, "position": { "x": 5, "y": 4 }, "type": "regular" },
+            "4,5": { "player": 1, "position": { "x": 4, "y": 5 }, "type": "regular" }
+          },
           "collapsedSpaces": {
             "0,0": 1,
             "0,1": 1,
@@ -826,23 +830,23 @@
             "pending_victory_region": {
               "spaces": [{ "x": 4, "y": 4 }],
               "controllingPlayer": 1,
-              "isDisconnected": false
+              "isDisconnected": true
             }
           },
-          "eliminatedRings": { "1": 0, "2": 0 }
+          "eliminatedRings": { "1": 6, "2": 7 }
         },
         "players": [
           {
             "playerNumber": 1,
             "ringsInHand": 10,
-            "eliminatedRings": 0,
+            "eliminatedRings": 6,
             "territorySpaces": 32,
             "isActive": true
           },
           {
             "playerNumber": 2,
             "ringsInHand": 10,
-            "eliminatedRings": 0,
+            "eliminatedRings": 7,
             "territorySpaces": 0,
             "isActive": true
           }
@@ -868,7 +872,7 @@
           {
             "spaces": [{ "x": 4, "y": 4 }],
             "controllingPlayer": 1,
-            "isDisconnected": false
+            "isDisconnected": true
           }
         ],
         "timestamp": "2025-12-01T00:00:00.000Z",
@@ -879,7 +883,7 @@
     {
       "id": "advanced.multi_phase_turn",
       "name": "Multi-Phase Turn Demo",
-      "description": "Experience a turn with multiple phases. Player 1's capture triggers a chain capture, which then leads into line processing and Territory processing in order.",
+      "description": "Experience a turn with multiple phases. Player 1’s ring on D7 jumps D6 and must then jump D4 as well. The marker it leaves on D7 completes the line A7–D7. Once that line is Territory, the spaces A8–D8 are sealed off and can be claimed in the same turn.",
       "category": "line_processing",
       "difficulty": "advanced",
       "tags": [
@@ -893,7 +897,7 @@
       "rulesConcept": "turn_multi_phase",
       "uxSpecAnchor": "turn.multi_phase.line_then_territory",
       "onboarding": true,
-      "rulesSnippet": "A full turn flows from movement or capture, into any mandatory chain capture, then line processing, and finally Territory processing before victory checks and turn rotation. This scenario starts just before a multi-phase sequence so you can watch the engine advance phases in order.",
+      "rulesSnippet": "A full turn flows from movement or capture, into any mandatory chain capture, then lines, and finally Territory, before victory is checked and the turn passes. Here one capture leads through every phase in that order.",
       "rulesSnippetRef": "RULES_CANONICAL_SPEC#4-turn-phase-step-structure",
       "boardType": "square8",
       "playerCount": 2,
@@ -905,29 +909,29 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "0,3": {
-              "position": { "x": 0, "y": 3 },
+            "3,1": {
+              "position": { "x": 3, "y": 1 },
               "rings": [1],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 1
             },
-            "1,3": {
-              "position": { "x": 1, "y": 3 },
+            "3,2": {
+              "position": { "x": 3, "y": 2 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "3,3": {
-              "position": { "x": 3, "y": 3 },
+            "3,4": {
+              "position": { "x": 3, "y": 4 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "7,3": {
-              "position": { "x": 7, "y": 3 },
+            "7,6": {
+              "position": { "x": 7, "y": 6 },
               "rings": [1, 1],
               "stackHeight": 2,
               "capHeight": 2,
@@ -935,9 +939,10 @@
             }
           },
           "markers": {
-            "4,3": { "position": { "x": 4, "y": 3 }, "player": 1, "type": "regular" },
-            "5,3": { "position": { "x": 5, "y": 3 }, "player": 1, "type": "regular" },
-            "6,3": { "position": { "x": 6, "y": 3 }, "player": 1, "type": "regular" }
+            "0,1": { "player": 1, "position": { "x": 0, "y": 1 }, "type": "regular" },
+            "1,1": { "player": 1, "position": { "x": 1, "y": 1 }, "type": "regular" },
+            "2,1": { "player": 1, "position": { "x": 2, "y": 1 }, "type": "regular" },
+            "4,0": { "player": 1, "position": { "x": 4, "y": 0 }, "type": "regular" }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 0, "2": 0 }
@@ -945,7 +950,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 14,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -970,9 +975,9 @@
         "id": "suggested-multi-phase-capture",
         "type": "overtaking_capture",
         "player": 1,
-        "from": { "x": 0, "y": 3 },
-        "captureTarget": { "x": 1, "y": 3 },
-        "to": { "x": 2, "y": 3 },
+        "from": { "x": 3, "y": 1 },
+        "captureTarget": { "x": 3, "y": 2 },
+        "to": { "x": 3, "y": 3 },
         "timestamp": "2025-12-01T00:00:00.000Z",
         "thinkTime": 0,
         "moveNumber": 5
@@ -981,7 +986,7 @@
     {
       "id": "teaching.fe_loop.step_1",
       "name": "Weird State: Active No Moves & Forced Elimination",
-      "description": "Player 1 controls a single stack that cannot move or capture, and both players have no rings in hand. This mirrors the core Active–No–Moves / Forced Elimination example: the next resolution will remove caps automatically until a real move becomes available or the stack is gone.",
+      "description": "Player 1 has no rings in hand and controls two stacks, on D5 and E4, that are too tall to move or jump. On each turn like this, Player 1 must choose one of their stacks and eliminate its whole cap. Player 2 can still move.",
       "category": "learning",
       "difficulty": "intermediate",
       "tags": [
@@ -994,7 +999,7 @@
       "rulesConcept": "anm_forced_elimination",
       "uxSpecAnchor": "active_no_moves.fe_core",
       "onboarding": true,
-      "rulesSnippet": "Forced Elimination: caps are removed from your stacks automatically until either a real move becomes available or your stacks are gone, and this does not count as a “real move” for Last Player Standing.",
+      "rulesSnippet": "Forced elimination: if you control stacks but cannot place, move or capture, you must choose one of your stacks and eliminate its whole cap. The rings count towards your total. This is not a real action for Last Player Standing.",
       "rulesSnippetRef": "docs/rules/ACTIVE_NO_MOVES_BEHAVIOUR.md#ANM-SCEN-01",
       "boardType": "square8",
       "playerCount": 2,
@@ -1006,35 +1011,51 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "0,0": { "stackHeight": 2, "capHeight": 2, "controllingPlayer": 1 }
+            "3,3": {
+              "position": { "x": 3, "y": 3 },
+              "rings": [1, 1, 2, 2, 1],
+              "stackHeight": 5,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            },
+            "4,4": {
+              "position": { "x": 4, "y": 4 },
+              "rings": [1, 2, 1, 1, 2],
+              "stackHeight": 5,
+              "capHeight": 1,
+              "controllingPlayer": 1
+            },
+            "1,6": {
+              "position": { "x": 1, "y": 6 },
+              "rings": [2, 2],
+              "stackHeight": 2,
+              "capHeight": 2,
+              "controllingPlayer": 2
+            }
           },
           "markers": {},
-          "collapsedSpaces": {
-            "1,0": 0,
-            "0,1": 0,
-            "1,1": 0
-          },
-          "eliminatedRings": { "1": 0, "2": 0 }
+          "collapsedSpaces": {},
+          "eliminatedRings": { "1": 11, "2": 13 }
         },
         "players": [
           {
             "playerNumber": 1,
             "ringsInHand": 0,
-            "eliminatedRings": 0,
+            "eliminatedRings": 11,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
             "ringsInHand": 0,
-            "eliminatedRings": 0,
+            "eliminatedRings": 13,
             "territorySpaces": 0,
             "isActive": true
           }
         ],
         "currentPlayer": 1,
         "currentPhase": "movement",
-        "turnNumber": 10,
+        "turnNumber": 40,
         "moveHistory": [],
         "gameStatus": "active",
         "victoryThreshold": 18,
@@ -1044,14 +1065,14 @@
     {
       "id": "teaching.structural_stalemate.step_1",
       "name": "Weird State: Structural Stalemate & Tiebreak Ladder",
-      "description": "Both players have exhausted all legal placements, movements, captures, and forced eliminations. The board is fully collapsed into Territory, and the winner must be determined by the structural stalemate tiebreak ladder.",
+      "description": "Every space is Territory, so nobody can place, move or capture, and no stacks are left. Each player owns 32 spaces. Rings still in hand count as eliminated in the tiebreak: Player 1 has 15 + 2 = 17 and Player 2 has 13 + 6 = 19, so Player 2 wins.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["weird_state", "structural_stalemate", "stalemate", "tiebreak"],
       "rulesConcept": "structural_stalemate",
       "uxSpecAnchor": "victory.structural_stalemate",
       "onboarding": true,
-      "rulesSnippet": "In a structural stalemate, no player has any legal placements, movements, captures, or forced eliminations; the game ends and the winner is decided by territory and eliminated rings plus markers and last real action.",
+      "rulesSnippet": "In a structural stalemate, no stacks are left and no player has a legal placement. The game ends and the winner is decided in this order: most territory, most eliminated rings (rings still in hand count), most markers, then the tied player who most recently completed a turn action.",
       "rulesSnippetRef": "ringrift_complete_rules#end-of-game-stalemate-resolution",
       "boardType": "square8",
       "playerCount": 2,
@@ -1097,53 +1118,53 @@
             "3,5": 1,
             "3,6": 1,
             "3,7": 1,
-            "4,0": 1,
-            "4,1": 1,
-            "4,2": 1,
-            "4,3": 1,
-            "4,4": 1,
-            "4,5": 1,
-            "4,6": 1,
-            "4,7": 1,
-            "5,0": 1,
-            "5,1": 1,
-            "5,2": 1,
-            "5,3": 1,
-            "5,4": 1,
-            "5,5": 1,
-            "5,6": 1,
-            "5,7": 1,
-            "6,0": 1,
-            "6,1": 1,
-            "6,2": 1,
-            "6,3": 1,
-            "6,4": 1,
-            "6,5": 1,
-            "6,6": 1,
-            "6,7": 1,
-            "7,0": 1,
-            "7,1": 1,
-            "7,2": 1,
-            "7,3": 1,
-            "7,4": 1,
-            "7,5": 1,
-            "7,6": 1,
-            "7,7": 1
+            "4,0": 2,
+            "4,1": 2,
+            "4,2": 2,
+            "4,3": 2,
+            "4,4": 2,
+            "4,5": 2,
+            "4,6": 2,
+            "4,7": 2,
+            "5,0": 2,
+            "5,1": 2,
+            "5,2": 2,
+            "5,3": 2,
+            "5,4": 2,
+            "5,5": 2,
+            "5,6": 2,
+            "5,7": 2,
+            "6,0": 2,
+            "6,1": 2,
+            "6,2": 2,
+            "6,3": 2,
+            "6,4": 2,
+            "6,5": 2,
+            "6,6": 2,
+            "6,7": 2,
+            "7,0": 2,
+            "7,1": 2,
+            "7,2": 2,
+            "7,3": 2,
+            "7,4": 2,
+            "7,5": 2,
+            "7,6": 2,
+            "7,7": 2
           },
-          "eliminatedRings": { "1": 0, "2": 0 }
+          "eliminatedRings": { "1": 15, "2": 13 }
         },
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 3,
-            "eliminatedRings": 0,
+            "ringsInHand": 2,
+            "eliminatedRings": 15,
             "territorySpaces": 32,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 5,
-            "eliminatedRings": 0,
+            "ringsInHand": 6,
+            "eliminatedRings": 13,
             "territorySpaces": 32,
             "isActive": true
           }
@@ -1160,14 +1181,14 @@
     {
       "id": "teaching.lps.step_1",
       "name": "Weird State: Last Player Standing (Real Actions Only)",
-      "description": "Three-player example where only Player 1 can still make real moves. Players 2 and 3 have no stacks and no legal placements; this is the core Last Player Standing pattern driven by real actions, not forced elimination alone.",
+      "description": "Three-player example where only Player 1 can place, move or capture. Players 2 and 3 have no rings in hand and control no stacks; their last rings are buried in Player 1’s stacks. If this holds for three full rounds in a row, Player 1 wins at the start of their next turn.",
       "category": "learning",
       "difficulty": "advanced",
       "tags": ["weird_state", "last_player_standing", "anm_last_player_standing", "victory"],
       "rulesConcept": "anm_last_player_standing",
       "uxSpecAnchor": "victory.last_player_standing",
       "onboarding": true,
-      "rulesSnippet": "Last Player Standing: you win if you are the only player who can make real moves (placements, movements, or captures) for three full rounds; forced elimination does not count as a real move.",
+      "rulesSnippet": "Last Player Standing: you win if, for three full rounds in a row, you could place, move or capture on each of your turns and nobody else could on theirs. What counts is being able to, not doing it. The win is declared at the start of your next turn. Recovery and forced elimination do not count.",
       "rulesSnippetRef": "ringrift_complete_rules#last-player-standing",
       "boardType": "square8",
       "playerCount": 3,
@@ -1179,31 +1200,44 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "3,3": { "stackHeight": 3, "capHeight": 3, "controllingPlayer": 1 }
+            "3,3": {
+              "position": { "x": 3, "y": 3 },
+              "rings": [1, 1, 2],
+              "stackHeight": 3,
+              "capHeight": 2,
+              "controllingPlayer": 1
+            },
+            "5,5": {
+              "position": { "x": 5, "y": 5 },
+              "rings": [1, 3],
+              "stackHeight": 2,
+              "capHeight": 1,
+              "controllingPlayer": 1
+            }
           },
           "markers": {},
           "collapsedSpaces": {},
-          "eliminatedRings": { "1": 0, "2": 5, "3": 5 }
+          "eliminatedRings": { "1": 19, "2": 13, "3": 13 }
         },
         "players": [
           {
             "playerNumber": 1,
             "ringsInHand": 4,
-            "eliminatedRings": 0,
+            "eliminatedRings": 19,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
             "ringsInHand": 0,
-            "eliminatedRings": 5,
+            "eliminatedRings": 13,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 3,
             "ringsInHand": 0,
-            "eliminatedRings": 5,
+            "eliminatedRings": 13,
             "territorySpaces": 0,
             "isActive": true
           }
@@ -1213,14 +1247,14 @@
         "turnNumber": 25,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 25,
+        "victoryThreshold": 24,
         "territoryVictoryThreshold": 33
       }
     },
     {
       "id": "teaching.mini_region.step_1",
       "name": "Weird State: Territory Mini-Regions (Q23)",
-      "description": "Q23-style mini-region on square8. Player 1 surrounds a compact 2×2 group of empty cells; this is one of the canonical disconnected groups of empty cells where rings inside the region are eliminated and the border becomes Territory when processed.",
+      "description": "Q23-style mini-region on square8. Player 1’s markers seal off one empty space, D5. If Player 1 claims it, D5 and the four markers beside it become Territory. The four corner markers stay.",
       "category": "territory_processing",
       "difficulty": "advanced",
       "tags": [
@@ -1233,7 +1267,7 @@
       "rulesConcept": "territory_mini_region_q23",
       "uxSpecAnchor": "territory.mini_region.q23",
       "onboarding": true,
-      "rulesSnippet": "Q23 mini-regions explain how disconnected groups of empty cells are processed: rings inside the region are eliminated and the surrounding markers become Territory. The self-elimination cost requires the entire cap from an eligible stack outside the region (any controlled stack is eligible, including height-1).",
+      "rulesSnippet": "A sealed-off region may be claimed by the player whose turn it is. All rings inside are eliminated and credited to that player. The region and the border markers that touch it side-on become their Territory. The cost is the entire cap of one stack they control outside the region (height 1 is enough).",
       "rulesSnippetRef": "RULES_SCENARIO_MATRIX#Rules_12_2_Q23_mini_region_square8_numeric_invariant",
       "matrixScenarioId": "Rules_12_2_Q23_mini_region_square8_numeric_invariant",
       "boardType": "square8",
@@ -1246,22 +1280,34 @@
           "type": "square8",
           "size": 8,
           "stacks": {
-            "0,0": { "stackHeight": 1, "capHeight": 1, "controllingPlayer": 1 },
-            "7,7": { "stackHeight": 1, "capHeight": 1, "controllingPlayer": 2 }
+            "0,0": {
+              "position": { "x": 0, "y": 0 },
+              "rings": [1],
+              "stackHeight": 1,
+              "capHeight": 1,
+              "controllingPlayer": 1
+            },
+            "7,7": {
+              "position": { "x": 7, "y": 7 },
+              "rings": [2],
+              "stackHeight": 1,
+              "capHeight": 1,
+              "controllingPlayer": 2
+            }
           },
           "markers": {
-            "2,2": { "player": 1 },
-            "2,3": { "player": 1 },
-            "2,4": { "player": 1 },
-            "3,2": { "player": 1 },
-            "3,4": { "player": 1 },
-            "4,2": { "player": 1 },
-            "4,3": { "player": 1 },
-            "4,4": { "player": 1 },
-            "5,5": { "player": 2 },
-            "5,6": { "player": 2 },
-            "6,5": { "player": 2 },
-            "6,6": { "player": 2 }
+            "2,2": { "player": 1, "position": { "x": 2, "y": 2 }, "type": "regular" },
+            "2,3": { "player": 1, "position": { "x": 2, "y": 3 }, "type": "regular" },
+            "2,4": { "player": 1, "position": { "x": 2, "y": 4 }, "type": "regular" },
+            "3,2": { "player": 1, "position": { "x": 3, "y": 2 }, "type": "regular" },
+            "3,4": { "player": 1, "position": { "x": 3, "y": 4 }, "type": "regular" },
+            "4,2": { "player": 1, "position": { "x": 4, "y": 2 }, "type": "regular" },
+            "4,3": { "player": 1, "position": { "x": 4, "y": 3 }, "type": "regular" },
+            "4,4": { "player": 1, "position": { "x": 4, "y": 4 }, "type": "regular" },
+            "5,5": { "player": 2, "position": { "x": 5, "y": 5 }, "type": "regular" },
+            "5,6": { "player": 2, "position": { "x": 5, "y": 6 }, "type": "regular" },
+            "6,5": { "player": 2, "position": { "x": 6, "y": 5 }, "type": "regular" },
+            "6,6": { "player": 2, "position": { "x": 6, "y": 6 }, "type": "regular" }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 8, "2": 4 }
@@ -1320,14 +1366,14 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 50,
+            "ringsInHand": 72,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 50,
+            "ringsInHand": 72,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -1338,7 +1384,7 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 51,
+        "victoryThreshold": 72,
         "territoryVictoryThreshold": 181
       }
     },
@@ -1432,7 +1478,7 @@
       "rulesConcept": "capture_basic",
       "uxSpecAnchor": "capture.choice",
       "onboarding": true,
-      "rulesSnippet": "When multiple captures are available, you choose which opponent stack to jump. Captured rings stay in play and do not count as eliminated. Consider the resulting position and whether a chain capture might follow.",
+      "rulesSnippet": "When multiple captures are available, you choose which stack to jump. Captured rings stay in play and do not count as eliminated. Consider the resulting position and whether a chain capture might follow.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#5-capture-and-chain-capture-semantics",
       "boardType": "square8",
       "playerCount": 2,
@@ -1585,14 +1631,14 @@
     {
       "id": "quickstart.territories_forming",
       "name": "Territories Forming",
-      "description": "Mid-game position where both players are building toward territory control. Practice strategic marker placement to surround areas that may disconnect and become Territory.",
+      "description": "Mid-game position where both players are one marker short of sealing off a corner. Player 1 can finish theirs this turn: place a ring on C8, move it away so that it leaves a marker there, then claim the four corner spaces.",
       "category": "territory_processing",
       "difficulty": "intermediate",
       "tags": ["territory", "midgame", "strategy", "quickstart"],
       "rulesConcept": "territory_basic",
       "uxSpecAnchor": "territory.forming",
       "onboarding": true,
-      "rulesSnippet": "When a disconnected region you control is processed, it becomes Territory. Rings in the region are eliminated, and you must pay the entire cap from an eligible stack outside the region (any controlled stack is eligible, including height-1). Plan your marker placement to cut off corners and edges that your opponent cannot reach.",
+      "rulesSnippet": "On your turn you may claim any sealed-off region in which at least one player with rings on the board has no stack. The region becomes your Territory, and rings in it are eliminated and credited to you. You pay for it by eliminating the entire cap of one stack you control outside the region (height 1 is enough). Use corners and board edges: they need fewer markers.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#7-territory-and-disconnected-regions",
       "boardType": "square8",
       "playerCount": 2,
@@ -1634,12 +1680,12 @@
             }
           },
           "markers": {
-            "0,0": { "player": 1, "position": { "x": 0, "y": 0 }, "type": "regular" },
-            "0,1": { "player": 1, "position": { "x": 0, "y": 1 }, "type": "regular" },
-            "1,0": { "player": 1, "position": { "x": 1, "y": 0 }, "type": "regular" },
-            "7,7": { "player": 2, "position": { "x": 7, "y": 7 }, "type": "regular" },
-            "7,6": { "player": 2, "position": { "x": 7, "y": 6 }, "type": "regular" },
-            "6,7": { "player": 2, "position": { "x": 6, "y": 7 }, "type": "regular" }
+            "0,2": { "player": 1, "position": { "x": 0, "y": 2 }, "type": "regular" },
+            "1,2": { "player": 1, "position": { "x": 1, "y": 2 }, "type": "regular" },
+            "2,1": { "player": 1, "position": { "x": 2, "y": 1 }, "type": "regular" },
+            "7,5": { "player": 2, "position": { "x": 7, "y": 5 }, "type": "regular" },
+            "6,5": { "player": 2, "position": { "x": 6, "y": 5 }, "type": "regular" },
+            "5,6": { "player": 2, "position": { "x": 5, "y": 6 }, "type": "regular" }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 0, "2": 0 }
@@ -1647,14 +1693,14 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 13,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 13,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -1679,7 +1725,7 @@
       "rulesConcept": "territory_near_victory",
       "uxSpecAnchor": "territory.battle",
       "onboarding": true,
-      "rulesSnippet": "Win by dominating Territory (control at least your fair share AND more than opponents combined). In late-game territory battles, each disconnected region you claim brings you closer to territory victory. Watch the territory threshold and plan which regions to contest.",
+      "rulesSnippet": "Win by Territory: you need at least floor(spaces ÷ players) + 1 spaces (33 here) AND more than all opponents combined. In late-game territory battles, each region you claim brings you closer. Watch the territory threshold and plan which regions to contest.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#3-2-territory-control",
       "boardType": "square8",
       "playerCount": 2,
@@ -1754,48 +1800,48 @@
     {
       "id": "quickstart.hex_2p_early",
       "name": "Hex 2-Player Early Game",
-      "description": "Early game on the hexagonal board with 2 players. Initial rings placed, ready for movement phase. Experience 6-directional movement on the hex grid.",
+      "description": "Early game on the small hexagonal board with 2 players. Initial rings placed, ready for movement phase. Experience 6-directional movement on the hex grid.",
       "category": "movement",
       "difficulty": "beginner",
       "tags": ["hex", "2player", "early", "quickstart"],
       "rulesConcept": "board_intro_hex",
       "uxSpecAnchor": "sandbox.hex.early",
       "onboarding": true,
-      "rulesSnippet": "On the hex board, movement follows six directions instead of four. Lines and territory also use hex adjacency. Practice moving stacks along the hex grid.",
+      "rulesSnippet": "On the hex board, movement follows six directions instead of the eight on a square board. Lines and territory also use hex adjacency. Practice moving stacks along the hex grid.",
       "rulesSnippetRef": "ringrift_compact_rules#hex-board",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 2,
       "createdAt": "2025-01-01T00:00:00.000Z",
       "source": "curated",
       "state": {
         "gameId": "curated-hex-2p-early",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {
-            "0,0": {
-              "position": { "x": 0, "y": 0 },
+            "-2,-2,4": {
+              "position": { "x": -2, "y": -2, "z": 4 },
               "rings": [1],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 1
             },
-            "2,2": {
-              "position": { "x": 2, "y": 2 },
+            "0,0,0": {
+              "position": { "x": 0, "y": 0, "z": 0 },
               "rings": [1, 1],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 1
             },
-            "4,4": {
-              "position": { "x": 4, "y": 4 },
+            "2,2,-4": {
+              "position": { "x": 2, "y": 2, "z": -4 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "3,1": {
-              "position": { "x": 3, "y": 1 },
+            "1,-1,0": {
+              "position": { "x": 1, "y": -1, "z": 0 },
               "rings": [2, 2],
               "stackHeight": 2,
               "capHeight": 2,
@@ -1841,55 +1887,55 @@
       "rulesConcept": "board_intro_hex",
       "uxSpecAnchor": "sandbox.hex.3p",
       "onboarding": true,
-      "rulesSnippet": "In 3-player games, there are no alliances. Each player competes independently for ring elimination or territory victory. Watch all opponents when planning your moves.",
+      "rulesSnippet": "In 3-player games, there are no alliances. Each player competes independently to win by ring elimination, territory or last player standing. Watch all opponents when planning your moves.",
       "rulesSnippetRef": "ringrift_compact_rules#multiplayer",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 3,
       "createdAt": "2025-01-01T00:00:00.000Z",
       "source": "curated",
       "state": {
         "gameId": "curated-hex-3p-midgame",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {
-            "0,2": {
-              "position": { "x": 0, "y": 2 },
+            "-2,0,2": {
+              "position": { "x": -2, "y": 0, "z": 2 },
               "rings": [1, 1],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 1
             },
-            "2,0": {
-              "position": { "x": 2, "y": 0 },
+            "0,-2,2": {
+              "position": { "x": 0, "y": -2, "z": 2 },
               "rings": [2, 2],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 2
             },
-            "4,2": {
-              "position": { "x": 4, "y": 2 },
+            "2,0,-2": {
+              "position": { "x": 2, "y": 0, "z": -2 },
               "rings": [3, 3],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 3
             },
-            "2,4": {
-              "position": { "x": 2, "y": 4 },
+            "0,2,-2": {
+              "position": { "x": 0, "y": 2, "z": -2 },
               "rings": [1],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 1
             },
-            "1,1": {
-              "position": { "x": 1, "y": 1 },
+            "-1,-1,2": {
+              "position": { "x": -1, "y": -1, "z": 2 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "3,3": {
-              "position": { "x": 3, "y": 3 },
+            "1,1,-2": {
+              "position": { "x": 1, "y": 1, "z": -2 },
               "rings": [3],
               "stackHeight": 1,
               "capHeight": 1,
@@ -1897,9 +1943,9 @@
             }
           },
           "markers": {
-            "1,2": { "player": 1, "position": { "x": 1, "y": 2 }, "type": "regular" },
-            "2,1": { "player": 2, "position": { "x": 2, "y": 1 }, "type": "regular" },
-            "3,2": { "player": 3, "position": { "x": 3, "y": 2 }, "type": "regular" }
+            "-1,0,1": { "player": 1, "position": { "x": -1, "y": 0, "z": 1 }, "type": "regular" },
+            "0,-1,1": { "player": 2, "position": { "x": 0, "y": -1, "z": 1 }, "type": "regular" },
+            "1,0,-1": { "player": 3, "position": { "x": 1, "y": 0, "z": -1 }, "type": "regular" }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 0, "2": 0, "3": 0 }
@@ -1907,21 +1953,21 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -1932,7 +1978,7 @@
         "turnNumber": 10,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 18,
+        "victoryThreshold": 24,
         "territoryVictoryThreshold": 31
       }
     },
@@ -1948,67 +1994,67 @@
       "onboarding": true,
       "rulesSnippet": "In 4-player games, board space is at a premium. Captures become more common and strategic positioning is crucial. Remember that captured rings stay in play. Watch for chain capture opportunities against multiple opponents.",
       "rulesSnippetRef": "ringrift_compact_rules#multiplayer",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 4,
       "createdAt": "2025-01-01T00:00:00.000Z",
       "source": "curated",
       "state": {
         "gameId": "curated-hex-4p-battle",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {
-            "0,0": {
-              "position": { "x": 0, "y": 0 },
+            "-2,-2,4": {
+              "position": { "x": -2, "y": -2, "z": 4 },
               "rings": [1, 1],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 1
             },
-            "4,0": {
-              "position": { "x": 4, "y": 0 },
+            "2,-2,0": {
+              "position": { "x": 2, "y": -2, "z": 0 },
               "rings": [2, 2],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 2
             },
-            "0,4": {
-              "position": { "x": 0, "y": 4 },
+            "-2,2,0": {
+              "position": { "x": -2, "y": 2, "z": 0 },
               "rings": [3, 3],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 3
             },
-            "4,4": {
-              "position": { "x": 4, "y": 4 },
+            "2,2,-4": {
+              "position": { "x": 2, "y": 2, "z": -4 },
               "rings": [4, 4],
               "stackHeight": 2,
               "capHeight": 2,
               "controllingPlayer": 4
             },
-            "2,2": {
-              "position": { "x": 2, "y": 2 },
+            "0,0,0": {
+              "position": { "x": 0, "y": 0, "z": 0 },
               "rings": [1],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 1
             },
-            "2,1": {
-              "position": { "x": 2, "y": 1 },
+            "0,-1,1": {
+              "position": { "x": 0, "y": -1, "z": 1 },
               "rings": [2],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 2
             },
-            "1,3": {
-              "position": { "x": 1, "y": 3 },
+            "-1,1,0": {
+              "position": { "x": -1, "y": 1, "z": 0 },
               "rings": [3],
               "stackHeight": 1,
               "capHeight": 1,
               "controllingPlayer": 3
             },
-            "3,2": {
-              "position": { "x": 3, "y": 2 },
+            "1,0,-1": {
+              "position": { "x": 1, "y": 0, "z": -1 },
               "rings": [4],
               "stackHeight": 1,
               "capHeight": 1,
@@ -2022,28 +2068,28 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 4,
-            "ringsInHand": 9,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -2054,7 +2100,7 @@
         "turnNumber": 12,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 25,
+        "victoryThreshold": 30,
         "territoryVictoryThreshold": 31
       }
     },
@@ -2068,7 +2114,7 @@
       "rulesConcept": "territory_multi_region",
       "uxSpecAnchor": "sandbox.square19.complex",
       "onboarding": true,
-      "rulesSnippet": "When a disconnected region you control is processed, the rings in the region are eliminated and it becomes Territory. You must pay the entire cap from an eligible stack outside the region (any controlled stack is eligible, including height-1). On the 19×19 board, multiple territory fronts can develop simultaneously. Prioritize which regions to contest while maintaining enough eligible stacks for defense.",
+      "rulesSnippet": "On your turn you may claim any sealed-off region in which at least one player with rings on the board has no stack. The rings in it are eliminated and credited to you, and it becomes your Territory. You pay for it by eliminating the entire cap of one stack you control outside the region (height 1 is enough). On the 19×19 board, multiple territory fronts can develop simultaneously. Prioritize which regions to contest while keeping enough stacks outside them to pay with.",
       "rulesSnippetRef": "ringrift_compact_rules#board-variants",
       "boardType": "square19",
       "playerCount": 2,
@@ -2124,14 +2170,12 @@
             }
           },
           "markers": {
-            "0,0": { "player": 1, "position": { "x": 0, "y": 0 }, "type": "regular" },
-            "0,1": { "player": 1, "position": { "x": 0, "y": 1 }, "type": "regular" },
-            "1,0": { "player": 1, "position": { "x": 1, "y": 0 }, "type": "regular" },
-            "1,1": { "player": 1, "position": { "x": 1, "y": 1 }, "type": "regular" },
-            "18,18": { "player": 2, "position": { "x": 18, "y": 18 }, "type": "regular" },
-            "18,17": { "player": 2, "position": { "x": 18, "y": 17 }, "type": "regular" },
-            "17,18": { "player": 2, "position": { "x": 17, "y": 18 }, "type": "regular" },
-            "17,17": { "player": 2, "position": { "x": 17, "y": 17 }, "type": "regular" }
+            "0,2": { "player": 1, "position": { "x": 0, "y": 2 }, "type": "regular" },
+            "1,2": { "player": 1, "position": { "x": 1, "y": 2 }, "type": "regular" },
+            "2,1": { "player": 1, "position": { "x": 2, "y": 1 }, "type": "regular" },
+            "18,16": { "player": 2, "position": { "x": 18, "y": 16 }, "type": "regular" },
+            "17,16": { "player": 2, "position": { "x": 17, "y": 16 }, "type": "regular" },
+            "16,17": { "player": 2, "position": { "x": 16, "y": 17 }, "type": "regular" }
           },
           "collapsedSpaces": {},
           "eliminatedRings": { "1": 0, "2": 0 }
@@ -2139,14 +2183,14 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 40,
+            "ringsInHand": 66,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 40,
+            "ringsInHand": 66,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -2157,7 +2201,7 @@
         "turnNumber": 12,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 51,
+        "victoryThreshold": 72,
         "territoryVictoryThreshold": 181
       }
     },
@@ -2254,14 +2298,14 @@
     {
       "id": "quickstart.puzzle_fork",
       "name": "Capture Fork Puzzle",
-      "description": "Tactical puzzle: Player 1 can set up a capture fork. Position your stack so that on the next turn you threaten multiple captures simultaneously, forcing the opponent to lose material.",
+      "description": "Tactical puzzle: Player 1’s three-ring stack on D5 threatens three captures at once, on B3, F7 and G2. Choose which stack to jump, and check what each landing space lets you do next.",
       "category": "capture",
       "difficulty": "intermediate",
       "tags": ["puzzle", "capture", "tactics", "quickstart"],
       "rulesConcept": "puzzle_capture",
       "uxSpecAnchor": "puzzle.fork",
       "onboarding": true,
-      "rulesSnippet": "A capture fork threatens multiple captures at once. Your opponent can only defend one, so you're guaranteed to capture something on your next turn.",
+      "rulesSnippet": "A capture fork is one stack that threatens several captures at once. An opponent has only one turn to answer and often cannot stop them all, so look for moves that create a fork.",
       "rulesSnippetRef": "ringrift_compact_rules#tactics",
       "boardType": "square8",
       "playerCount": 2,
@@ -2341,7 +2385,7 @@
       "rulesConcept": "movement_basic",
       "uxSpecAnchor": "movement.marker_landing",
       "onboarding": true,
-      "rulesSnippet": "Stacks must move at least as many spaces as their height. When you land on a marker (yours or opponent's), your top ring is eliminated. The marker is removed and you leave a new marker in its place.",
+      "rulesSnippet": "Stacks must move at least as many spaces as their height. When you land on a marker (yours or an opponent's), your top ring is eliminated and that marker is removed. You leave a marker on the space you started from, not where you land.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#4-movement-semantics",
       "boardType": "square8",
       "playerCount": 2,
@@ -2486,14 +2530,14 @@
     {
       "id": "quickstart.placement_stacking",
       "name": "Placement Stacking Tutorial",
-      "description": "Practice placing rings onto existing stacks. Player 1 can place on an empty space or add to their existing stack, building a taller piece with more movement potential.",
+      "description": "Practice placing rings onto stacks. Player 1 can place up to three rings on an empty space, or add one ring to the top of any stack. You must then move the stack you placed on.",
       "category": "placement",
       "difficulty": "beginner",
       "tags": ["placement", "stacking", "tutorial", "quickstart"],
       "rulesConcept": "placement_basic",
       "uxSpecAnchor": "placement.stacking",
       "onboarding": true,
-      "rulesSnippet": "You can place a ring on an empty space to create a new stack, or add it to the top of an existing friendly stack. Taller stacks must move farther but offer more reach.",
+      "rulesSnippet": "You can place rings on an empty space to create a new stack, or add one ring to the top of any stack. On an opponent's stack this gives you control of it. You must then move the stack you placed on. Taller stacks must move farther but offer more reach.",
       "rulesSnippetRef": "UX_RULES_COPY_SPEC#placement",
       "boardType": "square8",
       "playerCount": 2,
@@ -2552,7 +2596,7 @@
     {
       "id": "quickstart.hex_ai_battle_2p",
       "name": "Hex AI Battle (2 Players)",
-      "description": "Watch two AIs compete on a hexagonal board. Sit back and observe strategic AI play with 6-directional movement and hex adjacency patterns.",
+      "description": "Watch two AIs compete on a small hexagonal board. Sit back and observe strategic AI play with 6-directional movement and hex adjacency patterns.",
       "category": "ai_battle",
       "difficulty": "beginner",
       "tags": ["hex", "ai", "2player", "spectator", "quickstart", "ai_battle"],
@@ -2561,7 +2605,7 @@
       "onboarding": false,
       "rulesSnippet": "Two AI players compete from an empty hex board. Watch how they develop positions, form lines, and compete for territory using 6-directional movement.",
       "rulesSnippetRef": "ringrift_compact_rules#hex-board",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 2,
       "aiControlled": [1, 2],
       "createdAt": "2025-12-07T00:00:00.000Z",
@@ -2569,8 +2613,8 @@
       "state": {
         "gameId": "curated-hex-ai-battle-2p",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {},
           "markers": {},
           "collapsedSpaces": {},
@@ -2606,7 +2650,7 @@
     {
       "id": "quickstart.hex_ai_battle_3p",
       "name": "Hex AI Battle (3 Players)",
-      "description": "Watch three AIs battle on a hexagonal board. Observe multi-player dynamics as three AI opponents compete for ring elimination or territory victory.",
+      "description": "Watch three AIs battle on a small hexagonal board. Observe multi-player dynamics as three AI opponents compete to win by ring elimination, territory or last player standing.",
       "category": "ai_battle",
       "difficulty": "intermediate",
       "tags": ["hex", "ai", "3player", "spectator", "multiplayer", "quickstart", "ai_battle"],
@@ -2615,7 +2659,7 @@
       "onboarding": false,
       "rulesSnippet": "Three AI players compete on the hex board. Watch how they balance aggression and defense when facing multiple opponents simultaneously.",
       "rulesSnippetRef": "ringrift_compact_rules#multiplayer",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 3,
       "aiControlled": [1, 2, 3],
       "createdAt": "2025-12-07T00:00:00.000Z",
@@ -2623,8 +2667,8 @@
       "state": {
         "gameId": "curated-hex-ai-battle-3p",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {},
           "markers": {},
           "collapsedSpaces": {},
@@ -2633,7 +2677,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2641,7 +2685,7 @@
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2649,7 +2693,7 @@
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2661,14 +2705,14 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 18,
+        "victoryThreshold": 24,
         "territoryVictoryThreshold": 31
       }
     },
     {
       "id": "quickstart.hex_ai_battle_4p",
       "name": "Hex AI Battle (4 Players)",
-      "description": "Watch four AIs clash on a hexagonal board. Experience the chaos of a four-way AI battle with crowded positions and frequent captures.",
+      "description": "Watch four AIs clash on a small hexagonal board. Experience the chaos of a four-way AI battle with crowded positions and frequent captures.",
       "category": "ai_battle",
       "difficulty": "advanced",
       "tags": ["hex", "ai", "4player", "spectator", "multiplayer", "quickstart", "ai_battle"],
@@ -2677,7 +2721,7 @@
       "onboarding": false,
       "rulesSnippet": "Four AI players compete on the hex board. With limited space, watch how AIs handle crowded conditions with frequent captures and territory battles.",
       "rulesSnippetRef": "ringrift_compact_rules#multiplayer",
-      "boardType": "hexagonal",
+      "boardType": "hex8",
       "playerCount": 4,
       "aiControlled": [1, 2, 3, 4],
       "createdAt": "2025-12-07T00:00:00.000Z",
@@ -2685,8 +2729,8 @@
       "state": {
         "gameId": "curated-hex-ai-battle-4p",
         "board": {
-          "type": "hexagonal",
-          "size": 5,
+          "type": "hex8",
+          "size": 9,
           "stacks": {},
           "markers": {},
           "collapsedSpaces": {},
@@ -2695,7 +2739,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2703,7 +2747,7 @@
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2711,7 +2755,7 @@
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2719,7 +2763,7 @@
           },
           {
             "playerNumber": 4,
-            "ringsInHand": 12,
+            "ringsInHand": 18,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2731,7 +2775,7 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 25,
+        "victoryThreshold": 30,
         "territoryVictoryThreshold": 31
       }
     }

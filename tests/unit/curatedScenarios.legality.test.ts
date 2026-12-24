@@ -18,7 +18,15 @@ import {
   type SerializedGameState,
 } from '../../src/shared/engine/contracts/serialization';
 import { findAllLines } from '../../src/shared/engine/lineDetection';
-import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  getValidMoves,
+  processTurn,
+  toVictoryState,
+} from '../../src/shared/engine/orchestration/turnOrchestrator';
+import { scenarioPositionError } from '../../src/client/sandbox/scenarioValidation';
+import { evaluateVictory } from '../../src/shared/engine/aggregates/VictoryAggregate';
+import { computeRingEliminationVictoryThreshold } from '../../src/shared/engine/core';
+import { BOARD_CONFIGS } from '../../src/shared/types/game';
 import type { GameState, Move, Position } from '../../src/shared/types/game';
 
 const scenarios = (curatedBundle as unknown as CuratedScenarioBundle)
@@ -221,9 +229,7 @@ describe('curated scenarios: advertised actions are legal', () => {
     expect(oneActionWin).toBe(true);
   });
 
-  const withSuggestedMove = scenarios.filter(
-    (s) => s.suggestedMove && s.id !== 'learning.near_victory.territory'
-  );
+  const withSuggestedMove = scenarios.filter((s) => s.suggestedMove);
 
   it.each(withSuggestedMove.map((s) => [s.id, s] as const))(
     '%s: suggestedMove is legal from the start position',
@@ -241,7 +247,147 @@ describe('curated scenarios: advertised actions are legal', () => {
     }
   );
 
-  // Its start position is in territory_processing with no legal moves, so the
-  // suggested choose_territory_option is not offered. Not fixed here.
-  it.todo('learning.near_victory.territory: suggestedMove is legal from the start position');
+  it('Territory Disconnection: the sealed-off A8 ring can be claimed this turn', () => {
+    const start = startState('learning.territory.disconnect');
+    const claims = enumerateTurn(start).filter(
+      (leaf) => leaf.end.state.board.collapsedSpaces.get('0,0') === 1
+    );
+    expect(claims.length).toBeGreaterThan(0);
+    for (const { end } of claims) {
+      // The ring inside is credited to Player 1, plus the whole cap they pay with.
+      expect(end.state.players[0].eliminatedRings).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('Territory Mini-Regions: claiming D5 takes the four side-on markers and leaves the corners', () => {
+    const start = startState('teaching.mini_region.step_1');
+    const claim = enumerateTurn(start).find((leaf) => {
+      const collapsed = leaf.end.state.board.collapsedSpaces;
+      return ['3,3', '2,3', '4,3', '3,2', '3,4'].every((k) => collapsed.get(k) === 1);
+    });
+    expect(claim).toBeDefined();
+    const { collapsedSpaces, markers } = claim!.end.state.board;
+    expect(collapsedSpaces.size).toBe(5);
+    for (const corner of ['2,2', '2,4', '4,2', '4,4']) {
+      expect(markers.get(corner)?.player).toBe(1);
+    }
+  });
+
+  it('Territories Forming: placing on C8 and moving away lets Player 1 claim the corner', () => {
+    const start = startState('quickstart.territories_forming');
+    const placeC8 = getValidMoves(start).find(
+      (m) => m.type === 'place_ring' && key(m.to) === '2,0' && (m.placementCount ?? 1) === 1
+    );
+    expect(placeC8).toBeDefined();
+    const claims = enumerateTurn(apply(start, placeC8!).state).some((leaf) =>
+      ['0,0', '1,0', '0,1', '1,1'].every((k) => leaf.end.state.board.collapsedSpaces.get(k) === 1)
+    );
+    expect(claims).toBe(true);
+  });
+
+  it('Territory Victory Setup: claiming E4 makes 36 spaces and wins', () => {
+    const start = startState('learning.near_victory.territory');
+    const wins = enumerateTurn(start).filter((leaf) => leaf.end.gameOver);
+    expect(wins.length).toBeGreaterThan(0);
+    for (const { end } of wins) {
+      expect(end.winner).toBe(1);
+      const owned = [...end.state.board.collapsedSpaces.values()].filter((p) => p === 1);
+      expect(owned).toHaveLength(36);
+      expect(toVictoryState(end.state).reason).toBe('territory_control');
+    }
+  });
+
+  it('Multi-Phase Turn Demo: one capture leads through chain, line and territory', () => {
+    const { suggestedMove } = getScenario('advanced.multi_phase_turn');
+    const start = startState('advanced.multi_phase_turn');
+    const full = enumerateTurn(start).find(({ moves, end }) => {
+      const types = moves.map((m) => m.type);
+      return (
+        key(moves[0].from) === key(suggestedMove!.from) &&
+        types[0] === 'overtaking_capture' &&
+        types[1] === 'continue_capture_segment' &&
+        types.some((t) => t === 'process_line' || t === 'choose_line_option') &&
+        types.includes('choose_territory_option') &&
+        ['0,0', '1,0', '2,0', '3,0'].every((k) => end.state.board.collapsedSpaces.get(k) === 1)
+      );
+    });
+    expect(full).toBeDefined();
+    // The jump over D4 is not optional.
+    const afterFirst = apply(start, suggestedMove as Move).state;
+    expect(afterFirst.currentPhase).toBe('chain_capture');
+    expect(getValidMoves(afterFirst).every((m) => m.type === 'continue_capture_segment')).toBe(
+      true
+    );
+  });
+
+  it('Forced Elimination: Player 1 is stuck and chooses which cap to eliminate', () => {
+    const start = startState('teaching.fe_loop.step_1');
+    expect(evaluateVictory(start).isGameOver).toBe(false);
+    // Nothing to do but record that no movement is possible.
+    expect(getValidMoves(start).map((m) => m.type)).toEqual(['no_movement_action']);
+
+    const eliminated = new Map<string, number>();
+    for (const { moves, end } of enumerateTurn(start)) {
+      const choice = moves.find((m) => m.type === 'forced_elimination');
+      expect(choice).toBeDefined();
+      eliminated.set(
+        key(choice!.to),
+        end.state.players[0].eliminatedRings - start.players[0].eliminatedRings
+      );
+      expect(end.gameOver).toBe(false);
+      expect(end.state.currentPlayer).toBe(2);
+    }
+    // One whole cap: two rings from D5 or one from E4.
+    expect(Object.fromEntries(eliminated)).toEqual({ '3,3': 2, '4,4': 1 });
+  });
+
+  it('Structural Stalemate: level on territory, Player 2 wins 19-17 with rings in hand', () => {
+    const victory = toVictoryState(startState('teaching.structural_stalemate.step_1'));
+    expect(victory.winner).toBe(2);
+    expect(victory.gameEndExplanation).toMatchObject({
+      outcomeType: 'structural_stalemate',
+      tiebreakSteps: [{ kind: 'eliminated_rings', valuesByPlayer: { P1: 17, P2: 19 } }],
+    });
+  });
+
+  it('Last Player Standing: only Player 1 can play, and nobody has won yet', () => {
+    const start = startState('teaching.lps.step_1');
+    expect(evaluateVictory(start).isGameOver).toBe(false);
+    expect(getValidMoves(start).length).toBeGreaterThan(0);
+    for (const player of start.players.slice(1)) {
+      expect(player.ringsInHand).toBe(0);
+      const stacks = [...start.board.stacks.values()];
+      expect(stacks.some((s) => s.controllingPlayer === player.playerNumber)).toBe(false);
+      // A buried ring keeps them in the game, so the three rounds have to be played.
+      expect(stacks.some((s) => s.rings.includes(player.playerNumber))).toBe(true);
+    }
+  });
+
+  it('Capture Fork Puzzle: D5 can jump B3, F7 or G2', () => {
+    const targets = getValidMoves(startState('quickstart.puzzle_fork'))
+      .filter((m) => m.type === 'overtaking_capture' && key(m.from) === '3,3')
+      .map((m) => key(m.captureTarget));
+    expect(new Set(targets)).toEqual(new Set(['1,5', '5,1', '6,6']));
+  });
+});
+
+describe('curated scenarios: positions fit their board', () => {
+  it.each(scenarios.map((s) => [s.id, s] as const))('%s', (_id, scenario) => {
+    const { boardType, playerCount, state } = scenario;
+    expect(scenarioPositionError(state, boardType, playerCount)).toBeUndefined();
+
+    const { ringsPerPlayer, totalSpaces } = BOARD_CONFIGS[boardType];
+    expect(state.victoryThreshold).toBe(
+      computeRingEliminationVictoryThreshold(ringsPerPlayer, playerCount)
+    );
+    expect(state.territoryVictoryThreshold).toBe(Math.floor(totalSpaces / 2) + 1);
+    // Player summaries agree with the board.
+    for (const player of state.players) {
+      const owned = Object.values(state.board.collapsedSpaces).filter(
+        (owner) => owner === player.playerNumber
+      );
+      expect(player.territorySpaces).toBe(owned.length);
+      expect(player.eliminatedRings).toBe(state.board.eliminatedRings[player.playerNumber]);
+    }
+  });
 });
