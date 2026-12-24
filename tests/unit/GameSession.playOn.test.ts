@@ -121,16 +121,29 @@ function setUp(options: { ai?: number; rated?: boolean } = {}) {
     winnerId: null as string | null,
     createdAt: new Date(0),
     rngSeed: 1234,
-    ratingJob: null,
+    ratingJob: null as { gameId: string } | null,
     moves: rows,
   };
+  const ratings = new Map(users.map((user) => [user.id, 1500]));
   const tx = {
+    user: {
+      findMany: async () => users.map(({ id }) => ({ id, rating: 1500, gamesPlayed: 30 })),
+      update: async ({ where, data }: { where: { id: string }; data: { rating: number } }) =>
+        ratings.set(where.id, data.rating),
+    },
+    ratingHistory: { count: async () => 0, create: async () => ({}) },
+    gameRatingJob: {
+      deleteMany: async () => {
+        saved.ratingJob = null;
+        return { count: 1 };
+      },
+    },
     game: {
       findUniqueOrThrow: async () => saved,
       findUnique: async () => saved,
       update: async ({ data }: { data: { ratingJob?: unknown } }) => {
-        const { ratingJob: _job, ...rest } = data;
-        return Object.assign(saved, rest);
+        const { ratingJob, ...rest } = data;
+        return Object.assign(saved, rest, ratingJob && { ratingJob: { gameId: saved.id } });
       },
     },
     move: {
@@ -165,7 +178,14 @@ function setUp(options: { ai?: number; rated?: boolean } = {}) {
     return session;
   };
   const gameOvers = () => io.emit.mock.calls.filter(([event]) => event === 'game_over');
-  return { saved, rows, open, gameOvers, close: () => sessions.forEach((s) => s.terminate()) };
+  return {
+    saved,
+    rows,
+    ratings,
+    open,
+    gameOvers,
+    close: () => sessions.forEach((s) => s.terminate()),
+  };
 }
 
 /** Plays the first legal moves of the player to move until the turn passes. */
@@ -239,6 +259,19 @@ describe('someone leaves an online game of three', () => {
     expect(game.saved).toMatchObject({ status: 'completed', winnerId: 'player-1' });
     const record = await new GameRecordRepository().getGameRecord('play-on');
     expect(record).toMatchObject({ winner: 1, outcome: 'resignation' });
+  });
+
+  it('rates the players once, at the end, by who left first', async () => {
+    game = setUp({ rated: true });
+    const session = await game.open();
+    await session.handlePlayerResignationByUserId('player-1');
+    expect([...game.ratings.values()]).toEqual([1500, 1500, 1500]);
+    await session.handlePlayerResignationByUserId('player-2');
+    const [first, second, winner] = [...game.ratings.values()];
+    expect(first).toBeLessThan(second);
+    expect(second).toBe(1500);
+    expect(winner).toBeGreaterThan(1500);
+    expect(game.saved.ratingJob).toBeNull();
   });
 
   it('removes a disconnected player only while somebody else is there', async () => {
