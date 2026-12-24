@@ -600,6 +600,10 @@ class DaemonManagerLifecycleMixin:
                     health_check_count = 0
                     await self._decay_old_circuit_breakers()
 
+                # The checks above can swallow the cancel that shutdown() sends
+                # after setting this flag. Do not sleep a whole interval then.
+                if not self._running or self._shutdown_event.is_set():
+                    break
                 await asyncio.sleep(self.config.health_check_interval)
             except asyncio.CancelledError:
                 break
@@ -924,6 +928,9 @@ class DaemonManagerLifecycleMixin:
         blocked_daemons: list[str] = []
 
         for daemon_type in sorted_restarts:
+            if self._shutdown_event.is_set():
+                return  # Do not restart daemons that are about to be stopped
+
             # Dec 30, 2025: Per-daemon circuit breaker check
             # Critical daemons bypass all breakers, others check their category
             allowed, reason = self._cascade_breaker.can_restart(daemon_type)
