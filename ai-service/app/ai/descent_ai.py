@@ -55,6 +55,9 @@ SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
 # boards one position is a third of the whole search.
 SCORING_GRACE_SECONDS = 1.0
 
+# Calls with fewer positions than this say too little about the pace of a large one.
+MIN_POSITIONS_FOR_PACE = 16
+
 
 def _env_on(name: str, default: str) -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off")
@@ -297,7 +300,7 @@ class DescentAI(BaseAI):
         if configured is not None:
             self.turn_win_search = bool(configured)
         self._search_time_limit: float | None = None
-        self._seconds_per_child = 0.0  # pace of the last full scoring call
+        self._seconds_per_child = 0.0  # pace of the last scoring call
 
         # 3-4 player value conversion (see multiplayer_value.py): the root
         # player's network value at the search root, the player count, and
@@ -1834,26 +1837,29 @@ class DescentAI(BaseAI):
         """Score a new node's children, or None when the time runs out first.
 
         One network call for all of them took about 3 s on hex8 without a GPU,
-        and it could start just before the deadline. So a call that would end more
-        than SCORING_GRACE_SECONDS late, at the pace of the last one, is made in
-        small groups instead and stops at the deadline.
+        and it could start just before the deadline. So positions are scored in
+        small groups, stopping at the deadline, until the rest would end at most
+        SCORING_GRACE_SECONDS late in one call. That is usually true at once.
         The root always gets its scores: without them there is no move.
         """
-        if not states:
-            return []
-        started = time.time()
-        ends = started + self._seconds_per_child * len(states)
-        fits = deadline is None or ends <= deadline + SCORING_GRACE_SECONDS
-        if depth == 0 or fits:
-            values = self._batch_evaluate_positions(states)
-            self._seconds_per_child = (time.time() - started) / len(states)
-            return values
-        group = max(1, int(SECONDS_BETWEEN_CLOCK_CHECKS / max(self._seconds_per_child, 1e-4)))
-        values = []
-        for i in range(0, len(states), group):
-            if time.time() >= deadline:
-                return None
-            values += self._batch_evaluate_positions(states[i:i + group])
+        values: list[float] = []
+        while len(values) < len(states):
+            started = time.time()
+            size = len(states) - len(values)
+            pace = self._seconds_per_child
+            if (
+                depth > 0
+                and deadline is not None
+                and started + pace * size > deadline + SCORING_GRACE_SECONDS
+            ):
+                if started >= deadline:
+                    return None
+                size = min(size, max(1, int(SECONDS_BETWEEN_CLOCK_CHECKS / pace)))
+            values += self._batch_evaluate_positions(states[len(values):len(values) + size])
+            measured = (time.time() - started) / size
+            # A small call costs more for each position, so it can only lower the pace.
+            if size >= MIN_POSITIONS_FOR_PACE or measured < pace or not pace:
+                self._seconds_per_child = measured
         return values
 
     def _batch_evaluate_positions(

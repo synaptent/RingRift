@@ -97,6 +97,7 @@ class _SlowNetwork:
 
     def __init__(self, ai: DescentAI, monkeypatch: pytest.MonkeyPatch) -> None:
         self.now = 0.0
+        self.fixed = 0.0
         self.calls: list[int] = []
         ai.neural_net = object()
         monkeypatch.setattr(ai, "_batch_evaluate_positions", self.score)
@@ -107,7 +108,7 @@ class _SlowNetwork:
 
     def score(self, states) -> list[float]:
         self.calls.append(len(states))
-        self.now += 0.02 * len(states)
+        self.now += self.fixed + 0.02 * len(states)
         return [0.0] * len(states)
 
 
@@ -174,3 +175,47 @@ def test_stopped_scoring_leaves_the_parents_moves_as_they_were(incremental, monk
     assert 0 < network.calls[1] < 21  # some of the 21 replies were scored, then the time ran out
     assert {key: child[1] for key, child in ai._unpack_tt_entry(stored)[1].items()} == before
     assert len(ai.transposition_table) == size
+
+
+def _score(ai: DescentAI, count: int, deadline: float):
+    return ai._score_children([object()] * count, 1, deadline)
+
+
+def test_a_small_slow_call_does_not_split_a_large_one_that_fits(monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.02
+    network.fixed = 0.5  # each call costs this much more
+    _score(ai, 4, deadline=100.0)
+    _score(ai, 160, deadline=network.now + 4.0)
+
+    assert network.calls == [4, 160]
+
+
+def test_split_scoring_finds_the_real_pace_and_finishes_in_one_call(monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.04  # twice too slow, as after a stall
+    values = _score(ai, 160, deadline=4.0)
+
+    assert values == [0.0] * 160
+    assert network.calls == [7, 153] and network.now < 4.0
+
+
+def test_split_scoring_that_ends_in_time_returns_every_score(monkeypatch) -> None:
+    ai = _ai(1)
+    network = _SlowNetwork(ai, monkeypatch)
+    monkeypatch.setattr(descent_mod, "SCORING_GRACE_SECONDS", -0.5)
+    ai._seconds_per_child = 0.02
+    values = _score(ai, 30, deadline=0.8)
+
+    assert values == [0.0] * 30 and len(network.calls) > 1
+
+
+def test_a_server_that_gets_slower_raises_the_pace(monkeypatch) -> None:
+    ai = _ai(1)
+    _SlowNetwork(ai, monkeypatch)
+    ai._seconds_per_child = 0.01
+    _score(ai, 160, deadline=100.0)
+
+    assert ai._seconds_per_child == pytest.approx(0.02)
