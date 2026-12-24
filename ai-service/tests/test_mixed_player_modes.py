@@ -5,6 +5,7 @@ No game is played here.
 
 from __future__ import annotations
 
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -79,6 +80,13 @@ def test_the_seed_decides_the_draw(built, mode):
 def test_seed_zero_counts_and_no_seed_gives_a_new_draw(built):
     assert _draw(built, 0) == _draw(built, 0)
     assert _draw(built, None) != _draw(built, None)
+
+
+def test_the_draw_does_not_decide_the_random_opening(built):
+    first_seats = _draw(built, 7, games=range(200), seats=2)[::2]
+    # run_self_play_soak() picks the opening of game g with random.Random(seed + g).
+    openings = [random.Random(7 + g).random() for g, call in enumerate(first_seats) if call[0] == "gumbel_mcts"]
+    assert min(openings) < 0.25 and max(openings) > 0.75
 
 
 @pytest.mark.parametrize("seats", [2, 3, 4])

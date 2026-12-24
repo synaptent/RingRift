@@ -1147,7 +1147,9 @@ def _build_mixed_ai_pool(
         )
 
         # With --seed, the draw of the players and their own seeds can be repeated.
-        draw_rng = random.Random() if base_seed is None else random.Random(base_seed + game_index)
+        # The random opening uses the bare number as its seed. With the same one here,
+        # the player in seat 1 would decide the first opening move.
+        draw_rng = random.Random() if base_seed is None else random.Random(f"players:{base_seed + game_index}")
         matchup = get_diverse_matchups(
             num_players=num_players, num_matchups=1, config=diverse_config, rng=draw_rng
         )[0]
