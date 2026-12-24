@@ -21,7 +21,9 @@ December 27, 2025: Enhanced to address P1 test gap for maintenance_daemon.py.
 """
 
 import asyncio
+import contextlib
 import gzip
+import os
 import sqlite3
 import tempfile
 import time
@@ -93,13 +95,6 @@ class TestMaintenanceConfig:
         assert config.orphan_auto_cleanup is False
         assert config.orphan_auto_recovery is True
 
-    def test_s3_archive_settings(self):
-        """Should have S3 archive settings."""
-        config = MaintenanceConfig()
-        assert config.archive_compress is True
-        # archive_to_s3 defaults to False
-        assert config.archive_to_s3 is False
-
 
 # =============================================================================
 # MaintenanceStats Tests
@@ -115,7 +110,6 @@ class TestMaintenanceStats:
         assert stats.logs_rotated == 0
         assert stats.bytes_reclaimed_logs == 0
         assert stats.databases_vacuumed == 0
-        assert stats.games_archived == 0
         assert stats.dlq_entries_cleaned == 0
         assert stats.queue_items_cleaned == 0
         assert stats.queue_items_reset == 0
@@ -139,13 +133,6 @@ class TestMaintenanceStats:
         stats.record_vacuum(databases=5)
         assert stats.databases_vacuumed == 5
         assert stats.last_db_vacuum > 0
-
-    def test_record_archive(self):
-        """Should record archive stats."""
-        stats = MaintenanceStats()
-        stats.record_archive(games=100)
-        assert stats.games_archived == 100
-        assert stats.last_archive_run > 0
 
     def test_inherits_from_cleanup_daemon_stats(self):
         """Should inherit from CleanupDaemonStats."""
@@ -689,111 +676,29 @@ class TestArchive:
     @pytest.fixture
     def daemon(self):
         """Create daemon for testing."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config = MaintenanceConfig(
-                archive_enabled=True,
-                archive_games_older_than_days=1,  # 1 day
-                archive_directory=str(Path(tmpdir) / "archive"),
-                archive_compress=True,
-                dry_run=False,
-            )
-            yield MaintenanceDaemon(config=config)
-
-    @pytest.mark.asyncio
-    async def test_archive_single_database_compresses(self, daemon):
-        """Should compress database when archiving."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            archive_dir = Path(tmpdir) / "archive"
-            db_path = Path(tmpdir) / "test.db"
-
-            # Create test database
-            with sqlite3.connect(db_path) as conn:
-                conn.execute("CREATE TABLE games (id INTEGER)")
-
-            success = await daemon._archive_single_database(
-                db_path, archive_dir, age_days=35.0
-            )
-
-            assert success is True
-            # Original should be deleted
-            assert not db_path.exists()
-            # Archive should exist
-            archives = list(archive_dir.glob("*.db.gz"))
-            assert len(archives) == 1
-
-    @pytest.mark.asyncio
-    async def test_archive_skips_canonical(self, daemon):
-        """Should skip canonical databases."""
-        mock_discovery = MagicMock()
-        mock_db_info = MagicMock()
-        mock_db_info.path = "/data/games/canonical_hex8_2p.db"
-        mock_db_info.game_count = 1000
-        mock_discovery.find_all_databases.return_value = [mock_db_info]
-
-        with patch(
-            "app.utils.game_discovery.GameDiscovery",
-            return_value=mock_discovery,
-        ):
-            with patch.object(daemon, "_archive_single_database", new_callable=AsyncMock) as mock_archive:
-                await daemon._archive_old_games()
-                # Should not attempt to archive canonical DB
-                mock_archive.assert_not_called()
-
-
-# =============================================================================
-# S3 Upload Tests
-# =============================================================================
-
-
-class TestS3Upload:
-    """Tests for S3 upload functionality."""
-
-    @pytest.fixture
-    def daemon(self):
-        """Create daemon for testing."""
-        config = MaintenanceConfig(
-            archive_to_s3=True,
-            archive_s3_bucket="test-bucket",
-        )
+        config = MaintenanceConfig(archive_games_older_than_days=1, dry_run=False)
         return MaintenanceDaemon(config=config)
 
     @pytest.mark.asyncio
-    async def test_upload_to_s3_success(self, daemon):
-        """Should upload file to S3."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            archive_path = Path(tmpdir) / "test.db.gz"
-            archive_path.write_bytes(b"test data")
+    async def test_old_databases_are_only_reported(self, daemon, tmp_path, caplog):
+        """Old databases stay where they are; canonical ones are not even named."""
+        old = [tmp_path / name for name in ("old.db", "canonical_hex8_2p.db")]
+        for path in old:
+            with contextlib.closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE games (id INTEGER)")
+            os.utime(path, (0, 0))
+        before = [path.read_bytes() for path in old]
 
-            mock_proc = MagicMock()
-            mock_proc.returncode = 0
-            mock_proc.communicate = AsyncMock(return_value=(b"", b""))
+        with patch("app.utils.game_discovery.GameDiscovery") as discovery, caplog.at_level("INFO"):
+            discovery.return_value.find_all_databases.return_value = [
+                MagicMock(path=str(path), game_count=7) for path in old
+            ]
+            await daemon._archive_old_games()
 
-            with patch(
-                "asyncio.create_subprocess_exec",
-                new_callable=AsyncMock,
-                return_value=mock_proc,
-            ):
-                # Should not raise
-                await daemon._upload_to_s3(archive_path)
-
-    @pytest.mark.asyncio
-    async def test_upload_to_s3_failure(self, daemon):
-        """Should raise on S3 upload failure."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            archive_path = Path(tmpdir) / "test.db.gz"
-            archive_path.write_bytes(b"test data")
-
-            mock_proc = MagicMock()
-            mock_proc.returncode = 1
-            mock_proc.communicate = AsyncMock(return_value=(b"", b"Upload failed"))
-
-            with patch(
-                "asyncio.create_subprocess_exec",
-                new_callable=AsyncMock,
-                return_value=mock_proc,
-            ):
-                with pytest.raises(RuntimeError, match="S3 upload failed"):
-                    await daemon._upload_to_s3(archive_path)
+        assert "old.db is" in caplog.text and "canonical" not in caplog.text
+        assert "games)" not in caplog.text
+        assert [path.read_bytes() for path in old] == before
+        assert sorted(tmp_path.iterdir()) == sorted(old)
 
 
 # =============================================================================
@@ -1209,7 +1114,6 @@ class TestGetStatusDetails:
         daemon._maintenance_stats.logs_rotated = 5
         daemon._maintenance_stats.bytes_reclaimed_logs = 10485760
         daemon._maintenance_stats.databases_vacuumed = 3
-        daemon._maintenance_stats.games_archived = 100
         daemon._maintenance_stats.dlq_entries_cleaned = 10
         daemon._maintenance_stats.queue_items_cleaned = 20
         daemon._maintenance_stats.queue_items_reset = 5
@@ -1222,7 +1126,6 @@ class TestGetStatusDetails:
         assert status["stats"]["logs_rotated"] == 5
         assert status["stats"]["bytes_reclaimed_logs_mb"] == 10.0
         assert status["stats"]["databases_vacuumed"] == 3
-        assert status["stats"]["games_archived"] == 100
         assert status["stats"]["dlq_entries_cleaned"] == 10
         assert status["stats"]["queue_items_cleaned"] == 20
         assert status["stats"]["queue_items_reset"] == 5
@@ -1281,39 +1184,6 @@ class TestEventSubscriptions:
             "disk_space_low",
             daemon._on_disk_space_low,
         )
-
-
-# =============================================================================
-# Archive Uncompressed Tests
-# =============================================================================
-
-
-class TestArchiveUncompressed:
-    """Tests for uncompressed archive functionality."""
-
-    @pytest.mark.asyncio
-    async def test_archive_without_compression(self):
-        """Should archive without compression when disabled."""
-        config = MaintenanceConfig(archive_compress=False)
-        daemon = MaintenanceDaemon(config=config)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            archive_dir = Path(tmpdir) / "archive"
-            db_path = Path(tmpdir) / "test.db"
-
-            with sqlite3.connect(db_path) as conn:
-                conn.execute("CREATE TABLE test (id INTEGER)")
-
-            success = await daemon._archive_single_database(
-                db_path, archive_dir, age_days=35.0
-            )
-
-            assert success is True
-            # Should have uncompressed archive (not .gz)
-            archives = list(archive_dir.glob("*.db"))
-            gz_archives = list(archive_dir.glob("*.db.gz"))
-            assert len(archives) == 1
-            assert len(gz_archives) == 0
 
 
 # =============================================================================

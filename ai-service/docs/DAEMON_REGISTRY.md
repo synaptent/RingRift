@@ -321,7 +321,7 @@ Automated pipeline stage triggering.
 | ------------------ | -------- | ------------------------------------------------------------------------------- | ------------------------- |
 | `AUTO_EXPORT`      | MEDIUM   | Auto-triggers NPZ export when game count thresholds are met.                    | EVENT_ROUTER              |
 | `TRAINING_TRIGGER` | MEDIUM   | Decides when to auto-trigger training based on data freshness and availability. | EVENT_ROUTER, AUTO_EXPORT |
-| `DATA_CLEANUP`     | LOW      | Auto-quarantines/deletes poor quality game databases.                           | EVENT_ROUTER              |
+| `DATA_CLEANUP`     | LOW      | Reports poor quality game databases. Never moves or deletes one.                | EVENT_ROUTER              |
 
 **Factory Methods:**
 
