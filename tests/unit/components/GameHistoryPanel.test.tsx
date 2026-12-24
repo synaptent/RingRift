@@ -975,6 +975,59 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('imported move categories', () => {
+    it.each([
+      ['swap_sides', 'Swap Sides'],
+      ['skip_placement', 'Pass'],
+      ['no_placement_action', 'No placement action'],
+    ])('uses the stored %s action without a placeholder path', async (type, label) => {
+      const moveData = { type, player: 2, from: { x: 0, y: 0 }, to: { x: 0, y: 0 } };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'import',
+        totalMoves: 1,
+        moves: [createMove({ moveType: 'move_stack', moveData })],
+      });
+
+      render(<GameHistoryPanel gameId="import" />);
+
+      expect(await screen.findByText(label)).toBeVisible();
+      expect(screen.queryByText(/from \(|to \(/)).toBeNull();
+    });
+
+    it.each([null, '__proto__'])(
+      'keeps the row label for an unusable payload type %s',
+      async (type) => {
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: 'older',
+          totalMoves: 1,
+          moves: [createMove({ moveType: 'skip_capture', moveData: { type } })],
+        });
+        render(<GameHistoryPanel gameId="older" />);
+        expect(await screen.findByText('End Capture')).toBeVisible();
+      }
+    );
+
+    it('distinguishes a recorded capture from a move in the same category', async () => {
+      const moveData = {
+        type: 'overtaking_capture',
+        player: 1,
+        from: { x: 1, y: 2 },
+        captureTarget: { x: 2, y: 2 },
+        to: { x: 3, y: 2 },
+      };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'capture',
+        totalMoves: 1,
+        moves: [createMove({ moveType: 'move_stack', moveData })],
+      });
+
+      render(<GameHistoryPanel gameId="capture" />);
+
+      expect(await screen.findByText('from (1,2) → to (3,2)')).toBeInTheDocument();
+      expect(screen.getByText('Capture')).toBeVisible();
+    });
+  });
+
   describe('positionless account history', () => {
     it.each([
       ['no_placement_action', 'No placement action'],
