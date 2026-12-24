@@ -35,7 +35,7 @@ RingRift implements comprehensive security measures across multiple layers:
 | Feature              | Implementation                          | Status |
 | -------------------- | --------------------------------------- | ------ |
 | Password hashing     | bcrypt (10 rounds)                      | ✅     |
-| JWT access tokens    | 15-minute expiry, RS256                 | ✅     |
+| JWT access tokens    | 15-minute expiry, HS256                 | ✅     |
 | Refresh tokens       | 7-day expiry, family tracking, rotation | ✅     |
 | Email verification   | Token-based, 7-day expiry               | ✅     |
 | Password reset       | Secure token, 1-hour expiry             | ✅     |
