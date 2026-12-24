@@ -19,6 +19,8 @@ MIN_FREE_GB=${MIN_FREE_GB:-2}
 CYCLES=${CYCLES:-100}
 LAMBDA_HOST="lambda-gpu"
 LAMBDA_DATA_DIR=${LAMBDA_DATA_DIR:-/home/ubuntu/ringrift/ai-service/data/collected}
+# Unchecked copies arrive here. Outside ai-service/data, but on the same disk
+LAMBDA_INCOMING_DIR=${LAMBDA_INCOMING_DIR:-/home/ubuntu/ringrift-incoming}
 
 # Instance configurations
 declare -A INSTANCES=(
@@ -205,7 +207,7 @@ for cycle in $(seq 1 $CYCLES); do
             finished+=("$name")
         else
             failures=$((failures + 1))
-            log "ERROR: lost $name during self-play. batch_${name}_${run_id} may still be growing there and is not copied."
+            log "ERROR: self-play on $name could not start, or the connection broke. batch_${name}_${run_id} may still be growing there and is not copied."
         fi
     done
 

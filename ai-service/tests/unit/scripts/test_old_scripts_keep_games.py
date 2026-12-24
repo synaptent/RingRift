@@ -289,7 +289,7 @@ if [[ "$host" == lambda-gpu && "$command" == *"tar xf"* ]]; then
     for file in "$folder"/*; do
         case $FAULT in
             damaged) echo damaged >> "$file" ;;
-            taken) echo other > "$folder/../${file##*/}" ;;
+            taken) for d in jsonl db; do echo other > "$LAMBDA_DATA_DIR/$d/${file##*/}"; done ;;
             link) mv "$file" "$ROOT/elsewhere" && ln -s "$ROOT/elsewhere" "$file"; break ;;
         esac
     done
@@ -334,6 +334,7 @@ def _collect(tmp_path: Path, cycles: int = 1, **settings: object) -> subprocess.
             path.parent.mkdir(parents=True)
             path.write_text(f"earlier {host}")
     env = _stand_ins(tmp_path, STAND_INS) | {"ROOT": str(tmp_path), "LAMBDA_DATA_DIR": str(tmp_path / "collected")}
+    env["LAMBDA_INCOMING_DIR"] = str(tmp_path / "incoming")
     env |= dict.fromkeys(("SILENT", "CUT_OFF", "CHANGING", "LOST", "FAULT"), "") | {"FREE_GB": "50"}
     env |= {name: str(value) for name, value in settings.items()}
     result = _run("selfplay_cycle.sh", "--cycles", cycles, cwd=tmp_path, env=env)
@@ -350,9 +351,10 @@ def _new_games(tmp_path: Path, host: str) -> dict[str, bytes]:
 
 
 def _copies(tmp_path: Path) -> dict[str, bytes]:
-    """The files under the names of finished copies."""
-    folder = tmp_path / "collected"
-    return {path.name: path.read_bytes() for path in [*folder.glob("jsonl/*"), *folder.glob("db/*")] if path.is_file()}
+    """Everything in the data folder: other programs look there for games, so only finished copies may get in."""
+    paths = [path for path in (tmp_path / "collected").rglob("*") if path.is_symlink() or not path.is_dir()]
+    assert all(path.parent.name in ("jsonl", "db") and not path.is_symlink() for path in paths)
+    return {path.name: path.read_bytes() for path in paths}
 
 
 def test_two_cycles_copy_every_game_and_delete_none(tmp_path: Path) -> None:
@@ -384,7 +386,7 @@ def test_wrong_copy_is_reported_and_gets_no_final_name(tmp_path: Path, fault: st
     [
         ("CUT_OFF", "on vast2x5090 is not, or not completely, on Lambda", 8),
         ("CHANGING", "on vast2x5090 is not, or not completely, on Lambda", 8),
-        ("LOST", "ERROR: lost vast2x5090 during self-play", 8),
+        ("LOST", "ERROR: self-play on vast2x5090 could not start, or the connection broke", 8),
         ("SILENT", "vast2x5090: can't read the free space", 0),
     ],
 )
