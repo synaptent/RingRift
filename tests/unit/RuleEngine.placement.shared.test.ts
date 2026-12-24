@@ -160,6 +160,19 @@ describe('RuleEngine placement semantics – shared engine parity', () => {
     addCollapsedSpace(gameState.board, pos(7, 6), 0);
     addCollapsedSpace(gameState.board, pos(6, 6), 0);
 
+    // Once both stacks are gone, R173 needs a turn action to break the tie.
+    gameState.moveHistory = [
+      {
+        id: 'last-action',
+        type: 'move_stack',
+        player: 2,
+        to: cornerP2,
+        timestamp: new Date(0),
+        thinkTime: 0,
+        moveNumber: 1,
+      },
+    ];
+
     // Create a GameEngine instance and inject our prepared GameState so we
     // can drive the test-only resolver that uses the canonical placement /
     // movement / capture availability checks (hasValidPlacements based on

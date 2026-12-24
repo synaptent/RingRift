@@ -245,6 +245,11 @@ describe('lpsTracking module', () => {
       // Cycle to round 3
       updateLpsTracking(lps, { currentPlayer: 1, activePlayers: [1, 2], hasRealAction: true });
 
+      // The round P2-P1 was exclusive to P1. P2's next turn completes the one
+      // in which P2 acted, and no count is left.
+      expect(lps.consecutiveExclusiveRounds).toBe(1);
+      updateLpsTracking(lps, { currentPlayer: 2, activePlayers: [1, 2], hasRealAction: true });
+
       // No exclusive player, count reset to 0
       expect(lps.consecutiveExclusiveRounds).toBe(0);
       expect(lps.consecutiveExclusivePlayer).toBeNull();
@@ -284,7 +289,7 @@ describe('lpsTracking module', () => {
       expect(lps.exclusivePlayerForCompletedRound).toBeNull();
     });
 
-    it('should start new cycle when first player drops out', () => {
+    it('should follow the next seat when the first player drops out', () => {
       // Player 1 starts
       updateLpsTracking(lps, {
         currentPlayer: 1,
@@ -299,7 +304,7 @@ describe('lpsTracking module', () => {
         hasRealAction: false,
       });
 
-      // Player 1 eliminated, player 3 becomes first
+      // Player 1 eliminated: the round that started at player 2 goes on
       updateLpsTracking(lps, {
         currentPlayer: 3,
         activePlayers: [2, 3], // Player 1 eliminated
@@ -307,7 +312,8 @@ describe('lpsTracking module', () => {
       });
 
       expect(lps.roundIndex).toBe(2);
-      expect(lps.currentRoundFirstPlayer).toBe(3);
+      expect(lps.currentRoundFirstPlayer).toBe(2);
+      expect([...lps.counts.keys()]).toEqual([2, 3]);
     });
 
     it('should record hasRealAction=false correctly', () => {

@@ -464,23 +464,17 @@ export function evaluateVictory(state: GameState): VictoryResult {
     }
   }
 
-  // 3) Early Last-Player-Standing (R172): if exactly one player has stacks
-  // on the board AND all other players have NO RINGS TOTAL (board + hand),
-  // that player wins immediately. This matches Python's Early LPS check.
-  // Note: We only trigger this when there ARE stacks on board. If no stacks
-  // exist, we fall through to the bare-board stalemate logic which handles
-  // global structural terminality.
-  //
-  // IMPORTANT: A player's rings on board include ALL their rings, even if
-  // buried in stacks controlled by other players. This is consistent with
-  // Python's _is_player_eliminated which calls _count_rings_for_player.
+  // 3) The last player with rings still needs three rounds (R172), which the
+  // hosts count (lpsTracking.ts). Only the optional explicit-v2 recording rules
+  // end the game at once. A player's rings include those buried in stacks that
+  // other players control.
   const playersWithStacks = new Set<number>();
   for (const stack of state.board.stacks.values()) {
     playersWithStacks.add(stack.controllingPlayer);
   }
 
-  // Only consider Early LPS when exactly one player has stacks and that player is eligible (R185)
-  if (playersWithStacks.size === 1) {
+  // The stack owner must be eligible (R185)
+  if (state.rulesOptions?.turnProtocol === 'explicit-v2' && playersWithStacks.size === 1) {
     const stackOwner = Array.from(playersWithStacks)[0];
     const ownerIsEligible = players.some((p) => p.playerNumber === stackOwner);
     // Check if ALL other players have no material (total rings = 0)
@@ -500,8 +494,8 @@ export function evaluateVictory(state: GameState): VictoryResult {
 
   // 4) Bare-board structural terminality & global stalemate.
   //
-  // At this point no primary thresholds (rings/territory) or early-LPS
-  // conditions have fired. Python's GameEngine._check_victory only applies
+  // At this point no primary thresholds (rings/territory) or
+  // last-player conditions have fired. Python's GameEngine._check_victory only applies
   // structural stalemate once there are **no stacks on the board**; trapped
   // positions with stacks are resolved canonically via ANM + forced
   // elimination (R200–R205), not by declaring an immediate stalemate.

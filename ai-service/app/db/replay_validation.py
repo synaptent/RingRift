@@ -34,6 +34,7 @@ def apply_recorded_action(state: GameState, move: Move, number: int) -> GameStat
 
     if move.move_number != number:
         raise ReplayIntegrityError(f"Wrong action number or player at move {number}")
+    state = GameEngine.before_last_player_win(state)
     if recorded_departure.enabled(state) and move.type in recorded_departure.TYPES:
         if not recorded_departure.valid(state, move):
             raise ReplayIntegrityError(f"Illegal departure action at move {number}")
