@@ -50,6 +50,15 @@ logger = logging.getLogger(__name__)
 # depth is reached, we return a heuristic evaluation instead of continuing
 # the descent.
 MAX_SEARCH_DEPTH = 500
+# Scoring that may not fit the time left looks at the clock about this often.
+SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
+# Scoring that ends this soon after the deadline is finished, because the time
+# already spent on a dropped position is lost.
+SCORING_GRACE_SECONDS = 1.0
+
+# Calls with fewer positions than this say too little about the pace of a large one.
+# square19 scores only 8 at a time, so it must stay below that.
+MIN_POSITIONS_FOR_PACE = 4
 
 
 def _env_on(name: str, default: str) -> bool:
@@ -295,6 +304,7 @@ class DescentAI(BaseAI):
         if configured is not None:
             self.turn_win_search = bool(configured)
         self._search_time_limit: float | None = None
+        self._seconds_per_child = 0.0  # pace of the last scoring call
 
         # 3-4 player value conversion (see multiplayer_value.py): the root
         # player's network value at the search root, the player count, and
@@ -1316,11 +1326,9 @@ class DescentAI(BaseAI):
             if timed_out:
                 return self.evaluate_position(state)
 
-            non_terminal_values = (
-                self._batch_evaluate_positions(non_terminal_states)
-                if non_terminal_states
-                else []
-            )
+            non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+            if non_terminal_values is None:
+                return self.evaluate_position(state)
             if self.use_tt_leaf_reuse and batch_key_to_idx:
                 for c_key, b_idx in batch_key_to_idx.items():
                     if (
@@ -1664,11 +1672,9 @@ class DescentAI(BaseAI):
                 if timed_out:
                     return self._evaluate_mutable(state)
 
-                non_terminal_values = (
-                    self._batch_evaluate_positions(non_terminal_states)
-                    if non_terminal_states
-                    else []
-                )
+                non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+                if non_terminal_values is None:
+                    return self._evaluate_mutable(state)
                 if self.use_tt_leaf_reuse and batch_key_to_idx:
                     for c_key, b_idx in batch_key_to_idx.items():
                         if (
@@ -1830,6 +1836,43 @@ class DescentAI(BaseAI):
                 default=0.0,
             )
             return my_prog - opp_prog
+
+    def _score_children(
+        self, states: list[GameState], depth: int, deadline: float | None
+    ) -> list[float] | None:
+        """Score a new node's children, or None when the time runs out first.
+
+        One network call for all of them took about 3 s on hex8 without a GPU,
+        and it could start just before the deadline. So positions are scored in
+        small groups, stopping at the deadline, until the rest would end at most
+        SCORING_GRACE_SECONDS late in one call. That is usually true at once.
+        The root always gets its scores: without them there is no move.
+
+        The hexagonal board keeps the single call, and so its old play. It scores
+        only 10 positions at first, so groups saved little time there, but they
+        changed many moves, and nobody has tested whether those are better.
+        """
+        if states and states[0].board.type == BoardType.HEXAGONAL:
+            return self._batch_evaluate_positions(states)
+        values: list[float] = []
+        while len(values) < len(states):
+            started = time.time()
+            size = len(states) - len(values)
+            pace = self._seconds_per_child
+            if (
+                depth > 0
+                and deadline is not None
+                and started + pace * size > deadline + SCORING_GRACE_SECONDS
+            ):
+                if started >= deadline:
+                    return None
+                size = min(size, max(1, int(SECONDS_BETWEEN_CLOCK_CHECKS / pace)))
+            values += self._batch_evaluate_positions(states[len(values):len(values) + size])
+            measured = (time.time() - started) / size
+            # A small call costs more for each position, so it can only lower the pace.
+            if size >= MIN_POSITIONS_FOR_PACE or measured < pace or not pace:
+                self._seconds_per_child = measured
+        return values
 
     def _batch_evaluate_positions(
         self, game_states: list[GameState]
