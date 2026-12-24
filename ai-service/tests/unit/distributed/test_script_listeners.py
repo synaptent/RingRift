@@ -394,7 +394,7 @@ def test_swarm_torrents_do_not_point_at_model_servers(server, token, models_dir)
 
 
 @pytest.fixture
-def instance(tmp_path, monkeypatch):
+def instance(tmp_path, monkeypatch, child_env):
     """This machine plays the instance: its own home, port and folders, and a pkill that kills nothing."""
     home = tmp_path / "home"
     checkout = home / "ringrift" / "ai-service"
@@ -413,7 +413,7 @@ def instance(tmp_path, monkeypatch):
         if hasattr(vast_p2p_setup, name):
             monkeypatch.setattr(vast_p2p_setup, name, _free_port())
     env = {
-        **{k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+        **child_env,
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
     }
