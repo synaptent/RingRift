@@ -223,6 +223,14 @@ describe('useSandboxClock', () => {
       act(() => jest.advanceTimersByTime(1000));
       expect(opened.result.current.flaggedPlayer).toBeNull();
       expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
+
+      // So does a second Undo, further back still.
+      const start = {};
+      continueClock(earlier, start);
+      opened.rerender({ board: { ...game(1, 0), id: 'resumed' }, key: start });
+      expect(opened.result.current.playerTimes).toEqual({ 1: full, 2: full });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(opened.result.current.playerTimes).toEqual({ 1: full - 1000, 2: full });
     });
 
     it('keeps zero on return even when leaving between ticks', () => {
