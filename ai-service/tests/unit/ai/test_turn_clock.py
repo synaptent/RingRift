@@ -81,7 +81,7 @@ def test_a_step_always_gets_a_little(monkeypatch):
     place, move = two_steps()
     with clock.step(place, 1):
         now.seconds += 60
-    assert clock.allowance(move, 1, 8000, 1.5) == 800
+    assert clock.allowance(move, 1, 8000, 1.5) == 400
 
 
 def test_a_step_asked_again_is_not_charged_for_the_first_answer(monkeypatch):
@@ -164,8 +164,8 @@ def test_the_method_keeps_the_least_time_after_a_long_check(monkeypatch):
     turn_guard.select_move(method, state, step_ms=200)
     assert method.given == [200]
     method.given.clear()
-    turn_guard.select_move(method, state, step_ms=900)
-    assert method.given == [800]
+    turn_guard.select_move(method, state, step_ms=600)
+    assert method.given == [400]
 
 
 CREATE = main._create_ai_for_request

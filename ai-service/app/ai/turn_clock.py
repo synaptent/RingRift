@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from ..models import GamePhase, GameState, MoveType
 from .turn_budget import decision_allowance
 
-LEAST = 0.1
+LEAST = 0.05
 # Seats remembered. One that was forgotten gets a full turn again.
 SEATS = 4096
 
