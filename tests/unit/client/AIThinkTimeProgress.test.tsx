@@ -56,9 +56,20 @@ describe('AIThinkTimeProgress', () => {
     expect(thinking(level, 1_000, 'hex8', 4)?.textContent).toBe(text);
   });
 
-  it('keeps the level 6 bar on its old scale', () => {
-    thinking(6, 5_500, 'hexagonal', 2);
-    const bar = screen.getByTestId('ai-think-time-progress').querySelector('[style]');
-    expect(bar).toHaveStyle({ width: '100%' });
-  });
+  it.each([
+    ['hexagonal', 2, 6, 5_000, 0.5],
+    ['hex8', 2, 6, 4_000, 0.5],
+    ['hexagonal', 3, 6, 2_500, 0.5],
+    ['hexagonal', 2, 5, 2_500, 0.5],
+    ['hexagonal', 2, 6, 10_500, 1],
+  ] as const)(
+    'fills the bar on %s with %i players at level %i after %i ms to %d',
+    (board, players, level, elapsedMs, expected) => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      thinking(level, elapsedMs, board, players);
+      const bar = screen.getByTestId('ai-think-time-progress').querySelector('[style]');
+      expect(bar).toHaveStyle({ width: `${expected * 100}%` });
+      jest.restoreAllMocks();
+    }
+  );
 });

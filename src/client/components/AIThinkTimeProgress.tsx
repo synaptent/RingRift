@@ -8,7 +8,7 @@ const SERVICE_DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
  * Measured time for one level 6 answer with two players, in seconds. Only for
- * the text: the server plans its retries with expectedAIThinkMs.
+ * this display: the server plans its retries with expectedAIThinkMs.
  */
 const LEVEL_6_SECONDS: Readonly<Record<BoardType, number>> = {
   hex8: 8,
@@ -34,7 +34,7 @@ const seconds = (ms: number) => {
   return whole === 1 ? '1 second' : `${whole} seconds`;
 };
 
-/** The usual wait in words, and how long that text stays true. */
+/** The usual wait in words, and the time in which the bar fills. */
 function usualWait(level: number, boardType: BoardType, playerCount: number) {
   const expectedMs = expectedAIThinkMs(level);
   if (level !== 6) {
@@ -59,7 +59,6 @@ export function AIThinkTimeProgress({
 }: AIThinkTimeProgressProps) {
   const [elapsed, setElapsed] = useState(0);
 
-  const expectedMs = expectedAIThinkMs(aiDifficulty);
   const usual = usualWait(aiDifficulty, boardType, playerCount);
   const maxWaitMs = aiMoveTimeoutMs(aiDifficulty, SERVICE_DEFAULT_TIMEOUT_MS);
 
@@ -87,8 +86,8 @@ export function AIThinkTimeProgress({
 
   // Strong levels often search past their usual time. That is normal, so say
   // how long it may take instead of raising an alarm.
-  const overTypical = elapsed > expectedMs;
-  const passed = Math.min(elapsed / expectedMs, 1);
+  const overTypical = elapsed > usual.ms;
+  const passed = Math.min(elapsed / usual.ms, 1);
 
   return (
     <div className="grid w-full gap-2" data-testid="ai-think-time-progress">
@@ -102,7 +101,7 @@ export function AIThinkTimeProgress({
         />
       </div>
       <p className="text-base text-soft">
-        {elapsed > usual.ms
+        {overTypical
           ? `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`
           : usual.text}
       </p>
