@@ -2516,6 +2516,10 @@ class ParallelGameRunner(
         This matches CPU's game-over detection after territory processing.
         A bare board is left to the global stalemate check (RR-CANON-R173).
         """
+        # Paying for territory with a last ring can itself reach the ring-elimination
+        # threshold, and that win comes first (RR-CANON-R170).
+        self._check_victory_conditions(mask)
+
         has_stacks = (self.state.stack_owner > 0).flatten(1).any(dim=1)
         active_mask = mask & self.state.get_active_mask() & has_stacks
         if not active_mask.any():
@@ -3261,8 +3265,8 @@ class ParallelGameRunner(
             temperature=1.0
         )
 
-    def _check_victory_conditions(self) -> None:
-        """Check and update victory conditions for all games.
+    def _check_victory_conditions(self, mask: torch.Tensor | None = None) -> None:
+        """Check and update victory conditions for all games, or only those in ``mask``.
 
         Implements canonical rules:
         - RR-CANON-R170: Ring-elimination victory (eliminatedRingsTotal >= victoryThreshold)
@@ -3274,6 +3278,8 @@ class ParallelGameRunner(
         - territoryVictoryMinimum = floor(totalSpaces / numPlayers) + 1 [plus dominance check]
         """
         active_mask = self.state.get_active_mask()
+        if mask is not None:
+            active_mask = active_mask & mask
 
         # Canonical thresholds depend on board type and player count (RR-CANON-R061/R062).
         from app.models import BoardType
