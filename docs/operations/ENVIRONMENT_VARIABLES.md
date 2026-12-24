@@ -837,6 +837,26 @@ Time-to-live in seconds for cached AI instances.
 
 Maximum number of cached AI instances before eviction.
 
+### `RINGRIFT_MOVE_CACHE_SIZE`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `1000`   |
+| Required | No       |
+
+Maximum number of legal-move lists that one AI service process keeps for all its games. `0` turns the store off.
+
+### `RINGRIFT_MOVE_CACHE_MB`
+
+| Property | Value    |
+| -------- | -------- |
+| Type     | `number` |
+| Default  | `100`    |
+| Required | No       |
+
+Estimated megabytes that these lists may take together; about 100 lists on a square19 board. The limit reached first counts. The lists unused for longest are dropped and worked out again if needed. `0` turns the store off.
+
 ### `RINGRIFT_MCTS_TABLE_MB`
 
 | Property | Value    |
