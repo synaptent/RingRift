@@ -65,7 +65,7 @@ def _game_ids(path: Path) -> list[str]:
 
 
 class FakeOWC:
-    """In-process fake for ssh/scp against a temporary directory tree."""
+    """In-process fake for ssh against a temporary directory tree."""
 
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
@@ -80,25 +80,12 @@ class FakeOWC:
         assert resolved == self.root or self.root in resolved.parents, f"Refusing path outside fake root: {resolved}"
         return resolved
 
-    def _unquote_remote(self, spec: str) -> Path | None:
-        prefix = f"armand@{cleanup.OWC_HOST}:"
-        assert spec.startswith(prefix), f"Unexpected remote spec: {spec}"
-        raw = spec[len(prefix) :]
-        try:
-            parts = shlex.split(raw)
-        except ValueError:
-            return None
-        if len(parts) != 1:
-            return None
-        return self._check_inside_root(Path(parts[0]))
-
     def run(self, cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.commands.append(list(cmd))
-        exe = cmd[0]
-        if exe == "ssh":
+        if cmd[0] == "ssh":
+            if cmd[-1].startswith("cat "):
+                return self._run_transfer(cmd, **kwargs)
             return self._run_ssh(cmd)
-        if exe == "scp":
-            return self._run_scp(cmd)
         raise AssertionError(f"Unexpected subprocess command: {cmd!r}")
 
     def _run_ssh(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -159,31 +146,25 @@ class FakeOWC:
         finally:
             sys.argv = old_argv
 
-    def _run_scp(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        assert len(cmd) == 3, f"Unexpected scp args: {cmd!r}"
-        src, dst = cmd[1], cmd[2]
-        prefix = f"armand@{cleanup.OWC_HOST}:"
-        if src.startswith(prefix):
-            remote = self._unquote_remote(src)
-            local = Path(dst)
-            if remote is None or not remote.exists():
-                return subprocess.CompletedProcess(cmd, 1, "", "remote file not found")
-            if self.download_hook is not None:
-                return self.download_hook(cmd, remote, local)
-            local.write_bytes(remote.read_bytes())
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+    @property
+    def transfers(self) -> list[str]:
+        return [cmd[-1] for cmd in self.commands if cmd[-1].startswith("cat ")]
 
-        if dst.startswith(prefix):
-            local = Path(src)
-            remote = self._unquote_remote(dst)
-            if remote is None:
-                return subprocess.CompletedProcess(cmd, 1, "", "bad remote destination")
+    def _run_transfer(self, cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        tokens = shlex.split(cmd[-1])
+        remote = self._check_inside_root(Path(tokens[-1]))
+        if tokens[1:-1] == [">"]:
+            local = Path(kwargs["stdin"].name)
             if self.upload_hook is not None:
                 return self.upload_hook(cmd, local, remote)
             remote.write_bytes(local.read_bytes())
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        raise AssertionError(f"Unexpected scp direction: {cmd!r}")
+        else:
+            assert len(tokens) == 2, f"Unquoted remote path: {cmd[-1]!r}"
+            local = Path(kwargs["stdout"].name)
+            if self.download_hook is not None:
+                return self.download_hook(cmd, remote, local)
+            local.write_bytes(remote.read_bytes())
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
 @pytest.fixture
@@ -214,7 +195,7 @@ def test_owc_refuses_non_empty_sidecar_and_leaves_original_untouched(owc_env, su
     assert stats.databases_processed == 0
     assert db.read_bytes() == original_bytes
     assert sidecar.read_bytes() == b"pending uncommitted frames"
-    assert not any(c[0] == "scp" for c in fake.commands)
+    assert fake.transfers == []
     assert list(local_tmp.iterdir()) == []
 
 
@@ -222,15 +203,38 @@ def test_owc_allows_empty_wal_sidecar(owc_env):
     _, remote_root, local_tmp = owc_env
     db = remote_root / "archive.db"
     _make_db(db)
+    db.chmod(0o640)
     Path(f"{db}-wal").write_bytes(b"")
 
     stats = cleanup.cleanup_owc(dry_run=False)
+
+    assert db.stat().st_mode & 0o777 == 0o640  # Others keep the access they had.
 
     assert stats.errors == []
     assert stats.orphans_removed == 1
     assert stats.games_preserved == 1
     assert stats.databases_processed == 1
     assert _game_ids(db) == ["live"]
+    assert list(local_tmp.iterdir()) == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_owc_handles_a_closed_database_in_wal_mode(owc_env, dry_run):
+    _, remote_root, local_tmp = owc_env
+    db = remote_root / "archive.db"
+    _make_db(db)
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    for suffix in ("-wal", "-shm"):
+        Path(f"{db}{suffix}").unlink(missing_ok=True)
+
+    stats = cleanup.cleanup_owc(dry_run=dry_run)
+
+    assert stats.errors == []
+    assert (stats.orphans_found, stats.orphans_removed) == (1, 0 if dry_run else 1)
+    # The main file alone holds the result.
+    assert [path.name for path in remote_root.iterdir()] == ["archive.db"]
+    assert _game_ids(db) == (["live", "orphan"] if dry_run else ["live"])
     assert list(local_tmp.iterdir()) == []
 
 
@@ -252,9 +256,8 @@ def test_owc_download_nonzero_exit_never_cleans_or_uploads(owc_env):
     assert stats.orphans_removed == 0
     assert stats.databases_processed == 0
     assert db.read_bytes() == original_bytes
-    # Only the download scp ran; no upload scp ever happened.
-    scp_cmds = [c for c in fake.commands if c[0] == "scp"]
-    assert len(scp_cmds) == 1
+    # Only the download ran.
+    assert len(fake.transfers) == 1
     assert list(local_tmp.iterdir()) == []
 
 
@@ -283,8 +286,7 @@ def test_owc_download_short_copy_never_cleans_or_uploads(owc_env, tmp_path: Path
     assert stats.orphans_removed == 0
     assert stats.databases_processed == 0
     assert db.read_bytes() == original_bytes
-    scp_cmds = [c for c in fake.commands if c[0] == "scp"]
-    assert len(scp_cmds) == 1
+    assert len(fake.transfers) == 1
     assert list(local_tmp.iterdir()) == []
 
 
@@ -423,9 +425,8 @@ def test_owc_dry_run_makes_no_remote_changes(owc_env):
     assert stats.games_preserved == 1
     assert stats.databases_processed == 1
     assert db.read_bytes() == original_bytes
-    # No upload scp and no rm/replace ssh command ran.
-    prefix = f"armand@{cleanup.OWC_HOST}:"
-    assert not any(c[0] == "scp" and c[2].startswith(prefix) for c in fake.commands)
+    # No upload and no rm/replace command ran.
+    assert not any(command.startswith("cat >") for command in fake.transfers)
     assert not any(c[0] == "ssh" and ("rm " in c[-1] or "replace" in c[-1]) for c in fake.commands)
     assert list(local_tmp.iterdir()) == []
 

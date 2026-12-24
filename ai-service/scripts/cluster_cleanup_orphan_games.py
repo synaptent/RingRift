@@ -45,11 +45,13 @@ import logging
 import os
 import posixpath
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -176,6 +178,16 @@ def _inspect(db_path: Path, dry_run: bool) -> tuple[int, int]:
     if result.error is not None or result.total_games is None:
         raise sqlite3.DatabaseError(f"{db_path}: {result.error or 'missing game count'}")
     return len(result.orphan_games), result.total_games
+
+
+def _clean_copy(db_path: Path, dry_run: bool) -> tuple[int, int]:
+    """Clean a downloaded copy and leave every change in its main file, the only one sent back."""
+    counts = _inspect(db_path, dry_run)
+    if not dry_run and counts[0]:
+        with closing(sqlite3.connect(db_path)) as conn:
+            if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise sqlite3.DatabaseError(f"{db_path}: changes are still outside the main file")
+    return counts
 
 
 def count_orphan_games(db_path: Path) -> tuple[int, int]:
@@ -318,7 +330,7 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
 
         for obj in db_objects:
             key = obj["Key"]
-            temp_path: Path | None = None
+            temp_dir: str | None = None
             try:
                 etag, expected_size = obj.get("ETag"), obj.get("Size")
                 if not etag or expected_size is None:
@@ -328,14 +340,13 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
                 if not etag:
                     raise RuntimeError("missing ETag")
 
-                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-                    temp_path = Path(f.name)
-
+                temp_dir = tempfile.mkdtemp()
+                temp_path = Path(temp_dir) / "copy.db"
                 s3.download_file(S3_BUCKET, key, str(temp_path))
                 if expected_size is not None and temp_path.stat().st_size != expected_size:
                     raise RuntimeError(f"download size mismatch: expected {expected_size}, got {temp_path.stat().st_size}")
 
-                orphan_count, total = _inspect(temp_path, dry_run)
+                orphan_count, total = _clean_copy(temp_path, dry_run)
                 if orphan_count > 0:
                     logger.info(f"  s3://{S3_BUCKET}/{key}: {orphan_count}/{total} orphans")
 
@@ -360,8 +371,8 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
                 stats.errors.append(f"{key}: {e}")
                 logger.warning(f"  Error processing {key}: {e}")
             finally:
-                if temp_path is not None:
-                    temp_path.unlink(missing_ok=True)
+                if temp_dir is not None:
+                    shutil.rmtree(temp_dir, ignore_errors=True)  # SQLite can leave files beside the copy.
 
     except ImportError:
         stats.errors.append("boto3 not installed - skipping S3")
@@ -391,7 +402,7 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
         "ts==int(us) or sys.exit('upload size mismatch'); "
         "(s.st_size==int(os_) and s.st_mtime_ns==int(om)) or sys.exit('original changed'); "
         "(w<=0 and j<=0 and (int(ow)>=0 or w<0) and (int(oj)>=0 or j<0)) or sys.exit('sidecar appeared'); "
-        "os.replace(t, p)"
+        "os.chmod(t, s.st_mode & 0o7777); os.replace(t, p)"
     )
 
     try:
@@ -405,7 +416,7 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
         logger.info(f"Found {len(db_paths)} databases on OWC")
 
         for remote_path in db_paths:
-            temp_path: Path | None = None
+            temp_dir: str | None = None
             remote_tmp: str | None = None
             try:
                 q_remote = shlex.quote(remote_path)
@@ -416,15 +427,17 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
                 if orig_wal > 0 or orig_journal > 0:
                     raise RuntimeError("non-empty -wal or -journal sidecar present")
 
-                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-                    temp_path = Path(f.name)
-                dl = subprocess.run(["scp", f"armand@{OWC_HOST}:{q_remote}", str(temp_path)], capture_output=True, text=True, timeout=120)
+                # Newer versions of scp take quotes in a remote name literally, older ones need them.
+                temp_dir = tempfile.mkdtemp()
+                temp_path = Path(temp_dir) / "copy.db"
+                with open(temp_path, "wb") as f:
+                    dl = subprocess.run([*ssh_cmd, f"cat {q_remote}"], stdout=f, stderr=subprocess.PIPE, timeout=120)
                 if dl.returncode != 0:
-                    raise RuntimeError(f"scp download failed (rc={dl.returncode})")
+                    raise RuntimeError(f"download failed (rc={dl.returncode})")
                 if temp_path.stat().st_size != orig_size:
                     raise RuntimeError(f"download size mismatch: expected {orig_size}, got {temp_path.stat().st_size}")
 
-                orphan_count, total = _inspect(temp_path, dry_run)
+                orphan_count, total = _clean_copy(temp_path, dry_run)
                 remote_dir, remote_name = posixpath.split(remote_path)
                 if orphan_count > 0:
                     logger.info(f"  owc:{remote_name}: {orphan_count}/{total} orphans")
@@ -433,9 +446,10 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
                     remote_tmp = posixpath.join(remote_dir, f".{remote_name}.cleanup.{os.getpid()}.{uuid.uuid4().hex}.tmp")
                     q_tmp = shlex.quote(remote_tmp)
                     upload_size = temp_path.stat().st_size
-                    up = subprocess.run(["scp", str(temp_path), f"armand@{OWC_HOST}:{q_tmp}"], capture_output=True, text=True, timeout=120)
+                    with open(temp_path, "rb") as f:
+                        up = subprocess.run([*ssh_cmd, f"cat > {q_tmp}"], stdin=f, capture_output=True, timeout=120)
                     if up.returncode != 0:
-                        raise RuntimeError(f"scp upload failed (rc={up.returncode})")
+                        raise RuntimeError(f"upload failed (rc={up.returncode})")
                     # A writer could still start between the last check and the rename, so the archive must be closed.
                     commit_args = f"{q_remote} {q_tmp} {orig_size} {orig_mtime} {orig_wal} {orig_journal} {upload_size}"
                     commit = subprocess.run([*ssh_cmd, f"python3 -c {shlex.quote(commit_py)} {commit_args}"], capture_output=True, text=True, timeout=60)
@@ -460,8 +474,8 @@ def cleanup_owc(dry_run: bool = True) -> CleanupStats:
                         subprocess.run([*ssh_cmd, f"rm -f -- {shlex.quote(remote_tmp)}"], capture_output=True, text=True, timeout=30)
                     except (OSError, subprocess.SubprocessError) as cleanup_err:
                         logger.warning(f"  Failed to remove remote temp {remote_tmp}: {cleanup_err}")
-                if temp_path is not None:
-                    temp_path.unlink(missing_ok=True)
+                if temp_dir is not None:
+                    shutil.rmtree(temp_dir, ignore_errors=True)  # SQLite can leave files beside the copy.
 
     except subprocess.TimeoutExpired:
         stats.errors.append("SSH timeout")
