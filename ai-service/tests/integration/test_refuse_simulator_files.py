@@ -25,7 +25,7 @@ from scripts import (
     generate_gumbel_selfplay,
     run_data_pipeline,
 )
-from scripts.lib.simulator_games import is_simulator_game
+from scripts.lib.simulator_games import RefusedFiles, is_simulator_game
 from scripts.run_gpu_selfplay import GPUSelfPlayGenerator
 
 AI_SERVICE = Path(__file__).resolve().parents[2]
@@ -95,6 +95,27 @@ def test_games_that_only_mention_the_simulator_are_converted(folders):
     assert converter.process_file(file, output, 1000)[1:] == (1, 0, 0)
 
 
+@pytest.mark.parametrize("source_field", [["run_gpu_selfplay.py"], {"run_gpu_selfplay.py": 1}, None, 3])
+def test_an_odd_source_field_is_not_an_error(folders, source_field):
+    source, output = folders
+    file = source / "square8_2p.jsonl"
+    file.write_text(json.dumps({**json.loads(_ordinary_game("g1")), "source": source_field}))
+    assert converter.process_file(file, output, 1000)[1:] == (1, 0, 0)
+
+
+def test_refusal_record_survives_odd_names_and_damaged_lines(tmp_path):
+    record = tmp_path / ".jsonl_refused"
+    record.write_text('\n[1, 2\nnonsense\n7\n[1, 2, "a", 3]\n[[1], 2, "b"]\n')
+    files = [tmp_path / name for name in ("a b.jsonl", "line\nbreak.jsonl", "line\u2028separator.jsonl")]
+    for file in files:
+        file.write_text("game")
+        assert RefusedFiles(record).add(file)
+    refused = RefusedFiles(record)
+    assert all(refused.unchanged(file) for file in files)
+    assert not any(refused.add(file) for file in files)
+    assert refused.paths() == {str(file.resolve()) for file in files}
+
+
 @pytest.fixture
 def mixed_folder(simulator_files, folders) -> tuple[Path, Path]:
     """A simulator file, larger so that it is handled first, next to an ordinary one."""
@@ -143,6 +164,21 @@ def test_data_pipeline_exits_with_failure_only_for_a_refusal(
     _check_only_ordinary_file_converted(source, output)
 
 
+def _manager(monkeypatch, **config) -> manager_module.DataPipelineManager:
+    monkeypatch.delenv("RINGRIFT_SKIP_JSONL_CONVERSION", raising=False)
+    manager = manager_module.DataPipelineManager(manager_module.DataPipelineConfig(**config))
+    monkeypatch.setattr(manager, "_get_ai_service_path", lambda: str(AI_SERVICE))
+    return manager
+
+
+def _run_cycle(manager, data_dir: Path) -> None:
+    async def cycle():
+        await manager.convert_jsonl_to_db(data_dir, data_dir / "games")
+        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+
+    asyncio.run(cycle())
+
+
 @pytest.mark.parametrize("simulator_file", [True, False])
 def test_cluster_manager_reports_the_background_converter(
     mixed_folder, tmp_path, monkeypatch, caplog, simulator_file
@@ -154,23 +190,97 @@ def test_cluster_manager_reports_the_background_converter(
     log.write_text("REFUSED by an earlier run\n")
     monkeypatch.setattr(manager_module, "BACKGROUND_CONVERTER_LOG", log)
     monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.delenv("RINGRIFT_SKIP_JSONL_CONVERSION", raising=False)
-    manager = manager_module.DataPipelineManager(
-        manager_module.DataPipelineConfig(large_backlog_threshold=0, max_files_per_cycle=0)
-    )
-    monkeypatch.setattr(manager, "_get_ai_service_path", lambda: str(AI_SERVICE))
-
-    async def one_cycle():
-        await manager.convert_jsonl_to_db(tmp_path, output)
-        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+    manager = _manager(monkeypatch, large_backlog_threshold=0, max_files_per_cycle=0)
 
     with caplog.at_level(logging.ERROR):
-        asyncio.run(one_cycle())
+        _run_cycle(manager, tmp_path)
 
-    assert manager.stats.conversion_errors == int(simulator_file)
+    assert manager.stats.conversion_errors == 0
+    assert manager.stats.files_refused == int(simulator_file)
     assert ("square8_2p_gpu.jsonl" in caplog.text and IMPORTER in caplog.text) == simulator_file
     assert "earlier run" not in caplog.text
     _check_only_ordinary_file_converted(source, output)
+
+    # New work starts the converter again. It must not report the refused file a second time.
+    caplog.clear()
+    (source / "square8_2p_later.jsonl").write_text(_ordinary_game("g2"))
+    with caplog.at_level(logging.ERROR):
+        _run_cycle(manager, tmp_path)
+    assert caplog.text == ""
+    assert manager.stats.conversion_errors == 0
+    assert _stored_games(output) == {"square8_2p_cpu_g1", "square8_2p_later_g2"}
+
+
+def test_a_background_converter_that_crashes_still_counts_as_an_error(folders, tmp_path, monkeypatch, caplog):
+    source, _output = folders
+    (source / "square8_2p.jsonl").write_text(_ordinary_game("g1"))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "chunked_jsonl_converter.py").write_text("raise SystemExit(1)")
+    monkeypatch.setattr(manager_module, "BACKGROUND_CONVERTER_LOG", tmp_path / "converter.log")
+    manager = _manager(monkeypatch, large_backlog_threshold=0, max_files_per_cycle=0)
+    monkeypatch.setattr(manager, "_get_ai_service_path", lambda: str(tmp_path))
+    with caplog.at_level(logging.ERROR):
+        _run_cycle(manager, tmp_path)
+    assert manager.stats.conversion_errors == 1
+    assert "Background converter failed (exit code 1)" in caplog.text
+
+
+def test_cluster_manager_refuses_a_file_once_and_stays_healthy(mixed_folder, tmp_path, monkeypatch, caplog):
+    source, output = mixed_folder
+    for number in range(11):  # More than the ten errors after which the manager is DEGRADED.
+        shutil.copy(source / "square8_2p_gpu.jsonl", source / f"square8_2p_gpu{number}.jsonl")
+    opened = []
+    real_check = manager_module.refuse_simulator_file
+    monkeypatch.setattr(manager_module, "refuse_simulator_file", lambda f: opened.append(f.name) or real_check(f))
+
+    with caplog.at_level(logging.ERROR):
+        for _ in range(3):
+            manager = _manager(monkeypatch)  # A restart must not start the reports over.
+            _run_cycle(manager, tmp_path)
+
+    assert len(opened) == len(set(opened)) == 13
+    errors = [record.getMessage() for record in caplog.records]
+    assert len(errors) == 12
+    assert all("REFUSED" in error and IMPORTER in error for error in errors)
+    assert manager.stats.conversion_errors == 0
+    health = manager.health_check()
+    assert health["status"] != "DEGRADED"
+    assert health["stats"]["files_refused"] == 12
+    _check_only_ordinary_file_converted(source, output)
+
+
+def test_refused_files_leave_no_database_and_do_not_hold_up_others(mixed_folder, tmp_path, monkeypatch):
+    """The manager takes the smallest files first, so an old refusal must not use up its places."""
+    source, output = mixed_folder
+    ordinary = source / "square8_2p_cpu.jsonl"
+    ordinary.write_text(_ordinary_game("g1") * 200)
+    assert ordinary.stat().st_size > (source / "square8_2p_gpu.jsonl").stat().st_size
+    manager = _manager(monkeypatch, max_files_per_cycle=1)
+
+    _run_cycle(manager, tmp_path)
+    assert list(output.iterdir()) == []
+    _run_cycle(manager, tmp_path)
+    _check_only_ordinary_file_converted(source, output)
+
+
+def test_a_refused_file_is_looked_at_again_only_when_it_changes(mixed_folder, tmp_path, monkeypatch, caplog):
+    source, output = mixed_folder
+    file = source / "square8_2p_gpu.jsonl"
+    manager = _manager(monkeypatch)
+    _run_cycle(manager, tmp_path)
+
+    # The simulator adds a game: still refused, but not reported again.
+    caplog.clear()
+    file.write_text(file.read_text() * 2)
+    with caplog.at_level(logging.ERROR):
+        _run_cycle(manager, tmp_path)
+    assert caplog.text == ""
+    _check_only_ordinary_file_converted(source, output)
+
+    # Someone replaces it with ordinary games.
+    file.write_text(_ordinary_game("g3"))
+    _run_cycle(manager, tmp_path)
+    assert _stored_games(output) == {"square8_2p_cpu_g1", "square8_2p_gpu_g3"}
 
 
 @pytest.mark.parametrize("refused_board", ["square8", "hex8", None])
