@@ -289,6 +289,7 @@ function AccountProfile({
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-ink focus:outline-none focus:border-emerald-500"
                   minLength={3}
                   maxLength={20}
+                  readOnly={isSaving}
                 />
               </div>
               {error && <InlineAlert variant="error">{error}</InlineAlert>}
@@ -299,6 +300,7 @@ function AccountProfile({
                 <Button
                   type="button"
                   variant="secondary"
+                  disabled={isSaving}
                   onClick={() => {
                     setIsEditing(false);
                     setEditForm({ username: profile.username });

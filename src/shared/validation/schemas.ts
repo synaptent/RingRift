@@ -291,7 +291,7 @@ export type MoveInput = z.infer<typeof MoveSchema>;
 /**
  * AI types that the AI service refuses to play. A new game cannot ask for them;
  * games saved with one still open. A test compares this list with the service's
- * own (_UNAVAILABLE_AI_TYPES in ai-service/app/main.py).
+ * own (_PLAYABLE_AI_TYPES in ai-service/app/main.py).
  */
 export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
 

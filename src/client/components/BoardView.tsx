@@ -161,6 +161,10 @@ export interface BoardViewProps {
    * positions for chain captures.
    */
   pendingAnimation?: MoveAnimationData | undefined;
+  /** Past positions and recorded games share the board, but not the live move trace. */
+  traceMode?: 'live' | 'replay' | 'history';
+  /** A fork or a reloaded scenario can reuse the same game ID. */
+  liveSession?: object | undefined;
   /**
    * Callback when an animation completes. Used to clear the animation state.
    */
@@ -265,6 +269,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
   showLineOverlays = false,
   showTerritoryRegionOverlays = false,
   pendingAnimation,
+  traceMode = 'live',
+  liveSession,
   onAnimationComplete,
   claim,
   leaving,
@@ -833,12 +839,31 @@ export const BoardView: React.FC<BoardViewProps> = ({
     if (pendingAnimationId !== undefined && !travelling) finishAnimation();
   }, [pendingAnimationId, travelling, finishAnimation]);
 
-  // The host drops the animation once it has played, but the trace stays until
-  // the next move so that nobody has to have been watching.
-  const [lastMovePath, setLastMovePath] = useState<readonly Position[]>([]);
+  // The host clears the animation on arrival. Keep each trace with its game,
+  // including the live trace while someone looks back through the moves.
+  const [liveTrace, setLiveTrace] = useState<{
+    owner: object | undefined;
+    path: readonly Position[];
+  }>();
+  const livePath = liveTrace && liveTrace.owner === liveSession ? liveTrace.path : [];
   useEffect(() => {
-    if (travelPath.length > 0) setLastMovePath(travelPath);
-  }, [travelPath]);
+    if (traceMode === 'live' && travelPath.length > 0) {
+      setLiveTrace({ owner: liveSession, path: travelPath });
+    } else {
+      setLiveTrace((trace) => (trace?.owner === liveSession ? trace : undefined));
+    }
+  }, [traceMode, travelPath, liveSession]);
+
+  const [reviewPath, setReviewPath] = useState<readonly Position[]>();
+  useEffect(() => {
+    if (traceMode === 'replay') {
+      if (travelPath.length > 0) setReviewPath(travelPath);
+    } else {
+      setReviewPath(undefined);
+    }
+  }, [traceMode, travelPath]);
+  const lastMovePath =
+    traceMode === 'live' ? livePath : traceMode === 'replay' ? (reviewPath ?? []) : [];
   const lastMoveEnd = lastMovePath[lastMovePath.length - 1];
   const showLastMove =
     lastMoveEnd !== undefined &&

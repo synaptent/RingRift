@@ -9,8 +9,11 @@
  * 5. Development mode has appropriate fallbacks
  */
 
+import fs from 'fs';
+import path from 'path';
 import {
   PLACEHOLDER_SECRETS,
+  SAMPLE_SERVICE_PASSWORDS,
   isPlaceholderSecret,
   validateSecret,
   validateAllSecrets,
@@ -181,7 +184,7 @@ describe('secretsValidation', () => {
         const env = {
           JWT_SECRET: 'your-super-secret-jwt-key-change-this-in-production',
           JWT_REFRESH_SECRET: 'your-super-secret-refresh-key-change-this-in-production',
-          DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+          DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/db',
           REDIS_URL: 'redis://localhost:6379',
           AI_SERVICE_URL: 'http://localhost:8001',
         };
@@ -195,7 +198,7 @@ describe('secretsValidation', () => {
         const env = {
           JWT_SECRET: 'tooshort123',
           JWT_REFRESH_SECRET: 'tooshort456',
-          DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+          DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/db',
           REDIS_URL: 'redis://localhost:6379',
           AI_SERVICE_URL: 'http://localhost:8001',
         };
@@ -209,7 +212,7 @@ describe('secretsValidation', () => {
         const env = {
           JWT_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0',
           JWT_REFRESH_SECRET: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4j3i2h1g0',
-          DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+          DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/db',
           REDIS_URL: 'redis://localhost:6379',
           AI_SERVICE_URL: 'http://localhost:8001',
         };
@@ -217,6 +220,75 @@ describe('secretsValidation', () => {
 
         expect(result.valid).toBe(true);
         expect(result.errors).toHaveLength(0);
+      });
+    });
+
+    describe('sample database and Redis passwords', () => {
+      const own = {
+        JWT_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0',
+        JWT_REFRESH_SECRET: 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4j3i2h1g0',
+        DATABASE_URL: 'postgresql://ringrift:own-db-password@postgres:5432/ringrift',
+        REDIS_URL: 'redis://:own-redis-password@redis:6379',
+        REDIS_PASSWORD: 'own-redis-password',
+        AI_SERVICE_URL: 'http://ai-service:8001',
+      };
+      const read = (file: string) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+      const refused = (env: Record<string, string>) => validateAllSecrets(env, true).errors;
+
+      it.each([...SAMPLE_SERVICE_PASSWORDS])('are refused in production only: %s', (sample) => {
+        for (const password of [sample, encodeURIComponent(sample)]) {
+          const samples = {
+            DATABASE_URL: `postgresql://ringrift:${password}@postgres:5432/ringrift?schema=public`,
+            REDIS_URL: `rediss://default:${password}@redis:6379/0`,
+          };
+          for (const [name, value] of Object.entries(samples)) {
+            expect(refused({ ...own, [name]: value })).toEqual([
+              `${name} must not contain a sample password in production`,
+            ]);
+          }
+          expect(validateAllSecrets({ ...own, ...samples }, false).errors).toEqual([]);
+        }
+        expect(refused({ ...own, REDIS_PASSWORD: sample })).toEqual([
+          'REDIS_PASSWORD must not use a placeholder value in production',
+        ]);
+        expect(validateAllSecrets({ ...own, REDIS_PASSWORD: sample }, false).errors).toEqual([]);
+      });
+
+      it.each(['.env.example', '.env.production.example', '.env.staging.example'])(
+        'cover every password in %s',
+        (file) => {
+          const text = read(file);
+          const urls = [...text.matchAll(/^(DATABASE_URL|REDIS_URL)=(\S+:\S+@\S+)/gm)].map(
+            ([, name, value]) => ({ [name]: value })
+          );
+          const passwords = [...text.matchAll(/^(?:DB|POSTGRES|REDIS)_PASSWORD=(\S+)/gm)].map(
+            ([, value]) => ({ DATABASE_URL: `postgresql://ringrift:${value}@postgres/ringrift` })
+          );
+          expect(urls.length * passwords.length).toBeGreaterThan(0);
+          for (const setting of [...urls, ...passwords]) {
+            expect(refused({ ...own, ...setting })).toHaveLength(1);
+          }
+        }
+      );
+
+      it('do not stop the staging stack, which runs in production mode', () => {
+        const compose = read('docker-compose.staging.yml');
+        expect(compose).toContain('NODE_ENV=production');
+        const [, url, password] = compose.match(
+          /DATABASE_URL=\$\{DATABASE_URL:-(\S*)\$\{DB_PASSWORD:-(\w+)\}/
+        )!;
+        const [, redis] = compose.match(/REDIS_URL=\$\{REDIS_URL:-([^}]+)\}/)!;
+        const { REDIS_PASSWORD: _, ...staging } = own;
+        staging.DATABASE_URL = `${url}${password}@postgres:5432/ringrift`;
+        staging.REDIS_URL = redis;
+        expect(refused(staging)).toEqual([]);
+      });
+
+      it('accept a password that only resembles a sample, and none at all', () => {
+        expect(refused({ ...own, AI_SERVICE_URL: 'http://ai:test@ai-service:8001' })).toEqual([]);
+        for (const auth of [':password1@', ':my-password@', ':a%zz@', ':@', '']) {
+          expect(refused({ ...own, REDIS_URL: `redis://${auth}redis:6379` })).toEqual([]);
+        }
       });
     });
 
@@ -244,7 +316,12 @@ describe('secretsValidation', () => {
 
   describe('SECRET_DEFINITIONS', () => {
     it('includes all critical production secrets', () => {
-      const requiredSecrets = ['JWT_SECRET', 'JWT_REFRESH_SECRET', 'DATABASE_URL', 'AI_SERVICE_URL'];
+      const requiredSecrets = [
+        'JWT_SECRET',
+        'JWT_REFRESH_SECRET',
+        'DATABASE_URL',
+        'AI_SERVICE_URL',
+      ];
 
       for (const name of requiredSecrets) {
         const def = SECRET_DEFINITIONS.find((d) => d.name === name);
