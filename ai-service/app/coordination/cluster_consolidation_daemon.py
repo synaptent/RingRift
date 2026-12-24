@@ -891,7 +891,7 @@ class ClusterConsolidationDaemon(HandlerBase):
                         raise
                     target_conn.execute("ROLLBACK TO merge_game")
                     target_conn.execute("RELEASE merge_game")
-                    logger.debug(f"[ClusterConsolidation] Insert error for {game_id}: {e}")
+                    logger.warning(f"[ClusterConsolidation] Left out game {game_id}: {e}")
 
         except sqlite3.Error as e:
             if not target_conn.in_transaction:

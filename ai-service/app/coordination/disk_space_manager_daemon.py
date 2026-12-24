@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
+from app.coordination.canonical_schema import find_game_not_in_canonical, import_version
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.event_utils import parse_config_key
 from app.coordination.contracts import CoordinatorStatus
@@ -286,12 +287,8 @@ class DiskSpaceConfig:
         ]
     )
 
-    # owc_imports retention (days) - files older than this are safe to remove
-    # since they should have been consolidated by DataConsolidationDaemon.
-    # March 2026: Reduced from 7 to 3 days. Consolidation normally completes
-    # within hours; files stuck for 3+ days are likely unconsolidatable
-    # (schema mismatch, ID format differences, etc.) and should be cleaned up
-    # to prevent disk from filling. Source data remains on OWC drive and S3.
+    # owc_imports retention (days) - files older than this are removed if all their
+    # games are in the canonical databases. The others stay, and are named in a warning.
     owc_imports_retention_days: int = 3
     gauntlet_temp_retention_days: int = 1
 
@@ -419,6 +416,8 @@ class DiskSpaceManagerDaemon(HandlerBase):
         self._bytes_cleaned: int = 0
         self._cleanups_performed: int = 0
         self._current_status: DiskStatus | None = None
+        # owc_imports that stay: when each was looked at, its version then, and why it stays
+        self._imports_kept: dict[Path, tuple[float, tuple[int, ...], str]] = {}
         self._manifest: "ClusterManifest | None" = None
         self._manifest_initialized: bool = False
         self._sync_cleanup_stats: dict[str, int] = {
@@ -514,7 +513,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
         # never reached (e.g., 926GB disk at 43% usage = 400GB used, but 70%
         # threshold = 648GB — cleanup would never trigger).
         if self.config.enable_cleanup:
-            retention_freed = self._cleanup_old_owc_imports()
+            retention_freed = await asyncio.to_thread(self._cleanup_old_owc_imports)
             retention_freed += self._cleanup_old_logs()
             retention_freed += self._truncate_oversized_user_logs()
             retention_freed += self._cleanup_stale_gauntlet_temp_files()
@@ -831,21 +830,45 @@ class DiskSpaceManagerDaemon(HandlerBase):
 
         return bytes_freed
 
+    def _why_import_stays(self, db_file: Path) -> str | None:
+        """Return why an owc_import can't be deleted, or None if all its games are safe.
+
+        This reads the whole import, so one that stays is looked at again only after a day,
+        or once it has changed. If a crash left it with a WAL file, the check writes that
+        into it, which makes it a new file.
+        """
+        version = import_version(db_file)
+        checked_at, checked_version, reason = self._imports_kept.get(db_file, (0.0, (), ""))
+        if checked_version == version and time.time() - checked_at < 86400:
+            return reason
+
+        games_path = self._root_path / self.config.games_dir
+        try:
+            game = find_game_not_in_canonical(
+                db_file, lambda board_type, num_players: games_path / f"canonical_{board_type}_{num_players}p.db"
+            )
+            if game is None:
+                if import_version(db_file) == version:
+                    self._imports_kept.pop(db_file, None)
+                    return None
+                reason = "it was changed while it was checked"
+            else:
+                reason = f"game {game} isn't in full in its canonical database"
+        except Exception as e:  # Whatever went wrong, the import isn't known to be safe
+            reason = f"it can't be checked: {e}"
+        self._imports_kept[db_file] = (time.time(), version, reason)
+        return reason
+
     def _cleanup_old_owc_imports(self) -> int:
-        """Remove old owc_imports staging files.
+        """Remove old owc_imports staging files whose games are all in the canonical databases.
 
-        March 2026: owc_imports files are staging copies from OWC external drive
-        or cluster nodes. After DataConsolidationDaemon merges them into canonical
-        databases, the source files should be cleaned up. This catches any files
-        that weren't cleaned up by consolidation (e.g., files with no matching
-        config, or files that failed consolidation).
+        DataConsolidationDaemon merges these copies and then deletes them. This catches
+        those it left behind: files older than owc_imports_retention_days (default 3),
+        and the oldest ones if together they take more than 50GB.
 
-        Safety: Deletes files older than owc_imports_retention_days (default 3).
-        Zero-byte files and WAL/SHM stubs are always deleted.
-
-        March 2026: Also enforces a maximum staging directory size (50GB default).
-        If the staging dir exceeds this, oldest files are removed first regardless
-        of retention age. This prevents unbounded growth when consolidation lags.
+        An import that has a game its canonical database doesn't have is never deleted,
+        however full the disk is. It is named in a warning instead. Zero-byte files and
+        WAL/SHM stubs are always deleted.
         """
         bytes_freed = 0
         owc_path = self._root_path / self.config.games_dir / "owc_imports"
@@ -855,74 +878,53 @@ class DiskSpaceManagerDaemon(HandlerBase):
         cutoff = time.time() - (self.config.owc_imports_retention_days * 86400)
         max_staging_bytes = 50 * (1024**3)  # 50GB max staging size
 
-        # Collect all .db files with stats for size-based cleanup
-        db_files_with_stats: list[tuple[Path, os.stat_result]] = []
-
+        imports: list[tuple[Path, os.stat_result]] = []
         for db_file in owc_path.glob("*.db"):
             try:
                 stat = db_file.stat()
-
-                # Always delete zero-byte files
                 if stat.st_size == 0:
-                    db_file.unlink()
-                    # Also clean WAL/SHM
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
+                    bytes_freed += self._delete_import(db_file)
                     logger.debug(f"Removed zero-byte owc_import: {db_file.name}")
-                    continue
-
-                # Delete files older than retention period
-                if stat.st_mtime < cutoff:
-                    size = stat.st_size
-                    db_file.unlink()
-                    bytes_freed += size
-                    # Clean WAL/SHM
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
-                    logger.info(
-                        f"[{self.name}] Removed old owc_import: {db_file.name} "
-                        f"({size / (1024**3):.1f}GB, "
-                        f"{(time.time() - stat.st_mtime) / 86400:.0f} days old)"
-                    )
-                    continue
-
-                # Track remaining files for size-based cleanup
-                db_files_with_stats.append((db_file, stat))
-
-            except (OSError, PermissionError) as e:
+                else:
+                    imports.append((db_file, stat))
+            except OSError as e:
                 logger.debug(f"Failed to clean owc_import {db_file.name}: {e}")
 
-        # March 2026: Enforce max staging directory size.
-        # If remaining files exceed the cap, remove oldest first.
-        total_remaining = sum(s.st_size for _, s in db_files_with_stats)
-        if total_remaining > max_staging_bytes:
-            # Sort by mtime ascending (oldest first)
-            db_files_with_stats.sort(key=lambda x: x[1].st_mtime)
-            for db_file, stat in db_files_with_stats:
-                if total_remaining <= max_staging_bytes:
-                    break
-                try:
-                    size = stat.st_size
-                    db_file.unlink()
-                    bytes_freed += size
-                    total_remaining -= size
-                    for ext in ["-wal", "-shm"]:
-                        sidecar = db_file.with_name(db_file.name + ext)
-                        if sidecar.exists():
-                            bytes_freed += sidecar.stat().st_size
-                            sidecar.unlink()
-                    logger.info(
-                        f"[{self.name}] Removed owc_import (staging cap): "
-                        f"{db_file.name} ({size / (1024**3):.1f}GB)"
-                    )
-                except (OSError, PermissionError) as e:
-                    logger.debug(f"Failed to remove {db_file.name}: {e}")
+        imports.sort(key=lambda item: item[1].st_mtime)  # Oldest first
+        self._imports_kept = {f: kept for f, kept in self._imports_kept.items() if f.exists()}
+        kept_before = {f: checked_at for f, (checked_at, _, _) in self._imports_kept.items()}
+        total_remaining = sum(stat.st_size for _, stat in imports)
+        kept: list[str] = []
+        for db_file, stat in imports:
+            is_old = stat.st_mtime < cutoff
+            if not is_old and total_remaining <= max_staging_bytes:
+                break
+            try:
+                reason = self._why_import_stays(db_file)
+                if reason is not None:
+                    kept.append(f"{db_file.name} ({stat.st_size / (1024**3):.1f}GB: {reason})")
+                    continue
+                bytes_freed += self._delete_import(db_file)
+                total_remaining -= stat.st_size
+                logger.info(
+                    f"[{self.name}] Removed {'old owc_import' if is_old else 'owc_import (staging cap)'}: "
+                    f"{db_file.name} ({stat.st_size / (1024**3):.1f}GB, "
+                    f"{(time.time() - stat.st_mtime) / 86400:.0f} days old)"
+                )
+            except OSError as e:
+                logger.debug(f"Failed to clean owc_import {db_file.name}: {e}")
+
+        # Every cycle while the disk is filling up, else only after looking at one again
+        filling_up = self._current_status is not None and self._current_status.needs_cleanup
+        checked = {f: checked_at for f, (checked_at, _, _) in self._imports_kept.items()} != kept_before
+        if kept and (filling_up or checked):
+            disk = f"The disk is {self._current_status.usage_percent:.0f}% full. " if filling_up else ""
+            if total_remaining > max_staging_bytes:
+                disk += f"The folder has {total_remaining / (1024**3):.0f}GB, over its limit of 50GB. "
+            logger.warning(
+                f"[{self.name}] {disk}Not deleting {len(kept)} owc_imports, as they may hold the only "
+                f"copy of a game: {'; '.join(kept)}"
+            )
 
         # Also clean orphaned WAL/SHM files (where .db no longer exists)
         for sidecar in list(owc_path.glob("*.db-wal")) + list(owc_path.glob("*.db-shm")):
@@ -942,6 +944,16 @@ class DiskSpaceManagerDaemon(HandlerBase):
             )
         return bytes_freed
 
+    @staticmethod
+    def _delete_import(db_file: Path) -> int:
+        """Delete a database with its WAL/SHM files, and return their size."""
+        size = 0
+        for file in (db_file, *(db_file.with_name(db_file.name + ext) for ext in ("-wal", "-shm"))):
+            if file.exists():
+                size += file.stat().st_size
+                file.unlink()
+        return size
+
     def _cleanup_empty_databases(self) -> int:
         """Remove empty or near-empty database files.
 
@@ -958,6 +970,9 @@ class DiskSpaceManagerDaemon(HandlerBase):
         cutoff = time.time() - (self.config.empty_db_max_age_days * 86400)
 
         for db_file in games_path.glob("**/*.db"):
+            # Only _cleanup_old_owc_imports deletes these
+            if games_path / "owc_imports" in db_file.parents:
+                continue
             # CRITICAL: Check centralized protection first
             if _is_protected_file(db_file):
                 continue
@@ -1502,6 +1517,9 @@ class DiskSpaceManagerDaemon(HandlerBase):
         )
 
         for db_file in games_path.glob("**/*.db"):
+            # Only _cleanup_old_owc_imports deletes these
+            if games_path / "owc_imports" in db_file.parents:
+                continue
             self._sync_cleanup_stats["files_checked"] += 1
 
             # CRITICAL: Check centralized protection first

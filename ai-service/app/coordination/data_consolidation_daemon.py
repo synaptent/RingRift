@@ -512,8 +512,8 @@ class DataConsolidationDaemon(HandlerBase):
             stats.end_time = time.time()
 
             # Delete an import once each of its games, of any config, is in its canonical
-            # database with the same moves, result and starting position. Until then it stays.
-            # DiskSpaceManagerDaemon still removes imports older than 3 days.
+            # database with the same moves, result and starting position. Until then it stays,
+            # also in DiskSpaceManagerDaemon.
             owc_dir = self.config.data_dir / "owc_imports"
             for source_db in source_dbs:
                 try:
