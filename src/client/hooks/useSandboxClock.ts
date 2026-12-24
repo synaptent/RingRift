@@ -47,6 +47,7 @@ interface PausedClock {
   historyLen: number;
   timeControl: SandboxTimeControl;
   times: Record<number, number>;
+  timesByMove: Map<number, Record<number, number>>;
   runningHuman: number | null;
 }
 
@@ -75,7 +76,7 @@ function resumeClock(key: object, game: GameState) {
   ) {
     times[runningHuman] += timeControl.incrementMs;
   }
-  return { times, timeControl };
+  return { times, timeControl, timesByMove: saved.timesByMove };
 }
 
 /**
@@ -166,7 +167,9 @@ export function useSandboxClock(
       (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current));
 
   // What the clocks showed at the start of each turn, by number of moves played.
-  const timesByMoveRef = useRef(new Map<number, Record<number, number>>());
+  // Undo needs the earlier balances even after the player leaves and returns.
+  // Keep them with the engine, including when its final balance is zero.
+  const timesByMoveRef = useRef(restored?.timesByMove ?? new Map<number, Record<number, number>>());
   let earlierTimes = playerTimes;
   if (isTakenBack) {
     let nearest = -1;
@@ -183,13 +186,15 @@ export function useSandboxClock(
     }
     if (isTakenBack && engine) {
       takenBackFrom.delete(engine);
-      for (const move of [...timesByMoveRef.current.keys()])
-        if (move > historyLen) timesByMoveRef.current.delete(move);
+      // Fork the timeline without changing the board we just left.
+      timesByMoveRef.current = new Map(
+        [...timesByMoveRef.current].filter(([move]) => move <= historyLen)
+      );
       setPlayerTimes(earlierTimes);
       turnStartTimeRef.current = Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
-    if (isNewGame) timesByMoveRef.current.clear();
+    if (isNewGame) timesByMoveRef.current = new Map();
     prevEngineRef.current = engine;
     prevHistoryLenRef.current = historyLen;
     prevGameIdRef.current = gameId;
@@ -211,9 +216,12 @@ export function useSandboxClock(
     gameState?.gameStatus === 'abandoned';
 
   useEffect(() => {
+    // A restored live balance includes time spent before leaving the page.
+    // Keep the earlier Undo checkpoint if this position already has one.
+    if (playerTimes === restored?.times && timesByMoveRef.current.has(historyLen)) return;
     if (clockEnabled && gameId && !terminal && !isNewGame && !isTakenBack)
       timesByMoveRef.current.set(historyLen, playerTimes);
-  }, [clockEnabled, gameId, terminal, isNewGame, isTakenBack, historyLen, playerTimes]);
+  }, [clockEnabled, gameId, terminal, isNewGame, isTakenBack, historyLen, playerTimes, restored]);
 
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
@@ -302,6 +310,7 @@ export function useSandboxClock(
       pausedClocks.delete(engine);
       return;
     }
+    const timesByMove = timesByMoveRef.current;
     const started = turnStartTimeRef.current;
     const mover = gameState.currentPlayer;
     const runningHuman =
@@ -316,7 +325,14 @@ export function useSandboxClock(
         const base = times[runningHuman] ?? timeControl.initialTimeMs;
         times[runningHuman] = Math.max(0, base - (Date.now() - started));
       }
-      pausedClocks.set(engine, { gameId: id, historyLen, timeControl, times, runningHuman });
+      pausedClocks.set(engine, {
+        gameId: id,
+        historyLen,
+        timeControl,
+        times,
+        timesByMove,
+        runningHuman,
+      });
     };
   }, [engine, gameState, historyLen, timeControl, clockEnabled, playerTimes, isNewGame]);
 
