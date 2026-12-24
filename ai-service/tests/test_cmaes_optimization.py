@@ -656,3 +656,107 @@ class TestCLIWiring:
         config = captured["config"]
         assert isinstance(config, CMAESConfig)
         assert config.enable_eval_progress is False
+
+
+class TestGPUEvaluation:
+    """GPU mode must play the candidate it is asked to score."""
+
+    @staticmethod
+    def _weights(**changes: float) -> HeuristicWeights:
+        return {**BASE_V1_BALANCED_WEIGHTS, **changes}
+
+    def test_different_weights_play_different_games(self, monkeypatch):
+        import run_cmaes_optimization as script
+
+        played = []
+
+        class RecordingRunner(script.ParallelGameRunner):
+            def run_games(self, **kwargs):
+                results = super().run_games(**kwargs)
+                played.append(self.state.move_history.clone())
+                return results
+
+        monkeypatch.setattr(script, "ParallelGameRunner", RecordingRunner)
+        monkeypatch.setattr(script, "get_device", lambda: script.torch.device("cpu"))
+
+        def games(candidate):
+            played.clear()
+            script.evaluate_fitness_gpu(
+                candidate, self._weights(), BoardType.SQUARE8, games_per_eval=2, seed=7
+            )
+            return script.torch.cat(played)
+
+        to_center = self._weights(WEIGHT_CENTER_CONTROL=10.0, WEIGHT_ADJACENCY=0.0)
+        from_center = self._weights(WEIGHT_CENTER_CONTROL=-10.0, WEIGHT_ADJACENCY=10.0)
+
+        assert script.torch.equal(games(to_center), games(to_center))
+        assert not script.torch.equal(games(to_center), games(from_center))
+
+    @pytest.mark.parametrize(
+        ("winners", "expected"),
+        [
+            ([1, 1, 1, 1, 1], 3 / 5),  # Player 1 always wins: only the seat decides
+            ([1, 2, 1, 2, 1], 1.0),
+            ([2, 1, 2, 1, 2], 0.0),
+            ([0, 0, 0, 0, 0], 0.5),
+        ],
+    )
+    def test_candidate_changes_seats_and_draws_count_half(self, monkeypatch, winners, expected):
+        import run_cmaes_optimization as script
+
+        candidate, baseline = self._weights(WEIGHT_CENTER_CONTROL=9.0), self._weights()
+        seats = []
+
+        class FakeRunner:
+            def __init__(self, batch_size, **kwargs):
+                assert kwargs["use_heuristic_selection"] is True
+                assert kwargs["board_type"] is BoardType.HEX8
+                assert "board_size" not in kwargs  # Taken from the board type
+                self.batch_size = batch_size
+
+            def run_games(self, weights_list, max_moves):
+                first = len(seats)
+                for game in weights_list:
+                    assert sorted(w is candidate for w in game) == [False, True]
+                    seats.append(1 + [w is candidate for w in game].index(True))
+                return {
+                    "winners": winners[first : len(seats)],
+                    "move_counts": [10] * len(weights_list),
+                }
+
+        monkeypatch.setattr(script, "ParallelGameRunner", FakeRunner)
+        fitness, stats = script.evaluate_fitness_gpu(
+            candidate, baseline, BoardType.HEX8, games_per_eval=5, batch_size=3
+        )
+
+        assert seats == [1, 2, 1, 2, 1]
+        assert fitness == pytest.approx(expected)
+        assert stats["games_completed"] == 5
+
+    def test_gpu_run_scores_candidates_and_names_the_unread_weights(self, tmp_path, monkeypatch, capsys):
+        import run_cmaes_optimization as script
+
+        monkeypatch.setattr(script, "get_device", lambda: script.torch.device("cpu"))
+        es = MagicMock()
+        es.ask.return_value = [weights_to_array(self._weights()).tolist()] * 2
+        cma_mock.CMAEvolutionStrategy.return_value = es
+
+        script.run_cmaes_optimization(
+            script.CMAESConfig(
+                generations=1,
+                population_size=2,
+                games_per_eval=2,
+                sigma=0.5,
+                output_path=str(tmp_path / "output.json"),
+                baseline_path=None,
+                board_type=BoardType.SQUARE8,
+                checkpoint_dir=str(tmp_path / "checkpoints"),
+                run_id="gpu_run",
+                gpu=True,
+            )
+        )
+
+        es.tell.assert_called_once()
+        output = capsys.readouterr().out
+        assert "GPU games read only WEIGHT_CENTER_CONTROL" in output
+        assert f"other {len(WEIGHT_KEYS) - 4} weights mean nothing" in output
