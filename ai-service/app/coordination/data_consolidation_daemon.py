@@ -18,6 +18,7 @@ December 2025: Created as part of training data pipeline remediation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 import time
@@ -152,6 +153,9 @@ class DataConsolidationDaemon(HandlerBase):
         self._last_consolidation: dict[str, float] = {}  # config_key -> timestamp
         self._stats_history: list[ConsolidationStats] = []
         self._subscribed = False
+
+        # Configs already consolidated, per import file (path, mtime) that holds several
+        self._import_configs_done: dict[tuple[Path, int], set[tuple[str, int]]] = {}
 
         # Lock for thread-safe operations
         self._lock = asyncio.Lock()
@@ -365,6 +369,7 @@ class DataConsolidationDaemon(HandlerBase):
 
         # Filter configs that pass validation and cooldown check
         valid_configs: list[tuple[str, str, int]] = []  # (config_key, board_type, num_players)
+        cooling_down: list[str] = []
         for config_key in configs_to_process:
             # Parse config key using canonical utility
             parsed = parse_config_key(config_key)
@@ -376,9 +381,14 @@ class DataConsolidationDaemon(HandlerBase):
             # Check if enough time has passed since last consolidation
             last_time = self._last_consolidation.get(config_key, 0)
             if time.time() - last_time < 60.0:  # Minimum 1 minute between consolidations
+                cooling_down.append(config_key)
                 continue
 
             valid_configs.append((config_key, board_type, num_players))
+
+        # Their new games still have to be consolidated, in a later cycle
+        async with self._lock:
+            self._pending_configs.update(cooling_down)
 
         if not valid_configs:
             return
@@ -472,6 +482,7 @@ class DataConsolidationDaemon(HandlerBase):
             )
 
             # Merge from each source database
+            read_completely: list[Path] = []
             for source_db in source_dbs:
                 try:
                     merge_stats = await self._merge_database(
@@ -490,6 +501,8 @@ class DataConsolidationDaemon(HandlerBase):
 
                     # Update existing_ids with newly merged games
                     existing_ids.update(merge_stats.get("new_ids", set()))
+                    if not merge_stats.get("failed"):
+                        read_completely.append(source_db)
 
                 except Exception as e:
                     logger.warning(f"[DataConsolidationDaemon] Error merging {source_db}: {e}")
@@ -504,15 +517,25 @@ class DataConsolidationDaemon(HandlerBase):
             # would never get merged AND never get cleaned up, accumulating
             # indefinitely (200GB+ in some cases). The source data is always
             # available on the OWC drive and in S3, so local staging copies
-            # are safe to remove after any consolidation attempt.
+            # are safe to remove once consolidated.
+            # An import stays when a database error stopped its merge, or while it
+            # holds games of a config that is still to be consolidated. It can't stay
+            # forever: DiskSpaceManagerDaemon removes imports older than 3 days.
             owc_dir = self.config.data_dir / "owc_imports"
-            for source_db in source_dbs:
+            for source_db in read_completely:
                 try:
                     resolved_source = source_db.resolve()
-                    resolved_owc = owc_dir.resolve()
-                    # Check if source is inside owc_imports directory
-                    if str(resolved_source).startswith(str(resolved_owc)):
+                    # Check if source is inside owc_imports directory (not owc_imports_backup)
+                    if resolved_source.is_relative_to(owc_dir.resolve()):
+                        mtime = source_db.stat().st_mtime_ns
+                        self._import_configs_done.setdefault((resolved_source, mtime), set()).add(
+                            (board_type, num_players)
+                        )
+                        configs_in_import = await asyncio.to_thread(self._configs_in, source_db)
+                        if not configs_in_import <= self._import_configs_done[resolved_source, mtime]:
+                            continue
                         source_db.unlink(missing_ok=True)
+                        del self._import_configs_done[resolved_source, mtime]
                         # Clean up WAL/SHM files
                         for ext in ["-wal", "-shm"]:
                             wal = source_db.with_name(source_db.name + ext)
@@ -585,6 +608,14 @@ class DataConsolidationDaemon(HandlerBase):
                     source_dbs.add(resolved_path)
 
         return list(source_dbs)
+
+    def _configs_in(self, db_path: Path) -> set[tuple[str, int]]:
+        """Return the (board_type, num_players) pairs that a database holds finished games of."""
+        with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
+            return set(conn.execute("""
+                SELECT DISTINCT board_type, num_players FROM games
+                WHERE game_status IN ('completed', 'finished', 'victory')
+            """))
 
     def _has_games_for_config(self, db_path: Path, board_type: str, num_players: int) -> bool:
         """Check if a database has games for the specified config."""
@@ -707,11 +738,19 @@ class DataConsolidationDaemon(HandlerBase):
                 )
             """)
 
-            # Add consolidated_at column if not exists
-            try:
-                conn.execute("ALTER TABLE games ADD COLUMN consolidated_at REAL")
-            except sqlite3.OperationalError:
-                pass  # Column already exists
+            # Add columns that databases made by earlier versions don't have. Without
+            # move_json, merged games lose where each move was played.
+            for table, column in (
+                ("games", "consolidated_at REAL"),
+                ("game_moves", "turn_number INTEGER"),
+                ("game_moves", "phase TEXT"),
+                ("game_moves", "move_json TEXT"),
+                ("game_moves", "timestamp TEXT"),
+                ("game_moves", "think_time_ms INTEGER"),
+                ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
+            ):
+                with contextlib.suppress(sqlite3.OperationalError):  # Column already exists
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
             # December 29, 2025: Add indexes for query optimization
             # These indexes improve common query patterns:
@@ -784,6 +823,8 @@ class DataConsolidationDaemon(HandlerBase):
             # January 2026: Temporarily disable enforce_moves_on_insert trigger
             # The trigger requires moves to exist before game insert, but we need
             # to insert game first (FK constraint) then copy moves.
+            # All in one transaction, so that a failed merge puts the trigger back.
+            target_conn.execute("BEGIN")
             target_conn.execute("DROP TRIGGER IF EXISTS enforce_moves_on_insert")
 
             # December 29, 2025: Get target database columns to filter source columns
@@ -873,10 +914,16 @@ class DataConsolidationDaemon(HandlerBase):
                         values.append(now)
 
                     placeholders = ",".join("?" * len(cols))
-                    target_conn.execute(
-                        f"INSERT OR IGNORE INTO games ({','.join(cols)}) VALUES ({placeholders})",
+                    target_conn.execute("SAVEPOINT merge_game")
+                    inserted = target_conn.execute(
+                        f"INSERT INTO games ({','.join(cols)}) VALUES ({placeholders}) "
+                        "ON CONFLICT (game_id) DO NOTHING",
                         values
                     )
+                    if not inserted.rowcount:
+                        target_conn.execute("RELEASE merge_game")
+                        stats["duplicate"] += 1
+                        continue
 
                     # Copy related tables (moves, initial_state, snapshots, players)
                     self._copy_game_data_sync(source_conn, target_conn, game_id)
@@ -891,8 +938,9 @@ class DataConsolidationDaemon(HandlerBase):
                     move_count = cursor.fetchone()[0]
 
                     if move_count < MIN_MOVES_REQUIRED:
-                        # Delete orphan game - it has insufficient move data
-                        target_conn.execute("DELETE FROM games WHERE game_id = ?", (game_id,))
+                        # Remove the orphan game with everything copied for it
+                        target_conn.execute("ROLLBACK TO merge_game")
+                        target_conn.execute("RELEASE merge_game")
                         stats["orphans_prevented"] = stats.get("orphans_prevented", 0) + 1
                         logger.debug(
                             f"[DataConsolidationDaemon] Prevented orphan game {game_id}: "
@@ -911,14 +959,18 @@ class DataConsolidationDaemon(HandlerBase):
                         )
                         continue  # Skip counting this as merged
 
+                    target_conn.execute("RELEASE merge_game")
                     stats["merged"] += 1
                     stats["new_ids"].add(game_id)
 
                 except sqlite3.Error as e:
-                    logger.debug(f"[DataConsolidationDaemon] Error inserting game {game_id}: {e}")
+                    if not target_conn.in_transaction:
+                        raise  # SQLite has undone the whole transaction, not just this game
+                    target_conn.execute("ROLLBACK TO merge_game")
+                    target_conn.execute("RELEASE merge_game")
+                    logger.warning(f"[DataConsolidationDaemon] Error inserting game {game_id}: {e}")
                     stats["invalid"] += 1
-
-            target_conn.commit()
+                    stats["failed"] = True
 
             # January 2026: Recreate the enforce_moves_on_insert trigger after consolidation
             # This maintains database integrity for other operations that insert games
@@ -937,6 +989,9 @@ class DataConsolidationDaemon(HandlerBase):
 
         except sqlite3.Error as e:
             logger.warning(f"[DataConsolidationDaemon] Database error during merge: {e}")
+            stats["failed"] = True
+            stats["merged"] = 0
+            stats["new_ids"] = set()
         finally:
             # December 27, 2025: Ensure connections are always closed
             if source_conn:
@@ -998,20 +1053,21 @@ class DataConsolidationDaemon(HandlerBase):
         if not game_ids:
             return {}
 
-        try:
-            # Batch query with GROUP BY - O(1) round trips vs O(n)
-            placeholders = ",".join("?" * len(game_ids))
+        # In chunks, as SQLite limits the number of placeholders in a query. An error is
+        # for the caller: without the counts, every game would look invalid.
+        counts: dict[str, int] = {}
+        for start in range(0, len(game_ids), 500):
+            chunk = game_ids[start : start + 500]
+            placeholders = ",".join("?" * len(chunk))
             cursor = conn.execute(
                 f"""SELECT game_id, COUNT(*) as move_count
                     FROM game_moves
                     WHERE game_id IN ({placeholders})
                     GROUP BY game_id""",
-                game_ids,
+                chunk,
             )
-            return {row[0]: row[1] for row in cursor.fetchall()}
-        except sqlite3.Error as e:
-            logger.warning(f"[DataConsolidationDaemon] Error counting moves: {e}")
-            return {}
+            counts.update((row[0], row[1]) for row in cursor)
+        return counts
 
     def _count_actual_moves(
         self,
@@ -1055,49 +1111,53 @@ class DataConsolidationDaemon(HandlerBase):
         then filter to only columns that exist in target table. This handles
         schema evolution where source and target may have different columns.
 
+        Raises sqlite3.Error if anything can't be copied, so that the caller can
+        leave the game out rather than keep part of it.
+
         Note: This is a sync method to be called via asyncio.to_thread().
         """
         tables = ["game_moves", "game_initial_state", "game_state_snapshots", "game_players"]
 
         for table in tables:
-            try:
-                # December 29, 2025: Get target columns for this table
-                target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
-                target_cols = {row[1] for row in target_cursor.fetchall()}
-                if not target_cols:
-                    continue  # Target table doesn't exist
+            # December 29, 2025: Get target columns for this table
+            target_cursor = target_conn.execute(f"PRAGMA table_info({table})")
+            target_cols = {row[1] for row in target_cursor.fetchall()}
+            if not target_cols:
+                continue  # Target table doesn't exist
 
-                # Query all data from source for this game
-                cursor = source_conn.execute(
-                    f"SELECT * FROM {table} WHERE game_id = ?",
-                    (game_id,)
-                )
-                rows = cursor.fetchall()
+            if not source_conn.execute(f"PRAGMA table_info({table})").fetchall():
+                continue  # Source table doesn't exist
 
-                if not rows:
-                    continue
+            # Query all data from source for this game
+            cursor = source_conn.execute(
+                f"SELECT * FROM {table} WHERE game_id = ?",
+                (game_id,)
+            )
+            rows = cursor.fetchall()
 
-                # Get source columns and filter to those in target
-                source_cols = [desc[0] for desc in cursor.description]
-                common_cols = [c for c in source_cols if c in target_cols]
-                col_indices = [source_cols.index(c) for c in common_cols]
+            if not rows:
+                continue
 
-                if not common_cols:
-                    continue
+            # Get source columns and filter to those in target
+            source_cols = [desc[0] for desc in cursor.description]
+            common_cols = [c for c in source_cols if c in target_cols]
+            col_indices = [source_cols.index(c) for c in common_cols]
 
-                # Build filtered rows with only common columns
-                filtered_rows = [
-                    tuple(row[i] for i in col_indices)
-                    for row in rows
-                ]
+            if not common_cols:
+                continue
 
-                placeholders = ",".join("?" * len(common_cols))
-                target_conn.executemany(
-                    f"INSERT OR IGNORE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
-                    filtered_rows
-                )
-            except sqlite3.Error as e:
-                logger.debug(f"[DataConsolidationDaemon] Error copying {table}: {e}")
+            # Build filtered rows with only common columns
+            filtered_rows = [
+                tuple(row[i] for i in col_indices)
+                for row in rows
+            ]
+
+            placeholders = ",".join("?" * len(common_cols))
+            # REPLACE, as orphan rows of a game left out earlier may be in the way
+            target_conn.executemany(
+                f"INSERT OR REPLACE INTO {table} ({','.join(common_cols)}) VALUES ({placeholders})",
+                filtered_rows
+            )
 
     async def _emit_consolidation_started(
         self,
