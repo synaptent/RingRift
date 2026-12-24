@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import * as announcements from '../../src/client/components/ScreenReaderAnnouncer';
@@ -236,6 +236,86 @@ describe('SandboxGameHost', () => {
         remount: () => render(host()),
       };
     }
+
+    describe('sandbox rematch check', () => {
+      function playAgain(history?: 'missing') {
+        finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
+        const result = screen.getByRole('dialog');
+        const action = within(result).getByRole('button', { name: 'Play again' });
+        let finish!: () => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service'>((resolve) => {
+            finish = () => resolve('service');
+          })
+        );
+        action.focus();
+        fireEvent.click(action);
+        const signal = jest.mocked(checkOpponents).mock.calls.at(-1)?.[4];
+        if (!signal) throw new Error('Missing rematch signal');
+        return { result, signal, finish };
+      }
+
+      it('keeps progress and cancellation inside the result and lets the player retry', async () => {
+        const { result, signal, finish } = playAgain();
+        const modal = within(result);
+        expect(modal.getByText('Checking the computer players…')).toHaveAttribute('role', 'status');
+        const cancel = modal.getByRole('button', { name: 'Stop' });
+        expect(screen.queryByText('Cancel check')).toBeNull();
+        expect(screen.getAllByText('Checking the computer players…')).toHaveLength(1);
+        expect(cancel).toHaveFocus();
+        expect(modal.queryByRole('button', { name: 'Play again' })).toBeNull();
+        fireEvent.click(cancel);
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(signal.aborted).toBe(true);
+        const retry = modal.getByRole('button', { name: 'Play again' });
+        expect(retry).toHaveFocus();
+        expect(modal.queryByText('Checking the computer players…')).toBeNull();
+        await act(async () => {
+          finish();
+        });
+        expect(screen.getByRole('dialog')).toBe(result);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        sandboxValue.initLocalSandboxEngine.mockReturnValue({
+          getGameState: () => createTestGameState({ currentPlayer: 1 }),
+          configureOpponents: jest.fn(),
+        });
+        await act(async () => {
+          fireEvent.click(retry);
+        });
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps review open if a rematch reply arrives after switching to review', async () => {
+        const { signal, finish, result } = playAgain('missing');
+        await act(async () => {
+          fireEvent.click(within(result).getByRole('button', { name: 'Review game' }));
+        });
+        await act(async () => {
+          finish();
+        });
+        expect(screen.getByText('Back to result')).toBeEnabled();
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(signal.aborted).toBe(true);
+      });
+
+      it.each(['Escape', 'See the board', 'Change the game'])(
+        'does not start an abandoned rematch after %s',
+        async (action) => {
+          const { signal, finish, result } = playAgain();
+          if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+          else fireEvent.click(within(result).getByRole('button', { name: action }));
+          if (action === 'Change the game')
+            expect(sandboxValue.resetSandboxEngine).toHaveBeenCalled();
+          else expect(screen.queryByRole('dialog')).toBeNull();
+          await act(async () => {
+            finish();
+          });
+          expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+          expect(signal.aborted).toBe(true);
+        }
+      );
+    });
 
     describe('declining an optional step', () => {
       function renderCapturePhase(kinds: readonly ('ai' | 'human')[]) {

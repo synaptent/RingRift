@@ -582,6 +582,7 @@ export function GameHistoryPanel({
                             <BoardView
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
+                              squareRankFromBottom
                               showCoordinateLabels={replayGameState.boardType === 'square8'}
                               showMovementGrid={false}
                               showLineOverlays={false}
@@ -592,6 +593,10 @@ export function GameHistoryPanel({
                             <MoveHistory
                               moves={replayMoves}
                               boardType={replayRecord.boardType}
+                              notationOptions={{
+                                boardType: replayRecord.boardType,
+                                squareRankFromBottom: true,
+                              }}
                               currentMoveIndex={activeMoveIndex}
                               onMoveClick={handleMoveClick}
                               maxHeight="max-h-48"
