@@ -579,21 +579,24 @@ def test_older_state_files_stay_and_own_copies_are_replaced(tmp_path: Path) -> N
             assert found == {b"old and long", content}
 
 
-def test_database_without_games_does_not_fill_the_disk(tmp_path: Path) -> None:
+def test_database_whose_rows_change_and_grow_keeps_one_copy(tmp_path: Path) -> None:
     src = tmp_path / "ram"
     dst = tmp_path / "disk"
     src.mkdir()
     syncer = RamdriveSyncer(source_dir=src, target_dir=dst, patterns=["*.db"])
-    with sqlite3.connect(src / "work_queue.db") as conn:
-        conn.execute("CREATE TABLE work (id INTEGER)")
+    with closing(sqlite3.connect(src / "a.db", isolation_level=None)) as conn:
+        conn.execute("CREATE TABLE work (name TEXT PRIMARY KEY, state TEXT)")
+        conn.execute("CREATE TABLE numbered (id INTEGER PRIMARY KEY AUTOINCREMENT)")  # Adds sqlite_sequence
+        conn.execute("CREATE TABLE orphaned_games (game_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO orphaned_games VALUES ('old finding')")
         for number in range(4):
-            conn.execute("DELETE FROM work")
-            conn.execute("INSERT INTO work VALUES (?)", (number,))
-            conn.commit()
+            conn.execute("UPDATE work SET state = ?", (f"state {number}",))
+            conn.execute("INSERT INTO work VALUES (?, 'new')", (f"work {number}",))
+            conn.execute("INSERT INTO numbered DEFAULT VALUES")
             assert syncer.sync_now() is True
-    conn.close()
+            conn.execute("DELETE FROM orphaned_games")
 
-    assert [p.name for p in dst.iterdir()] == ["work_queue.db"]
+    assert [p.name for p in dst.iterdir()] == ["a.db"]
 
 
 def test_database_in_use_on_disk_is_not_replaced(tmp_path: Path) -> None:
@@ -892,6 +895,26 @@ RECORD_CASES = {
         "CREATE TABLE moves (id INTEGER PRIMARY KEY, game_id TEXT)",
         "INSERT INTO moves VALUES (1, 'g')",
         "DELETE FROM moves",
+    ),
+    "table that nobody has listed": (
+        "CREATE TABLE playouts (id INTEGER PRIMARY KEY, line TEXT)",
+        "INSERT INTO playouts VALUES (1, 'a'), (2, 'b')",
+        "DELETE FROM playouts WHERE id = 1",
+    ),
+    "same number of other rows, table that nobody has listed": (
+        "CREATE TABLE playouts (name TEXT PRIMARY KEY)",
+        "INSERT INTO playouts VALUES ('a'), ('b')",
+        "UPDATE playouts SET name = 'c' WHERE name = 'a'",
+    ),
+    "same row numbers, other rows, table that nobody has listed": (
+        "CREATE TABLE playouts (id INTEGER PRIMARY KEY, line TEXT)",
+        "INSERT INTO playouts VALUES (1, 'a'), (2, 'b')",
+        "UPDATE playouts SET line = 'c' WHERE id = 1",
+    ),
+    "table that nobody has listed, without a column": (
+        "CREATE TABLE playouts (id INTEGER PRIMARY KEY, line TEXT)",
+        "INSERT INTO playouts VALUES (1, 'a')",
+        "ALTER TABLE playouts DROP COLUMN line",
     ),
     "same number, other game": (
         "CREATE TABLE moves (id INTEGER PRIMARY KEY, game_id TEXT)",

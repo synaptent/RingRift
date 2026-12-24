@@ -264,9 +264,9 @@ _LOCK_TIMEOUT = 120.0  # Seconds to wait for another program that copies the sam
 _BACKUP_TIMEOUT = 30.0  # Seconds to wait for a locked database
 # Rewritten as a whole by their programs, so a newer version replaces the older one
 _STATE_SUFFIXES = (".json", ".npz", ".pt")
-# A database table with one of these words in its name is a record of something played ...
+# In tables with one of these words in the name, the values must stay as well as the rows
 _RECORD_WORDS = ("game", "move", "match", "result")
-# ... except for these: findings, places and values worked out from the games
+# Findings, places and values worked out from the games: they may lose rows
 _OTHER_TABLES = {"orphaned_games", "game_locations", "synced_games", "game_fingerprints", "game_nnue_features"}
 # What GameReplayDB and the parity check write when a game has ended or been checked
 _CHANGING_COLUMNS = {
@@ -313,24 +313,27 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _keeps_records(conn: sqlite3.Connection, name: str) -> bool:
-    """Whether old.table has nothing that is missing from main.table.
+def _table_continues(conn: sqlite3.Connection, name: str) -> bool:
+    """Whether every row of old.table is still in main.table, whatever the table is for.
 
-    Every row must still be there, and every value in it. Only _CHANGING_COLUMNS may
-    get another value. When in doubt the answer is False, which costs one more copy.
+    Rows are matched by their key. Where that is only a number or missing, and in records
+    of something played, their values must be the same too: only _CHANGING_COLUMNS may get
+    another value. When in doubt the answer is False, which costs one more copy.
     """
     table = _quoted(name)
     old_columns, new_columns = (
-        {row[1]: row[5] for row in conn.execute(f"PRAGMA {schema}.table_info({table})")} for schema in ("old", "main")
+        {row[1]: row for row in conn.execute(f"PRAGMA {schema}.table_info({table})")} for schema in ("old", "main")
     )
     if old_columns.keys() - new_columns.keys():
         return conn.execute(f"SELECT 1 FROM old.{table} LIMIT 1").fetchone() is None
-    key = [_quoted(column) for column, in_key in old_columns.items() if in_key] or ["rowid"]
-    kept = [f"new.{column} IS was.{column}" for column in key]
-    for column in old_columns:
-        value = _quoted(column)
-        same = "IS NOT NULL" if column in _CHANGING_COLUMNS else f"IS was.{value}"
-        kept.append(f"(was.{value} IS NULL OR new.{value} {same})")
+    key = [column for column, row in old_columns.items() if row[5]]
+    only_a_number = len(key) == 1 and "INT" in old_columns[key[0]][2].upper()
+    kept = [f"new.{column} IS was.{column}" for column in (map(_quoted, key) if key else ["rowid"])]
+    if not key or only_a_number or any(word in name.lower() for word in _RECORD_WORDS):
+        for column in old_columns:
+            value = _quoted(column)
+            same = "IS NOT NULL" if column in _CHANGING_COLUMNS else f"IS was.{value}"
+            kept.append(f"(was.{value} IS NULL OR new.{value} {same})")
     lost_row = conn.execute(
         f"SELECT 1 FROM old.{table} AS was WHERE NOT EXISTS "
         f"(SELECT 1 FROM main.{table} AS new WHERE {' AND '.join(kept)}) LIMIT 1"
@@ -347,9 +350,7 @@ def _database_continues(new_path: Path, old_path: Path) -> bool:
             conn.execute("ATTACH DATABASE ? AS old", (f"{_sqlite_ro_uri(old_path)}&immutable=1",))
             tables = {row[0] for row in conn.execute("SELECT name FROM old.sqlite_master WHERE type = 'table'")}
             return all(
-                _keeps_records(conn, table)
-                for table in tables - _OTHER_TABLES
-                if any(word in table.lower() for word in _RECORD_WORDS)
+                _table_continues(conn, table) for table in tables - _OTHER_TABLES if not table.startswith("sqlite_")
             )
     except (sqlite3.Error, OSError):
         return False
