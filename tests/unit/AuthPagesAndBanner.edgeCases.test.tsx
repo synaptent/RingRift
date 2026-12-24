@@ -34,7 +34,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
         onDismiss={jest.fn()}
       />
     );
-    expect(screen.queryByText('AI Service Fallback')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
     let rejectRetry!: (err: Error) => void;
     const rejectingRetry = jest.fn(
@@ -54,7 +54,7 @@ describe('AIServiceStatusBanner, LoginPage, and ForgotPasswordPage edge cases', 
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     unmount();
 
     // Must not surface an unhandled rejection when retry rejects after unmount

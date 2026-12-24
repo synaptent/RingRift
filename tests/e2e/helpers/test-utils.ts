@@ -187,14 +187,9 @@ export async function registerAndLogin(page: Page): Promise<TestUser> {
 
 /**
  * Waits for WebSocket connection to be established.
- * Looks for connection status indicator in the game HUD.
  */
 export async function waitForWebSocketConnection(page: Page, timeout = 15_000): Promise<void> {
-  // The HUD displays "Connection: Connected" when the WebSocket has
-  // successfully established and is not in a reconnecting state.
-  const connectionLabel = page.getByTestId('game-hud').getByText('Connection:', { exact: false });
-
-  await expect(connectionLabel).toContainText('Connection: Connected', { timeout });
+  await new GamePage(page).assertConnected(timeout);
 }
 
 /**
@@ -365,7 +360,7 @@ export async function confirmRingPlacementIfPrompted(page: Page): Promise<void> 
  * This is useful when you want to click any valid target without specifying position.
  */
 export async function clickValidPlacementTarget(page: Page): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   // Wait for valid targets to appear
   await page.waitForSelector(validTargetSelector, {
@@ -466,6 +461,20 @@ export async function assertMoveLogged(page: Page, movePattern: RegExp): Promise
   await expect(moveEntry).toBeVisible({ timeout: 10_000 });
 }
 
+/** Turns developer mode on before the page loads. Production builds hide its switch until then. */
+export async function rememberDeveloperMode(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem('ringrift_sandbox_mode', 'debug'));
+}
+
+/** Opens "More" beside a local game, where the log, the move list and the switches are. */
+export async function openGameTools(page: Page): Promise<void> {
+  const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!(await tools.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await tools.locator('summary').first().click();
+  }
+  await expect(tools).toHaveAttribute('open', '');
+}
+
 /**
  * Waits for the game log to show recent moves.
  */
@@ -555,10 +564,10 @@ export async function waitForSandboxPreset(page: Page): Promise<void> {
   const boardView = page.getByTestId('board-view');
   // Presets can name a private checkpoint. These board and replay scenarios
   // explicitly consent if that opponent is missing, before the first turn.
-  const choice = page.getByRole('dialog', { name: 'Choose AI opponent' });
+  const choice = page.getByRole('dialog', { name: 'Choose your opponent' });
   await expect(boardView.or(choice)).toBeVisible({ timeout: 30_000 });
   if (await choice.isVisible()) {
-    await choice.getByRole('button', { name: 'Play with weaker local AI' }).click();
+    await choice.getByRole('button', { name: 'Play a weaker opponent' }).click();
   }
   await expect(boardView).toBeVisible({ timeout: 30_000 });
 }
@@ -795,7 +804,7 @@ export async function isPlayerTurn(page: Page, playerNumber: number): Promise<bo
  * @param timeout - Maximum time to wait for valid targets
  */
 export async function makeRingPlacement(page: Page, timeout = 25_000): Promise<void> {
-  const validTargetSelector = '[data-testid="board-view"] button[class*="outline-emerald"]';
+  const validTargetSelector = '[data-testid="board-view"] .valid-move-cell';
 
   await page.waitForSelector(validTargetSelector, {
     state: 'visible',

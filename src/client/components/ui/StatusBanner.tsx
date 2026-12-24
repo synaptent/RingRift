@@ -13,10 +13,10 @@ export interface StatusBannerProps extends React.HTMLAttributes<HTMLDivElement> 
 }
 
 const VARIANT_CLASSES: Record<StatusBannerVariant, string> = {
-  error: 'bg-red-900/30 border-red-500/60 text-red-100',
-  warning: 'bg-amber-900/30 border-amber-500/60 text-amber-100',
-  info: 'bg-slate-900/60 border-slate-600 text-slate-100',
-  success: 'bg-green-900/30 border-green-500/60 text-green-100',
+  error: 'border-red-400',
+  warning: 'border-accent',
+  info: 'border-line',
+  success: 'border-green-400',
 };
 
 export function StatusBanner({
@@ -36,7 +36,7 @@ export function StatusBanner({
       role={resolvedRole}
       aria-live={resolvedRole === 'alert' ? 'assertive' : 'polite'}
       className={clsx(
-        'rounded-xl border px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3',
+        'flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 bg-raised px-4 py-3 text-base text-ink',
         VARIANT_CLASSES[variant],
         className
       )}
@@ -49,10 +49,8 @@ export function StatusBanner({
           </div>
         ) : null}
         <div className="min-w-0">
-          {title ? <div className="font-semibold">{title}</div> : null}
-          {children ? (
-            <div className={clsx(title ? 'mt-1 text-slate-100/90' : undefined)}>{children}</div>
-          ) : null}
+          {title ? <div className="font-display text-lg font-bold">{title}</div> : null}
+          {children ? <div>{children}</div> : null}
         </div>
       </div>
       {actions ? <div className="flex items-center gap-2">{actions}</div> : null}

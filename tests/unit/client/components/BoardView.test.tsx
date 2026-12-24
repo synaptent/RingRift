@@ -206,14 +206,15 @@ describe('BoardView', () => {
       const props = createDefaultProps({ boardType: 'square8', board });
       const { container } = render(<BoardView {...props} />);
 
-      const cell00 = container.querySelector('button[data-x="0"][data-y="0"]');
-      const cell01 = container.querySelector('button[data-x="0"][data-y="1"]');
-      const cell10 = container.querySelector('button[data-x="1"][data-y="0"]');
-
-      // (0,0) and (1,1) should both be dark; (0,1) and (1,0) should be light
-      expect(cell00?.className).toContain('bg-slate-300');
-      expect(cell01?.className).toContain('bg-slate-100');
-      expect(cell10?.className).toContain('bg-slate-100');
+      // The spaces are drawn in reading order: (0,0), (1,0) … (7,0), (0,1) …
+      const spaces = screen
+        .getByTestId('board-surface')
+        .querySelectorAll('rect[fill^="var(--color-cell"], rect[fill^="color-mix"]');
+      const shade = (x: number, y: number) => spaces[y * 8 + x].getAttribute('fill');
+      expect(spaces).toHaveLength(64);
+      expect(shade(1, 1)).toBe(shade(0, 0));
+      expect(shade(0, 1)).toBe(shade(1, 0));
+      expect(shade(1, 0)).not.toBe(shade(0, 0));
     });
   });
 
@@ -234,8 +235,8 @@ describe('BoardView', () => {
         expect(cell).toBeInTheDocument();
 
         // Should show stack height and cap height labels
-        expect(cell?.textContent).toContain('H3');
-        expect(cell?.textContent).toContain('C1'); // Cap is 1 (just the 2 on top)
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '3');
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '1'); // Cap is 1 (just the 2 on top)
       });
 
       it('renders multiple stacks at different positions', () => {
@@ -251,9 +252,9 @@ describe('BoardView', () => {
         const cell33 = container.querySelector('button[data-x="3"][data-y="3"]');
         const cell77 = container.querySelector('button[data-x="7"][data-y="7"]');
 
-        expect(cell00?.textContent).toContain('H1');
-        expect(cell33?.textContent).toContain('H2');
-        expect(cell77?.textContent).toContain('H3');
+        expect(cell00?.querySelector('[data-piece]')).toHaveAttribute('data-height', '1');
+        expect(cell33?.querySelector('[data-piece]')).toHaveAttribute('data-height', '2');
+        expect(cell77?.querySelector('[data-piece]')).toHaveAttribute('data-height', '3');
       });
 
       it('displays correct cap height for mixed player stacks', () => {
@@ -266,7 +267,7 @@ describe('BoardView', () => {
 
         const cell = container.querySelector('button[data-x="4"][data-y="4"]');
         // Cap height should be 1 since only top ring is player 1
-        expect(cell?.textContent).toContain('C1');
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '1');
       });
     });
 
@@ -298,7 +299,7 @@ describe('BoardView', () => {
         expect(nonTarget?.className).not.toContain('valid-move-cell');
       });
 
-      it('applies emerald outline to valid target cells on square board', () => {
+      it('marks valid target cells on square board', () => {
         const validTargets: Position[] = [{ x: 4, y: 4 }];
         const props = createDefaultProps({
           boardType: 'square8',
@@ -307,12 +308,12 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="4"][data-y="4"]');
-        expect(cell?.className).toContain('outline-emerald');
+        expect(cell).toHaveClass('valid-move-cell');
       });
     });
 
     describe('Selection State', () => {
-      it('shows selection ring on selected cell', () => {
+      it('marks the selected cell', () => {
         const board = createBoardWithStacks('square8', [{ pos: { x: 2, y: 2 }, rings: [1] }]);
         const props = createDefaultProps({
           boardType: 'square8',
@@ -322,7 +323,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="2"][data-y="2"]');
-        expect(cell?.className).toContain('ring-emerald-400');
+        expect(cell).toHaveClass('selected-cell');
         expect(cell).toHaveAttribute('aria-pressed', 'true');
       });
 
@@ -336,7 +337,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const otherCell = container.querySelector('button[data-x="5"][data-y="5"]');
-        expect(otherCell?.className).not.toContain('ring-emerald-400');
+        expect(otherCell).not.toHaveClass('selected-cell');
         expect(otherCell).not.toHaveAttribute('aria-pressed', 'true');
       });
     });
@@ -348,9 +349,8 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="1"][data-y="1"]');
-        // Markers are rendered as nested divs with rounded-full class
-        const markerElement = cell?.querySelector('.rounded-full');
-        expect(markerElement).toBeInTheDocument();
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-piece', 'marker');
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-player', '1');
       });
 
       it('does not render marker when stack is present at same position', () => {
@@ -364,11 +364,8 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="1"][data-y="1"]');
-        // Stack should be visible (H1 C1)
-        expect(cell?.textContent).toContain('H1');
-        // Markers have specific border width when rendered
-        const markerWithBorder = cell?.querySelector('.border-\\[6px\\]');
-        expect(markerWithBorder).toBeNull();
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-piece', 'stack');
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '1');
       });
     });
 
@@ -381,7 +378,7 @@ describe('BoardView', () => {
 
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
         // Collapsed spaces get territory color classes
-        expect(cell?.className).toContain('bg-p1');
+        expect(cell).toHaveAttribute('data-owner', '1');
       });
 
       it('applies correct player color for different player collapsed spaces', () => {
@@ -394,8 +391,8 @@ describe('BoardView', () => {
         const p1Cell = container.querySelector('button[data-x="2"][data-y="2"]');
         const p2Cell = container.querySelector('button[data-x="5"][data-y="5"]');
 
-        expect(p1Cell?.className).toContain('bg-p1');
-        expect(p2Cell?.className).toContain('bg-p2');
+        expect(p1Cell).toHaveAttribute('data-owner', '1');
+        expect(p2Cell).toHaveAttribute('data-owner', '2');
       });
     });
 
@@ -406,7 +403,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="0"][data-y="0"]');
-        expect(cell?.innerHTML).toContain('bg-p1');
+        expect(cell?.innerHTML).toContain('var(--color-p1)');
       });
 
       it('renders player 2 stacks in the matching colour', () => {
@@ -415,7 +412,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="1"][data-y="1"]');
-        expect(cell?.innerHTML).toContain('bg-p2');
+        expect(cell?.innerHTML).toContain('var(--color-p2)');
       });
 
       it('renders player 3 stacks in the matching colour', () => {
@@ -424,7 +421,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="2"][data-y="2"]');
-        expect(cell?.innerHTML).toContain('bg-p3');
+        expect(cell?.innerHTML).toContain('var(--color-p3)');
       });
 
       it('renders player 4 stacks in the matching colour', () => {
@@ -433,7 +430,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
-        expect(cell?.innerHTML).toContain('bg-p4');
+        expect(cell?.innerHTML).toContain('var(--color-p4)');
       });
     });
 
@@ -493,7 +490,7 @@ describe('BoardView', () => {
 
         // The cell at 3,3 should reflect the viewModel's isSelected
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
-        expect(cell?.className).toContain('ring-emerald-400');
+        expect(cell).toHaveClass('selected-cell');
       });
     });
   });
@@ -756,9 +753,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         // Should render without crashing and show multiple stacks
-        const stackLabels = container.textContent?.match(/H\d+ C\d+/g);
-        expect(stackLabels).not.toBeNull();
-        expect(stackLabels!.length).toBeGreaterThan(10);
+        expect(container.querySelectorAll('[data-piece="stack"]')).toHaveLength(32);
       });
     });
 
@@ -771,8 +766,8 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="4"][data-y="4"]');
-        expect(cell?.textContent).toContain('H5'); // Height 5
-        expect(cell?.textContent).toContain('C1'); // Cap height 1 (only top ring)
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '5'); // Height 5
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '1'); // Cap height 1 (only top ring)
       });
 
       it('correctly displays cap height with multiple same-color rings on top', () => {
@@ -785,8 +780,8 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         const cell = container.querySelector('button[data-x="3"][data-y="3"]');
-        expect(cell?.textContent).toContain('H5'); // Height 5
-        expect(cell?.textContent).toContain('C2'); // Cap height 2 (two 1s on top)
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-height', '5'); // Height 5
+        expect(cell?.querySelector('[data-piece]')).toHaveAttribute('data-cap', '2'); // Cap height 2 (two 1s on top)
       });
     });
 
@@ -848,9 +843,7 @@ describe('BoardView', () => {
         const { container } = render(<BoardView {...props} />);
 
         // The chain capture path renders an SVG overlay
-        const svgOverlay = container.querySelector('svg');
-        // If there's an SVG, it should contain path elements or lines
-        expect(svgOverlay || container).toBeInTheDocument();
+        expect(screen.getByTestId('chain-capture-path').querySelectorAll('line')).toHaveLength(2);
       });
     });
 
@@ -940,9 +933,7 @@ describe('BoardView', () => {
       });
       const { container } = render(<BoardView {...props} />);
 
-      // Movement grid is rendered as an SVG
-      const svg = container.querySelector('svg');
-      expect(svg).toBeInTheDocument();
+      expect(screen.getByTestId('movement-grid')).toBeInTheDocument();
     });
 
     it('does not render movement grid when showMovementGrid is false', () => {
@@ -952,11 +943,8 @@ describe('BoardView', () => {
       });
       const { container } = render(<BoardView {...props} />);
 
-      // Should not have SVG overlay for movement grid
-      // Note: Other overlays like chain capture path might render SVGs
-      // so we just check that showMovementGrid=false doesn't add the grid
-      // We can't definitively say "no SVG" since other features might add one
       expect(screen.getByTestId('board-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('movement-grid')).toBeNull();
     });
   });
 

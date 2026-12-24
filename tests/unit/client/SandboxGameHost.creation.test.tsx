@@ -183,17 +183,9 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
-}));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
@@ -355,10 +347,6 @@ jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
 }));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
-}));
 jest.mock('../../../src/client/hooks/useKeyboardNavigation', () => ({
   __esModule: true,
   useGlobalGameShortcuts: () => {},
@@ -509,7 +497,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
   // 2. Active sandbox game: selection + touch controls wiring
   // ─────────────────────────────────────────────────────────────────────────────
 
-  it('wires BoardView clicks into sandbox selection and touch controls panel', () => {
+  it('wires board clicks into the selection and what to do next', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
       gameStatus: 'active',
@@ -531,19 +519,16 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const panel = screen.getByTestId('sandbox-touch-controls');
-    expect(panel).toHaveTextContent('Selection');
-    expect(panel).toHaveTextContent('Targets: 0');
-    expect(panel).toHaveTextContent('Tap any stack or empty cell to begin.');
+    const guide = screen.getByTestId('turn-guide');
+    expect(guide).toHaveTextContent('pick a stack');
 
     const sourceCell = getSquareCell(0, 0);
     fireEvent.click(sourceCell);
 
-    expect(panel).toHaveTextContent('(0, 0)');
-    expect(panel).toHaveTextContent('Targets: 1');
+    expect(guide).toHaveTextContent(/Now move \d or more spaces/);
   });
 
-  it('shows the chain-capture continuation chip when chain_capture has legal continuation segments', () => {
+  it('tells the player to keep jumping when chain_capture has legal continuation segments', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'chain_capture',
       gameStatus: 'active',
@@ -577,6 +562,6 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('Continue Chain Capture')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Keep jumping' })).toBeInTheDocument();
   });
 });

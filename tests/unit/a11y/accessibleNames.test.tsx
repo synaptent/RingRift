@@ -31,7 +31,6 @@ import { ScenarioPickerModal } from '../../../src/client/components/ScenarioPick
 import { SandboxGameConfig } from '../../../src/client/components/SandboxGameConfig';
 import { ChoiceDialog } from '../../../src/client/components/ChoiceDialog';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
-import { GameHUD } from '../../../src/client/components/GameHUD';
 import { BoardView } from '../../../src/client/components/BoardView';
 import { gameApi, userApi } from '../../../src/client/services/api';
 import * as scenarioLoader from '../../../src/client/sandbox/scenarioLoader';
@@ -616,18 +615,6 @@ describe('accessible names on the main client screens', () => {
       />
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(findAllProblems()).toEqual([]);
-  });
-
-  it('GameHUD', () => {
-    render(
-      <MemoryRouter>
-        <GameHUD
-          viewModel={createHUDViewModel()}
-          timeControl={{ type: 'rapid', initialTime: 600, increment: 0 }}
-        />
-      </MemoryRouter>
-    );
     expect(findAllProblems()).toEqual([]);
   });
 

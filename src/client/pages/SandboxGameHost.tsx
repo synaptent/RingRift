@@ -37,21 +37,27 @@ import { SaveStateDialog } from '../components/SaveStateDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
-import { LineRewardPanel } from '../components/LineRewardPanel';
+import { LineRewardChoices } from '../components/game/LineRewardChoices';
+import { GameTable } from '../components/game/GameTable';
+import { GameTopBar } from '../components/game/GameTopBar';
+import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
+import { namePlayers } from '../components/game/playerNames';
+import {
+  DECLINE_LABEL,
+  describeLandings,
+  describeLastTurn,
+  getTurnGuide,
+  type OptionalStep,
+} from '../components/game/turnGuide';
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
-import {
-  OptionalMoveBar,
-  SandboxBoardSection,
-  SandboxGameSidebar,
-  type OptionalStep,
-} from '../components/sandbox';
+import { SandboxBoardSection, SandboxGameTools } from '../components/sandbox';
 import { useFirstTimePlayer } from '../hooks/useFirstTimePlayer';
-import { useTutorialHints } from '../hooks/useTutorialHints';
-import { TutorialHintBanner } from '../components/tutorial/TutorialHintBanner';
-import { TeachingOverlay, type TeachingTopic } from '../components/TeachingOverlay';
+import { useTurnHelp } from '../hooks/useTurnHelp';
+import { TeachingOverlay } from '../components/TeachingOverlay';
+import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
@@ -65,7 +71,6 @@ import {
   PlayerChoiceResponseFor,
   Position,
   positionToString,
-  TimeControl,
   RingEliminationChoice,
 } from '../../shared/types/game';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
@@ -95,9 +100,7 @@ import {
   logSandboxScenarioLoaded,
   logSandboxScenarioCompleted,
 } from '../sandbox/sandboxRulesUxTelemetry';
-import { getGameOverBannerText } from '../utils/gameCopy';
 import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
-import { useIsMobile } from '../hooks/useIsMobile';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useGameLaunch, type LaunchStage } from '../hooks/useGameLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
@@ -226,46 +229,6 @@ function persistSandboxSessionRecord(record: SandboxSessionRecord): void {
   }
 }
 
-const PHASE_COPY: Record<
-  string,
-  {
-    label: string;
-    summary: string;
-  }
-> = {
-  ring_placement: {
-    label: 'Ring Placement',
-    summary:
-      'Place new rings or add to existing stacks while keeping at least one real move available for your next turn.',
-  },
-  movement: {
-    label: 'Movement',
-    summary:
-      'Pick a stack and move it in a straight line at least as far as its height, and farther if the path stays clear (stacks and territory block; markers do not).',
-  },
-  // Support both 'capture' and 'chain_capture' phase keys for compatibility
-  capture: {
-    label: 'Capture',
-    summary:
-      'Start an overtaking capture by jumping in a straight line over one stack (yours or an opponent’s, adjacent or farther along a clear path) and landing on an empty or marker space beyond it, at least as far from your start as your stack is tall.',
-  },
-  chain_capture: {
-    label: 'Chain Capture',
-    summary:
-      'Continue the capture chain: you must keep jumping while any capture exists, but you choose which capture direction to take next.',
-  },
-  line_processing: {
-    label: 'Line Completion',
-    summary:
-      'Resolve completed marker lines into Territory; pay the line cost (one ring from any stack you control, including standalone rings).',
-  },
-  territory_processing: {
-    label: 'Territory Claim',
-    summary:
-      'Collapse disconnected regions into Territory; pay the entire cap from any controlled stack outside each region (including height-1 standalone rings).',
-  },
-};
-
 /** Marks a payment prompt this page worked out from the board, not one the engine waits for. */
 const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
 
@@ -285,14 +248,8 @@ export const SandboxGameHost: React.FC = () => {
   const _navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
-  const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
-  const {
-    markWelcomeSeen,
-    markGameCompleted,
-    state: onboardingState,
-    markPhaseHintSeen,
-    setTutorialHintsEnabled,
-  } = useFirstTimePlayer();
+  const { colorVisionMode } = useAccessibility();
+  const { markWelcomeSeen, markGameCompleted } = useFirstTimePlayer();
   const presetParam = searchParams.get('preset');
 
   const {
@@ -388,9 +345,8 @@ export const SandboxGameHost: React.FC = () => {
   const { state: diagnosticsState, actions: diagnosticsActions } =
     useSandboxDiagnostics(sandboxGameState);
 
-  // Board overlay visibility configuration - using extracted hook
-  // Start with movement grid overlay enabled by default; it helps
-  // players understand valid moves and adjacency patterns.
+  // What the board draws besides the pieces. The spaces already show who neighbours
+  // whom, so the movement lines are there for players who ask for them.
   const {
     overlays,
     setShowMovementGrid,
@@ -398,7 +354,7 @@ export const SandboxGameHost: React.FC = () => {
     setShowLineOverlays,
     setShowTerritoryOverlays,
   } = useBoardOverlays({
-    showMovementGrid: true,
+    showMovementGrid: false,
     showValidTargets: true,
     showLineOverlays: true,
     showTerritoryOverlays: true,
@@ -489,22 +445,6 @@ export const SandboxGameHost: React.FC = () => {
             setSandboxCaptureChoice(choice);
             setSandboxCaptureTargets(targets);
           } else {
-            // RR-DEBUG-2026-01-10: Log pending choice for territory elimination debugging
-            // eslint-disable-next-line no-console
-            console.log('[SandboxInteractionHandler] Setting sandboxPendingChoice:', {
-              choiceType: choice.type,
-              choiceId: choice.id,
-              playerNumber: choice.playerNumber,
-              optionsCount:
-                'options' in choice && Array.isArray(choice.options) ? choice.options.length : 0,
-              options:
-                'options' in choice && Array.isArray(choice.options)
-                  ? choice.options.map((opt: { stackPosition?: unknown; regionId?: unknown }) => ({
-                      stackPosition: opt.stackPosition,
-                      regionId: opt.regionId,
-                    }))
-                  : undefined,
-            });
             // RR-FIX-2026-01-10: Clear any stale capture choice to ensure activePendingChoice
             // uses sandboxPendingChoice. This prevents a leftover sandboxCaptureChoice from
             // blocking ring_elimination or region_order UI.
@@ -830,6 +770,7 @@ export const SandboxGameHost: React.FC = () => {
     maybeRunSandboxAiIfNeeded,
     clearSelection: clearSandboxSelection,
     shakingCellKey: sandboxShakingCellKey,
+    invalidMoveMessage,
     ringPlacementCountPrompt: sandboxRingPlacementCountPrompt,
     closeRingPlacementCountPrompt,
     confirmRingPlacementCountPrompt,
@@ -873,8 +814,6 @@ export const SandboxGameHost: React.FC = () => {
     setIsSandboxVictoryModalDismissed,
     setSandboxMode,
   });
-
-  const isMobile = useIsMobile();
 
   // Consume any recent line highlights from the sandbox engine whenever the
   // sandbox state version advances. Highlights are cleared automatically
@@ -1006,20 +945,6 @@ export const SandboxGameHost: React.FC = () => {
   const handleStartLocalGame = async () => {
     await lifecycleActions.startGame(config);
   };
-
-  // Tutorial hints for "Learn the Basics" mode
-  // Active when in beginner mode and hints are enabled
-  const isLearnBasicsMode = isBeginnerMode && onboardingState.tutorialHintsEnabled;
-  const { currentHint, dismissHint, getTeachingTopic } = useTutorialHints({
-    gameState: sandboxGameState,
-    isLearnMode: isLearnBasicsMode,
-    seenPhases: onboardingState.seenTutorialPhases,
-    hintsEnabled: onboardingState.tutorialHintsEnabled,
-  });
-
-  // Teaching overlay state for "Learn More" from hints
-  const [showTeachingOverlay, setShowTeachingOverlay] = useState(false);
-  const [teachingTopic, setTeachingTopic] = useState<TeachingTopic | null>(null);
 
   // AI tracking: timing, diagnostics, ladder health via extracted hook
   const { state: aiTrackingState, actions: aiTrackingActions } = useSandboxAITracking(
@@ -1362,44 +1287,11 @@ export const SandboxGameHost: React.FC = () => {
   const sandboxBoardState: BoardState | null = displayGameState?.board ?? null;
 
   // Move animations - auto-detects moves from game state changes
-  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState, {
-    enabled: !effectiveReducedMotion,
-  });
-
-  const sandboxGameOverBannerText =
-    sandboxVictoryResult && isSandboxVictoryModalDismissed && sandboxVictoryResult.reason
-      ? getGameOverBannerText(sandboxVictoryResult.reason)
-      : null;
+  const { pendingAnimation, clearAnimation } = useAutoMoveAnimation(sandboxGameState);
 
   const boardTypeValue = sandboxBoardState?.type ?? config.boardType;
   const boardChoice = BOARD_CHOICES.find(({ value }) => value === boardTypeValue);
   const boardDisplayLabel = boardChoice?.name ?? boardTypeValue;
-  const boardDisplaySubtitle = boardChoice?.note ?? '';
-
-  // When a ring elimination decision is active in the sandbox, repurpose the
-  // heuristic/status chip under the board as an explicit elimination prompt so
-  // it mirrors the backend HUD directive.
-  const isRingEliminationChoice =
-    (sandboxCaptureChoice ?? sandboxPendingChoice)?.type === 'ring_elimination';
-
-  // RR-DEBUG-2026-01-11: Log isRingEliminationChoice state
-  React.useEffect(() => {
-    if (sandboxPendingChoice?.type === 'ring_elimination' || isRingEliminationChoice) {
-      // eslint-disable-next-line no-console
-      console.log('[SandboxGameHost] isRingEliminationChoice debug:', {
-        isRingEliminationChoice,
-        sandboxPendingChoiceType: sandboxPendingChoice?.type,
-        sandboxCaptureChoiceType: sandboxCaptureChoice?.type,
-        activePendingChoiceType: (sandboxCaptureChoice ?? sandboxPendingChoice)?.type,
-      });
-    }
-  }, [isRingEliminationChoice, sandboxPendingChoice, sandboxCaptureChoice]);
-
-  // When a territory region-order decision is active, surface a territory-
-  // specific prompt chip so territory-processing phases receive the same
-  // high-attention treatment as line-formation eliminations.
-  const isRegionOrderChoice =
-    (sandboxCaptureChoice ?? sandboxPendingChoice)?.type === 'region_order';
 
   // RR-FIX-2026-01-12: Memoized valid moves to avoid redundant expensive calls.
   // Previously, getValidMoves() was called 11+ times per render cycle, each taking
@@ -1442,15 +1334,6 @@ export const SandboxGameHost: React.FC = () => {
   const territoryOptionMoves = React.useMemo(
     () => allValidMoves.filter((m) => m.type === 'choose_territory_option'),
     [allValidMoves]
-  );
-
-  // When in chain_capture with available continuation segments, surface an
-  // attention-style chip prompting the user to continue the chain. This mirrors
-  // backend HUD semantics for mandatory chain continuation.
-  const isChainCaptureContinuationStep = !!(
-    sandboxGameState &&
-    sandboxGameState.currentPhase === 'chain_capture' &&
-    chainContinueMoves.length > 0
   );
 
   // Extract chain capture path for visualization during chain_capture phase.
@@ -1512,9 +1395,6 @@ export const SandboxGameHost: React.FC = () => {
     sandboxPlayersList.find((p) => p.playerNumber === sandboxCurrentPlayerNumber) ??
     sandboxPlayersList[0];
 
-  const sandboxPhaseKey = sandboxGameState?.currentPhase ?? 'ring_placement';
-  const sandboxPhaseDetails = PHASE_COPY[sandboxPhaseKey] ?? PHASE_COPY.ring_placement;
-
   useEffect(() => {
     if (!sandboxGameState) {
       lastSandboxPhaseRef.current = null;
@@ -1525,39 +1405,6 @@ export const SandboxGameHost: React.FC = () => {
     const nextPhase = sandboxGameState.currentPhase;
 
     if (previousPhase !== nextPhase) {
-      const stacksSnapshot = Array.from(sandboxGameState.board.stacks.entries()).map(
-        ([key, stack]) => ({
-          key,
-          height: stack.stackHeight,
-          cap: stack.capHeight,
-          controllingPlayer: stack.controllingPlayer,
-        })
-      );
-
-      // eslint-disable-next-line no-console
-      console.log('[SandboxPhaseDebug][SandboxGameHost] Phase change in sandbox', {
-        from: previousPhase,
-        to: nextPhase,
-        currentPlayer: sandboxGameState.currentPlayer,
-        gameStatus: sandboxGameState.gameStatus,
-        stacks: stacksSnapshot,
-      });
-
-      if (nextPhase === 'line_processing') {
-        const formedLinesSnapshot =
-          sandboxGameState.board.formedLines?.map((line) => ({
-            player: line.player,
-            length: line.length,
-            positions: line.positions.map((pos) => positionToString(pos)),
-          })) ?? [];
-
-        // eslint-disable-next-line no-console
-        console.log(
-          '[SandboxPhaseDebug][SandboxGameHost] Entered line_processing with formedLines',
-          formedLinesSnapshot
-        );
-      }
-
       // RR-FIX-2026-01-11: Clear movement selection/targets when entering decision phases.
       // Otherwise, leftover movement highlights from previous phase appear during
       // line_processing/territory_processing, confusing the user.
@@ -1577,12 +1424,6 @@ export const SandboxGameHost: React.FC = () => {
             .filter((pos): pos is Position => pos !== undefined);
 
           if (eliminationTargets.length > 0) {
-            // eslint-disable-next-line no-console
-            console.log('[SandboxPhaseDebug] Setting elimination targets:', {
-              phase: nextPhase,
-              targetCount: eliminationTargets.length,
-              targets: eliminationTargets.map((p) => positionToString(p)),
-            });
             setValidTargets(eliminationTargets);
           }
         }
@@ -1748,19 +1589,6 @@ export const SandboxGameHost: React.FC = () => {
       }),
     };
 
-    // eslint-disable-next-line no-console
-    console.log('[SandboxGameHost] Derived ring_elimination choice from game state:', {
-      phase: sandboxGameState.currentPhase,
-      lastMoveType: lastMove.type,
-      choiceId: choice.id,
-      optionsCount: choice.options.length,
-      options: choice.options.map((opt) => ({
-        stackPosition: opt.stackPosition,
-        capHeight: opt.capHeight,
-        ringsToEliminate: opt.ringsToEliminate,
-      })),
-    });
-
     setSandboxPendingChoice(choice);
   }, [sandboxGameState, sandboxPendingChoice, setSandboxPendingChoice]);
 
@@ -1801,13 +1629,6 @@ export const SandboxGameHost: React.FC = () => {
         .filter((pos: Position | undefined): pos is Position => pos !== undefined);
 
       if (eliminationTargets.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log('[SandboxGameHost] Setting elimination targets from pending choice:', {
-          phase: sandboxGameState.currentPhase,
-          choiceId: sandboxPendingChoice.id,
-          targetCount: eliminationTargets.length,
-          targets: eliminationTargets.map((p) => positionToString(p)),
-        });
         lastProcessedPendingChoiceIdRef.current = sandboxPendingChoice.id;
         setValidTargets(eliminationTargets);
         return;
@@ -1836,13 +1657,6 @@ export const SandboxGameHost: React.FC = () => {
       }
 
       if (territorySpaces.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log('[SandboxGameHost] Setting territory targets from pending choice:', {
-          phase: sandboxGameState.currentPhase,
-          choiceId: sandboxPendingChoice.id,
-          targetCount: territorySpaces.length,
-          targets: territorySpaces.map((p) => positionToString(p)),
-        });
         lastProcessedPendingChoiceIdRef.current = sandboxPendingChoice.id;
         setValidTargets(territorySpaces);
         return;
@@ -1864,12 +1678,6 @@ export const SandboxGameHost: React.FC = () => {
         .filter((pos): pos is Position => pos !== undefined);
 
       if (eliminationTargets.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log('[SandboxGameHost] Initializing elimination targets:', {
-          phase: sandboxGameState.currentPhase,
-          targetCount: eliminationTargets.length,
-          targets: eliminationTargets.map((p) => positionToString(p)),
-        });
         setValidTargets(eliminationTargets);
         return;
       }
@@ -1891,12 +1699,6 @@ export const SandboxGameHost: React.FC = () => {
       }
 
       if (claimableSpaces.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log('[SandboxGameHost] Initializing territory claim targets:', {
-          phase: sandboxGameState.currentPhase,
-          targetCount: claimableSpaces.length,
-          territories: Array.from(territories.keys()),
-        });
         setValidTargets(claimableSpaces);
       }
     }
@@ -1909,17 +1711,35 @@ export const SandboxGameHost: React.FC = () => {
     territoryOptionMoves,
   ]);
 
-  const humanSeatCount = sandboxPlayersList.filter((p) => p.type === 'human').length;
-  const aiSeatCount = sandboxPlayersList.length - humanSeatCount;
-
   // AI tracking effects (thinking state, auto-trigger) are now managed by useSandboxAITracking hook
 
   // Clock state and effects are now managed by useSandboxClock hook
   // (initialization, turn change handling, and decrement interval)
 
+  // Before a player picks anything, show where a ring may go, as online games do.
+  const isPersonsTurn = sandboxCurrentPlayer?.type === 'human';
+  const placementTargets = React.useMemo(
+    () =>
+      isPersonsTurn && displayGameState === sandboxGameState
+        ? allValidMoves.filter((move) => move.type === 'place_ring').map((move) => move.to)
+        : [],
+    [allValidMoves, displayGameState, isPersonsTurn, sandboxGameState]
+  );
+
   // Derive board VM + HUD-like summaries
+  // Until something is picked, marks left over from an area or a payment say nothing
+  // about this move, so only the places for a new ring count.
+  const nothingPicked =
+    !selected &&
+    !sandboxPendingChoice &&
+    (sandboxGameState?.currentPhase === 'ring_placement' ||
+      sandboxGameState?.currentPhase === 'movement');
   const primaryValidTargets =
-    sandboxCaptureTargets.length > 0 ? sandboxCaptureTargets : validTargets;
+    sandboxCaptureTargets.length > 0
+      ? sandboxCaptureTargets
+      : validTargets.length > 0 && !nothingPicked
+        ? validTargets
+        : placementTargets;
 
   const displayedValidTargets = overlays.showValidTargets ? primaryValidTargets : [];
 
@@ -1928,6 +1748,15 @@ export const SandboxGameHost: React.FC = () => {
   // take precedence over generic pending choices so that landing/target
   // geometry is always visible while the capture UI is open.
   const activePendingChoice: PlayerChoice | null = sandboxCaptureChoice ?? sandboxPendingChoice;
+
+  // Escape puts a picked stack back, except once a ring is down and has to move.
+  const canUnpick =
+    !!selected &&
+    isPersonsTurn &&
+    !activePendingChoice &&
+    (sandboxGameState?.currentPhase === 'ring_placement' ||
+      sandboxGameState?.currentPhase === 'movement') &&
+    sandboxGameState.moveHistory[sandboxGameState.moveHistory.length - 1]?.type !== 'place_ring';
 
   // For sandbox hosts, surface a simple decision countdown when the underlying
   // PlayerChoice exposes a timeoutMs. This keeps HUD time-pressure semantics
@@ -1945,27 +1774,6 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState && activePendingChoice
       ? deriveBoardDecisionHighlights(sandboxGameState, activePendingChoice)
       : undefined;
-
-  // RR-DEBUG-2026-01-10: Log decision highlights for territory elimination debugging
-  React.useEffect(() => {
-    if (activePendingChoice?.type === 'ring_elimination') {
-      // eslint-disable-next-line no-console
-      console.log('[SandboxGameHost] Ring elimination decision state:', {
-        hasGameState: !!sandboxGameState,
-        activePendingChoiceType: activePendingChoice?.type,
-        activePendingChoiceId: activePendingChoice?.id,
-        optionsCount:
-          activePendingChoice &&
-          'options' in activePendingChoice &&
-          Array.isArray(activePendingChoice.options)
-            ? activePendingChoice.options.length
-            : 0,
-        baseDecisionHighlightsChoiceKind: baseDecisionHighlights?.choiceKind,
-        baseDecisionHighlightsCount: baseDecisionHighlights?.highlights?.length ?? 0,
-        highlightPositions: baseDecisionHighlights?.highlights?.map((h) => h.positionKey),
-      });
-    }
-  }, [activePendingChoice, sandboxGameState, baseDecisionHighlights]);
 
   // Merge transient line highlights into the decision highlight model so
   // recently-collapsed lines receive a brief visual cue even when no
@@ -2094,43 +1902,6 @@ export const SandboxGameHost: React.FC = () => {
       })
     : null;
 
-  useEffect(() => {
-    if (!sandboxBoardState || !sandboxBoardViewModel) {
-      return;
-    }
-
-    if (sandboxPhaseKey !== 'line_processing') {
-      return;
-    }
-
-    const stacksSnapshot = Array.from(sandboxBoardState.stacks.entries()).map(([key, stack]) => ({
-      key,
-      height: stack.stackHeight,
-      cap: stack.capHeight,
-      controllingPlayer: stack.controllingPlayer,
-    }));
-
-    const decisionHighlightsSnapshot =
-      decisionHighlights?.highlights?.map((h) => h.positionKey) ?? [];
-
-    // eslint-disable-next-line no-console
-    console.log('[SandboxPhaseDebug][SandboxGameHost] BoardView props in line_processing', {
-      boardType: sandboxBoardState.type,
-      phase: sandboxPhaseKey,
-      stacks: stacksSnapshot,
-      selectedPosition: selected ? positionToString(selected) : null,
-      validTargets: displayedValidTargets.map((pos) => positionToString(pos)),
-      decisionHighlights: decisionHighlightsSnapshot,
-    });
-  }, [
-    sandboxBoardState,
-    sandboxBoardViewModel,
-    sandboxPhaseKey,
-    selected,
-    displayedValidTargets,
-    decisionHighlights,
-  ]);
-
   const sandboxVictoryViewModel = sandboxVictoryResult
     ? toVictoryViewModel(
         sandboxVictoryResult,
@@ -2138,9 +1909,8 @@ export const SandboxGameHost: React.FC = () => {
         sandboxGameState ?? undefined,
         {
           currentUserId: user?.id,
-          isDismissed: isSandboxVictoryModalDismissed,
+          you: humanSeat,
           colorVisionMode,
-          gameEndExplanation: sandboxGameEndExplanation,
         }
       )
     : null;
@@ -2163,96 +1933,29 @@ export const SandboxGameHost: React.FC = () => {
       })
     : null;
 
-  // Override player timeRemaining with sandbox clock times if enabled
-  if (sandboxHudVM && sandboxClockEnabled) {
+  // This page keeps its own clocks. Positions carry a time of their own, which
+  // means nothing in an untimed game or when looking back at an earlier move.
+  if (sandboxHudVM) {
+    const timed = sandboxClockEnabled && !isInReplayMode && !isViewingHistory;
     sandboxHudVM = {
       ...sandboxHudVM,
-      players: sandboxHudVM.players.map((p) => ({
-        ...p,
-        timeRemaining: sandboxPlayerTimes[p.playerNumber] ?? sandboxTimeControl.initialTimeMs,
-      })),
+      players: sandboxHudVM.players.map(({ timeRemaining: _stored, ...player }) =>
+        timed
+          ? {
+              ...player,
+              timeRemaining:
+                sandboxPlayerTimes[player.playerNumber] ?? sandboxTimeControl.initialTimeMs,
+            }
+          : player
+      ),
     };
   }
-
-  // Create TimeControl object for HUD when clock is enabled
-  const sandboxTimeControlForHud: TimeControl | undefined = sandboxClockEnabled
-    ? {
-        initialTime: Math.round(sandboxTimeControl.initialTimeMs / 1000),
-        increment: Math.round(sandboxTimeControl.incrementMs / 1000),
-        type: 'rapid' as const,
-      }
-    : undefined;
-
-  // Optional-capture HUD chip: when capture is available directly from the
-  // capture phase (with skip_capture as an option) but no explicit decision
-  // choice is active, surface a bright attention chip so players do not miss
-  // the opportunity.
-  // RR-FIX-2026-01-12: Use memoized captureMoves/skipCaptureMoves instead of getValidMoves
-  if (
-    sandboxHudVM &&
-    !sandboxHudVM.decisionPhase &&
-    sandboxGameState &&
-    sandboxGameState.gameStatus === 'active' &&
-    sandboxGameState.currentPhase === 'capture'
-  ) {
-    const hasCaptureMove = captureMoves.length > 0;
-    const hasSkipCaptureMove = skipCaptureMoves.length > 0;
-
-    if (hasCaptureMove) {
-      const actingPlayer =
-        sandboxGameState.players.find((p) => p.playerNumber === sandboxGameState.currentPlayer) ??
-        sandboxGameState.players[0];
-      const actingPlayerName = actingPlayer.username || `Player ${actingPlayer.playerNumber}`;
-
-      sandboxHudVM = {
-        ...sandboxHudVM,
-        decisionPhase: {
-          isActive: true,
-          actingPlayerNumber: actingPlayer.playerNumber,
-          actingPlayerName,
-          isLocalActor: true,
-          label: hasSkipCaptureMove
-            ? 'Optional capture available'
-            : 'Capture available from this stack',
-          description: hasSkipCaptureMove
-            ? 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture, or skip capture to continue this turn.'
-            : 'You may jump over a stack in a straight line (it need not be adjacent) for an overtaking capture from your last move.',
-          shortLabel: 'Capture opportunity',
-          timeRemainingMs: null,
-          showCountdown: false,
-          warningThresholdMs: undefined,
-          isServerCapped: undefined,
-          spectatorLabel: hasSkipCaptureMove
-            ? `${actingPlayerName} may choose an overtaking capture or skip.`
-            : `${actingPlayerName} may choose an overtaking capture.`,
-          statusChip: {
-            text: hasSkipCaptureMove
-              ? 'Capture available – tap a landing or skip'
-              : 'Capture available – tap a landing',
-            tone: 'attention',
-          },
-          canSkip: hasSkipCaptureMove,
-        },
-      };
-    }
+  if (sandboxHudVM) {
+    sandboxHudVM = { ...sandboxHudVM, players: namePlayers(sandboxHudVM.players, humanSeat) };
   }
 
-  // Short, phase-specific hint for touch controls, derived from the HUD
-  // decision view model where applicable. This keeps SandboxTouchControlsPanel
-  // rules-agnostic while still surfacing decision context for touch users.
-  const isDecisionPhaseForTouchHint =
-    sandboxPhaseKey === 'line_processing' ||
-    sandboxPhaseKey === 'territory_processing' ||
-    sandboxPhaseKey === 'chain_capture';
-
-  const sandboxTouchPhaseHint =
-    isDecisionPhaseForTouchHint && sandboxHudVM?.decisionPhase
-      ? (sandboxHudVM.decisionPhase.statusChip?.text ?? sandboxHudVM.decisionPhase.shortLabel)
-      : undefined;
   const canSkipTerritoryProcessing =
-    !!sandboxHudVM?.decisionPhase?.canSkip &&
-    !!sandboxPendingChoice &&
-    sandboxPendingChoice.type === 'region_order';
+    !!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order';
 
   const sandboxSquareRankFromBottom = boardTypeValue === 'square8' || boardTypeValue === 'square19';
   const sandboxEventLogViewModel = toEventLogViewModel(
@@ -2261,18 +1964,6 @@ export const SandboxGameHost: React.FC = () => {
     sandboxVictoryResult,
     { maxEntries: 40, boardType: boardTypeValue, squareRankFromBottom: sandboxSquareRankFromBottom }
   );
-
-  const selectedStackDetails = (() => {
-    if (!sandboxBoardState || !selected) return null;
-    const key = positionToString(selected);
-    const stack = sandboxBoardState.stacks.get(key);
-    if (!stack) return null;
-    return {
-      height: stack.stackHeight,
-      cap: stack.capHeight,
-      controllingPlayer: stack.controllingPlayer,
-    };
-  })();
 
   // The optional step the player at the board may turn down right now. Never
   // offered during the computer's turn or while looking back at earlier moves.
@@ -2328,6 +2019,213 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxStateVersion((v) => v + 1);
     clearSandboxSelection();
     maybeRunSandboxAiIfNeeded();
+  };
+
+  const canSwapColours =
+    humanToAct &&
+    sandboxGameState.players.length === 2 &&
+    sandboxGameState.rulesOptions?.swapRuleEnabled === true &&
+    !!sandboxEngine?.canCurrentPlayerSwapSides();
+
+  const swapColours = () => {
+    if (!sandboxEngine) return;
+    sandboxEngine.applySwapSidesForCurrentPlayer();
+    setSelected(undefined);
+    setValidTargets([]);
+    setSandboxPendingChoice(null);
+    setSandboxStateVersion((v) => v + 1);
+  };
+
+  const answerLineReward = (optionId: string) => {
+    if (!sandboxPendingChoice) return;
+    const resolver = sandboxChoiceResolverRef.current;
+    if (resolver) {
+      // With segments, the id names a move that maps to one of the two rules options.
+      resolver({
+        choiceId: sandboxPendingChoice.id,
+        playerNumber: sandboxPendingChoice.playerNumber,
+        choiceType: sandboxPendingChoice.type,
+        selectedOption: optionId,
+      } as PlayerChoiceResponseFor<PlayerChoice>);
+      sandboxChoiceResolverRef.current = null;
+    }
+    setSandboxPendingChoice(null);
+    setSandboxStateVersion((v) => v + 1);
+  };
+
+  const changePlacementCount = async (count: number) => {
+    if (!sandboxEngine || !selected) return;
+    if (!(await sandboxEngine.changePlacementCount(count))) return;
+    setValidTargets(sandboxEngine.getValidLandingPositionsForCurrentPlayer(selected));
+    setSandboxStateVersion((v) => v + 1);
+  };
+
+  const practice = lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
+  const help = useTurnHelp(
+    sandboxHudVM,
+    {
+      boardType: boardTypeValue,
+      numPlayers: sandboxPlayersList.length,
+      rulesConcept: practice?.rulesConcept,
+      scenarioId: practice?.id,
+    },
+    true
+  );
+
+  const thinkingAi =
+    sandboxGameState?.gameStatus === 'active'
+      ? sandboxGameState.players.find(
+          (p) =>
+            p.playerNumber === sandboxGameState.currentPlayer &&
+            p.type === 'ai' &&
+            p.aiProfile?.mode !== 'local_heuristic'
+        )
+      : undefined;
+
+  const nameOf = (player: number) =>
+    sandboxHudVM?.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
+
+  const renderGuide = () => {
+    if (!sandboxGameState) return null;
+    const phase = sandboxGameState.currentPhase;
+
+    if (isInReplayMode || isViewingHistory) {
+      return (
+        <TurnGuidePanel
+          phase={phase}
+          guide={{
+            title: isInReplayMode ? 'Watching a replay' : 'Looking back',
+            text: isInReplayMode
+              ? 'Use the playback controls to step through the game.'
+              : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`,
+            topic: null,
+          }}
+          actions={
+            isViewingHistory && !isInReplayMode ? (
+              <Button
+                onClick={() => {
+                  setIsViewingHistory(false);
+                  setHistoryViewIndex(sandboxGameState.moveHistory.length);
+                }}
+              >
+                Back to the game
+              </Button>
+            ) : null
+          }
+        />
+      );
+    }
+
+    if (sandboxGameState.gameStatus !== 'active') {
+      return (
+        <TurnGuidePanel
+          phase={phase}
+          guide={{
+            title: sandboxVictoryViewModel?.title ?? 'Game over',
+            text: sandboxVictoryViewModel?.description ?? '',
+            topic: null,
+          }}
+          actions={<Button onClick={() => void lifecycleActions.rematch()}>Play again</Button>}
+        />
+      );
+    }
+
+    const isHuman = sandboxCurrentPlayer?.type === 'human';
+    const pickedStack = selected && sandboxGameState.board.stacks.get(positionToString(selected));
+    const placement = humanToAct ? (sandboxEngine?.getPlacementChoice?.() ?? null) : null;
+    const { topic, ...guideText } = getTurnGuide({
+      phase,
+      actor: {
+        name: nameOf(sandboxGameState.currentPlayer),
+        kind: !isHuman ? 'computer' : humanSeat === undefined ? 'local' : 'you',
+      },
+      choice: activePendingChoice,
+      canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
+      canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
+      picked: selected
+        ? {
+            height: pickedStack?.stackHeight ?? 0,
+            ...describeLandings(sandboxGameState.board, selected, validTargets),
+          }
+        : null,
+      canAddRing:
+        !!pickedStack &&
+        !placement &&
+        placementTargets.some((to) => positionToString(to) === positionToString(selected)),
+      mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
+      optionalStep,
+    });
+
+    return (
+      <TurnGuidePanel
+        phase={phase}
+        guide={{ ...guideText, topic }}
+        warning={humanToAct ? invalidMoveMessage : null}
+        lastTurn={
+          humanToAct && !selected
+            ? describeLastTurn(sandboxGameState.moveHistory, sandboxGameState.currentPlayer, nameOf)
+            : null
+        }
+        placement={
+          placement && { ...placement, onChoose: (count) => void changePlacementCount(count) }
+        }
+        countdownMs={
+          sandboxHudVM?.decisionPhase?.showCountdown
+            ? sandboxHudVM.decisionPhase.timeRemainingMs
+            : null
+        }
+        onHelp={topic ? () => help.showTopic(topic) : undefined}
+        actions={
+          optionalStep && (
+            <Button
+              variant="outline"
+              onClick={() => void declineOptionalStep()}
+              data-testid={`sandbox-skip-${optionalStep}-button`}
+            >
+              {DECLINE_LABEL[optionalStep]}
+            </Button>
+          )
+        }
+      >
+        {humanToAct && sandboxPendingChoice?.type === 'line_reward_option' && (
+          <LineRewardChoices choice={sandboxPendingChoice} onSelect={answerLineReward} />
+        )}
+        {canSwapColours && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-soft">
+              Or take over the first player's position. You can only do this now.
+            </p>
+            <Button variant="outline" onClick={swapColours}>
+              Swap colours
+            </Button>
+          </div>
+        )}
+        {thinkingAi && (
+          <AIThinkTimeProgress
+            isAiThinking={aiTrackingState.aiThinkingStartedAt !== null}
+            thinkingStartedAt={aiTrackingState.aiThinkingStartedAt}
+            aiDifficulty={
+              thinkingAi.aiProfile?.difficulty ??
+              thinkingAi.aiDifficulty ??
+              config.aiDifficulties[thinkingAi.playerNumber - 1] ??
+              5
+            }
+          />
+        )}
+        {help.situation && phase !== 'forced_elimination' && (
+          <div className="grid justify-items-start gap-1">
+            <p>
+              <b>{help.situation.title}.</b> {help.situation.body}
+            </p>
+            {help.showSituation && (
+              <Button variant="ghost" onClick={help.showSituation}>
+                Why this happens
+              </Button>
+            )}
+          </div>
+        )}
+      </TurnGuidePanel>
+    );
   };
 
   // Most global keyboard shortcuts are handled via useGlobalGameShortcuts.
@@ -2447,10 +2345,29 @@ export const SandboxGameHost: React.FC = () => {
     );
   }
 
-  // === Active sandbox game ===
+  // The active game
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="container mx-auto px-2 sm:px-4 py-2 sm:py-3 space-y-2 sm:space-y-2">
+    <div className="min-h-screen bg-ground text-ink">
+      <GameTopBar title={boardDisplayLabel} onShowControls={() => setShowBoardControls(true)}>
+        {lastLoadedScenario && (
+          <Button variant="ghost" size="sm" className="min-h-11!" onClick={handleResetScenario}>
+            Reset
+          </Button>
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          className="min-h-11!"
+          onClick={() => {
+            if (launchStage === 'checking') launch.cancel();
+            resetSandboxEngine();
+            resetGameUIState();
+          }}
+        >
+          Change setup
+        </Button>
+      </GameTopBar>
+      <div className="grid gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
         {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
@@ -2461,7 +2378,6 @@ export const SandboxGameHost: React.FC = () => {
         {sandboxStallWarning && (
           <StatusBanner
             variant="warning"
-            title="Sandbox warning"
             actions={
               <>
                 {developerToolsEnabled && (
@@ -2470,7 +2386,6 @@ export const SandboxGameHost: React.FC = () => {
                     variant="outline"
                     size="sm"
                     onClick={diagnosticsActions.copyAiTrace}
-                    className="text-[11px] px-3 py-1"
                   >
                     Copy AI trace
                   </Button>
@@ -2480,14 +2395,13 @@ export const SandboxGameHost: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   onClick={() => setSandboxStallWarning(null)}
-                  className="text-[11px] px-3 py-1"
                 >
                   Dismiss
                 </Button>
               </>
             }
           >
-            <span className="text-xs">{sandboxStallWarning}</span>
+            {sandboxStallWarning}
           </StatusBanner>
         )}
 
@@ -2499,342 +2413,236 @@ export const SandboxGameHost: React.FC = () => {
           onRetry={aiServiceActions.retryConnection}
           onDismiss={aiServiceActions.dismissMessage}
         />
-
-        {sandboxGameOverBannerText && (
-          <StatusBanner variant="success" title="Game over">
-            <span className="text-xs">{sandboxGameOverBannerText}</span>
-          </StatusBanner>
-        )}
-
-        {sandboxGameState && (
-          <VictoryModal
-            isOpen={!!sandboxVictoryResult && !isSandboxVictoryModalDismissed}
-            key={sandboxGameState.id}
-            viewModel={sandboxVictoryViewModel}
-            onReview={
-              sandboxEngine && sandboxGameState.moveHistory.length
-                ? () =>
-                    loadSandboxReview(sandboxGameState, (step) =>
-                      sandboxEngine.getStateAtMoveIndex(step)
-                    )
-                : undefined
-            }
-            gameEndExplanation={sandboxGameEndExplanation}
-            isSandbox
-            gameDurationMs={sandboxGameDurationMs}
-            aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
-            sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
-            onClose={() => {
-              setIsSandboxVictoryModalDismissed(true);
-            }}
-            onReturnToLobby={lifecycleActions.resetToSetup}
-            onRematch={lifecycleActions.rematch}
-            // Replay sharing
-            onSubmitForTraining={handleSubmitForTraining}
-            trainingSubmission={trainingSubmissionState}
-          />
-        )}
-
-        {/* RR-FIX-2026-01-12: Render LineRewardPanel for overlength line choices with segments */}
-        {sandboxPendingChoice &&
-          sandboxPendingChoice.type === 'line_reward_option' &&
-          sandboxPendingChoice.segments &&
-          sandboxPendingChoice.segments.length > 0 && (
-            <LineRewardPanel
-              choice={sandboxPendingChoice}
-              onSelect={(optionId) => {
-                const resolver = sandboxChoiceResolverRef.current;
-                if (resolver) {
-                  // When using segments, optionId is a move ID that maps to one of the canonical options
-                  resolver({
-                    choiceId: sandboxPendingChoice.id,
-                    playerNumber: sandboxPendingChoice.playerNumber,
-                    choiceType: sandboxPendingChoice.type,
-                    selectedOption: optionId as
-                      | 'option_1_collapse_all_and_eliminate'
-                      | 'option_2_min_collapse_no_elimination',
-                  } as PlayerChoiceResponseFor<PlayerChoice>);
-                  sandboxChoiceResolverRef.current = null;
-                }
-                setSandboxPendingChoice(null);
-                setSandboxStateVersion((v) => v + 1);
-              }}
-            />
-          )}
-
-        <ChoiceDialog
-          boardType={sandboxGameState?.boardType}
-          choice={
-            sandboxPendingChoice &&
-            sandboxPendingChoice.type !== 'ring_elimination' &&
-            sandboxPendingChoice.type !== 'region_order' &&
-            // Don't show ChoiceDialog for line_reward_option with segments (use LineRewardPanel instead)
-            !(
-              sandboxPendingChoice.type === 'line_reward_option' &&
-              sandboxPendingChoice.segments &&
-              sandboxPendingChoice.segments.length > 0
-            )
-              ? sandboxPendingChoice
-              : null
-          }
-          deadline={null}
-          onSelectOption={(choice, option) => {
-            const resolver = sandboxChoiceResolverRef.current;
-            if (resolver) {
-              resolver({
-                choiceId: choice.id,
-                playerNumber: choice.playerNumber,
-                choiceType: choice.type,
-                selectedOption: option,
-              } as PlayerChoiceResponseFor<PlayerChoice>);
-              sandboxChoiceResolverRef.current = null;
-            }
-            setSandboxPendingChoice(null);
-            // Bump sandbox state version so the AI turn loop
-            // and any derived view models observe the post-
-            // decision state (including advancing to an AI
-            // turn after line/territory decisions).
-            setSandboxStateVersion((v) => v + 1);
-          }}
-        />
-
-        <main className="flex flex-col lg:flex-row lg:gap-6 gap-4">
-          {/* Tutorial Hint Banner - shown in "Learn the Basics" mode */}
-          {/* RR-FIX-2026-01-14: Restructured to prevent overlap with board */}
-          {currentHint && isLearnBasicsMode && (
-            <aside className="flex-shrink-0 w-full lg:w-72 xl:w-80">
-              <TutorialHintBanner
-                hint={currentHint}
-                onDismiss={() => {
-                  markPhaseHintSeen(currentHint.phase);
-                  dismissHint();
-                }}
-                onLearnMore={() => {
-                  const topic = getTeachingTopic();
-                  if (topic) {
-                    setTeachingTopic(topic);
-                    setShowTeachingOverlay(true);
-                  }
-                }}
-                onDisableHints={() => {
-                  setTutorialHintsEnabled(false);
-                  dismissHint();
-                }}
-              />
-            </aside>
-          )}
-
-          {/* Board Section - extracted component */}
-          {sandboxBoardState && sandboxBoardViewModel && sandboxGameState && (
-            <SandboxBoardSection
-              boardState={sandboxBoardState}
-              boardViewModel={sandboxBoardViewModel}
-              gameState={sandboxGameState}
-              selectedPosition={selected}
-              validTargets={displayedValidTargets}
-              isInReplayMode={isInReplayMode}
-              pendingAnimation={pendingAnimation}
-              replayAnimation={replayAnimation}
-              chainCapturePath={chainCapturePath}
-              shakingCellKey={sandboxShakingCellKey}
-              overlays={{
-                showMovementGrid: overlays.showMovementGrid,
-                showLineOverlays: overlays.showLineOverlays,
-                showTerritoryOverlays: overlays.showTerritoryOverlays,
-              }}
-              boardDisplayLabel={boardDisplayLabel}
-              boardDisplaySubtitle={boardDisplaySubtitle}
-              config={config}
-              playersList={sandboxPlayersList}
-              currentPlayerNumber={sandboxCurrentPlayerNumber}
-              phaseDetails={sandboxPhaseDetails}
-              humanSeatCount={humanSeatCount}
-              aiSeatCount={aiSeatCount}
-              isBeginnerMode={isBeginnerMode}
-              developerToolsEnabled={developerToolsEnabled}
-              lastLoadedScenario={lastLoadedScenario}
-              gameEndExplanation={sandboxGameEndExplanation}
-              isRingEliminationChoice={isRingEliminationChoice}
-              isRegionOrderChoice={isRegionOrderChoice}
-              isChainCaptureContinuationStep={isChainCaptureContinuationStep}
-              decisionHighlights={decisionHighlights}
-              onCellClick={handleSandboxCellClick}
-              onCellDoubleClick={handleSandboxCellDoubleClick}
-              onCellContextMenu={handleSandboxCellContextMenu}
-              onCellLongPress={handleSandboxCellContextMenu}
-              onAnimationComplete={clearAnimation}
-              onReplayAnimationComplete={() => setReplayAnimation(null)}
-              onShowBoardControls={() => setShowBoardControls(true)}
-              onSaveState={() => diagnosticsActions.setShowSaveStateDialog(true)}
-              onExportScenario={diagnosticsActions.exportScenarioJson}
-              onCopyFixture={diagnosticsActions.copyTestFixture}
-              onLoadScenario={() => setShowScenarioPicker(true)}
-              onResetScenario={handleResetScenario}
-              onChangeSetup={() => {
-                if (launchStage === 'checking') launch.cancel();
-                resetSandboxEngine();
-                resetGameUIState();
-              }}
-              onModeChange={setSandboxMode}
-            />
-          )}
-
-          {/* Sidebar - extracted component */}
-          <SandboxGameSidebar
-            hudViewModel={sandboxHudVM}
-            gameState={sandboxGameState}
-            config={config}
-            timeControl={sandboxTimeControlForHud}
-            boardState={
-              sandboxBoardState
-                ? { type: sandboxBoardState.type, size: sandboxBoardState.size }
-                : null
-            }
-            isMobile={isMobile}
-            isLoggedIn={!!user}
-            isBeginnerMode={isBeginnerMode}
-            developerToolsEnabled={developerToolsEnabled}
-            lastLoadedScenario={lastLoadedScenario}
-            boardTypeValue={boardTypeValue}
-            numPlayers={sandboxPlayersList.length}
-            selectedPosition={selected}
-            selectedStackDetails={selectedStackDetails}
-            validTargets={validTargets}
-            primaryValidTargets={primaryValidTargets}
-            isCaptureDirectionPending={!!sandboxCaptureChoice}
-            captureTargets={sandboxCaptureTargets}
-            overlays={overlays}
-            phaseLabel={sandboxPhaseDetails.label}
-            phaseHint={sandboxTouchPhaseHint}
-            isRingEliminationChoice={isRingEliminationChoice}
-            isInReplayMode={isInReplayMode}
-            isViewingHistory={isViewingHistory}
-            historyViewIndex={historyViewIndex}
-            hasHistorySnapshots={hasHistorySnapshots}
-            showAdvancedSidebarPanels={showAdvancedSidebarPanels}
-            autoSaveGames={autoSaveGames}
-            gameSaveStatus={gameSaveStatus}
-            pendingLocalGames={pendingLocalGames}
-            syncState={syncState}
-            aiThinkingStartedAt={aiTrackingState.aiThinkingStartedAt}
-            aiLadderHealth={aiTrackingState.aiLadderHealth}
-            aiLadderHealthError={aiTrackingState.aiLadderHealthError}
-            aiLadderHealthLoading={aiTrackingState.aiLadderHealthLoading}
-            evaluationHistory={sandboxEvaluationHistory}
-            evaluationError={sandboxEvaluationError}
-            isEvaluating={isSandboxAnalysisRunning}
-            eventLogViewModel={sandboxEventLogViewModel}
-            sandboxEngine={sandboxEngine}
-            onSwapSides={() => {
-              if (sandboxEngine) {
-                sandboxEngine.applySwapSidesForCurrentPlayer();
-                setSelected(undefined);
-                setValidTargets([]);
-                setSandboxPendingChoice(null);
-                setSandboxStateVersion((v) => v + 1);
-              }
-            }}
-            onReplayStateChange={setReplayState}
-            onReplayModeChange={setIsInReplayMode}
-            onReplayAnimationChange={setReplayAnimation}
-            onForkFromReplay={handleForkFromReplay}
-            onHistoryIndexChange={(index) => {
-              setHistoryViewIndex(index);
-              if (sandboxGameState && index >= sandboxGameState.moveHistory.length) {
-                setIsViewingHistory(false);
-              }
-            }}
-            onExitHistoryView={() => {
-              setIsViewingHistory(false);
-              if (sandboxGameState) {
-                setHistoryViewIndex(sandboxGameState.moveHistory.length);
-              }
-            }}
-            onEnterHistoryView={() => setIsViewingHistory(true)}
-            onClearSelection={clearSandboxSelection}
-            onShowBoardControls={() => setShowBoardControls(true)}
-            onToggleMovementGrid={setShowMovementGrid}
-            onToggleValidTargets={setShowValidTargets}
-            onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
-            onToggleTerritoryOverlays={developerToolsEnabled ? setShowTerritoryOverlays : undefined}
-            onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
-            onToggleAutoSave={setAutoSaveGames}
-            onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
-            onCopyLadderHealth={aiTrackingActions.copyLadderHealth}
-            onCopyAiTrace={diagnosticsActions.copyAiTrace}
-            onCopyAiMeta={diagnosticsActions.copyAiMeta}
-            onExportScenario={diagnosticsActions.exportScenarioJson}
-            onCopyTestFixture={diagnosticsActions.copyTestFixture}
-            onRequestEvaluation={requestSandboxEvaluation}
-          />
-        </main>
-
-        <RingPlacementCountDialog
-          isOpen={!!sandboxRingPlacementCountPrompt}
-          maxCount={sandboxRingPlacementCountPrompt?.maxCount ?? 1}
-          legalCounts={sandboxRingPlacementCountPrompt?.legalCounts}
-          defaultCount={
-            sandboxRingPlacementCountPrompt?.isStackPlacement
-              ? 1
-              : Math.min(2, sandboxRingPlacementCountPrompt?.maxCount ?? 1)
-          }
-          isStackPlacement={sandboxRingPlacementCountPrompt?.isStackPlacement ?? false}
-          onClose={closeRingPlacementCountPrompt}
-          onConfirm={confirmRingPlacementCountPrompt}
-        />
-
-        <RecoveryLineChoiceDialog
-          boardType={boardTypeValue}
-          choices={sandboxRecoveryChoices}
-          onChoose={resolveSandboxRecoveryChoice}
-        />
-
-        <TerritoryRegionChoiceDialog
-          isOpen={!!sandboxTerritoryRegionPrompt}
-          options={sandboxTerritoryRegionPrompt?.options ?? []}
-          onClose={closeTerritoryRegionPrompt}
-          onConfirm={confirmTerritoryRegionPrompt}
-        />
-
-        {showBoardControls && (
-          <BoardControlsOverlay
-            mode="sandbox"
-            hasTouchControlsPanel
-            onClose={() => setShowBoardControls(false)}
-          />
-        )}
-
-        <ScenarioPickerModal
-          isOpen={showScenarioPicker}
-          onClose={() => setShowScenarioPicker(false)}
-          onSelectScenario={handleLoadScenario}
-          developerToolsEnabled={developerToolsEnabled}
-        />
-
-        <SaveStateDialog
-          isOpen={diagnosticsState.showSaveStateDialog}
-          onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
-          gameState={sandboxGameState}
-          onSaved={(scenario) => {
-            toast.success(`Saved state: ${scenario.name}`);
-          }}
-        />
-
-        {/* Teaching Overlay - shown when "Learn More" is clicked in tutorial hints */}
-        {teachingTopic && (
-          <TeachingOverlay
-            topic={teachingTopic}
-            isOpen={showTeachingOverlay}
-            onClose={() => {
-              setShowTeachingOverlay(false);
-              setTeachingTopic(null);
-            }}
-          />
-        )}
       </div>
 
-      {/* Outside the spaced column, which would leave a gap for it even while it is empty. */}
-      <OptionalMoveBar step={optionalStep} onDecline={() => void declineOptionalStep()} />
+      {sandboxGameState && (
+        <VictoryModal
+          isOpen={!!sandboxVictoryResult && !isSandboxVictoryModalDismissed}
+          key={sandboxGameState.id}
+          viewModel={sandboxVictoryViewModel}
+          onReview={
+            sandboxEngine && sandboxGameState.moveHistory.length
+              ? () =>
+                  loadSandboxReview(sandboxGameState, (step) =>
+                    sandboxEngine.getStateAtMoveIndex(step)
+                  )
+              : undefined
+          }
+          gameEndExplanation={sandboxGameEndExplanation}
+          isSandbox
+          gameDurationMs={sandboxGameDurationMs}
+          aiAverageThinkTimeMsByPlayer={sandboxAiAverageThinkTimeMsByPlayer}
+          sessionRecord={humanSeat === undefined ? null : sandboxSessionRecord}
+          onClose={() => {
+            setIsSandboxVictoryModalDismissed(true);
+          }}
+          onReturnToLobby={lifecycleActions.resetToSetup}
+          onRematch={lifecycleActions.rematch}
+          // Replay sharing
+          onSubmitForTraining={handleSubmitForTraining}
+          trainingSubmission={trainingSubmissionState}
+        />
+      )}
+
+      <ChoiceDialog
+        boardType={sandboxGameState?.boardType}
+        choice={
+          sandboxPendingChoice &&
+          sandboxPendingChoice.type !== 'ring_elimination' &&
+          sandboxPendingChoice.type !== 'region_order' &&
+          sandboxPendingChoice.type !== 'line_reward_option'
+            ? sandboxPendingChoice
+            : null
+        }
+        deadline={null}
+        onSelectOption={(choice, option) => {
+          const resolver = sandboxChoiceResolverRef.current;
+          if (resolver) {
+            resolver({
+              choiceId: choice.id,
+              playerNumber: choice.playerNumber,
+              choiceType: choice.type,
+              selectedOption: option,
+            } as PlayerChoiceResponseFor<PlayerChoice>);
+            sandboxChoiceResolverRef.current = null;
+          }
+          setSandboxPendingChoice(null);
+          // Bump sandbox state version so the AI turn loop
+          // and any derived view models observe the post-
+          // decision state (including advancing to an AI
+          // turn after line/territory decisions).
+          setSandboxStateVersion((v) => v + 1);
+        }}
+      />
+
+      {sandboxHudVM && (
+        <main id="main-content">
+          <GameTable
+            viewModel={sandboxHudVM}
+            nearPlayer={humanSeat ?? 1}
+            board={
+              sandboxBoardState &&
+              sandboxBoardViewModel && (
+                <SandboxBoardSection
+                  boardState={sandboxBoardState}
+                  boardViewModel={sandboxBoardViewModel}
+                  selectedPosition={selected}
+                  validTargets={displayedValidTargets}
+                  isInReplayMode={isInReplayMode}
+                  pendingAnimation={pendingAnimation}
+                  replayAnimation={replayAnimation}
+                  chainCapturePath={chainCapturePath}
+                  shakingCellKey={sandboxShakingCellKey}
+                  overlays={{
+                    showMovementGrid: overlays.showMovementGrid,
+                    showLineOverlays: overlays.showLineOverlays,
+                    showTerritoryOverlays: overlays.showTerritoryOverlays,
+                  }}
+                  decisionHighlights={decisionHighlights}
+                  onCellClick={handleSandboxCellClick}
+                  onCellDoubleClick={handleSandboxCellDoubleClick}
+                  onCellContextMenu={handleSandboxCellContextMenu}
+                  onCellLongPress={handleSandboxCellContextMenu}
+                  onClearSelection={canUnpick ? clearSandboxSelection : undefined}
+                  onAnimationComplete={clearAnimation}
+                  onReplayAnimationComplete={() => setReplayAnimation(null)}
+                  onShowBoardControls={() => setShowBoardControls(true)}
+                />
+              )
+            }
+            guide={renderGuide()}
+            tools={
+              <>
+                {practice?.rulesSnippet && (
+                  <section className="grid gap-1.5 pb-3">
+                    <h2 className="text-xl">Scenario: {practice.name}</h2>
+                    {practice.description && <p>{practice.description}</p>}
+                    <p className="text-soft">{practice.rulesSnippet}</p>
+                  </section>
+                )}
+                <SandboxGameTools
+                  gameState={sandboxGameState}
+                  config={config}
+                  boardState={
+                    sandboxBoardState
+                      ? { type: sandboxBoardState.type, size: sandboxBoardState.size }
+                      : null
+                  }
+                  isLoggedIn={!!user}
+                  isBeginnerMode={isBeginnerMode}
+                  developerToolsEnabled={developerToolsEnabled}
+                  boardName={boardDisplayLabel}
+                  ringGoal={sandboxHudVM?.victoryProgress?.ringElimination.threshold}
+                  territoryGoal={sandboxHudVM?.victoryProgress?.territory.threshold}
+                  overlays={overlays}
+                  isInReplayMode={isInReplayMode}
+                  isViewingHistory={isViewingHistory}
+                  historyViewIndex={historyViewIndex}
+                  hasHistorySnapshots={hasHistorySnapshots}
+                  showAdvancedSidebarPanels={showAdvancedSidebarPanels}
+                  autoSaveGames={autoSaveGames}
+                  gameSaveStatus={gameSaveStatus}
+                  pendingLocalGames={pendingLocalGames}
+                  syncState={syncState}
+                  aiLadderHealth={aiTrackingState.aiLadderHealth}
+                  aiLadderHealthError={aiTrackingState.aiLadderHealthError}
+                  aiLadderHealthLoading={aiTrackingState.aiLadderHealthLoading}
+                  evaluationHistory={sandboxEvaluationHistory}
+                  evaluationError={sandboxEvaluationError}
+                  isEvaluating={isSandboxAnalysisRunning}
+                  eventLogViewModel={sandboxEventLogViewModel}
+                  sandboxEngine={sandboxEngine}
+                  onReplayStateChange={setReplayState}
+                  onReplayModeChange={setIsInReplayMode}
+                  onReplayAnimationChange={setReplayAnimation}
+                  onForkFromReplay={handleForkFromReplay}
+                  onHistoryIndexChange={(index) => {
+                    setHistoryViewIndex(index);
+                    if (sandboxGameState && index >= sandboxGameState.moveHistory.length) {
+                      setIsViewingHistory(false);
+                    }
+                  }}
+                  onExitHistoryView={() => {
+                    setIsViewingHistory(false);
+                    if (sandboxGameState) {
+                      setHistoryViewIndex(sandboxGameState.moveHistory.length);
+                    }
+                  }}
+                  onEnterHistoryView={() => setIsViewingHistory(true)}
+                  onToggleMovementGrid={setShowMovementGrid}
+                  onToggleValidTargets={setShowValidTargets}
+                  onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
+                  onToggleTerritoryOverlays={
+                    developerToolsEnabled ? setShowTerritoryOverlays : undefined
+                  }
+                  onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
+                  onToggleAutoSave={setAutoSaveGames}
+                  onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
+                  onCopyLadderHealth={aiTrackingActions.copyLadderHealth}
+                  onCopyAiTrace={diagnosticsActions.copyAiTrace}
+                  onCopyAiMeta={diagnosticsActions.copyAiMeta}
+                  onExportScenario={diagnosticsActions.exportScenarioJson}
+                  onCopyTestFixture={diagnosticsActions.copyTestFixture}
+                  onRequestEvaluation={requestSandboxEvaluation}
+                  onSaveState={() => diagnosticsActions.setShowSaveStateDialog(true)}
+                  onLoadScenario={() => setShowScenarioPicker(true)}
+                  onDeveloperMode={(on) => setSandboxMode(on ? 'debug' : 'beginner')}
+                />
+              </>
+            }
+          />
+        </main>
+      )}
+
+      <RingPlacementCountDialog
+        isOpen={!!sandboxRingPlacementCountPrompt}
+        maxCount={sandboxRingPlacementCountPrompt?.maxCount ?? 1}
+        legalCounts={sandboxRingPlacementCountPrompt?.legalCounts}
+        defaultCount={
+          sandboxRingPlacementCountPrompt?.isStackPlacement
+            ? 1
+            : Math.min(2, sandboxRingPlacementCountPrompt?.maxCount ?? 1)
+        }
+        isStackPlacement={sandboxRingPlacementCountPrompt?.isStackPlacement ?? false}
+        onClose={closeRingPlacementCountPrompt}
+        onConfirm={confirmRingPlacementCountPrompt}
+      />
+
+      <RecoveryLineChoiceDialog
+        boardType={boardTypeValue}
+        choices={sandboxRecoveryChoices}
+        onChoose={resolveSandboxRecoveryChoice}
+      />
+
+      <TerritoryRegionChoiceDialog
+        isOpen={!!sandboxTerritoryRegionPrompt}
+        options={sandboxTerritoryRegionPrompt?.options ?? []}
+        boardType={boardTypeValue}
+        onClose={closeTerritoryRegionPrompt}
+        onConfirm={confirmTerritoryRegionPrompt}
+      />
+
+      {showBoardControls && (
+        <BoardControlsOverlay mode="sandbox" onClose={() => setShowBoardControls(false)} />
+      )}
+
+      <ScenarioPickerModal
+        isOpen={showScenarioPicker}
+        onClose={() => setShowScenarioPicker(false)}
+        onSelectScenario={handleLoadScenario}
+        developerToolsEnabled={developerToolsEnabled}
+      />
+
+      <SaveStateDialog
+        isOpen={diagnosticsState.showSaveStateDialog}
+        onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
+        gameState={sandboxGameState}
+        onSaved={(scenario) => {
+          toast.success(`Saved state: ${scenario.name}`);
+        }}
+      />
+
+      {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}
     </div>
   );
 };

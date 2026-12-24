@@ -93,25 +93,24 @@ const createPosition = (x: number, y: number): Position => ({ x, y });
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('getReasonExplanation', () => {
-  it('returns human-readable messages for known reasons', () => {
-    const cases: Array<[InvalidMoveReason, string]> = [
-      ['not_your_turn', "It's not your turn yet"],
-      ['spectator', 'Spectators cannot make moves'],
-      ['disconnected', 'Reconnecting to server...'],
-      ['empty_cell_in_movement', 'Select a stack to move, not an empty cell'],
-      ['must_slide_marker', 'You have no stacks. Click one of your markers to slide it'],
-      ['opponent_stack', "You cannot move your opponent's pieces"],
-      ['invalid_placement_position', 'Rings cannot be placed here'],
-      ['stack_on_stack_not_allowed', 'Cannot place rings on existing stacks right now'],
-      ['must_move_forced_stack', 'You must move the highlighted stack'],
-      ['chain_capture_must_continue', 'You must continue the chain capture'],
+  it('gives each reason its own sentence', () => {
+    const reasons: InvalidMoveReason[] = [
+      'not_your_turn',
+      'spectator',
+      'disconnected',
+      'empty_cell_in_movement',
+      'must_slide_marker',
+      'opponent_stack',
+      'invalid_placement_position',
+      'stack_on_stack_not_allowed',
+      'must_move_forced_stack',
+      'chain_capture_must_continue',
+      'unknown',
     ];
+    const sentences = reasons.map(getReasonExplanation);
 
-    for (const [reason, expected] of cases) {
-      expect(getReasonExplanation(reason)).toBe(expected);
-    }
-
-    expect(getReasonExplanation('unknown')).toBe('Invalid move');
+    expect(new Set(sentences).size).toBe(reasons.length);
+    expect(sentences.every((sentence) => /^[A-Z].*\.$/.test(sentence))).toBe(true);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   AccessibilityProvider,
   type ColorVisionMode,
 } from '../../../src/client/contexts/AccessibilityContext';
+import { ThemeProvider } from '../../../src/client/contexts/ThemeContext';
 import { getPlayerColors } from '../../../src/client/adapters/gameViewModels';
 import { compactChainBank, type ChainPuzzle } from '../../../src/shared/puzzles/compactChainBank';
 
@@ -119,6 +120,27 @@ describe('puzzle loading', () => {
       expect(legend).toHaveTextContent('Player ' + player + ' (' + name + ')');
       const { ring, ringBorder } = getPlayerColors(player, colorVisionMode);
       expect(legend.querySelector('[aria-hidden="true"]')).toHaveClass(ring, ringBorder);
+    });
+
+    it.each([
+      ['poster', 1, 'blue'],
+      ['poster', 2, 'yellow'],
+      ['chart', 1, 'plum'],
+      ['chart', 2, 'blue'],
+    ])("names the %s look's own colour for player %i", async (look, player, name) => {
+      const puzzle = bank.puzzles.find((p: ChainPuzzle) => p.state.currentPlayer === player);
+      localStorage.setItem('ringrift:look', look);
+      request.mockResolvedValueOnce(good);
+      render(
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/puzzles?id=' + encodeURIComponent(puzzle.id)]}>
+            <ChainPuzzlePage />
+          </MemoryRouter>
+        </ThemeProvider>
+      );
+      await advance(0);
+      expect(screen.getByText(/^Player [12] /)).toHaveTextContent(`Player ${player} (${name})`);
+      localStorage.removeItem('ringrift:look');
     });
   });
 

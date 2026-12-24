@@ -18,9 +18,10 @@
   --ring-offset-shadow: 0 0 #000;
 }
 
-/* Stronger borders throughout */
-.high-contrast * {
-  border-width: 2px !important;
+/* Stronger lines and secondary text throughout */
+html.high-contrast {
+  --color-line: var(--color-ink);
+  --color-soft: var(--color-ink);
 }
 
 /* Ensure focus indicators are highly visible */
@@ -43,7 +44,7 @@
 }
 
 /* Stronger button contrasts */
-.high-contrast button,
+.high-contrast button:not(.board-space),
 .high-contrast [role='button'] {
   border: 2px solid currentColor !important;
 }

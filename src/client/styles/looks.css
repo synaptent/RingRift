@@ -3,7 +3,8 @@
 
    A look is a set of values for the variables below. Components name the role
    (ground, ink, accent, wood, player 1) and never a colour, so another look only
-   has to supply its own values. "Tabletop" is the standard look: a wooden board
+   has to supply its own values (alternate-looks.css) and its own drawing of the
+   pieces (components/board/flatPieces.tsx). "Tabletop" is the standard look: a wooden board
    on a dark plum table.
    ========================================================================== */
 
@@ -39,6 +40,10 @@
   --color-accent-edge: #a8371a;
   --color-on-accent: #2a0f08;
 
+  /* The empty part of a score bar, and the rim that sets a seat's colour off */
+  --color-track: var(--color-ground);
+  --color-rim: transparent;
+
   /* The wooden board */
   --color-wood: #dca568;
   --color-wood-light: #e9b87c;
@@ -55,18 +60,22 @@
   --color-p1-side: #b83c1c;
   --color-p1-shine: #ff9473;
   --color-p1-hole: #8a2a12;
+  --color-on-p1: #2a0f08;
   --color-p2: #2fa7a0;
   --color-p2-side: #1b6f6b;
   --color-p2-shine: #74d3cb;
   --color-p2-hole: #125250;
+  --color-on-p2: #0c2b29;
   --color-p3: #f5cd45;
   --color-p3-side: #b88a12;
   --color-p3-shine: #ffe89a;
   --color-p3-hole: #7d5b05;
+  --color-on-p3: #33180c;
   --color-p4: #5a4fb0;
   --color-p4-side: #3a3180;
   --color-p4-shine: #9d94e6;
   --color-p4-hole: #251e5c;
+  --color-on-p4: #ffffff;
 
   /* The app's existing colour names, retuned to the plum table. */
   --color-slate-50: #fff8f0;
@@ -257,11 +266,53 @@ html.light {
     accent-color: var(--color-accent);
   }
 
+  .volume-slider {
+    width: 100%;
+    height: 2.75rem;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .volume-slider:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .volume-slider::-webkit-slider-runnable-track {
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--color-line);
+  }
+
+  .volume-slider::-moz-range-track {
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--color-line);
+  }
+
+  .volume-slider::-webkit-slider-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: -0.5625rem;
+    appearance: none;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
+  .volume-slider::-moz-range-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
   /* A radio button drawn as a card. The whole card is the target. */
   .choice {
     position: relative;
     cursor: pointer;
-    border-radius: 1rem;
+    border-radius: var(--radius-2xl);
     border: 3px solid transparent;
     background: var(--color-raised);
   }
