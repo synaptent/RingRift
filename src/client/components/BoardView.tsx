@@ -302,13 +302,38 @@ export const BoardView: React.FC<BoardViewProps> = ({
     clickAfterTap: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     activeKey: string | null;
+    longPressKey: string | null;
   }>({
     lastTapKey: null,
     lastTapTime: 0,
     clickAfterTap: false,
     longPressTimer: null,
     activeKey: null,
+    longPressKey: null,
   });
+
+  // The native menu and our timer can arrive in either order for the same touch.
+  const fireLongPress = (pos: Position, key: string) => {
+    const ts = touchStateRef.current;
+    if (ts.activeKey !== key || ts.longPressKey === key) return;
+    if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
+    ts.longPressTimer = null;
+    ts.lastTapKey = null;
+    ts.longPressKey = key;
+    (onCellLongPress ?? onCellContextMenu)?.(pos);
+  };
+
+  // After release only suppress events identified as touch, never a new mouse or key action.
+  const followsLongPress = (e: React.MouseEvent, key: string) => {
+    const event = e.nativeEvent as MouseEvent & {
+      pointerType?: string;
+      sourceCapabilities?: { firesTouchEvents?: boolean };
+    };
+    return (
+      touchStateRef.current.longPressKey === key &&
+      (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
+    );
+  };
 
   const clearPendingLongPress = useCallback(() => {
     const ts = touchStateRef.current;
@@ -319,13 +344,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ts.activeKey = null;
   }, []);
 
-  useEffect(() => clearPendingLongPress, [clearPendingLongPress]);
-
-  useEffect(() => {
-    if (isSpectator) {
+  // Replay removes the live handlers without unmounting the board. Retire both
+  // halves of a gesture on that boundary, but not on ordinary handler re-renders.
+  const canLongPress = !!(onCellLongPress || onCellContextMenu);
+  const canDoubleTap = !!onCellDoubleClick;
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    return () => {
       clearPendingLongPress();
-    }
-  }, [isSpectator, clearPendingLongPress]);
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+    };
+  }, [isSpectator, canLongPress, canDoubleTap, clearPendingLongPress]);
 
   // Screen reader announcements
   const [announcement, setAnnouncement] = useState<string>('');
@@ -836,12 +866,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
       const ts = touchStateRef.current;
       if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
       ts.activeKey = key;
-      ts.longPressTimer = setTimeout(() => {
-        ts.longPressTimer = null;
-        if (ts.activeKey !== key) return;
-        ts.activeKey = null;
-        (onCellLongPress ?? onCellContextMenu)?.(pos);
-      }, LONG_PRESS_DELAY_MS);
+      ts.longPressKey = null;
+      ts.longPressTimer = setTimeout(() => fireLongPress(pos, key), LONG_PRESS_DELAY_MS);
     },
     onTouchEnd: (e: React.TouchEvent) => {
       if (isSpectator) return;
@@ -853,6 +879,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       }
       if (!wasActive) return;
       ts.activeKey = null;
+      if (ts.longPressKey === key) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
         e.preventDefault();
@@ -1012,13 +1039,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
         onClick={(e) => {
           if (isSpectator) return;
           const ts = touchStateRef.current;
+          if ((onCellLongPress || onCellContextMenu) && followsLongPress(e, key)) return;
           ts.clickAfterTap = ts.lastTapKey === key;
           dispatchCellClick(pos, e.detail, onCellClick);
         }}
         onDoubleClick={(e) => !isSpectator && dispatchCellClick(pos, e.detail, onCellDoubleClick)}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!isSpectator) onCellContextMenu?.(pos);
+          if (isSpectator || followsLongPress(e, key)) return;
+          if (touchStateRef.current.activeKey === key) fireLongPress(pos, key);
+          else onCellContextMenu?.(pos);
         }}
         onFocus={() => setFocusedPosition(pos)}
         {...touchHandlers(pos, key)}
