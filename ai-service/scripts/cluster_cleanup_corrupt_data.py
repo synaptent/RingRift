@@ -129,6 +129,9 @@ def run_cleanup_local(
         ]
 
         proc = subprocess.run(analyze_cmd, capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0 or "Corrupt games:" not in proc.stdout:
+            result.error = f"analyze failed (rc={proc.returncode}): {proc.stderr.strip()[-200:]}"
+            return result
 
         # Parse analyze output
         for line in proc.stdout.split("\n"):
@@ -151,6 +154,9 @@ def run_cleanup_local(
             ]
 
             proc = subprocess.run(delete_cmd, capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0:
+                result.error = f"delete failed (rc={proc.returncode}): {proc.stderr.strip()[-200:]}"
+                return result
 
             # Parse delete output
             for line in proc.stdout.split("\n"):
@@ -346,7 +352,10 @@ def verify_cleanup(storage_paths: list[dict[str, str]]) -> bool:
         for db_path in databases:
             result = run_cleanup_local(str(db_path), confirm=False)
 
-            if result.corrupt_games > 0:
+            if result.error:
+                logger.error(f"  {db_path}: Could not be checked - {result.error}")
+                all_clean = False
+            elif result.corrupt_games > 0:
                 logger.error(f"  {db_path}: Still has {result.corrupt_games} corrupt games!")
                 all_clean = False
             else:

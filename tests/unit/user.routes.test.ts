@@ -218,7 +218,10 @@ describe('User HTTP routes', () => {
       const res = await request(createTestApp()).get(url).expect(200);
       expect(mockFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({ allowSpectators: true, status: 'completed' }),
+          where: expect.objectContaining({
+            allowSpectators: true,
+            status: { in: ['completed', 'finished'] },
+          }),
         })
       );
       expect(res.body.data).toMatchObject({ recentGamesAvailable: true, recentGames: [] });

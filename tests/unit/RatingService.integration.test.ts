@@ -315,6 +315,45 @@ describe('RatingService - Database Integration', () => {
       expect(result).toBeNull();
     });
 
+    it('should return null for deactivated/deleted user without querying rank', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'deleted-123',
+        username: 'DeletedPlayer_abc',
+        rating: 1400,
+        gamesPlayed: 15,
+        gamesWon: 9,
+        isActive: false,
+      });
+
+      const result = await RatingService.getPlayerRating('deleted-123');
+
+      expect(result).toBeNull();
+      expect(mockPrisma.user.count).not.toHaveBeenCalled();
+    });
+
+    it('should count only active ranked players (gamesPlayed > 0) when computing rank', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-low',
+        username: 'activeplayer',
+        rating: 1150,
+        gamesPlayed: 12,
+        gamesWon: 4,
+        isActive: true,
+      });
+      mockPrisma.user.count.mockResolvedValue(3);
+
+      const result = await RatingService.getPlayerRating('user-low');
+
+      expect(result?.rank).toBe(4);
+      expect(mockPrisma.user.count).toHaveBeenCalledWith({
+        where: {
+          isActive: true,
+          gamesPlayed: { gt: 0 },
+          rating: { gt: 1150 },
+        },
+      });
+    });
+
     it('should throw when database unavailable', async () => {
       mockGetDatabaseClient.mockReturnValue(null);
 

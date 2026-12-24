@@ -898,6 +898,10 @@ class GumbelMCTSAI(BaseAI):
             self._move_key_memo = {}
             with self._own_deadline():
                 best_move = self._gumbel_mcts_search(game_state, valid_moves)
+            if self._use_gpu_tree and self._deadline_hit():
+                # A CPU fallback cut short says nothing about the tree's speed.
+                # A finished tree search reports its own count below.
+                sims_this_move = None
         finally:
             self._leaf_memo = None
             self._leaf_memo_bytes = 0
@@ -1127,7 +1131,13 @@ class GumbelMCTSAI(BaseAI):
                 # Use logger.exception() for safe exception logging (avoids __str__ crash)
                 record_fallback("search_backend_failed")
                 logger.exception("GPU tree search failed, falling back to CPU")
-                # Fall through to CPU implementation
+                # Fall through to CPU implementation, which has its own clock
+                # and must stop at the caller's deadline too.
+                limit = active_deadline()
+                if limit is not None:
+                    at = time.perf_counter() + limit - time.monotonic()
+                    own = self._hard_deadline_at
+                    self._hard_deadline_at = at if own is None else min(own, at)
 
         self._begin_mp_search(game_state)
 

@@ -16,6 +16,7 @@ import {
   userSearchRateLimiter,
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
+import { p2002Target } from '../utils/prismaErrors';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -54,30 +55,6 @@ const OUTCOMES_WITH_A_WINNER: ReadonlySet<string> = new Set([
   'timeout',
   'resignation',
 ]);
-
-/**
- * Field names or constraint name behind a Prisma P2002, as a string list.
- * Classic engine: `meta.target` (array of fields, or a constraint name).
- * Driver adapters (PrismaPg): `meta.driverAdapterError.cause.constraint` is
- * `{ fields: [...] }` or `{ index: '<constraint name>' }`, and there is no target.
- * Returns [] when the meta has none of these shapes.
- */
-function p2002Target(meta: unknown): string[] {
-  const m = meta as
-    | {
-        target?: unknown;
-        driverAdapterError?: { cause?: { constraint?: { fields?: unknown; index?: unknown } } };
-      }
-    | null
-    | undefined;
-  const rawTarget = m?.target;
-  if (Array.isArray(rawTarget)) return rawTarget.map(String);
-  if (rawTarget) return [String(rawTarget)];
-  const constraint = m?.driverAdapterError?.cause?.constraint;
-  if (Array.isArray(constraint?.fields)) return constraint.fields.map(String);
-  if (typeof constraint?.index === 'string') return [constraint.index];
-  return [];
-}
 
 /**
  * @openapi
@@ -449,7 +426,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
         },
         orderBy: { endedAt: 'desc' },
         take: 10,
@@ -615,7 +592,9 @@ router.get(
       ],
     };
 
-    if (status) {
+    if (status === PrismaGameStatus.completed) {
+      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
+    } else if (status) {
       whereClause.status = status;
     }
 
@@ -1247,7 +1226,7 @@ router.get(
             { player3Id: userId },
             { player4Id: userId },
           ],
-          status: PrismaGameStatus.completed,
+          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
           allowSpectators: true,
         },
         orderBy: { endedAt: 'desc' },
