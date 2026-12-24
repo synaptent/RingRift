@@ -84,10 +84,13 @@ const truncateBody = (body: unknown, maxSize: number): unknown => {
  * Get content length from response headers.
  */
 const getContentLength = (res: Response): number | undefined => {
-  const contentLength = res.get('content-length');
-  if (contentLength) {
-    const parsed = parseInt(contentLength, 10);
-    return isNaN(parsed) ? undefined : parsed;
+  const contentLength = res.get('content-length') as string | number | string[] | undefined;
+  if (contentLength !== undefined && contentLength !== null && !Array.isArray(contentLength)) {
+    const trimmed = String(contentLength).trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      return Number.isSafeInteger(parsed) ? parsed : undefined;
+    }
   }
   return undefined;
 };
@@ -125,7 +128,8 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
       requestId,
       method: req.method,
       path: safePath,
-      query: req.query && Object.keys(req.query).length > 0 ? req.query : undefined,
+      query:
+        req.query && Object.keys(req.query).length > 0 ? maskSensitiveData(req.query) : undefined,
       ip: req.ip || req.socket?.remoteAddress,
       userAgent: req.get('user-agent'),
     };
