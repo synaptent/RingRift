@@ -444,6 +444,9 @@ jobs:
             -v "$PWD/ai-service/scripts/check_playable_ladder.py:/tmp/check_playable_ladder.py:ro" \
             ringrift-ai-service:test python /tmp/check_playable_ladder.py
 
+      - name: Stop the service during a move
+        run: ai-service/scripts/check_container_stop.sh ringrift-ai-service:test
+
   orchestrator-parity:
     name: Orchestrator Parity (TS orchestrator + Python contracts)
     runs-on: ubuntu-latest
