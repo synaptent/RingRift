@@ -161,8 +161,10 @@ def _read_sync_status() -> dict[str, Any]:
 
     manager = running_daemon_manager()
     if manager is not None:
+        from app.coordination.daemon_types import DaemonState
+
         managed = manager.get_status().get("daemons", {}).get("auto_sync", {})
-        if managed.get("state") == "running":
+        if managed.get("state") == DaemonState.RUNNING.value:
             return {"running": True}
 
     return {"running": False}
@@ -473,10 +475,10 @@ class AggregatedHealthResponse(BaseModel):
     p2p_total_peers: int | None = Field(None, description="Total configured P2P peers")
 
     # Daemon health
-    daemon_healthy: bool | None = Field(None, description="All critical daemons running")
+    daemon_healthy: bool | None = Field(None, description="No daemon has failed")
     daemon_running_count: int | None = Field(None, description="Number of running daemons")
     daemon_total_count: int | None = Field(None, description="Total registered daemons")
-    daemon_unhealthy: list[str] = Field(default_factory=list, description="Unhealthy daemon names")
+    daemon_unhealthy: list[str] = Field(default_factory=list, description="Names of the failed daemons")
 
     # Component registry health
     components_healthy: bool | None = Field(None, description="All components healthy")
@@ -492,9 +494,9 @@ class AggregatedHealthResponse(BaseModel):
     should_pause: bool | None = Field(None, description="Whether spawning should pause")
 
     # Event system health
-    events_healthy: bool | None = Field(None, description="Event router operational")
-    events_queue_depth: int | None = Field(None, description="Pending event queue depth")
-    events_total_processed: int | None = Field(None, description="Total events processed")
+    events_healthy: bool | None = Field(None, description="Event router operational, null when the router does not send it")
+    events_queue_depth: int | None = Field(None, description="Pending event queue depth, null when the router does not send it")
+    events_total_processed: int | None = Field(None, description="Total events processed, null when the router does not send it")
 
     # Sync status
     sync_running: bool | None = Field(None, description="Sync daemon running")
@@ -553,10 +555,14 @@ async def get_aggregated_health():
     if manager is None:
         not_running.append("daemons")
     else:
+        from app.coordination.daemon_types import DaemonState
+
+        # The last two are failures as well: the import failed, or it failed too often
+        failed_states = {DaemonState.FAILED.value, DaemonState.IMPORT_FAILED.value, DaemonState.DEGRADED.value}
         try:
             daemons = manager.get_status().get("daemons", {})
-            running = [name for name, d in daemons.items() if d.get("state") == "RUNNING"]
-            failed = [name for name, d in daemons.items() if d.get("state") == "FAILED"]
+            running = [name for name, d in daemons.items() if d.get("state") == DaemonState.RUNNING.value]
+            failed = [name for name, d in daemons.items() if d.get("state") in failed_states]
 
             response.daemon_total_count = len(daemons)
             response.daemon_running_count = len(running)
@@ -617,19 +623,23 @@ async def get_aggregated_health():
 
     # 5. Event router health
     event_router = running_event_router()
+    events_ok = True
     if event_router is None:
         not_running.append("events")
     else:
         try:
             stats = event_router.get_stats()
-            response.events_queue_depth = stats.get("queue_depth", 0)
-            response.events_total_processed = stats.get("total_processed", 0)
-            response.events_healthy = stats.get("healthy", True)
+            # The router sends none of these three today
+            response.events_queue_depth = stats.get("queue_depth")
+            response.events_total_processed = stats.get("total_processed")
+            response.events_healthy = stats.get("healthy")
 
-            if not response.events_healthy:
+            if response.events_healthy is False:
+                events_ok = False
                 errors.append("Events: Router unhealthy")
         except (AttributeError, RuntimeError) as e:
             logger.debug(f"EventRouter status unavailable: {e}")
+            events_ok = False
             errors.append("Events: Status unavailable")
 
     # 6. Sync daemon status
@@ -643,7 +653,8 @@ async def get_aggregated_health():
         logger.warning(f"Sync daemon status unavailable: {e}")
         errors.append("Sync: Status unavailable")
 
-    # Calculate overall status. The sync daemon does not count towards it.
+    # Calculate overall status. The sync daemon does not count towards it, and neither
+    # does an event router that runs but does not say whether it is healthy.
     response.errors = errors
     if response.p2p_healthy is not True or response.daemon_healthy is False or response.components_healthy is False:
         response.overall_healthy = False
@@ -654,7 +665,7 @@ async def get_aggregated_health():
     elif response.daemon_healthy is None or response.components_healthy is None:
         response.overall_healthy = False
         response.overall_status = "unhealthy"
-    elif not response.backpressure_ok or not response.events_healthy:
+    elif not response.backpressure_ok or not events_ok:
         response.overall_healthy = True  # Degraded but not critical
         response.overall_status = "degraded"
 

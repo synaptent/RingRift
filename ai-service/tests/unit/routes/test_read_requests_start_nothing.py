@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -28,6 +29,7 @@ import app.coordination.sync_router as sync_router
 import app.core.component_registry as component_registry
 import app.distributed.cluster_manifest as cluster_manifest
 import app.training.feedback_accelerator as feedback_accelerator
+from app.coordination.daemon_types import DaemonInfo, DaemonState, DaemonType
 from app.coordination.singleton_mixin import SingletonMixin
 from app.routes import cluster, running_parts, training
 
@@ -114,7 +116,7 @@ def everything_runs(nothing_runs, monkeypatch, tmp_path):
     registry.register("evaluator", instance=object())
     monkeypatch.setattr(component_registry, "_registry", registry)
 
-    monkeypatch.setattr(event_router, "_router", SimpleNamespace(get_stats=lambda: {"total_processed": 7}))
+    monkeypatch.setattr(event_router, "_router", SimpleNamespace(get_stats=lambda: {"total_processed": 7, "queue_depth": 0}))
     sync_status = {"node_id": "node-a", "running": True, "pending_games": 3, "stats": {"games_synced": 9}}
     monkeypatch.setattr(auto_sync_daemon, "_auto_sync_daemon", SimpleNamespace(get_status=lambda: sync_status))
     monkeypatch.setitem(
@@ -285,8 +287,50 @@ def test_health_reads_the_parts_that_run(everything_runs, ask):
     assert answer.components_registered == 1
     assert answer.backpressure_overall == pytest.approx(0.1)
     assert answer.backpressure_measured_at == 123.0
-    assert answer.events_total_processed == 7
+    assert (answer.events_queue_depth, answer.events_total_processed) == (0, 7)
     assert (answer.sync_running, answer.sync_pending) == (True, 3)
+
+
+@pytest.mark.parametrize("state", list(DaemonState))
+def test_health_knows_the_states_of_the_daemon_manager(state, everything_runs, ask, monkeypatch):
+    running, other = DaemonType.AUTO_SYNC, DaemonType.EVENT_ROUTER
+    parts = MagicMock(
+        _daemons={
+            running: DaemonInfo(daemon_type=running, state=DaemonState.RUNNING),
+            other: DaemonInfo(daemon_type=other, state=state),
+        }
+    )
+    # The answer that the real daemon manager builds, without creating one
+    status = daemon_manager.DaemonManager.get_status(parts)
+    monkeypatch.setitem(
+        SingletonMixin._instances, daemon_manager.DaemonManager, SimpleNamespace(get_status=lambda: status)
+    )
+    answer, _ = ask("/cluster/health/aggregated")
+
+    failed = state in (DaemonState.FAILED, DaemonState.IMPORT_FAILED, DaemonState.DEGRADED)
+    assert answer.daemon_total_count == 2
+    assert answer.daemon_running_count == (2 if state is DaemonState.RUNNING else 1)
+    assert answer.daemon_unhealthy == ([other.value] if failed else [])
+    assert answer.daemon_healthy is not failed
+    assert answer.overall_status == ("unhealthy" if failed else "healthy")
+
+
+def test_health_leaves_out_event_values_the_router_does_not_send(everything_runs, ask, monkeypatch):
+    # The answer that the real event router builds, without creating one
+    stats = event_router.UnifiedEventRouter.get_stats(MagicMock())
+    monkeypatch.setattr(event_router, "_router", SimpleNamespace(get_stats=lambda: stats))
+    answer, _ = ask("/cluster/health/aggregated")
+    assert (answer.events_healthy, answer.events_queue_depth, answer.events_total_processed) == (None, None, None)
+    # Unknown does not count for or against the overall health
+    assert (answer.errors, answer.not_running, answer.overall_status) == ([], [], "healthy")
+
+
+def test_health_reports_a_router_that_says_it_is_unhealthy(everything_runs, ask, monkeypatch):
+    monkeypatch.setattr(event_router, "_router", SimpleNamespace(get_stats=lambda: {"healthy": False}))
+    answer, _ = ask("/cluster/health/aggregated")
+    assert answer.events_healthy is False
+    assert answer.errors == ["Events: Router unhealthy"]
+    assert answer.overall_status == "degraded"
 
 
 def test_health_does_not_call_an_unmeasured_load_healthy(everything_runs, ask, monkeypatch):
