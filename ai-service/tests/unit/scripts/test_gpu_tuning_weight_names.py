@@ -50,3 +50,46 @@ def test_unified_script_passes_weights_the_games_can_read() -> None:
         (seen["opponent_weights"], HEURISTIC_V1_BALANCED),
     ]:
         assert _weights_used(passed) == [profile[name] for name in GPU_TUNABLE_WEIGHTS]
+
+
+class _Stop(Exception):
+    """Ends a tuning run once its search limits are known."""
+
+
+@pytest.mark.parametrize("script", ["run_gpu_cmaes", "run_distributed_gpu_cmaes"])
+def test_tuning_may_try_negative_weights(script: str, tmp_path, monkeypatch) -> None:
+    module = _load(script)
+    seen = {}
+
+    def fake_strategy(x0, sigma, options):
+        seen.update(options)
+        raise _Stop
+
+    monkeypatch.setattr("cma.CMAEvolutionStrategy", fake_strategy)
+    monkeypatch.setattr(module, "benchmark_parallel_games", lambda **_: {"games_per_second": [1.0]})
+    kwargs = {
+        "board_type": "square8",
+        "num_players": 2,
+        "generations": 1,
+        "population_size": 4,
+        "games_per_eval": 2,
+        "output_dir": str(tmp_path),
+    }
+    with pytest.raises(_Stop):
+        if script == "run_gpu_cmaes":
+            module.run_gpu_cmaes(**kwargs)
+        else:
+            monkeypatch.setattr(module, "require_cluster_auth_token", lambda: "token")
+            monkeypatch.setattr(
+                module.DistributedCoordinator, "check_workers", lambda self: {"worker": {"status": "healthy"}}
+            )
+            module.run_distributed_cmaes(worker_urls=["http://worker"], **kwargs)
+
+    lower, upper = seen["bounds"]
+    assert lower < 0 < upper
+
+
+def test_evotorch_tuning_may_try_negative_weights() -> None:
+    module = _load("run_evotorch_cmaes")
+    problem = module.HeuristicOptimizationProblem(games_per_eval=2, device=module.torch.device("cpu"))
+    assert float(problem.initial_lower_bounds.max()) < 0 < float(problem.initial_upper_bounds.min())

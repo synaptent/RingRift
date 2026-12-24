@@ -54,7 +54,7 @@ from app.ai.gpu_parallel_games import (
     benchmark_parallel_games,
     evaluate_candidate_fitness_gpu,
 )
-from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_gpu_cmaes")
@@ -351,7 +351,7 @@ def run_gpu_cmaes(
             "popsize": population_size,
             "seed": seed,
             "verbose": -1,
-            "bounds": [0.0, 10.0],  # Reasonable weight bounds
+            "bounds": list(GPU_TUNING_RANGE),
         },
     )
 

@@ -61,7 +61,7 @@ except ImportError:
     print("EvoTorch provides GPU-accelerated evolutionary algorithms.")
     sys.exit(1)
 
-from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
 
 # Logging
 logging.basicConfig(
@@ -176,7 +176,7 @@ class HeuristicOptimizationProblem(Problem):
         super().__init__(
             objective_sense="max",
             solution_length=NUM_WEIGHTS,
-            initial_bounds=(0.0, 10.0),  # Reasonable weight bounds
+            initial_bounds=GPU_TUNING_RANGE,
             dtype=torch.float32,
             device=device,
         )
