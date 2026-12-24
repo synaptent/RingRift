@@ -1225,7 +1225,7 @@ The Complete and Compact Rules now agree with this document on all of the points
 
 ## 12. Ambiguities and Underspecified Behaviors
 
-Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 lists a question that is still open, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
+Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 records a decision the engines do not follow yet, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
 
 ### 12.1 Forced elimination reachability
 
@@ -1265,16 +1265,16 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 - **Interpretation B (canonical).** Attribute eliminated rings to the player whose turn is currently being processed and who chooses to process the region (i.e., who pays the self-elimination cost).
 - **Canonical choice.** Interpretation B, encoded in RR-CANON-R145 and RR-CANON-R170, and consistent with Compact §6.4 / §7.1: the "moving player" who processes a region is always the credited cause.
 
-### 12.6 Open: the last player with any rings
+### 12.6 Decided: the last player with any rings
 
 - **Situation.** One player controls every stack on the board, and every other player has no rings anywhere (none in hand, none buried).
 - **What the rules say.** The game goes on until a victory in RR-CANON-R170–R173 is reached. That is usually a last-player-standing win three rounds later. If the remaining player runs out of moves first, a stalemate follows, and an opponent with more territory can win it.
-- **What the engines do.** The TypeScript and Python engines both end the game at once and give the win to the remaining player (`last_player_standing`).
-- **Status.** Not decided.
+- **Decision (23 December 2026).** There is no immediate win. The remaining player needs the same three full rounds as anyone else under RR-CANON-R172.
+- **What the engines do.** The TypeScript and Python engines still end the game at once and give the win to the remaining player (`last_player_standing`). They are to be changed to match this rule.
 
 ### 12.7 Known differences between the engines and these rules
 
-- **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later.
+- **Last-player-standing rounds (RR-CANON-R172).** Under the rule, the three rounds may begin at any seat. The TypeScript and Python engines count rounds from one fixed seat, so they can declare the same win up to about one round later. Decided on 23 December 2026: the rule stands and the engines are to be changed.
 - **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
 - **Final ranking (RR-CANON-R175–R179).** The engines decide the winner as described here, but neither ranks the other players by the full cascade. Result screens, ratings and training code use shorter orders of their own.
 
@@ -1292,7 +1292,7 @@ These can look like oversights. They are intended, and engines must not "correct
 
 - The **core, authoritative transition rules** are those encoded as RR-CANON rules in Sections 1–9.
 - Board-type differences are fully captured by RR-CANON-R001 and the parameterized use of `lineLength`, adjacency, and ring counts.
-- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173. The rules define no other way for a game to end by play; Section 12.6 records one engine shortcut that is still to be decided.
+- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173. The rules define no other way for a game to end by play; Section 12.6 records one engine shortcut that is to be removed.
 - When discrepancies between prose sources arise, this document wins, then [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md), then [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md).
 - The progress invariant RR-CANON-R191 guarantees finite termination and is useful for static and dynamic verification.
 
