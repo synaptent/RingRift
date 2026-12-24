@@ -2,7 +2,11 @@ import type { MoveResponse } from './AIServiceClient';
 
 /** A configured checkpoint must never be presented as the source of a degraded move. */
 export function servedModel(reply: MoveResponse) {
-  const fallbackReason = reply.fallback_reason ?? (reply.fallback_used ? 'service_degraded' : null);
+  const hasFallbackReason = reply.fallback_reason !== undefined && reply.fallback_reason !== null;
+  const trimmedReason =
+    typeof reply.fallback_reason === 'string' ? reply.fallback_reason.trim() : '';
+  const fallbackReason =
+    hasFallbackReason || reply.fallback_used === true ? trimmedReason || 'service_degraded' : null;
   const served = reply.use_neural_net !== false && !fallbackReason;
   return {
     fallbackReason,
