@@ -721,7 +721,10 @@ def rsync_file_verified(
     result = TransferVerificationResult(success=False)
 
     try:
-        # 1. Normalize or fetch expected checksum
+        # 1. Create parent directory. Not later: if the caller is cancelled and removes it, it must stay away
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # 2. Normalize or fetch expected checksum
         expected_checksum = _normalize_checksum(expected_checksum)
         if not expected_checksum:
             expected_checksum = _normalize_checksum(
@@ -732,9 +735,6 @@ def rsync_file_verified(
                     f"Could not fetch remote checksum for {host.name}:{remote_path}, "
                     "proceeding without pre-transfer verification"
                 )
-
-        # 2. Create parent directory
-        local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 3. Run rsync with --checksum flag
         rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]

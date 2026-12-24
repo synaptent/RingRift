@@ -1500,6 +1500,25 @@ def test_run_command_stops_a_program_that_ignores_the_first_signal(tmp_path):
     assert ticks.stat().st_size == size
 
 
+def test_run_command_leaves_no_program_running_if_cancelled_twice(tmp_path):
+    ticks = tmp_path / "ticks"
+    script = f"trap '' TERM; for i in $(seq 200); do echo >> {ticks}; sleep 0.1; done"
+
+    async def cancel_twice():
+        running = asyncio.create_task(_run_command(["sh", "-c", script], 60))
+        for _ in range(2):
+            await asyncio.sleep(0.5)
+            running.cancel()
+        await asyncio.wait([running])
+        assert running.cancelled()
+
+    asyncio.run(cancel_twice())
+    size = ticks.stat().st_size
+    assert size
+    time.sleep(0.5)
+    assert ticks.stat().st_size == size
+
+
 @pytest.mark.parametrize("script", BROKEN_MD5.values(), ids=BROKEN_MD5)
 def test_sha256_of_a_remote_file_is_right_or_missing(remote_home, tmp_path, script):
     """Another value would mean that a good copy is damaged."""
@@ -1535,6 +1554,35 @@ def test_transfer_does_not_block_the_program(remote_home, tmp_path):
     with patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}):
         assert asyncio.run(transfer()).success
     assert max(pauses) < 0.4
+
+
+@needs_rsync
+def test_cancelled_transfer_leaves_no_late_folder(remote_home, tmp_path):
+    _make_games_db(remote_home / "x.db", {"g1": 10})
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    request = TransferRequest("node", "~/x.db", tmp_path / "pulled" / "x.db", file_type="db")
+    transfer = ResilientTransfer()
+    started = threading.Event()
+
+    def fetch_slowly(*_args, **_kwargs):
+        started.set()
+        time.sleep(0.5)
+
+    async def cancel():
+        transferring = asyncio.create_task(transfer.transfer(request, transports=["rsync_verified"]))
+        await asyncio.to_thread(started.wait, 10)
+        transferring.cancel()
+        await asyncio.wait([transferring])
+        assert transferring.cancelled()
+
+    with (
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch.object(transfer, "_fetch_remote_checksum", AsyncMock(return_value=None)),
+        patch.object(sync_utils, "_fetch_remote_checksum", new=fetch_slowly),
+    ):
+        asyncio.run(cancel())  # Waits for the thread too
+    assert started.is_set()
+    assert list((tmp_path / "pulled").iterdir()) == []
 
 
 @needs_rsync
@@ -1820,6 +1868,49 @@ def test_pull_forgets_when_canonical_changes_or_is_replaced(remote_home, tmp_pat
         assert _run_pull_round(daemon, tmp_path) == 1
         assert pull_spy.await_count == 2
         assert rows_in(canonical) == [("g1",)]
+
+
+@needs_rsync
+@pytest.mark.parametrize("before_merge", [True, False])
+@pytest.mark.parametrize("lost", [("a",), ("a", "new")])
+def test_games_that_canonical_loses_during_a_merge_come_back(
+    remote_home, tmp_path, sample_played_game, lost, before_merge
+):
+    games = remote_home / "ringrift" / "ai-service" / "data" / "games"
+    for name in "ab":
+        _write_replay_db(games / f"selfplay_hex8_2p_{name}.db", sample_played_game, {name: "completed"})
+    canonical = tmp_path / "data" / "games" / "canonical_hex8_2p.db"
+    daemon = _make_sender(tmp_path)
+    merge = sync_pull_mixin.merge_pulled
+    changes = []
+
+    def change_canonical():
+        if changes:
+            return
+        changes.append(lost)
+        with closing(sqlite3.connect(canonical)) as conn, conn:
+            for table in ("game_moves", "games"):
+                conn.executemany(f"DELETE FROM {table} WHERE game_id = ?", [(game,) for game in lost])
+
+    def merge_and_change(*args):
+        if before_merge:
+            change_canonical()
+        result = merge(*args)
+        if not before_merge:
+            change_canonical()
+        return result
+
+    assert _run_pull_round(daemon, tmp_path) == 2
+    _write_replay_db(games / "selfplay_hex8_2p_b.db", sample_played_game, {"new": "completed"})
+    with patch.object(sync_pull_mixin, "merge_pulled", new=merge_and_change):
+        _run_pull_round(daemon, tmp_path)
+    assert changes
+    assert ("a",) not in rows_in(canonical)
+    _run_pull_round(daemon, tmp_path)
+    assert rows_in(canonical) == [("a",), ("b",), ("new",)]
+    with patch.object(daemon, "_rsync_pull", wraps=daemon._rsync_pull) as pull_spy:
+        assert _run_pull_round(daemon, tmp_path) == 0
+    assert pull_spy.await_count == 0
 
 
 @needs_rsync

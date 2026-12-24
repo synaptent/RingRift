@@ -28,6 +28,7 @@ from app.coordination.pulled_databases import (
     keep_pulled,
     kept_databases,
     merge_pulled,
+    read_game_ids,
     set_aside,
 )
 from app.coordination.sync_mixin_base import SyncMixinBase
@@ -67,9 +68,11 @@ async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, byte
         with suppress(ProcessLookupError):
             proc.terminate()
             try:
-                await asyncio.wait_for(proc.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                proc.kill()
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+            finally:  # Also if we are cancelled again, as stop() does after 5 s
+                if proc.returncode is None:
+                    proc.kill()
         raise
     return proc.returncode, stdout, stderr
 
@@ -220,12 +223,16 @@ class SyncPullMixin(SyncMixinBase):
                 )
         return merged_games
 
+    def _get_merge_state(self, canonical: Path) -> tuple[tuple[int, ...] | None, dict, frozenset[str]]:
+        """Return canonical's version after our last merge, the merged files, and its game ids then."""
+        return vars(self).setdefault("_merged_files", {}).get(canonical, (None, {}, frozenset()))
+
     def _get_merged(self, canonical: Path) -> dict[tuple[str, str], tuple[str, float]]:
         """Return the remote files whose games canonical has, with version and time of the merge.
 
         Empty if another program has changed canonical since our last merge, as games may be gone.
         """
-        version, files = vars(self).setdefault("_merged_files", {}).get(canonical, (None, {}))
+        version, files, _ = self._get_merge_state(canonical)
         return files if version and version == _file_version(canonical) else {}
 
     async def _pull_from_node(
@@ -808,11 +815,19 @@ class SyncPullMixin(SyncMixinBase):
 
         canonical_path = games_dir / canonical_name
         already_merged = self._get_merged(canonical_path)
+        earlier_games = self._get_merge_state(canonical_path)[2]
         merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, canonical_path)
         if merged:
             logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
-        # A merge only adds games, but even one without new games changes the file
-        self._merged_files[canonical_path] = _file_version(canonical_path), already_merged
+        # Even a merge without new games changes the file. It only adds games, so if one is gone,
+        # another program changed canonical too. The version comes first, or a later change is missed
+        version = _file_version(canonical_path)
+        games = await asyncio.to_thread(read_game_ids, canonical_path)
+        if not earlier_games <= games:
+            already_merged = {}
+        if problem is None and not await asyncio.to_thread(read_game_ids, pulled_db) <= games:
+            problem = "another program has removed a game of it from the canonical database"
+        self._merged_files[canonical_path] = version, already_merged, games
         if problem:
             logger.warning(f"[AutoSyncDaemon] {pulled_db} isn't completely merged: {problem}")
         return merged, problem is None
