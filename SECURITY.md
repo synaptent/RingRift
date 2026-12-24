@@ -77,7 +77,6 @@ Via Helmet middleware:
 - Whitelist-based origin validation
 - Credentials enabled for refresh token cookies
 - Preflight caching (10 minutes)
-- Origin validation middleware for state-changing requests
 
 ### Cookie Security
 
