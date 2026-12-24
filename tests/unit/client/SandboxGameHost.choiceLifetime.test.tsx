@@ -203,6 +203,67 @@ describe('sandbox choice lifetime across game boundaries', () => {
     jest.restoreAllMocks();
   });
 
+  it('only the returned page starts the AI after a synthetic cross-route choice', async () => {
+    jest.useFakeTimers();
+    const game = setup();
+    const engine = game.engine();
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const next = engine.getGameState();
+    const aiState = {
+      ...next,
+      currentPlayer: 2,
+      players: next.players.map((p) => (p.playerNumber === 2 ? { ...p, type: 'ai' as const } : p)),
+    };
+    const ai = jest.spyOn(engine, 'maybeRunAITurn').mockImplementation(async () => {
+      await hold;
+      jest.spyOn(engine, 'getGameState').mockReturnValue(next);
+    });
+    const answer = jest.fn();
+    jest.spyOn(engine, 'handleHumanCellClick').mockImplementationOnce(async () => {
+      const response = await engine['interactionHandler'].requestChoice({
+        type: 'capture_direction',
+        id: 'cross-route',
+        gameId: next.id,
+        playerNumber: 1,
+        prompt: 'Select',
+        options: [stack, cell].map((landingPosition) => ({
+          targetPosition: { x: 4, y: 3 },
+          landingPosition,
+          capturedCapHeight: 1,
+        })),
+      });
+      answer(response);
+      jest.spyOn(engine, 'getGameState').mockReturnValue(aiState);
+    });
+    try {
+      act(() => {
+        game.view().onCellClick(stack);
+      });
+      expect(game.state().sandboxCaptureTargets).toEqual([stack, cell]);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(engine);
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(25);
+      });
+      expect(ai).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    } finally {
+      await act(async () => {
+        finish();
+        await jest.advanceTimersByTimeAsync(200);
+      });
+      jest.useRealTimers();
+    }
+  });
+
   it('resumes the timed local game at departure time on return from Help', async () => {
     jest.useFakeTimers();
     try {
