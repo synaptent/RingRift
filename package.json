@@ -265,6 +265,18 @@
     },
     "minimatch@3": {
       "brace-expansion": "^1.1.22"
+    },
+    "jsdom": {
+      "parse5": "^8.1.1"
+    },
+    "@types/jsdom": {
+      "parse5": "^8.1.1"
+    },
+    "nodemon": {
+      "minimatch": "^11.0.13"
+    },
+    "workbox-build": {
+      "glob": "^14.0.9"
     }
   },
   "lint-staged": {
