@@ -63,6 +63,22 @@ describe('toClientState', () => {
     expect(state.history).toEqual(before);
   });
 
+  it('names deleted accounts only for clients and keeps their ids', () => {
+    const state = longGame(0);
+    state.players[0].username = 'DeletedPlayer_ab12cd34';
+    state.players[1].username = 'DeletedPlayer_99887766';
+    const before = structuredClone(state.players);
+
+    const sent = toClientState(state);
+
+    expect(sent.players).toEqual(
+      before.map((player) => ({ ...player, username: 'Deleted Player' }))
+    );
+    expect(new Set(sent.players.map((player) => player.id)).size).toBe(2);
+    // The engine's own players, which are saved, keep their names.
+    expect(state.players).toEqual(before);
+  });
+
   it('adds under 1 KB per move on a full square19 board', () => {
     const size = (moves: number) => JSON.stringify(toClientState(longGame(moves))).length;
     expect((size(100) - size(0)) / 100).toBeLessThan(1024);

@@ -20,7 +20,12 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateQuery, validateParams } from '../middleware/validateRequest';
 import { GameState } from '../../shared/types/game';
-import { DELETED_USER_DISPLAY_NAME, getDisplayUsername } from './user';
+import {
+  DELETED_USER_DISPLAY_NAME,
+  getDisplayUsername,
+  withDisplayName,
+  withDisplayNames,
+} from '../utils/deletedUsers';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
 import { getAIServiceClient, type LadderHealthQuery } from '../services/AIServiceClient';
@@ -729,7 +734,7 @@ router.get(
       }
 
       return {
-        ...game,
+        ...withDisplayNames(game),
         ...(resultReason && { resultReason }),
       };
     });
@@ -828,7 +833,9 @@ router.get(
           status: game.status,
           isRated: game.isRated,
           playerCount,
-          players: [game.player1, game.player2, game.player3, game.player4].filter(Boolean),
+          players: [game.player1, game.player2, game.player3, game.player4]
+            .filter(Boolean)
+            .map(withDisplayName),
           createdAt: game.createdAt,
         },
       },
@@ -981,12 +988,17 @@ router.get(
     // The winner carries the same public profile fields as the seated players
     // and nothing else; an unfinished game (or a draw) has no winner.
     const winner = game.winner
-      ? { id: game.winner.id, username: game.winner.username, rating: game.winner.rating }
+      ? withDisplayName({
+          id: game.winner.id,
+          username: game.winner.username,
+          rating: game.winner.rating,
+        })
       : null;
+    const moves = game.moves.map((move) => ({ ...move, player: withDisplayName(move.player) }));
 
     res.json({
       success: true,
-      data: { game: { ...game, winner } },
+      data: { game: { ...withDisplayNames(game), winner, moves } },
     });
   })
 );
@@ -1357,7 +1369,9 @@ router.get(
 
     res.json({
       success: true,
-      data: { moves },
+      data: {
+        moves: moves.map((move) => ({ ...move, player: withDisplayName(move.player) })),
+      },
     });
   })
 );
@@ -2210,7 +2224,7 @@ router.get(
 
     res.json({
       success: true,
-      data: { games },
+      data: { games: games.map(withDisplayNames) },
     });
   })
 );
