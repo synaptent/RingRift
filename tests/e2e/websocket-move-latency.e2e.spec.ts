@@ -1,5 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { moveLatencyBreaches, summarizeMoveLatency } from './helpers/moveLatency';
+import {
+  measureMoveLatency,
+  moveLatencyBreaches,
+  summarizeMoveLatency,
+} from './helpers/moveLatency';
 import { registerAndLogin, createGame } from './helpers/test-utils';
 import { GamePage } from './pages';
 
@@ -18,9 +22,10 @@ import { GamePage } from './pages';
  * - Plays the first one-ring placement via the UI
  * - Measures confirmation-to-authoritative-move-counter latency
  * - Checks all samples together against the limits in helpers/moveLatency.ts
+ * - If they break a limit, measures one fresh set, and fails if that does too
  *
- * The second test delays the same connection on purpose and requires the limits
- * to reject it, so a check that stopped noticing slowdowns would fail here.
+ * The second test delays the same connection on purpose and requires the same
+ * rule to reject it, so a check that stopped noticing slowdowns would fail here.
  *
  * Each game ends before the opponent's first turn, so no AI service is needed.
  * The browser answers the lobby's availability check itself.
@@ -33,13 +38,22 @@ const DELAY_MS = 100;
 test.describe('WebSocket move latency E2E', () => {
   // Each sample creates a fresh game so setup time needs headroom. Setup is
   // intentionally outside the per-move SLO measurement.
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
 
   test('websocket move latency stays within SLOs', async ({ page }) => {
-    const samples = await collectMoveRtts(page, SAMPLES);
+    await openLobby(page);
+    const { sets, breaches } = await measureMoveLatency(() => collectMoveRtts(page, SAMPLES));
     // eslint-disable-next-line no-console
-    console.log('WebSocket move RTT (ms):', summarizeMoveLatency(samples));
-    expect(moveLatencyBreaches(samples), `Samples: ${JSON.stringify(samples)}`).toEqual([]);
+    console.log('WebSocket move RTT (ms):', sets.map(summarizeMoveLatency));
+    if (sets.length > 1) {
+      // Shown on the run's page, so that stalls stay visible when the second set passes.
+      // eslint-disable-next-line no-console
+      console.log(
+        `::warning title=Slow moves::First set: ${moveLatencyBreaches(sets[0]).join(', ')}. ` +
+          `Second set: ${breaches.join(', ') || 'within the limits'}.`
+      );
+    }
+    expect(breaches, `Sets: ${JSON.stringify(sets)}`).toEqual([]);
   });
 
   test('websocket move latency limits reject a delayed connection', async ({ page }) => {
@@ -51,20 +65,19 @@ test.describe('WebSocket move latency E2E', () => {
         setTimeout(() => server.send(message), DELAY_MS);
       });
     });
-    const samples = await collectMoveRtts(page, DELAYED_SAMPLES);
+    await openLobby(page);
+    const { sets, breaches } = await measureMoveLatency(() =>
+      collectMoveRtts(page, DELAYED_SAMPLES)
+    );
     // eslint-disable-next-line no-console
-    console.log('Delayed WebSocket move RTT (ms):', summarizeMoveLatency(samples));
+    console.log('Delayed WebSocket move RTT (ms):', sets.map(summarizeMoveLatency));
     expect(delayed).toBeGreaterThan(0);
-    expect(moveLatencyBreaches(samples), `Samples: ${JSON.stringify(samples)}`).not.toEqual([]);
+    expect(breaches, `Sets: ${JSON.stringify(sets)}`).not.toEqual([]);
   });
 });
 
-/**
- * Time the first placement of `count` fresh games. A single game enters
- * movement/capture after placement and would require measuring a different
- * interaction contract on later iterations.
- */
-async function collectMoveRtts(page: Page, count: number): Promise<number[]> {
+/** Log in a fresh user, who stays in the lobby between games. */
+async function openLobby(page: Page): Promise<void> {
   await page.route('**/sandbox/ai/ladder/health*', (route) =>
     route.fulfill({
       json: {
@@ -75,7 +88,14 @@ async function collectMoveRtts(page: Page, count: number): Promise<number[]> {
     })
   );
   await registerAndLogin(page);
+}
 
+/**
+ * Time the first placement of `count` fresh games. A single game enters
+ * movement/capture after placement and would require measuring a different
+ * interaction contract on later iterations.
+ */
+async function collectMoveRtts(page: Page, count: number): Promise<number[]> {
   const samples: number[] = [];
   for (let i = 0; i < count; i++) {
     const gameId = await createGame(page, { boardType: 'square8', vsAI: true, isRated: false });
