@@ -29,16 +29,22 @@ Usage:
 
 from __future__ import annotations
 
+import fnmatch
+import gzip
+import json
 import logging
 import os
 import shutil
-import subprocess
+import sqlite3
+import tempfile
 import threading
 import time
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from app.utils.game_files import may_hold_games
 from app.utils.paths import AI_SERVICE_ROOT
 
 logger = logging.getLogger(__name__)
@@ -240,6 +246,160 @@ def get_checkpoints_directory(prefer_ramdrive: bool = False, config: RamdriveCon
     return get_data_directory(prefer_ramdrive, config, base_name="checkpoints")
 
 
+_MARKER_NAME = ".ramdrive_sync_state"
+_TMP_PREFIX = ".ramdrive_sync_tmp_"
+_TMP_SUFFIX = ".part"
+_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_COPY_CHUNK_SIZE = 65536
+
+
+def _is_db_name(name: str) -> bool:
+    return name.lower().endswith(_DB_SUFFIXES)
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
+
+
+def _read_exact(stream, size: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        data = stream.read(remaining)
+        if not data:
+            break
+        chunks.append(data)
+        remaining -= len(data)
+    return b"".join(chunks)
+
+
+def _stream_continues(new_stream, old_stream) -> bool:
+    while True:
+        old_chunk = old_stream.read(_COPY_CHUNK_SIZE)
+        if not old_chunk:
+            return True
+        if _read_exact(new_stream, len(old_chunk)) != old_chunk:
+            return False
+
+
+def _read_db_game_ids(db_path: Path) -> set[object] | None:
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=5.0)
+        rows = conn.execute("SELECT game_id FROM games").fetchall()
+        return {row[0] for row in rows}
+    except (sqlite3.Error, OSError):
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _file_continues(new_path: Path, old_path: Path, original_name: str) -> bool:
+    lower = original_name.lower()
+    if _is_db_name(lower):
+        old_ids = _read_db_game_ids(old_path)
+        new_ids = _read_db_game_ids(new_path)
+        return old_ids is not None and new_ids is not None and old_ids.issubset(new_ids)
+    if lower.endswith(".jsonl.gz"):
+        try:
+            with gzip.open(old_path, "rb") as old_f, gzip.open(new_path, "rb") as new_f:
+                if not _stream_continues(new_f, old_f):
+                    return False
+                while new_f.read(_COPY_CHUNK_SIZE):
+                    pass
+                return True
+        except (OSError, EOFError, zlib.error):
+            return False
+    if lower.endswith(".jsonl"):
+        try:
+            if new_path.stat().st_size < old_path.stat().st_size:
+                return False
+            with open(old_path, "rb") as old_f, open(new_path, "rb") as new_f:
+                return _stream_continues(new_f, old_f)
+        except OSError:
+            return False
+    return False
+
+
+def _split_name_and_ending(name: str) -> tuple[str, str]:
+    lower = name.lower()
+    for ending in (".jsonl.gz", ".jsonl", ".sqlite3", ".sqlite", ".db"):
+        if lower.endswith(ending):
+            return name[: -len(ending)], name[-len(ending) :]
+    p = Path(name)
+    return p.stem, p.suffix
+
+
+def _free_dated_name(dst_parent: Path, name: str, reserved: set[str]) -> str:
+    stem, ending = _split_name_and_ending(name)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    candidate = f"{stem}.{stamp}{ending}"
+    cand_path = dst_parent / candidate
+    if not cand_path.exists() and not cand_path.is_symlink() and candidate not in reserved:
+        return candidate
+    idx = 1
+    while True:
+        candidate = f"{stem}.{stamp}-{idx}{ending}"
+        cand_path = dst_parent / candidate
+        if not cand_path.exists() and not cand_path.is_symlink() and candidate not in reserved:
+            return candidate
+        idx += 1
+
+
+def _is_inside_root(root: Path, path: Path) -> bool:
+    if path.is_symlink():
+        return False
+    resolved_parent = Path(os.path.realpath(path.parent))
+    candidate = resolved_parent / path.name
+    return candidate == root or root in candidate.parents
+
+
+def _backup_sqlite(src: Path, dst: Path) -> None:
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(_sqlite_ro_uri(src), uri=True, timeout=5.0)
+        dst_conn = sqlite3.connect(str(dst), timeout=5.0)
+        src_conn.backup(dst_conn)
+        dst_conn.execute("PRAGMA journal_mode=DELETE").fetchall()
+        check = dst_conn.execute("PRAGMA quick_check").fetchall()
+        if check != [("ok",)]:
+            raise sqlite3.DatabaseError(f"integrity check failed: {check}")
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+        for suffix in _SQLITE_SIDECAR_SUFFIXES:
+            Path(f"{dst}{suffix}").unlink(missing_ok=True)
+
+
+def _copy_file_bytes(src: Path, dst_fd: int) -> None:
+    with os.fdopen(dst_fd, "wb") as out_f, open(src, "rb") as in_f:
+        while True:
+            chunk = in_f.read(_COPY_CHUNK_SIZE)
+            if not chunk:
+                break
+            out_f.write(chunk)
+        out_f.flush()
+
+
+def _file_signature(src: Path, is_db: bool) -> tuple:
+    st = os.lstat(src)
+    wal_sig = None
+    if is_db:
+        wal_path = Path(f"{src}-wal")
+        try:
+            if not wal_path.is_symlink():
+                wal_st = os.lstat(wal_path)
+                wal_sig = (wal_st.st_mtime_ns, wal_st.st_size, wal_st.st_ino)
+        except OSError:
+            wal_sig = None
+    return (st.st_mtime_ns, st.st_size, st.st_ino, wal_sig)
+
+
 class RamdriveSyncer:
     """Background syncer for ramdrive data to persistent storage."""
 
@@ -268,25 +428,34 @@ class RamdriveSyncer:
 
         self._running = False
         self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._sync_lock = threading.Lock()
         self._last_sync_time = 0.0
         self._sync_count = 0
         self._error_count = 0
+        self._synced_signatures: dict[str, tuple] = {}
 
     def start(self) -> None:
         """Start background sync thread."""
         if self._running:
             return
 
+        self._stop_event.clear()
         self._running = True
         self._thread = threading.Thread(target=self._sync_loop, daemon=True)
         self._thread.start()
-        logger.info(f"Started ramdrive syncer: {self.source_dir} -> {self.target_dir} (every {self.interval}s)")
+        logger.info(
+            f"Started ramdrive syncer: {self.source_dir} -> {self.target_dir} "
+            f"(every {self.interval}s)"
+        )
 
     def stop(self, final_sync: bool = True) -> None:
         """Stop background sync and optionally perform final sync."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
+            self._thread = None
 
         if final_sync:
             logger.info("Performing final sync before shutdown...")
@@ -294,87 +463,315 @@ class RamdriveSyncer:
 
     def sync_now(self) -> bool:
         """Perform immediate sync."""
-        try:
-            self.target_dir.mkdir(parents=True, exist_ok=True)
-
-            # Use rsync if available for efficiency
-            if shutil.which("rsync"):
-                success = self._rsync_files()
-            else:
+        with self._sync_lock:
+            try:
                 success = self._copy_files()
+                self._last_sync_time = time.time()
+                self._sync_count += 1
+                if not success:
+                    self._error_count += 1
 
-            self._last_sync_time = time.time()
-            self._sync_count += 1
+                if self.on_complete:
+                    self.on_complete(self.source_dir, self.target_dir, success)
 
-            if self.on_complete:
-                self.on_complete(self.source_dir, self.target_dir, success)
+                return success
 
-            return success
-
-        except Exception as e:
-            logger.error(f"Sync failed: {e}")
-            self._error_count += 1
-            if self.on_complete:
-                self.on_complete(self.source_dir, self.target_dir, False)
-            return False
+            except (OSError, sqlite3.Error, ValueError) as e:
+                logger.error(f"Sync failed: {e}")
+                self._error_count += 1
+                if self.on_complete:
+                    self.on_complete(self.source_dir, self.target_dir, False)
+                return False
 
     def _sync_loop(self) -> None:
         """Background sync loop."""
         while self._running:
-            time.sleep(self.interval)
+            if self._stop_event.wait(self.interval):
+                break
             if self._running:
                 self.sync_now()
 
-    def _rsync_files(self) -> bool:
-        """Sync using rsync."""
-        try:
-            # Build include patterns
-            includes = []
-            for pattern in self.patterns:
-                includes.extend(["--include", pattern])
-
-            cmd = [
-                "rsync", "-av",
-                *includes,
-                "--exclude", "*",
-                str(self.source_dir) + "/",
-                str(self.target_dir) + "/",
-            ]
-
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-
-            if result.returncode == 0:
-                logger.debug(f"Rsync completed: {self.source_dir} -> {self.target_dir}")
+    def _matches_patterns(self, rel_path: Path) -> bool:
+        name = rel_path.name
+        rel_posix = rel_path.as_posix()
+        for pattern in self.patterns:
+            if not pattern:
+                continue
+            if "/" in pattern:
+                if PurePosixPath(rel_posix).match(pattern) or fnmatch.fnmatch(rel_posix, pattern):
+                    return True
+            elif fnmatch.fnmatch(name, pattern):
                 return True
-            else:
-                logger.warning(f"Rsync failed: {result.stderr}")
-                return False
+        return False
 
-        except subprocess.TimeoutExpired:
-            logger.error("Rsync timed out")
-            return False
-        except Exception as e:
-            logger.error(f"Rsync error: {e}")
-            return False
+    def _marker_path(self) -> Path:
+        return self.source_dir / _MARKER_NAME
+
+    def _load_marker_data(self) -> dict[str, dict[str, str]]:
+        marker = self._marker_path()
+        if marker.is_symlink() or not marker.exists():
+            return {}
+        try:
+            raw = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            logger.warning(f"Cannot read ramdrive marker {marker}: {e}")
+            return {}
+        if not isinstance(raw, dict) or not isinstance(raw.get("targets"), dict):
+            logger.warning(f"Invalid ramdrive marker format in {marker}")
+            return {}
+        cleaned: dict[str, dict[str, str]] = {}
+        for target_key, mapping in raw["targets"].items():
+            if not isinstance(target_key, str) or not isinstance(mapping, dict):
+                continue
+            valid_map: dict[str, str] = {}
+            for rel_key, disk_name in mapping.items():
+                if (
+                    isinstance(rel_key, str)
+                    and isinstance(disk_name, str)
+                    and disk_name
+                    and disk_name not in (".", "..")
+                    and "/" not in disk_name
+                    and "\\" not in disk_name
+                ):
+                    valid_map[rel_key] = disk_name
+            cleaned[target_key] = valid_map
+        return cleaned
+
+    def _save_target_map(self, target_key: str, target_map: dict[str, str]) -> None:
+        marker = self._marker_path()
+        if marker.is_symlink():
+            raise OSError(f"Refusing to write marker through symlink: {marker}")
+        all_targets = self._load_marker_data()
+        all_targets[target_key] = dict(target_map)
+        payload = json.dumps({"targets": all_targets}, sort_keys=True).encode("utf-8")
+        tmp_path: Path | None = None
+        replaced = False
+        try:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=self.source_dir,
+                prefix=f"{_MARKER_NAME}.",
+                suffix=_TMP_SUFFIX,
+            )
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, "wb") as out_f:
+                out_f.write(payload)
+                out_f.flush()
+            os.replace(tmp_path, marker)
+            replaced = True
+        finally:
+            if not replaced and tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+    def _prepare_target_dir(self, dst_root: Path, rel_parent: Path) -> Path | None:
+        current = self.target_dir
+        for part in rel_parent.parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                return None
+            current = current / part
+            if current.is_symlink():
+                return None
+            if not current.exists():
+                current.mkdir(exist_ok=True)
+        resolved = Path(os.path.realpath(current))
+        if resolved != dst_root and dst_root not in resolved.parents:
+            return None
+        return current
 
     def _copy_files(self) -> bool:
-        """Sync using Python copy (fallback)."""
-        try:
-            synced = 0
-            for pattern in self.patterns:
-                for src_file in self.source_dir.glob(f"**/{pattern}"):
-                    rel_path = src_file.relative_to(self.source_dir)
-                    dst_file = self.target_dir / rel_path
-                    dst_file.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_file, dst_file)
-                    synced += 1
-
-            logger.debug(f"Copied {synced} files: {self.source_dir} -> {self.target_dir}")
+        """Sync matching files from source_dir to target_dir safely."""
+        self.target_dir.mkdir(parents=True, exist_ok=True)
+        if not self.source_dir.exists():
             return True
 
-        except Exception as e:
-            logger.error(f"Copy failed: {e}")
-            return False
+        src_root = Path(os.path.realpath(self.source_dir))
+        dst_root = Path(os.path.realpath(self.target_dir))
+        if src_root == dst_root:
+            logger.warning(f"Source and target directories are the same ({src_root}); skipping sync")
+            return True
+
+        target_inside_source = src_root in dst_root.parents
+        source_inside_target = dst_root in src_root.parents
+        target_key = str(dst_root)
+        target_map = self._load_marker_data().get(target_key, {})
+
+        all_ok = True
+        synced = 0
+
+        def _on_walk_error(err: OSError) -> None:
+            nonlocal all_ok
+            logger.error(f"Cannot scan ramdrive folder {err.filename}: {err}")
+            all_ok = False
+
+        for dirpath, dirnames, filenames in os.walk(
+            self.source_dir, followlinks=False, onerror=_on_walk_error
+        ):
+            current_dir = Path(dirpath)
+            rel_dir = current_dir.relative_to(self.source_dir)
+
+            kept_dirs: list[str] = []
+            for dname in sorted(dirnames):
+                child = current_dir / dname
+                if child.is_symlink():
+                    continue
+                child_real = Path(os.path.realpath(child))
+                if target_inside_source and child_real == dst_root:
+                    continue
+                if source_inside_target:
+                    projected = dst_root / rel_dir / dname
+                    if projected == src_root or src_root in projected.parents:
+                        continue
+                kept_dirs.append(dname)
+            dirnames[:] = kept_dirs
+
+            for fname in sorted(filenames):
+                if (
+                    fname == _MARKER_NAME
+                    or fname.startswith(f"{_MARKER_NAME}.")
+                    or (fname.startswith(_TMP_PREFIX) and fname.endswith(_TMP_SUFFIX))
+                    or fname.lower().endswith(_SQLITE_SIDECAR_SUFFIXES)
+                ):
+                    continue
+
+                src_file = current_dir / fname
+                if src_file.is_symlink() or not src_file.is_file():
+                    continue
+
+                rel_path = rel_dir / fname
+                if not self._matches_patterns(rel_path):
+                    continue
+
+                ok, copied = self._sync_one_file(
+                    src_file=src_file,
+                    rel_path=rel_path,
+                    src_root=src_root,
+                    dst_root=dst_root,
+                    source_inside_target=source_inside_target,
+                    target_key=target_key,
+                    target_map=target_map,
+                )
+                if ok:
+                    if copied:
+                        synced += 1
+                else:
+                    all_ok = False
+
+        logger.debug(f"Synced {synced} files: {self.source_dir} -> {self.target_dir}")
+        return all_ok
+
+    def _sync_one_file(
+        self,
+        *,
+        src_file: Path,
+        rel_path: Path,
+        src_root: Path,
+        dst_root: Path,
+        source_inside_target: bool,
+        target_key: str,
+        target_map: dict[str, str],
+    ) -> tuple[bool, bool]:
+        """Copy one file atomically. Returns (ok, copied)."""
+        rel_posix = rel_path.as_posix()
+        is_db = _is_db_name(rel_path.name)
+        is_game = may_hold_games(src_file)
+        tmp_path: Path | None = None
+        replaced = False
+        try:
+            sig = _file_signature(src_file, is_db=is_db)
+            mapped_name = target_map.get(rel_posix) if is_game else None
+            check_name = mapped_name or rel_path.name
+            check_dst = self.target_dir / rel_path.parent / check_name
+            if (
+                self._synced_signatures.get(rel_posix) == sig
+                and (not is_game or mapped_name is not None)
+                and not check_dst.is_symlink()
+                and check_dst.exists()
+            ):
+                return True, False
+
+            dst_parent = self._prepare_target_dir(dst_root, rel_path.parent)
+            if dst_parent is None:
+                logger.error(f"Refusing to write outside target directory for {rel_posix}")
+                return False, False
+
+            dst_parent_real = Path(os.path.realpath(dst_parent))
+            if source_inside_target and (
+                dst_parent_real == src_root or src_root in dst_parent_real.parents
+            ):
+                logger.warning(f"Skipping {rel_posix}: target lies inside source directory")
+                return True, False
+
+            fd, tmp_name = tempfile.mkstemp(
+                dir=dst_parent,
+                prefix=_TMP_PREFIX,
+                suffix=_TMP_SUFFIX,
+            )
+            tmp_path = Path(tmp_name)
+
+            if is_db:
+                os.close(fd)
+                _backup_sqlite(src_file, tmp_path)
+            else:
+                _copy_file_bytes(src_file, fd)
+
+            if not is_game:
+                final_name = rel_path.name
+            else:
+                reserved = {
+                    disk_name
+                    for key, disk_name in target_map.items()
+                    if PurePosixPath(key).parent == PurePosixPath(rel_path.parent.as_posix())
+                }
+                if mapped_name is not None:
+                    candidate = dst_parent / mapped_name
+                    if not _is_inside_root(dst_root, candidate):
+                        logger.error(f"Refusing to write outside target directory: {candidate}")
+                        return False, False
+                    if not candidate.exists() or _file_continues(
+                        tmp_path, candidate, rel_path.name
+                    ):
+                        final_name = mapped_name
+                    else:
+                        final_name = _free_dated_name(dst_parent, rel_path.name, reserved)
+                else:
+                    default_dst = dst_parent / rel_path.name
+                    if default_dst.exists() or default_dst.is_symlink():
+                        final_name = _free_dated_name(dst_parent, rel_path.name, reserved)
+                    else:
+                        final_name = rel_path.name
+
+            final_dst = dst_parent / final_name
+            if not _is_inside_root(dst_root, final_dst):
+                logger.error(f"Refusing to write outside target directory: {final_dst}")
+                return False, False
+            if final_dst.exists() and os.path.samefile(src_file, final_dst):
+                logger.warning(f"Skipping {rel_posix}: source and destination are the same file")
+                return True, False
+
+            if is_game and target_map.get(rel_posix) != final_name:
+                previous = target_map.get(rel_posix)
+                target_map[rel_posix] = final_name
+                try:
+                    self._save_target_map(target_key, target_map)
+                except OSError:
+                    if previous is None:
+                        target_map.pop(rel_posix, None)
+                    else:
+                        target_map[rel_posix] = previous
+                    raise
+
+            os.replace(tmp_path, final_dst)
+            replaced = True
+            self._synced_signatures[rel_posix] = sig
+            return True, True
+
+        except (OSError, sqlite3.Error, ValueError) as e:
+            logger.error(f"Failed to sync {rel_posix}: {e}")
+            return False, False
+        finally:
+            if not replaced and tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
     @property
     def stats(self) -> dict:
