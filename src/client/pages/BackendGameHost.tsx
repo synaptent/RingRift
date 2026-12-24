@@ -267,6 +267,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     !!myPlayer &&
     ((hasResigned && playsOnAfterDeparture(gameState)) ||
       departedSeats(gameState).includes(myPlayer.playerNumber));
+  // Nobody waits for a player who has left the game.
+  const left = gameState ? departedSeats(gameState) : [];
+  const awaitedOpponents = gameState
+    ? disconnectedOpponents.filter(
+        ({ id }) => !gameState.players.some((p) => p.id === id && left.includes(p.playerNumber))
+      )
+    : [];
   const isMyTurn = playing && !!user && currentPlayer?.id === user.id;
 
   // Hide the search timer while someone answers a choice or fallback offer.
@@ -980,11 +987,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         )}
 
         {/* Opponents have disconnected but the game continues */}
-        {disconnectedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
+        {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
           <StatusBanner variant="warning">
-            {disconnectedOpponents.length === 1
-              ? `${disconnectedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
-              : `${disconnectedOpponents.length} players have lost their connection. Waiting for them to come back…`}
+            {awaitedOpponents.length === 1
+              ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+              : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
           </StatusBanner>
         )}
 

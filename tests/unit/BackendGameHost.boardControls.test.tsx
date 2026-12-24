@@ -209,4 +209,23 @@ describe('BackendGameHost board controls overlay wiring', () => {
       expect(screen.getByRole('alertdialog')).toHaveTextContent('the others play on');
     }
   });
+
+  it.each([false, true])('waits for a lost connection until they have left (left: %s)', (left) => {
+    const gameState = createTestGameState();
+    gameState.players.push({ ...gameState.players[1], id: 'user-3', playerNumber: 3 });
+    gameState.maxPlayers = 3;
+    gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+    if (left) {
+      gameState.moveHistory = [
+        { id: 'r', type: 'resign', player: 2, to: { x: 0, y: 0 }, moveNumber: 1 } as any,
+      ];
+    }
+    mockedUseGame.mockReturnValue({
+      ...mockedUseGame(),
+      gameState,
+      disconnectedOpponents: [{ id: 'user-2', username: 'Bob', disconnectedAt: 0 }],
+    });
+    renderHost();
+    expect(screen.queryAllByText(/Bob has lost their connection/).length > 0).toBe(!left);
+  });
 });
