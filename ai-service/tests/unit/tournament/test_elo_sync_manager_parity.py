@@ -165,11 +165,8 @@ def test_insert_matches_locally_closes_connection_on_error(
         def __init__(self, inner: sqlite3.Connection) -> None:
             self._inner = inner
 
-        def cursor(self):
-            return self._inner.cursor()
-
-        def commit(self) -> None:
-            self._inner.commit()
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
 
         def close(self) -> None:
             closed.append(True)
@@ -181,7 +178,7 @@ def test_insert_matches_locally_closes_connection_on_error(
     monkeypatch.setattr(
         elo_sync_mod.sqlite3,
         "connect",
-        lambda path: TrackingConn(real_connect(path)),
+        lambda path, **options: TrackingConn(real_connect(path, **options)),
     )
     with pytest.raises(sqlite3.OperationalError):
         mgr._insert_matches_locally([{"participant_a": "a", "participant_b": "b", "board_type": "square8", "num_players": 2}])

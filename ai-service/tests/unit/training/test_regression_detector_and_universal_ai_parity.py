@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -200,17 +199,14 @@ def test_universal_ai_sample_move_softmax_handles_pos_inf_and_nan() -> None:
         assert chosen.id == "best_inf"
 
 
-def test_universal_ai_evaluate_position_falls_back_on_nan_model_output() -> None:
+def test_universal_ai_evaluate_position_stops_on_nan_model_output() -> None:
     ai = _make_universal_ai(value=float("nan"))
     ai._encoder = SimpleNamespace(
         encode=lambda _state: (np.zeros((4, 8, 8), dtype=np.float32), np.zeros(20, dtype=np.float32))
     )
-    ai._fallback_ai.evaluate_position = MagicMock(return_value=42.0)
 
-    val = ai.evaluate_position(SimpleNamespace(current_player=1))
-    assert math.isfinite(val)
-    assert val == 42.0
-    ai._fallback_ai.evaluate_position.assert_called_once()
+    with pytest.raises(RuntimeError, match="Non-finite"):
+        ai.evaluate_position(SimpleNamespace(current_player=1))
 
 
 def test_universal_ai_pos_to_idx_rejects_out_of_bounds_row_col() -> None:
@@ -221,12 +217,11 @@ def test_universal_ai_pos_to_idx_rejects_out_of_bounds_row_col() -> None:
     assert ai._pos_to_idx(SimpleNamespace(row=2, col=3)) == 19
 
 
-def test_universal_ai_select_move_increments_move_count_when_model_is_none() -> None:
+def test_universal_ai_does_not_play_without_a_network() -> None:
     cfg = AIConfig(difficulty=5, board_type=BoardType.SQUARE8)
     ai = UniversalAI(player_number=1, config=cfg, loaded_model=None)
-    sentinel_move = SimpleNamespace(id="fallback-move")
-    ai._fallback_ai.select_move = MagicMock(return_value=sentinel_move)
 
-    chosen = ai.select_move(SimpleNamespace())
-    assert chosen is sentinel_move
-    assert ai.move_count == 1
+    for ask in (ai.select_move, ai.evaluate_position):
+        with pytest.raises(RuntimeError, match="no network"):
+            ask(SimpleNamespace())
+    assert ai.move_count == 0

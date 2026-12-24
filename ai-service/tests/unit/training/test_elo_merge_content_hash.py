@@ -318,15 +318,15 @@ def test_unknown_model_hash_saved_and_marked_while_unseen_name_goes_by_name(tmp_
     # Control: brand-new unlinked name with no known contents in coord goes by name, as main does.
     fresh_match = {
         "id": "fresh-candidate-1",
-        "participant_ids": json.dumps(["candidate_new", "opp_f"]),
-        "winner_id": "candidate_new",
+        "participant_ids": json.dumps(["fresh_model", "opp_f"]),
+        "winner_id": "fresh_model",
         "board_type": "square8",
         "num_players": 2,
         "timestamp": "2026-12-24T01:01:00+00:00",
-        "metadata": json.dumps({"content_sha256": {"candidate_new": "cafebabe" * 8}}),
+        "metadata": json.dumps({"content_sha256": {"fresh_model": "cafebabe" * 8}}),
     }
     assert elo_db_sync.merge_matches_into_db(coord_dir / "elo.db", [fresh_match]) == 1
-    assert _rating_summary(coord_dir / "elo.db")["candidate_new"][1] == 1
+    assert _rating_summary(coord_dir / "elo.db")["fresh_model"][1] == 1
     assert "elo_unrated" not in json.loads(dict(_match_metadata_rows(coord_dir / "elo.db"))["fresh-candidate-1"])
 
 

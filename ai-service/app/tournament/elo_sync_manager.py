@@ -22,6 +22,8 @@ Integrates with:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -37,16 +39,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.config.coordination_defaults import build_ssh_options_list
 from app.coordination.database_sync_manager import (
     DatabaseSyncManager,
     DatabaseSyncState,
     SyncNodeInfo,
+    _get_ssh_user_for_host,
 )
 from app.coordination.sync_base import CircuitBreakerConfig
-from app.training import elo_match_layout
 from app.training.elo_algorithms import pairwise_base_k, pairwise_results
-from app.training.elo_match_layout import epoch_seconds, insert_new_matches, match_columns
+from app.training.elo_match_layout import epoch_seconds
+from app.training.elo_merge import merge_matches, read_matches, sort_by_time
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.env_config import get_str
 from app.utils.file_utils import write_atomic
 
 logger = logging.getLogger(__name__)
@@ -58,15 +63,8 @@ SYNC_STATE_PATH = Path(__file__).parent.parent.parent / "data" / "elo_sync_state
 # Previously defaulted to False, causing Vast.ai nodes to miss Elo sync
 ENABLE_VAST_ELO_SYNC = os.getenv("RINGRIFT_ENABLE_VAST_ELO_SYNC", "true").lower() in ("1", "true", "yes")
 
-# Runs on another node after the source of elo_match_layout, with the matches on standard input
-REMOTE_INSERT = """
-import sys
-
-db = sqlite3.connect('/root/ringrift/ai-service/data/unified_elo.db')
-inserted = insert_new_matches(db.cursor(), json.load(sys.stdin))
-db.commit()
-print(f'Inserted {len(inserted)} matches')
-"""
+# Seconds for another node to add matches or take in a database
+ELO_MERGE_TIMEOUT = 120.0
 
 
 @dataclass
@@ -153,7 +151,7 @@ class EloSyncManager(DatabaseSyncManager):
 
     Elo-specific features:
     - Merge-based conflict resolution preserving all matches
-    - Rating recalculation after merge
+    - Every new match is rated once, as it is merged (see app/training/elo_merge.py)
     - Push new matches to cluster
     - Vast.ai instance auto-discovery
 
@@ -339,8 +337,7 @@ class EloSyncManager(DatabaseSyncManager):
         Merge remote database into local, preserving all unique matches.
         Uses game_id for deduplication if available, otherwise match signature.
 
-        After merging match_history, recalculates all elo_ratings from scratch
-        to ensure win/loss conservation invariant is maintained.
+        Each new match is rated as it is added. Other ratings stay as they are.
 
         Jan 2, 2026: Wrapped blocking SQLite operations with asyncio.to_thread()
         to avoid blocking the event loop.
@@ -412,71 +409,26 @@ class EloSyncManager(DatabaseSyncManager):
             return {"model_a": "participant_a", "model_b": "participant_b"}
 
     def _merge_databases_sync(self, remote_db_path: Path) -> int:
-        """Synchronous helper for database merge operations.
+        """Add and rate the matches of a downloaded database, then delete the file.
 
-        Jan 2, 2026: Extracted from async _merge_databases to avoid blocking
-        the event loop with SQLite operations.
-
-        Jan 5, 2026: Added schema detection for cross-cluster compatibility.
-
-        Jan 12, 2026: C6 fix - Added transaction with savepoint for rollback
-        on partial merge failure. Prevents database corruption from partial merges.
+        Blocks, so it runs in a thread. If anything fails, the local database stays as it was.
 
         Returns:
             Number of new matches inserted.
         """
-        # Open both databases
-        local_conn = sqlite3.connect(self.db_path)
+        rejected: list[Any] = []
         remote_conn = sqlite3.connect(remote_db_path)
-
         try:
-            # C6 fix: Start transaction with savepoint for rollback on failure
-            local_conn.execute("BEGIN IMMEDIATE")
-            local_conn.execute("SAVEPOINT merge_start")
-
-            # Columns are matched by name, and the remote row number is never copied
-            match_columns(remote_conn)
-            remote_conn.row_factory = sqlite3.Row
-            remote_matches = map(dict, remote_conn.execute("SELECT * FROM match_history"))
-            rejected: list[dict[str, Any]] = []
-            inserted = len(insert_new_matches(local_conn.cursor(), remote_matches, rejected))
-            if rejected:
-                logger.warning(
-                    f"[EloSync] Left out {len(rejected)} match(es) with no result, players or time"
-                )
-
-            # C6 fix: Release savepoint and commit on success
-            local_conn.execute("RELEASE merge_start")
-            local_conn.commit()
+            matches = sort_by_time(read_matches(remote_conn))
+        finally:
             remote_conn.close()
-
-            # Cleanup temp file
-            remote_db_path.unlink(missing_ok=True)
-
-            # Recalculate ratings if we inserted new matches
-            # NOTE: This runs AFTER commit, so savepoint is gone — errors here
-            # should not attempt rollback to merge_start
-            if inserted > 0:
-                try:
-                    self._recalculate_ratings_from_history_sync(local_conn)
-                except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as e:
-                    logger.warning(f"[EloSync] Rating recalculation failed (matches already merged): {e}")
-
-            local_conn.close()
-            return inserted
-
-        except Exception as e:
-            # C6 fix: Rollback to savepoint on failure to prevent partial merges
-            try:
-                local_conn.execute("ROLLBACK TO merge_start")
-                local_conn.execute("ROLLBACK")
-                logger.warning(f"[EloSync] Merge rolled back due to error: {e}")
-            except sqlite3.Error as rollback_error:
-                logger.error(f"[EloSync] Rollback failed: {rollback_error}")
-            finally:
-                local_conn.close()
-                remote_conn.close()
-            raise
+        inserted, _ = merge_matches(self.db_path, matches, rejected)
+        if rejected:
+            logger.warning(
+                f"[EloSync] Left out {len(rejected)} match(es) with no result, players or time"
+            )
+        remote_db_path.unlink(missing_ok=True)
+        return inserted
 
     # =========================================================================
     # Elo-specific methods
@@ -588,8 +540,8 @@ class EloSyncManager(DatabaseSyncManager):
         sync_with_cluster() only pulls and merges, which doesn't help
         when cluster nodes have stale/empty data.
 
-        This method pushes the coordinator's database to all nodes,
-        enabling them to make promotion decisions with up-to-date Elo ratings.
+        Each node gets a copy next to its own database and takes over the ratings
+        itself, so it keeps the matches that it has recorded in the meantime.
 
         Returns:
             Dict mapping node name to push success status
@@ -627,57 +579,97 @@ class EloSyncManager(DatabaseSyncManager):
         return results
 
     async def _push_to_node(self, node_name: str, node_info: SyncNodeInfo) -> bool:
-        """Push database to a single node with transport failover."""
+        """Send the database to a node, which takes it in, with transport failover."""
         remote_path = node_info.remote_db_path or self._get_remote_db_path()
-
-        # Try Tailscale first (most reliable within mesh)
-        if node_info.tailscale_ip:
+        routes = [
+            ("Tailscale", node_info.tailscale_ip, 22, remote_path),
+            ("SSH", node_info.ssh_host, node_info.ssh_port, remote_path),
+        ]
+        if node_info.vast_ssh_port:
+            routes.append((
+                "Vast SSH", node_info.vast_ssh_host, node_info.vast_ssh_port,
+                f"/workspace/ringrift/{remote_path.removeprefix('~/ringrift/')}",
+            ))
+        with tempfile.TemporaryDirectory(prefix="elo_push_") as folder:
+            copy = Path(folder) / f"{Path(remote_path).name}.incoming"
             try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.tailscale_ip,
-                    remote_path=remote_path,
-                    ssh_port=22,
-                    verify=True,
-                )
-                if success:
+                digest = await asyncio.to_thread(self._copy_database, copy)
+            except (OSError, sqlite3.Error) as e:
+                logger.error(f"[EloSync] Cannot copy {self.db_path} to push it: {e}")
+                return False
+            for transport, host, port, path in routes:
+                if not host:
+                    continue
+                incoming = f"{path}.incoming"
+                try:
+                    if not await self._rsync_push_with_retry(
+                        host=host, remote_path=incoming, ssh_port=port, verify=False, source=copy
+                    ):
+                        continue
+                    # The node checks the file, and deletes it afterwards
+                    await self._run_elo_merge(
+                        host, port, path, ["take-in", incoming, "--sha256", digest]
+                    )
                     return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] Tailscale push to {node_name} failed: {e}")
-
-        # Try direct SSH
-        if node_info.ssh_host:
-            try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.ssh_host,
-                    remote_path=remote_path,
-                    ssh_port=node_info.ssh_port,
-                    verify=True,
-                )
-                if success:
-                    return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] SSH push to {node_name} failed: {e}")
-
-        # Try Vast.ai SSH
-        if node_info.vast_ssh_host and node_info.vast_ssh_port:
-            vast_path = f"/workspace/ringrift/{remote_path}"
-            try:
-                success = await self._rsync_push_with_retry(
-                    host=node_info.vast_ssh_host,
-                    remote_path=vast_path,
-                    ssh_port=node_info.vast_ssh_port,
-                    verify=True,
-                )
-                if success:
-                    return True
-            except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
-                logger.debug(f"[EloSync] Vast SSH push to {node_name} failed: {e}")
-
+                except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
+                    logger.warning(f"[EloSync] {transport} push to {node_name} failed: {e}")
         return False
+
+    def _copy_database(self, target: Path) -> str:
+        """Make a consistent copy in one file while others may write, and return its SHA256."""
+        with (
+            contextlib.closing(sqlite3.connect(self.db_path)) as source,
+            contextlib.closing(sqlite3.connect(target)) as copy,
+        ):
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")
+        with open(target, "rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+
+    async def _run_elo_merge(
+        self, host: str, port: int, db_path: str, arguments: list[str], stdin: bytes | None = None
+    ) -> None:
+        """Run app.training.elo_merge on another node, for the database at db_path there.
+
+        Raises:
+            RuntimeError: If it fails, also because the node's code is too old to have it.
+                The node's database is unchanged then.
+        """
+        def quote(path: str) -> str:  # The remote shell has to expand ~
+            return f'"$HOME"/{shlex.quote(path[2:])}' if path.startswith("~/") else shlex.quote(path)
+
+        ssh = build_ssh_options_list(
+            key_path=get_str("RINGRIFT_SSH_KEY", "") or "~/.ssh/id_cluster", port=port
+        )
+        words = [quote(word) if "/" in word else shlex.quote(word) for word in arguments]
+        command = (
+            f"cd {quote(str(Path(db_path).parent.parent))} && "
+            "{ [ -x venv/bin/python ] && PY=venv/bin/python || PY=python3; } && "
+            f"PYTHONPATH=. $PY -m app.training.elo_merge {' '.join(words)} --db {quote(db_path)}"
+        )
+        process = await asyncio.create_subprocess_exec(
+            *ssh, f"{_get_ssh_user_for_host(host)}@{host}", command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout=ELO_MERGE_TIMEOUT)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            message = stderr.decode(errors="replace").strip()[-300:]
+            raise RuntimeError(f"elo_merge on {host} failed (exit code {process.returncode}): {message}")
+        logger.info(f"[EloSync] {host}: {stdout.decode(errors='replace').strip()}")
 
     def _recalculate_ratings_from_history_sync(self, conn: sqlite3.Connection) -> bool:
         """
         Recalculate all ELO ratings from match history (sync version).
+
+        Nothing calls this automatically any more: it splits the ratings of a model
+        with several names, and drops ratings that the history does not explain.
 
         Jan 2, 2026: Renamed from async _recalculate_ratings_from_history to
         sync _recalculate_ratings_from_history_sync for use within asyncio.to_thread().
@@ -1033,66 +1025,20 @@ class EloSyncManager(DatabaseSyncManager):
         return inserted
 
     def _insert_matches_locally(self, matches: list[dict]) -> int:
-        """Insert the matches that the local database does not have yet."""
+        """Add and rate the matches that the local database does not have yet."""
         if not self.db_path.exists():
             return 0
-
-        conn = sqlite3.connect(self.db_path)
-        try:
-            cursor = conn.cursor()
-
-            now = time.time()
-            inserted = insert_new_matches(cursor, [{"timestamp": now, **match} for match in matches])
-
-            conn.commit()
-            return len(inserted)
-        finally:
-            conn.close()
+        now = time.time()
+        return merge_matches(self.db_path, [{"timestamp": now, **match} for match in matches])[0]
 
     async def _push_matches_to_node(self, node: SyncNodeInfo, matches: list[dict]) -> None:
-        """Push matches to a specific node."""
-        host = node.tailscale_ip or node.ssh_host
-        if not host:
-            return
-
-        # Create temporary JSON file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(matches, f)
-            temp_file = f.name
-
-        try:
-            layout_source = Path(elo_match_layout.__file__).read_text(encoding="utf-8")
-            result = await asyncio.create_subprocess_exec(
-                "ssh", "-o", "ConnectTimeout=10", host,
-                f"python3 -c {shlex.quote(layout_source + REMOTE_INSERT)}",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+        """Let a node add and rate matches."""
+        host, port = (node.tailscale_ip, 22) if node.tailscale_ip else (node.ssh_host, node.ssh_port)
+        if host:
+            await self._run_elo_merge(
+                host, port, node.remote_db_path or self._get_remote_db_path(),
+                ["add"], json.dumps(matches).encode(),
             )
-
-            with open(temp_file, "rb") as f:
-                payload_bytes = f.read()
-
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    result.communicate(input=payload_bytes),
-                    timeout=30,
-                )
-            except asyncio.TimeoutError:
-                result.kill()
-                await result.wait()
-                raise
-
-            if result.returncode not in (0, None):
-                err_msg = stderr.decode(errors="replace").strip() if stderr else ""
-                raise RuntimeError(
-                    f"Remote match push to {host} failed (exit code {result.returncode}): {err_msg}"
-                )
-
-            logger.info(f"Push result: {stdout.decode(errors='replace').strip()}")
-        finally:
-            if os.path.exists(temp_file):
-                os.unlink(temp_file)
 
     def get_status(self) -> dict[str, Any]:
         """Get current sync status."""

@@ -1049,12 +1049,10 @@ export class ClientSandboxEngine {
    * if the history entries contain the snapshots.
    */
   public getStateAtMoveIndex(moveIndex: number): GameState | null {
-    // Playback needs one saved state per recorded move. Bookkeeping moves the
-    // sandbox records on its own (no_line_action, no_territory_action after a
-    // human move, ...) got no saved state, so the states ran ahead of the move
-    // list and stepping back showed later positions or nothing. When the two
-    // differ in length, rebuild the states by replaying the moves (as a load
-    // does), once per move-list length.
+    // Playback needs one saved state per recorded move, and normal play saves one
+    // for every move, automatic steps included. Should one be missing, stepping
+    // back would show the wrong position. When the two differ in length, rebuild
+    // the states by replaying the moves (as a load does), once per move-list length.
     const historyLength = this.gameState.moveHistory.length;
     // Later moves cannot restore a missing opening. Retrying from an empty
     // board here would expose an unrelated position to playback and Undo.
@@ -1319,20 +1317,20 @@ export class ClientSandboxEngine {
     // 8. Set the game state
     this.gameState = gameState;
 
-    // 8b. Rebuild last-player-standing round tracking from the saved history
-    // (it used to restart from zero, so LPS progress was lost on resume),
-    // and the line-reward flag from the state.
-    this.rebuildLpsStateFromSnapshots();
-    this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
-
-    // A finished game can be opened as a live one. Undo must come back to the live
-    // position, not to the replay's own ending. The rounds above still count the replay.
+    // 8a. A finished game can be opened as a live one. Undo must come back to the live
+    // position, not to the replay's own ending, and its turn counts in the rounds below.
     const lastSnapshot = this._stateSnapshots[this._stateSnapshots.length - 1];
     this._reopened = null;
     if (!playback && lastSnapshot && lastSnapshot.gameStatus !== gameState.gameStatus) {
       this._reopened = cloneGameState(gameState);
       this._stateSnapshots = [...this._stateSnapshots.slice(0, -1), this._reopened];
     }
+
+    // 8b. Rebuild last-player-standing round tracking from the saved history
+    // (it used to restart from zero, so LPS progress was lost on resume),
+    // and the line-reward flag from the state.
+    this.rebuildLpsStateFromSnapshots();
+    this._pendingLineRewardElimination = !!gameState.pendingLineRewardElimination;
 
     // A save between placement clicks must still amend the same recorded action.
     // Only restore the editor when the entire preceding turn is available.

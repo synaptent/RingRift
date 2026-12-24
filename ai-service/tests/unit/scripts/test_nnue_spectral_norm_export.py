@@ -16,7 +16,7 @@ from app.ai.nnue import (
 from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.unified_loader import UnifiedModelLoader
 from app.models import BoardType
-from scripts.train_nnue import ModelEMA, exported_states, transfer_source_name
+from scripts.train_nnue import ModelEMA, exported_states, prepare_model_for_qat, transfer_source_name
 
 BOARD = BoardType.HEX8
 
@@ -102,7 +102,8 @@ def test_every_layer_type_is_converted(features):
 def test_networks_without_spectral_norm_are_saved_as_before():
     model, ema = _trained(use_spectral_norm=False, use_batch_norm=True)
     state, averaged = exported_states(model, ema)
-    for saved, original in ((state, model.state_dict()), (averaged, ema.shadow)):
+    # The averaged network takes its batch-norm statistics from the trained one.
+    for saved, original in ((state, model.state_dict()), (averaged, {**model.state_dict(), **ema.shadow})):
         assert list(saved) == list(original)
         assert all(torch.equal(saved[key], original[key]) for key in original)
 
@@ -120,6 +121,31 @@ def test_a_saved_network_can_still_start_a_spectral_norm_run():
     model, _ = _trained()
     for source in (exported_states(model)[0], model.state_dict()):  # new files, and files saved before
         assert all(transfer_source_name(name, source) in source for name, _ in model.named_parameters())
+
+
+def test_an_averaged_batch_norm_network_loads_and_scores_as_in_validation(features):
+    model, ema = _trained(use_batch_norm=True)
+    averaged = exported_states(model, ema)[1]
+    ema.apply_shadow(model)
+    plain = RingRiftNNUE(board_type=BOARD, hidden_dim=16, use_batch_norm=True)
+    plain.load_state_dict(averaged, strict=True)
+    assert torch.equal(_scores(plain.eval(), features), _scores(model, features))
+
+
+@pytest.mark.parametrize("use_batch_norm", [False, True])
+def test_files_saved_during_quantization_aware_training_load(use_batch_norm):
+    model, ema = _trained(use_spectral_norm=False, use_batch_norm=use_batch_norm)
+    model = prepare_model_for_qat(model)
+    model(torch.rand(4, get_feature_dim(BOARD)))
+    before = ema.shadow["output.weight"].clone()
+    with torch.no_grad():
+        model.output.weight.add_(1)
+    ema.update(model)
+    assert not torch.equal(ema.shadow["output.weight"], before)
+    assert any("fake_quant" in key for key in model.state_dict())
+    for state in exported_states(model, ema):
+        plain = RingRiftNNUE(board_type=BOARD, hidden_dim=16, use_batch_norm=use_batch_norm)
+        plain.load_state_dict(state, strict=True)
 
 
 def test_unrelated_names_are_kept():

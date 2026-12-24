@@ -13,10 +13,6 @@ EloDatabase also adds columns such as `game_id` and `rankings` to an EloService
 file that it opens. `id` still tells the two apart.
 
 Matches travel between databases in the form that normalize_match() returns.
-
-EloSyncManager also sends this file to other nodes and runs it there, where the
-repository may be older and cannot be imported. So it must work on its own, with
-only the standard library.
 """
 
 from __future__ import annotations
@@ -24,23 +20,10 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
-# Jan 13, 2026: Import harness extraction for preserving harness_type in sync
-try:
-    from app.training.composite_participant import extract_harness_type
-except ImportError:
-    # Fallback if import fails (e.g., on minimal nodes)
-    def extract_harness_type(participant_id: str) -> str | None:
-        """Extract harness type from composite participant ID (model:harness:config)."""
-        if not participant_id or ":" not in participant_id:
-            return None
-        parts = participant_id.split(":")
-        if len(parts) >= 2:
-            return parts[1]
-        return None
+from app.training.composite_participant import extract_harness_type
 
 # Some nodes have older files with other names for the first two players
 PLAYER_COLUMNS = (
@@ -183,38 +166,3 @@ def get_known_match_ids(cursor: sqlite3.Cursor, columns: dict[str, str]) -> set[
         with contextlib.suppress(KeyError, TypeError, ValueError):
             known.add(get_match_id({name: row[i] for i, name in enumerate(names)}))
     return known
-
-
-def insert_new_matches(
-    cursor: sqlite3.Cursor, rows: Iterable[dict[str, Any]], rejected: list | None = None
-) -> list[dict[str, Any]]:
-    """Save the matches that the database does not have yet, and return those.
-
-    The rows and the database can each have either layout.
-
-    Args:
-        rejected: Gets the rows that cannot be saved, among them games without a
-            result, which EloService would take for draws. If this is left out,
-            such a game counts as a draw and any other bad row raises an error.
-    """
-    columns = match_columns(cursor)
-    known_ids = get_known_match_ids(cursor, columns)
-    inserted = []
-    for row in rows:
-        try:
-            match = normalize_match(row)
-            if match["game_id"] in known_ids:
-                continue
-            if rejected is not None and has_text_id(columns) and not (
-                match["winner"] or match.get("rankings")
-            ):
-                raise ValueError(f"match has no result: {row}")
-            insert_match(cursor, columns, match)
-        except (KeyError, TypeError, ValueError, sqlite3.IntegrityError):
-            if rejected is None:
-                raise
-            rejected.append(row)
-            continue
-        known_ids.add(match["game_id"])
-        inserted.append(match)
-    return inserted
