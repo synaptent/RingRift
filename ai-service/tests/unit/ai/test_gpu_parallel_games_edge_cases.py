@@ -185,9 +185,13 @@ class TestBoardTypeVariations:
         assert get_required_line_length(8, 3) == 3
         assert get_required_line_length(8, 4) == 3
 
+        # hex8 (a 9x9 canvas) follows 8x8
+        assert get_required_line_length(9, 3) == 3
+        assert get_required_line_length(9, 4) == 3
+
         # 3-4 player on other sizes uses 4
         assert get_required_line_length(7, 3) == 4
-        assert get_required_line_length(9, 4) == 4
+        assert get_required_line_length(19, 4) == 4
 
 
 class TestGameCompletionEdgeCases:

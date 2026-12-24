@@ -45,6 +45,15 @@ export function setWebSocketServer(server: WebSocketServer | null): void {
 
 const router = Router();
 
+/** Stored outcomes that always have a winner, so a null winnerId means an AI won. */
+const OUTCOMES_WITH_A_WINNER: ReadonlySet<string> = new Set([
+  'ring_elimination',
+  'territory_control',
+  'last_player_standing',
+  'timeout',
+  'resignation',
+]);
+
 /**
  * Field names or constraint name behind a Prisma P2002, as a string list.
  * Classic engine: `meta.target` (array of fields, or a constraint name).
@@ -1673,6 +1682,7 @@ router.get(
           startedAt: true,
           endedAt: true,
           status: true,
+          outcome: true,
           winnerId: true,
           boardType: true,
           maxPlayers: true,
@@ -1709,17 +1719,46 @@ router.get(
     const games = gamesResult.data;
     const wasGamesTruncated = games.length >= MAX_EXPORT_GAMES;
 
+    // An AI winner has no account, so winnerId is null for its wins as well as
+    // for draws. The stored outcome settles most games. Read the much larger
+    // saved position only for the few where it does not.
+    const isUnclearResult = (game: (typeof games)[number]) =>
+      (game.status === 'completed' || game.status === 'finished') &&
+      game.winnerId == null &&
+      !(game.outcome != null && OUTCOMES_WITH_A_WINNER.has(game.outcome));
+    const unclearIds = games.filter(isUnclearResult).map((game) => game.id);
+    const gamesWonByAI = new Set<string>();
+    if (unclearIds.length > 0) {
+      const savedResult = await withQueryTimeoutStrict(
+        prisma.game.findMany({
+          where: { id: { in: unclearIds } },
+          select: { id: true, status: true, outcome: true, maxPlayers: true, gameState: true },
+        })
+      );
+      if (!savedResult.success) {
+        throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
+      }
+      for (const { id, ...saved } of savedResult.data) {
+        try {
+          const metadata = replayMetadata(saved);
+          if ('result' in metadata && metadata.result.winner != null) gamesWonByAI.add(id);
+        } catch {
+          httpLogger.warn(req, 'Exported game result unavailable', { gameId: id });
+        }
+      }
+    }
+
     // Transform games to user-friendly format
     const formattedGames = games.map((game) => {
       // Determine user's result in this game
       let result: 'win' | 'loss' | 'draw' | 'in_progress' | 'abandoned' = 'in_progress';
       if (game.status === 'completed' || game.status === 'finished') {
-        if (game.winnerId == null) {
-          result = 'draw';
-        } else if (game.winnerId === userId) {
+        if (game.winnerId === userId) {
           result = 'win';
-        } else {
+        } else if (game.winnerId != null || !isUnclearResult(game) || gamesWonByAI.has(game.id)) {
           result = 'loss';
+        } else {
+          result = 'draw';
         }
       } else if (game.status === 'abandoned' || game.status === 'cancelled') {
         result = 'abandoned';

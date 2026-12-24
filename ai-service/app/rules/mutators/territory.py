@@ -18,6 +18,7 @@ from app.core.zobrist import ZobristHash
 from app.models import GameState, Move, MoveType, Position
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
+from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _ZOBRIST = ZobristHash()
 
@@ -245,12 +246,7 @@ class TerritoryMutator(Mutator):
         Used to determine whether territory processing should use
         recovery self-elimination context (RR-CANON-R114).
         """
-        for move in reversed(state.move_history):
-            if move.player != player_number:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(state, player_number)
 
     def _eliminate_top_ring_at(
         self,

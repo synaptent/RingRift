@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import os
 import sqlite3
 import subprocess
@@ -28,10 +27,7 @@ from app.core.async_context import fire_and_forget
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
-
-# These names become part of a shell command on another node, and databases can
-# arrive from any node.
-_SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
+from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats

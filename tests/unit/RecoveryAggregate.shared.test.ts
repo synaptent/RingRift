@@ -1773,57 +1773,6 @@ describe('Stack-strike recovery (v1)', () => {
     }
   });
 
-  test('a slide completing two crossing lines collapses the line that was offered', () => {
-    const state = createStackStrikeState();
-    state.currentPhase = 'movement';
-    state.currentPlayer = 1;
-    state.gameStatus = 'active';
-    state.board.stacks.clear();
-    state.board.markers.clear();
-    addStackWithRings(state.board, pos(7, 7), [1, 2]);
-    // Sliding (2,2) to (3,3) makes a row of four and a column of five.
-    for (const [x, y] of [
-      [2, 2],
-      [1, 3],
-      [2, 3],
-      [4, 3],
-      [3, 1],
-      [3, 2],
-      [3, 4],
-      [3, 5],
-    ])
-      addMarker(state.board, pos(x, y), 1);
-    const options = getValidMoves(state).filter(
-      (m) =>
-        m.type === 'recovery_slide' &&
-        m.from?.x === 2 &&
-        m.from.y === 2 &&
-        m.to.x === 3 &&
-        m.to.y === 3
-    );
-    expect(options.map((m) => m.recoveryOption).sort()).toEqual([1, 2, 2]);
-    const column = [1, 2, 3, 4, 5].map((y) => posStr(3, y));
-    const freeChoices = options
-      .filter((m) => m.recoveryOption === 2)
-      .map((m) => (m.collapsePositions ?? []).map(positionToString).sort());
-    expect(freeChoices.sort()).toEqual([column.slice(0, 4), column.slice(1)]);
-    for (const m of options) {
-      const after = processTurn(state, m, {
-        skipAutoLineProcessing: true,
-        skipSingleTerritoryAutoProcess: true,
-      }).nextState;
-      const chosen =
-        m.recoveryOption === 2 ? (m.collapsePositions ?? []).map(positionToString) : column;
-      expect([...after.board.collapsedSpaces.keys()].sort()).toEqual([...chosen].sort());
-      for (const x of [1, 2, 4]) expect(after.board.markers.has(posStr(x, 3))).toBe(true);
-      expect(after.totalRingsEliminated).toBe(m.recoveryOption === 1 ? 1 : 0);
-      // Only the paid choice spends the buried ring (stored top first).
-      expect(after.board.stacks.get(posStr(7, 7))?.rings).toEqual(
-        m.recoveryOption === 1 ? [2] : [2, 1]
-      );
-    }
-  });
-
   test('fallback and stack strikes preserve the chosen extraction stack', () => {
     const state = createStackStrikeState();
     state.currentPhase = 'movement';

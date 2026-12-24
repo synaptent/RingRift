@@ -602,8 +602,10 @@ A **recovery action** allows a player who controls no stacks but has markers and
 • **Line Recovery (Condition a):** If the completed line is longer than the minimum required length, the player chooses between:
 
 - **Option 1:** Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
-- **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
+- **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The chosen markers must include the one that just moved, on the space where it landed. The remaining markers stay on the board.
   This mirrors normal line reward semantics and increases the strategic value of recovery actions.
+
+  If the slide completes **two or more lines at once**, the player chooses which one to collapse, whatever their lengths, just as with ordinary moves (Section 11.3). The choice between the options then applies to that line: a line of exactly `lineLength` costs one buried ring; a longer line is collapsed whole at that cost, or collapsed to `lineLength` for free. The slide collapses only the chosen line.
 
 • **Fallback-class Recovery (Condition b):** If no line-forming slide exists, the player may choose one of:
 
@@ -625,7 +627,7 @@ A **recovery action** allows a player who controls no stacks but has markers and
 
 • **Victory Check:** After all processing, check victory conditions as normal. A well-positioned recovery action can trigger dramatic comebacks, potentially winning the game through ring elimination or territory thresholds.
 
-• **Phase and Recording:** Recovery action is recorded as move type `recovery_slide` with the marker's original position, destination, the stack from which the buried ring was extracted, and `recoveryMode` indicating which criterion was met ('line', 'fallback', or 'stack_strike'). Skip recovery is recorded as `skip_recovery` (only when a recovery slide was available); with no legal slide the turn is recorded as `no_movement_action`.
+• **Phase and Recording:** Recovery action is recorded as move type `recovery_slide` with the marker's original position, destination, the stack from which the buried ring was extracted, and `recoveryMode` indicating which criterion was met ('line', 'fallback', or 'stack_strike'). If the slide completed several lines, the record also names the line that was collapsed. Skip recovery is recorded as `skip_recovery` (only when a recovery slide was available); with no legal slide the turn is recorded as `no_movement_action`.
 
 • **Strategic Note:** Recovery actions transform temporarily eliminated players from passive spectators into latent threats. Buried rings become a strategic resource, and marker placement during active play gains importance even in losing positions.
 

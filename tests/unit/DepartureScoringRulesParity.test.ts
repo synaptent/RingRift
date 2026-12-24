@@ -171,10 +171,16 @@ describe('Wave 25: recordedDeparture, departureWinner, finalScore, turnStartLps,
       state.lpsRoundsRequired = 1;
 
       const lps = createLpsTrackingState();
-      // Pre-populate 1 completed exclusive round for player 1 so evaluateLpsVictory checks player 1
-      lps.consecutiveExclusiveRounds = 1;
-      lps.consecutiveExclusivePlayer = 1;
-      lps.currentRoundFirstPlayer = 1;
+      // This turn completes a round exclusive to player 1, so evaluateLpsVictory checks player 1
+      lps.counts.set(1, {
+        turns: new Map([
+          [1, true],
+          [2, false],
+        ]),
+        rounds: 0,
+        player: null,
+        spent: false,
+      });
 
       let p1Calls = 0;
       const hasRealAction = (pn: number) => {

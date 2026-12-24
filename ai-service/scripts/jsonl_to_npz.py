@@ -579,7 +579,7 @@ def _gpu_selfplay_scalar_value(
 
 def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int) -> GameState:
     """Assign labels only from the replay, never from an unverified stored snapshot."""
-    from app.training.export_core import resolve_multiplayer_outcome
+    from app.training.export_core import finish_if_last_with_rings, resolve_multiplayer_outcome
 
     stored = record.get("winner")
     if type(seats) is not int or seats not in (2, 3, 4):
@@ -594,7 +594,10 @@ def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int
             raise ValueError(f"No usable multiplayer result: {reason}")
         return resolved
     if state.game_status != GameStatus.COMPLETED:
-        raise ValueError("No completed two-player result")
+        finished = finish_if_last_with_rings(state, stored)
+        if finished is None:
+            raise ValueError("No completed two-player result")
+        return finished
     return state
 
 

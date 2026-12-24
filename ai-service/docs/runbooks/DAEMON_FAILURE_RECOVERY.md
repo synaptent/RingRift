@@ -30,7 +30,7 @@ curl http://localhost:8790/health
 curl http://localhost:8790/ready
 
 # Get detailed metrics
-curl http://localhost:8790/metrics
+curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/metrics
 ```
 
 ### Method 2: Programmatic Health Check
