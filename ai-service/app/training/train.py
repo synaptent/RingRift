@@ -536,6 +536,8 @@ def train_model(
     skip_freshness_check: bool = False,  # Default: check IS enabled
     max_data_age_hours: float = 2000.0,  # Default: data must be <2000 hours old (relaxed)
     allow_stale_data: bool = False,      # Default: FAIL on stale data (not warn)
+    # Only a person should set this: train on files whose games didn't all pass the replay check
+    allow_unchecked_games: bool = False,
     # Stale fallback for 48-hour autonomous operation (December 2025)
     # Allows training to proceed with stale data after sync failures or timeout
     disable_stale_fallback: bool = False,  # If True, no automatic fallback
@@ -633,9 +635,13 @@ def train_model(
         num_players=num_players,
     )
 
+    from app.training.checked_games import refuse_unchecked_files
     from app.training.training_exclusions import check_trainer_inputs
 
     check_trainer_inputs(data_path, int(getattr(config, "feature_version", 1) or 1))
+    refuse_unchecked_files(
+        [path for path in (data_path if isinstance(data_path, list) else [data_path]) if path], allow_unchecked_games
+    )
 
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):
@@ -967,6 +973,7 @@ def train_model(
         enable_elo_weighting=enable_elo_weighting,
         min_quality_score=min_quality_score,
         discover_synced_data=discover_synced_data,
+        allow_unchecked_games=allow_unchecked_games,
         distributed=distributed,
         is_main=not distributed or is_main_process(),
         policy_size=policy_size,

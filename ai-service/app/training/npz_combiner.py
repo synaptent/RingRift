@@ -43,6 +43,7 @@ from typing import Any
 
 import numpy as np
 
+from app.training.checked_games import MARKS, JoinedGames, file_problem
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 
 # Session 17.24: Default parallelism for NPZ loading
@@ -489,6 +490,7 @@ def combine_npz_files(
     samples_by_source: dict[str, int] = {}
     samples_excluded = 0
     seen_game_ids: set[str] = set()
+    joined = JoinedGames()
 
     # Prepare loading tasks
     load_tasks = [
@@ -559,7 +561,7 @@ def combine_npz_files(
         n_samples = npz_data.n_samples
 
         # Build mask for samples to include
-        include_mask = np.ones(n_samples, dtype=bool)
+        include_mask = joined.add(path.name, arrays, n_samples)
 
         # Filter by quality
         if quality_scores is not None and config.min_quality_score > 0:
@@ -649,6 +651,10 @@ def combine_npz_files(
 
         samples_excluded += total_samples - config.max_samples
         total_samples = config.max_samples
+
+    for name in MARKS:  # So far those of the first file
+        save_kwargs.pop(name, None)
+    save_kwargs.update(joined.marks())
 
     # Update metadata (serialize newest_game_time as ISO-8601 UTC string for clean round-trips)
     first_meta = metadata_list[0]
@@ -756,6 +762,19 @@ def discover_and_combine_for_config(
             success=False,
             error=f"No NPZ files found for config {config_key}",
         )
+
+    # One file without the mark would make training refuse the whole
+    problems = {path: problem for path in input_paths if (problem := file_problem(path))}
+    if problems:
+        path, problem = next(iter(problems.items()))
+        logger.warning(f"Left out {len(problems)} of {len(input_paths)} files for {config_key}, such as {path}: {problem}")
+        input_paths = [path for path in input_paths if path not in problems]
+        if not input_paths:
+            return CombineResult(
+                success=False,
+                error=f"None of the {len(problems)} NPZ files for config {config_key} can be used for training, "
+                f"such as {path}: {problem}",
+            )
 
     # Sort by modification time (newest first)
     input_paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)

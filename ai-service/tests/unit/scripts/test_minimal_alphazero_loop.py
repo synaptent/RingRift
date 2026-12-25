@@ -248,6 +248,7 @@ def _run_loop_once(
             str(work_dir),
             *([] if check_quality else ["--skip-quality-check"]),
             "--skip-probes",
+            "--allow-unchecked-games",
             *(["--skip-quality-gate"] if skip_quality_gate else []),
             *(
                 ["--supplemental-data-dir", str(supplemental_dir)]

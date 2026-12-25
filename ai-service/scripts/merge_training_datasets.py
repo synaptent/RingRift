@@ -23,6 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai.feature_versions import refuse_mixed_files
+from app.training.checked_games import MARKS, JoinedGames
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
 
 
@@ -40,6 +41,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
     metadata_keys = set()
     has_checksums = False
     total_samples = 0
+    joined = JoinedGames()
 
     for path in input_paths:
         if verbose:
@@ -50,7 +52,8 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
         has_checksums |= take_checksums(data, path)
         keys = list(data.keys())
         n_samples = len(data['features'])
-        total_samples += n_samples
+        use = joined.add(path.name, data, n_samples)
+        total_samples += int(use.sum())
 
         if verbose:
             print(f"  {n_samples} samples, keys: {keys}")
@@ -73,7 +76,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
             else:
                 if key not in arrays_by_key:
                     arrays_by_key[key] = []
-                arrays_by_key[key].append(arr)
+                arrays_by_key[key].append(arr[use])
 
     if verbose:
         print(f"\nMerging arrays...")
@@ -96,6 +99,10 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
                 merged[key] = np.concatenate(value, axis=0)
                 if verbose:
                     print(f"  {key}: shape {merged[key].shape}")
+
+    for name in MARKS:  # So far those of the first file that has any
+        merged.pop(name, None)
+    merged.update(joined.marks())
 
     # Verify sample counts match
     n_merged = len(merged['features'])

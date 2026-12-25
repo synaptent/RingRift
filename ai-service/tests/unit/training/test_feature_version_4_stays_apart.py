@@ -480,14 +480,15 @@ def start_training(monkeypatch, tmp_path, paths, version, **options):
     monkeypatch.setattr("app.training.model_factory.safe_load_checkpoint", reached)
     monkeypatch.setattr("app.training.model_factory.load_checkpoint", reached)
     monkeypatch.setattr("app.training.data_pipeline.StreamingDataLoader", reached)
-    # Not looked at here: the age of the games, and that there are at least 100 samples
+    # Not looked at here: the age of the games, their replay check, and that there are at least 100 samples
     monkeypatch.setattr(trainer, "run_pre_training_validation", lambda *_, **__: None)
     monkeypatch.setattr(trainer, "validate_training_data", lambda *_: None)
     if not options.get("use_streaming"):
         monkeypatch.setattr(trainer, "prepare_training_data_pipeline", reached)
     config = TrainConfig(board_type=BoardType.SQUARE8, feature_version=version, epochs_per_iter=1, batch_size=1)
     trainer.train_model(
-        config, paths, str(options.pop("save_path", tmp_path / "new.pth")), num_players=3, **options)
+        config, paths, str(options.pop("save_path", tmp_path / "new.pth")), num_players=3,
+        allow_unchecked_games=True, **options)
 
 
 def test_training_compares_every_file_with_its_version(monkeypatch, tmp_path):

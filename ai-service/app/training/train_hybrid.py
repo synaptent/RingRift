@@ -23,6 +23,7 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
 from app.ai.feature_versions import refuse_if_version_gets_lost
+from app.training.checked_games import add_option, refuse_unchecked_files
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -180,9 +181,11 @@ def main():
     parser.add_argument("--num-workers", type=int, default=0, help="DataLoader workers (0=main process)")
     parser.add_argument("--dropout", type=float, default=0.0, help="Dropout rate for regularization (0.0-0.5)")
     parser.add_argument("--early-stop-patience", type=int, default=5, help="Early stopping patience (0=disabled)")
+    add_option(parser)
     args = parser.parse_args()
 
     # Load data
+    refuse_unchecked_files([args.data_path], args.allow_unchecked_games)
     logger.info(f"Loading data from {args.data_path}")
 
     data = safe_load_npz(args.data_path)
