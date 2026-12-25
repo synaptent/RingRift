@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -27,6 +28,7 @@ from app.coordination.event_router import (
     _generate_event_id,
     get_router,
     reset_router,
+    send_only,
 )
 
 
@@ -686,10 +688,49 @@ class TestEventsAtProgramStart:
 
         get_event_queue().publish("EVENT", {})
         router = start_router()
+        router.subscribe("OTHER", lambda event: None)
         time.sleep(0.1)
         assert self._unacked(router) == 1
         router.receivers_ready()
         self._wait_for(lambda: self._unacked(router) == 0)
+
+    def test_a_program_without_receivers_only_sends(self, start_router):
+        router = start_router()
+        assert not router._cp_poller._running
+        assert router.get_stats()["cross_process_polling"] is False
+        router.subscribe("EVENT", lambda event: None)
+        assert router._cp_poller._running
+        assert router.get_stats()["cross_process_polling"] is True
+
+    def test_send_only_leaves_events_to_others_despite_a_receiver(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        short, received = start_router(), []
+        short.send_only()
+        short.subscribe("EVENT", received.append)
+        time.sleep(0.1)
+        assert not received
+
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
+
+    def test_a_program_can_say_send_only_before_its_router_exists(self, monkeypatch):
+        monkeypatch.delenv("PYTEST_CURRENT_TEST")
+        reset_router()
+        try:
+            send_only()
+            assert get_router()._cp_poller is None
+        finally:
+            reset_router()
+
+    def test_a_queue_that_cannot_be_opened_does_not_stop_the_program(self, start_router):
+        router = start_router()
+        with patch.object(router._cp_poller, "start", side_effect=sqlite3.OperationalError("locked")):
+            router.subscribe("EVENT", lambda event: None)
+        assert not router._reads_queue
+        router.subscribe("OTHER", lambda event: None)
+        assert router._cp_poller._running
 
 
 class TestHandlerTimeout:

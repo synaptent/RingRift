@@ -2576,6 +2576,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> int:
     args = _parse_args(argv)
+    from app.coordination.event_router import send_only
+
+    send_only()  # The cluster manifest listens for new games, which is for the master loop
 
     # Automation, cluster topology and environment variables cannot promote data.
     from app.training.training_exclusions import check_export_path

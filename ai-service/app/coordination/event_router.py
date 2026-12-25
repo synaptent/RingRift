@@ -44,6 +44,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -486,6 +487,7 @@ class UnifiedEventRouter:
         # Cross-process polling
         self._cp_poller: CrossProcessEventPoller | None = None
         self._receivers_ready = False
+        self._reads_queue = False
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -531,7 +533,7 @@ class UnifiedEventRouter:
                 may_handle=self._may_take,
             )
             self._cp_poller.register_handler(None, self._on_cross_process_event)
-            self._cp_poller.start()
+            # subscribe() starts it: a program without receivers only sends
 
     def _may_take(self, event: CrossProcessEvent) -> bool:
         """Whether an event from the queue may be handed out and acked now.
@@ -544,6 +546,33 @@ class UnifiedEventRouter:
             or bool(self._global_subscribers)
             or bool(self._subscribers.get(normalize_event_type(event.event_type)))
         )
+
+    def _start_reading(self) -> None:
+        """Read the queue between programs, from the first receiver on."""
+        poller = self._cp_poller
+        if not poller:
+            return
+        if not self._receivers_ready:
+            poller.look_again()  # Events may be waiting for this receiver
+        with self._sync_lock:
+            if self._reads_queue:
+                return
+            self._reads_queue = True
+        try:
+            poller.start()
+        except (OSError, RuntimeError, sqlite3.Error) as e:
+            poller.stop()
+            self._reads_queue = False  # The next receiver tries again
+            logger.error(f"[EventRouter] Cannot read the queue between programs: {e}")
+
+    def send_only(self) -> None:
+        """Never read the queue between programs, whatever receivers register.
+
+        For short programs that would take events away from a long-running one.
+        """
+        poller, self._cp_poller = self._cp_poller, None
+        if poller:
+            poller.stop()
 
     def receivers_ready(self) -> None:
         """Say that this program has registered all its receivers.
@@ -1370,8 +1399,7 @@ class UnifiedEventRouter:
             if persist and subscriber_name:
                 self._persist_subscription(subscriber_name, event_type_str, callback)
 
-        if self._cp_poller and not self._receivers_ready:
-            self._cp_poller.look_again()  # Events may be waiting for this receiver
+        self._start_reading()
 
     def _persist_subscription(
         self,
@@ -1768,7 +1796,7 @@ class UnifiedEventRouter:
             "has_data_events": HAS_DATA_EVENTS,
             "has_stage_events": HAS_STAGE_EVENTS,
             "has_cross_process": HAS_CROSS_PROCESS,
-            "cross_process_polling": self._cp_poller is not None,
+            "cross_process_polling": self._cp_poller is not None and self._reads_queue,
             # Deduplication metrics (Dec 2025 enhanced)
             "duplicates_prevented": self._duplicates_prevented,  # By event_id
             "content_duplicates_prevented": self._content_duplicates_prevented,  # By content hash
@@ -1993,6 +2021,7 @@ class UnifiedEventRouter:
 _router: UnifiedEventRouter | None = None
 _router_lock = threading.Lock()
 _router_runtime_loop: asyncio.AbstractEventLoop | None = None
+_send_only = False
 
 
 def _capture_running_router_loop() -> None:
@@ -2025,9 +2054,23 @@ def get_router() -> UnifiedEventRouter:
             # cross-process queue is backed by a persistent SQLite DB under /tmp,
             # and polling can replay historical events into otherwise isolated
             # unit tests.
-            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None
+            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not _send_only
             _router = UnifiedEventRouter(enable_cross_process_polling=enable_cp_polling)
         return _router
+
+
+def send_only() -> None:
+    """Say at the start of a short program that it sends events but reads none.
+
+    Some modules register receivers that only make sense in a long-running program.
+    In a short one they would take events away from the master loop.
+    """
+    global _send_only
+    with _router_lock:
+        _send_only = True
+        router = _router
+    if router is not None:
+        router.send_only()
 
 
 def get_event_router() -> UnifiedEventRouter:
@@ -2037,11 +2080,12 @@ def get_event_router() -> UnifiedEventRouter:
 
 def reset_router() -> None:
     """Reset the global router (for testing)."""
-    global _router, _router_runtime_loop
+    global _router, _router_runtime_loop, _send_only
     with _router_lock:
         if _router is not None:
             _router.stop()
             _router = None
+        _send_only = False
         _router_runtime_loop = None
 
 
@@ -2293,6 +2337,7 @@ __all__ = [  # noqa: RUF022
     "publish",
     "publish_sync",
     "reset_router",
+    "send_only",
     "subscribe",
     "unsubscribe",
     "validate_event_flow",
