@@ -60,8 +60,9 @@ or a chat. This repository is public.
       deletes the machine's disk, so first copy off anything you still need.
 - [ ] Turn off or delete provider API keys that nothing uses any more.
 
-The orchestrator rents machines by itself only if `RINGRIFT_AUTOSCALING_ENABLED=true`. Leave that
-unset.
+Programs rent, restart or replace machines by themselves only if one of these settings is on:
+`RINGRIFT_AUTOSCALING_ENABLED`, `RINGRIFT_PROVIDER_ACTIONS_ENABLED` and `RINGRIFT_NODE_RECOVERY_ENABLED`.
+Leave all three unset.
 
 ## 2. List only the machines you use
 
