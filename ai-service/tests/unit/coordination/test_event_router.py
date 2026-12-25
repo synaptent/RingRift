@@ -751,7 +751,7 @@ class TestEventsAtProgramStart:
         time.sleep(0.1)  # Dedup has forgotten them now
 
         router.receivers_ready()
-        get_event_queue().publish("REGRESSION_DETECTED", {"number": 3})  # As another program would
+        get_event_queue().publish("regression_detected", {"number": 3})  # As another program would
         self._wait_for(lambda: self._unacked(router) == 0)
         assert received == [1, 2, 3]
         assert not router._delivered_in_queue
